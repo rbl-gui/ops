@@ -1,0 +1,2451 @@
+test "gui_signals comprehensive suite"
+    // gui_signals - Reactive signals, computed derivations, effects, batching and cycle guard.
+    // Pure Redblue, target-agnostic (TUI, rbos framebuffer, WASM command streams).
+    //
+    // Redblue function bindings are local only for parameters, so every mutable
+    // local in this module is either a function parameter or a field of a local
+    // context record parameter. Runtime instances live in the SG_RUNTIMES registry
+    // and are addressed by a closure-captured integer handle.
+
+    let SG_RUNTIMES = []
+
+    // ---------- Small immutable list and node helpers ----------
+
+    to sgi_replace(xs, idx, val)
+        give back sgi_replace_go(xs, idx, val, 0, [])
+    end
+
+    to sgi_replace_go(xs, idx, val, i, out)
+        while i < length(xs)
+            if i is idx then
+                set out to push(out, val)
+            else
+                set out to push(out, xs[i])
+            end
+            set i to i + 1
+        end
+        give back out
+    end
+
+    to sgi_unique(xs)
+        give back sgi_unique_go(xs, 0, [])
+    end
+
+    to sgi_unique_go(xs, i, out)
+        while i < length(xs)
+            if not contains(out, xs[i]) then
+                set out to push(out, xs[i])
+            end
+            set i to i + 1
+        end
+        give back out
+    end
+
+    to sgi_remove_id(xs, target)
+        give back sgi_remove_id_go(xs, target, 0, [])
+    end
+
+    to sgi_remove_id_go(xs, target, i, out)
+        while i < length(xs)
+            if xs[i] is not target then
+                set out to push(out, xs[i])
+            end
+            set i to i + 1
+        end
+        give back out
+    end
+
+    to sgi_append_error(errors, msg)
+        give back sgi_append_error_go(push(errors, msg))
+    end
+
+    to sgi_append_error_go(out)
+        while length(out) > 64
+            set out to skip(out, 1)
+        end
+        give back out
+    end
+
+    to sgi_is_function(v)
+        give back type_of(v) is "function"
+    end
+
+    to sgi_finite(v)
+        if not is_number(v) then
+            give back no
+        end
+        if v != v then
+            give back no
+        end
+        if v > 1e300 or v < -1e300 then
+            give back no
+        end
+        give back yes
+    end
+
+    to sgi_capped_dim(v, cap)
+        if not sgi_finite(v) then
+            give back 0
+        end
+        set v to floor(v)
+        if v < 0 then
+            set v to 0
+        end
+        if v > cap then
+            set v to cap
+        end
+        give back v
+    end
+
+    to sgi_capped_int(v, cap)
+        if not sgi_finite(v) then
+            give back 0
+        end
+        set v to floor(v)
+        if v < -cap then
+            set v to -cap
+        end
+        if v > cap then
+            set v to cap
+        end
+        give back v
+    end
+
+    to sgi_whole(v)
+        if not sgi_finite(v) then
+            give back no
+        end
+        if floor(v) != v then
+            give back no
+        end
+        give back yes
+    end
+
+    to sgi_valid_id(nodes, id)
+        if not sgi_whole(id) then
+            give back no
+        end
+        if id < 1 then
+            give back no
+        end
+        if id >= length(nodes) then
+            give back no
+        end
+        give back yes
+    end
+
+    to sgi_name_of(name, fallback)
+        if is_text(name) then
+            if length(name) > 0 then
+                give back name
+            end
+        end
+        give back fallback
+    end
+
+    to sgi_node_new(id, kind, name)
+        give back {
+            id: id,
+            kind: kind,
+            name: name,
+            value: nothing,
+            has_value: no,
+            fn: nothing,
+            deps: [],
+            disposed: no,
+            dirty: no,
+            computing: no,
+            scheduled: no,
+            runs: 0,
+            version: 0,
+            error: nothing
+        }
+    end
+
+    to sgi_n_fn(n, v)
+        set n.fn to v
+        give back n
+    end
+
+    to sgi_n_value(n, v, had)
+        set n.value to v
+        set n.has_value to had
+        give back n
+    end
+
+    to sgi_n_dirty(n, v)
+        set n.dirty to v
+        give back n
+    end
+
+    to sgi_n_computing(n, v)
+        set n.computing to v
+        give back n
+    end
+
+    to sgi_n_error(n, v)
+        set n.error to v
+        give back n
+    end
+
+    to sgi_n_deps(n, v)
+        set n.deps to v
+        give back n
+    end
+
+    to sgi_n_version(n, v)
+        set n.version to v
+        give back n
+    end
+
+    to sgi_n_scheduled(n, v)
+        set n.scheduled to v
+        give back n
+    end
+
+    to sgi_n_disposed(n, v)
+        set n.disposed to v
+        give back n
+    end
+
+    to sgi_n_runs(n, v)
+        set n.runs to v
+        give back n
+    end
+
+    to sgi_node_read_value(n)
+        if n.has_value then
+            give back n.value
+        end
+        give back nothing
+    end
+
+    to sgi_frame_deps(f)
+        give back f.deps
+    end
+
+    to sgi_frame_owner(f)
+        give back f.owner
+    end
+
+    to sgi_frame_add_dep(f, dep)
+        set f.deps to push(f.deps, dep)
+        give back f
+    end
+
+    to sgi_any_dep_in(deps, affected)
+        give back sgi_any_dep_go(deps, affected, 0)
+    end
+
+    to sgi_any_dep_go(deps, affected, i)
+        while i < length(deps)
+            if contains(affected, deps[i]) then
+                give back yes
+            end
+            set i to i + 1
+        end
+        give back no
+    end
+
+    to sgi_is_candidate(nodes, i, affected)
+        if nodes[i].disposed is yes then
+            give back no
+        end
+        if nodes[i].kind is not "computed" and nodes[i].kind is not "effect" then
+            give back no
+        end
+        if contains(affected, nodes[i].id) then
+            give back no
+        end
+        give back sgi_any_dep_in(nodes[i].deps, affected)
+    end
+
+    to sgi_propagate(nodes, pending, root_id)
+        give back sgi_propagate_loop(nodes, pending, root_id, [root_id], yes, 0, 1)
+    end
+
+    to sgi_propagate_loop(nodes, pending, root_id, affected, changed, guard, i)
+        while changed
+            set changed to no
+            set guard to guard + 1
+            if guard <= length(nodes) + 2 then
+                set i to 1
+                while i < length(nodes)
+                    if sgi_is_candidate(nodes, i, affected) then
+                        set affected to push(affected, nodes[i].id)
+                        set changed to yes
+                    end
+                    set i to i + 1
+                end
+            end
+        end
+        give back sgi_schedule_affected(nodes, pending, affected, 0)
+    end
+
+    to sgi_schedule_affected(nodes, pending, affected, ai)
+        while ai < length(affected)
+            if sgi_valid_id(nodes, affected[ai]) then
+                if nodes[affected[ai]].disposed is no then
+                    if nodes[affected[ai]].kind is "computed" then
+                        if nodes[affected[ai]].dirty is no then
+                            set nodes to sgi_replace(nodes, affected[ai], sgi_n_dirty(nodes[affected[ai]], yes))
+                        end
+                    else
+                        if nodes[affected[ai]].kind is "effect" then
+                            if nodes[affected[ai]].scheduled is no then
+                                set nodes to sgi_replace(nodes, affected[ai], sgi_n_scheduled(nodes[affected[ai]], yes))
+                                set pending to push(pending, affected[ai])
+                            end
+                        end
+                    end
+                end
+            end
+            set ai to ai + 1
+        end
+        give back { nodes: nodes, pending: pending }
+    end
+
+    to sgi_cycle_path(nodes, stack, target_id)
+        give back sgi_cycle_path_go(nodes, stack, target_id, 0, [])
+    end
+
+    to sgi_cycle_path_go(nodes, stack, target_id, i, parts)
+        while i < length(stack)
+            if sgi_valid_id(nodes, stack[i]) then
+                set parts to push(parts, nodes[stack[i]].name)
+            else
+                set parts to push(parts, "?")
+            end
+            set i to i + 1
+        end
+        if sgi_valid_id(nodes, target_id) then
+            set parts to push(parts, nodes[target_id].name)
+        else
+            set parts to push(parts, "?")
+        end
+        give back join(parts, " -> ")
+    end
+
+    to sgi_clamp_rounds(mr)
+        if not sgi_finite(mr) then
+            give back 100
+        end
+        set mr to floor(mr)
+        if mr < 1 then
+            set mr to 1
+        end
+        if mr > 1000 then
+            set mr to 1000
+        end
+        give back mr
+    end
+
+    // ---------- Runtime registry (one process, many independent runtimes) ----------
+
+    to sgi_registry_get(rid)
+        if not sgi_whole(rid) then
+            give back nothing
+        end
+        if rid < 1 then
+            give back nothing
+        end
+        if rid > length(SG_RUNTIMES) then
+            give back nothing
+        end
+        give back SG_RUNTIMES[rid - 1]
+    end
+
+    to sgi_store_only(rid, st)
+        set SG_RUNTIMES to sgi_replace(SG_RUNTIMES, rid - 1, st)
+    end
+
+    to sgi_save(rid, st, result)
+        set SG_RUNTIMES to sgi_replace(SG_RUNTIMES, rid - 1, st)
+        give back result
+    end
+
+    to sgi_initial_state(limit)
+        give back {
+            next_id: 1,
+            nodes: [sgi_node_new(0, "none", "")],
+            pending: [],
+            batch_depth: 0,
+            flushing: no,
+            flush_rounds: 0,
+            flush_count: 0,
+            max_rounds: limit,
+            errors: [],
+            cycle_count: 0,
+            tracking: [],
+            eval_stack: [],
+            read_count: 0,
+            write_count: 0,
+            effect_runs: 0
+        }
+    end
+
+    to sgi_handle_for(rid)
+        give back to(op, a, b, c)
+            give back sgi_dispatch(rid, op, a, b, c)
+        end
+    end
+
+    to sgi_call1(fn, arg)
+        give back fn(arg)
+    end
+
+    to sgi_new_ctx()
+        give back {
+            id: 0,
+            node: nothing,
+            fn: nothing,
+            ok: yes,
+            val: nothing,
+            frame: nothing,
+            frame_deps: [],
+            cur: nothing,
+            cycle_before: 0,
+            cycle_added: 0,
+            old_had: no,
+            old_val: nothing,
+            prop: nothing,
+            enode: nothing,
+            enode2: nothing,
+            eid: 0,
+            efn: nothing,
+            queue: [],
+            qi: 0,
+            rounds: 0,
+            left: [],
+            lid: 0,
+            ln: nothing,
+            li: 0,
+            ignored: nothing,
+            path: nothing,
+            msg: nothing,
+            signals: 0,
+            computeds: 0,
+            effects: 0,
+            i: 0,
+            n: nothing,
+            out: [],
+            deps: [],
+            h: nothing
+        }
+    end
+
+    to sgi_dispatch(rid, op, a, b, c)
+        give back sgi_run(rid, op, a, b, c, sgi_registry_get(rid))
+    end
+
+    to sgi_run(rid, op, a, b, c, st)
+        if st is nothing then
+            give back nothing
+        end
+        give back sgi_run_ctx(rid, op, a, b, c, st, sgi_new_ctx())
+    end
+
+    to sgi_run_ctx(rid, op, a, b, c, st, ctx)
+        // ----- create signal -----
+        if op is "signal" then
+            if length(st.nodes) >= 4097 then
+                set st.errors to sgi_append_error(st.errors, "node limit reached")
+                give back sgi_save(rid, st, 0)
+            end
+            set ctx.id to st.next_id
+            set ctx.node to sgi_node_new(ctx.id, "signal", sgi_name_of(a, "signal"))
+            set ctx.node to sgi_n_value(ctx.node, b, yes)
+            set st.next_id to ctx.id + 1
+            set st.nodes to push(st.nodes, ctx.node)
+            give back sgi_save(rid, st, ctx.id)
+        end
+
+        // ----- create computed -----
+        if op is "computed" then
+            if length(st.nodes) >= 4097 then
+                set st.errors to sgi_append_error(st.errors, "node limit reached")
+                give back sgi_save(rid, st, 0)
+            end
+            if not sgi_is_function(b) then
+                set st.errors to sgi_append_error(st.errors, "computed requires a function")
+                give back sgi_save(rid, st, 0)
+            end
+            set ctx.id to st.next_id
+            set ctx.node to sgi_node_new(ctx.id, "computed", sgi_name_of(a, "computed"))
+            set ctx.node to sgi_n_fn(ctx.node, b)
+            set ctx.node to sgi_n_dirty(ctx.node, yes)
+            set st.next_id to ctx.id + 1
+            set st.nodes to push(st.nodes, ctx.node)
+            give back sgi_save(rid, st, ctx.id)
+        end
+
+        // ----- create effect -----
+        if op is "effect" then
+            if length(st.nodes) >= 4097 then
+                set st.errors to sgi_append_error(st.errors, "node limit reached")
+                give back sgi_save(rid, st, 0)
+            end
+            if not sgi_is_function(b) then
+                set st.errors to sgi_append_error(st.errors, "effect requires a function")
+                give back sgi_save(rid, st, 0)
+            end
+            set ctx.id to st.next_id
+            set ctx.node to sgi_node_new(ctx.id, "effect", sgi_name_of(a, "effect"))
+            set ctx.node to sgi_n_fn(ctx.node, b)
+            set ctx.node to sgi_n_scheduled(ctx.node, yes)
+            set st.next_id to ctx.id + 1
+            set st.nodes to push(st.nodes, ctx.node)
+            set st.pending to push(st.pending, ctx.id)
+            if st.batch_depth is 0 and st.flushing is no then
+                sgi_store_only(rid, st)
+                set ctx.ignored to sgi_dispatch(rid, "flush", nothing, nothing, nothing)
+                set st to sgi_registry_get(rid)
+            end
+            give back sgi_save(rid, st, ctx.id)
+        end
+
+        // ----- read (tracked, evaluates computed lazily) -----
+        if op is "read" then
+            if not sgi_valid_id(st.nodes, a) then
+                set st.errors to sgi_append_error(st.errors, "read: unknown signal id")
+                give back sgi_save(rid, st, nothing)
+            end
+            set ctx.id to a
+            set ctx.node to st.nodes[ctx.id]
+            if ctx.node.disposed is yes then
+                set st.errors to sgi_append_error(st.errors, "read: disposed node '" + ctx.node.name + "'")
+                give back sgi_save(rid, st, sgi_node_read_value(ctx.node))
+            end
+            if ctx.node.kind is "effect" then
+                set st.errors to sgi_append_error(st.errors, "read: node '" + ctx.node.name + "' is an effect")
+                give back sgi_save(rid, st, nothing)
+            end
+            if ctx.node.kind is "signal" or ctx.node.kind is "computed" then
+                if length(st.tracking) > 0 then
+                    set ctx.frame to st.tracking[length(st.tracking) - 1]
+                    if not contains(sgi_frame_deps(ctx.frame), ctx.id) then
+                        set ctx.frame to sgi_frame_add_dep(ctx.frame, ctx.id)
+                        set st.tracking to sgi_replace(st.tracking, length(st.tracking) - 1, ctx.frame)
+                        if sgi_valid_id(st.nodes, sgi_frame_owner(ctx.frame)) then
+                            if st.nodes[sgi_frame_owner(ctx.frame)].kind is "effect" or st.nodes[sgi_frame_owner(ctx.frame)].kind is "computed" then
+                                set st.nodes to sgi_replace(st.nodes, sgi_frame_owner(ctx.frame), sgi_n_deps(st.nodes[sgi_frame_owner(ctx.frame)], sgi_unique(sgi_frame_deps(ctx.frame))))
+                            end
+                        end
+                    end
+                end
+            end
+            if ctx.node.kind is "signal" then
+                set st.read_count to st.read_count + 1
+                give back sgi_save(rid, st, ctx.node.value)
+            end
+            if ctx.node.kind is "computed" then
+                set st.read_count to st.read_count + 1
+                if ctx.node.computing is yes then
+                    set st.cycle_count to st.cycle_count + 1
+                    set ctx.path to sgi_cycle_path(st.nodes, st.eval_stack, ctx.id)
+                    set st.errors to sgi_append_error(st.errors, "cycle detected: " + ctx.path)
+                    give back sgi_save(rid, st, sgi_node_read_value(ctx.node))
+                end
+                if ctx.node.dirty is yes or ctx.node.has_value is no then
+                    if length(st.eval_stack) >= 128 then
+                        set st.cycle_count to st.cycle_count + 1
+                        set st.errors to sgi_append_error(st.errors, "evaluation depth limit reached at '" + ctx.node.name + "'")
+                        give back sgi_save(rid, st, nothing)
+                    end
+                    set ctx.cycle_before to st.cycle_count
+                    set ctx.node to sgi_n_computing(ctx.node, yes)
+                    set st.nodes to sgi_replace(st.nodes, ctx.id, ctx.node)
+                    set st.eval_stack to push(st.eval_stack, ctx.id)
+                    set st.tracking to push(st.tracking, { owner: ctx.id, deps: [] })
+                    set ctx.fn to ctx.node.fn
+                    sgi_store_only(rid, st)
+                    set ctx.ok to yes
+                    set ctx.val to nothing
+                    try
+                        set ctx.val to sgi_call1(ctx.fn, sgi_handle_for(rid))
+                    catch e
+                        set ctx.ok to no
+                    end
+                    set st to sgi_registry_get(rid)
+                    set ctx.frame to st.tracking[length(st.tracking) - 1]
+                    set ctx.frame_deps to sgi_frame_deps(ctx.frame)
+                    set st.tracking to take(st.tracking, length(st.tracking) - 1)
+                    set st.eval_stack to take(st.eval_stack, length(st.eval_stack) - 1)
+                    set ctx.cur to st.nodes[ctx.id]
+                    set ctx.cur to sgi_n_computing(ctx.cur, no)
+                    set ctx.cur to sgi_n_deps(ctx.cur, sgi_unique(ctx.frame_deps))
+                    set ctx.cycle_added to st.cycle_count - ctx.cycle_before
+                    set ctx.old_had to ctx.cur.has_value
+                    set ctx.old_val to ctx.cur.value
+                    if ctx.ok is yes then
+                        set ctx.cur to sgi_n_value(ctx.cur, ctx.val, yes)
+                        if (ctx.val is ctx.old_val) and (ctx.old_had is yes) then
+                            set ctx.cur to sgi_n_version(ctx.cur, ctx.cur.version)
+                        else
+                            set ctx.cur to sgi_n_version(ctx.cur, ctx.cur.version + 1)
+                        end
+                        if ctx.cycle_added > 0 then
+                            set ctx.cur to sgi_n_error(ctx.cur, "cycle detected during computed '" + ctx.cur.name + "'")
+                        else
+                            set ctx.cur to sgi_n_error(ctx.cur, nothing)
+                        end
+                    else
+                        set ctx.cur to sgi_n_error(ctx.cur, "computed '" + ctx.cur.name + "' callback raised an error")
+                        set ctx.msg to ctx.cur.error
+                        if ctx.cycle_added > 0 then
+                            set ctx.cur to sgi_n_error(ctx.cur, ctx.msg + " (cycle)")
+                        end
+                        set st.errors to sgi_append_error(st.errors, ctx.msg)
+                    end
+                    set ctx.cur to sgi_n_dirty(ctx.cur, no)
+                    set st.nodes to sgi_replace(st.nodes, ctx.id, ctx.cur)
+                    give back sgi_save(rid, st, sgi_node_read_value(ctx.cur))
+                end
+                give back sgi_save(rid, st, ctx.node.value)
+            end
+            give back sgi_save(rid, st, nothing)
+        end
+
+        // ----- peek (raw, untracked, no computed evaluation) -----
+        if op is "peek" then
+            if not sgi_valid_id(st.nodes, a) then
+                set st.errors to sgi_append_error(st.errors, "peek: unknown signal id")
+                give back sgi_save(rid, st, nothing)
+            end
+            give back sgi_save(rid, st, sgi_node_read_value(st.nodes[a]))
+        end
+
+        // ----- write signal -----
+        if op is "set" then
+            if not sgi_valid_id(st.nodes, a) then
+                set st.errors to sgi_append_error(st.errors, "set: unknown signal id")
+                give back sgi_save(rid, st, no)
+            end
+            set ctx.id to a
+            set ctx.node to st.nodes[ctx.id]
+            if ctx.node.kind is not "signal" then
+                set st.errors to sgi_append_error(st.errors, "set: node '" + ctx.node.name + "' is not a signal")
+                give back sgi_save(rid, st, no)
+            end
+            if ctx.node.disposed is yes then
+                set st.errors to sgi_append_error(st.errors, "set: node '" + ctx.node.name + "' is disposed")
+                give back sgi_save(rid, st, no)
+            end
+            if ctx.node.value is b then
+                give back sgi_save(rid, st, no)
+            end
+            set ctx.node to sgi_n_value(ctx.node, b, yes)
+            set ctx.node to sgi_n_version(ctx.node, ctx.node.version + 1)
+            set ctx.node to sgi_n_error(ctx.node, nothing)
+            set st.nodes to sgi_replace(st.nodes, ctx.id, ctx.node)
+            set st.write_count to st.write_count + 1
+            set ctx.prop to sgi_propagate(st.nodes, st.pending, ctx.id)
+            set st.nodes to ctx.prop.nodes
+            set st.pending to ctx.prop.pending
+            if st.batch_depth is 0 and st.flushing is no then
+                sgi_store_only(rid, st)
+                set ctx.ignored to sgi_dispatch(rid, "flush", nothing, nothing, nothing)
+                set st to sgi_registry_get(rid)
+            end
+            give back sgi_save(rid, st, yes)
+        end
+
+        // ----- flush pending effects (bounded rounds) -----
+        if op is "flush" then
+            if st.flushing is yes then
+                give back no
+            end
+            if st.batch_depth > 0 then
+                give back no
+            end
+            if length(st.pending) is 0 then
+                set st.flush_rounds to 0
+                give back sgi_save(rid, st, no)
+            end
+            set st.flushing to yes
+            set st.flush_count to st.flush_count + 1
+            set ctx.rounds to 0
+            while length(st.pending) > 0 and ctx.rounds < st.max_rounds
+                set ctx.rounds to ctx.rounds + 1
+                set ctx.queue to st.pending
+                set st.pending to []
+                set ctx.qi to 0
+                while ctx.qi < length(ctx.queue)
+                    set ctx.eid to ctx.queue[ctx.qi]
+                    set ctx.qi to ctx.qi + 1
+                    if sgi_valid_id(st.nodes, ctx.eid) then
+                        set ctx.enode to st.nodes[ctx.eid]
+                        if ctx.enode.kind is "effect" and ctx.enode.disposed is no then
+                            set ctx.enode to sgi_n_scheduled(ctx.enode, no)
+                            set ctx.enode to sgi_n_runs(ctx.enode, ctx.enode.runs + 1)
+                            set st.nodes to sgi_replace(st.nodes, ctx.eid, ctx.enode)
+                            set st.effect_runs to st.effect_runs + 1
+                            set st.eval_stack to push(st.eval_stack, ctx.eid)
+                            set st.tracking to push(st.tracking, { owner: ctx.eid, deps: [] })
+                            set ctx.efn to ctx.enode.fn
+                            sgi_store_only(rid, st)
+                            set ctx.ok to yes
+                            set ctx.val to nothing
+                            try
+                                set ctx.val to sgi_call1(ctx.efn, sgi_handle_for(rid))
+                            catch e
+                                set ctx.ok to no
+                            end
+                            set st to sgi_registry_get(rid)
+                            set ctx.frame to st.tracking[length(st.tracking) - 1]
+                            set ctx.frame_deps to sgi_frame_deps(ctx.frame)
+                            set st.tracking to take(st.tracking, length(st.tracking) - 1)
+                            set st.eval_stack to take(st.eval_stack, length(st.eval_stack) - 1)
+                            if sgi_valid_id(st.nodes, ctx.eid) then
+                                set ctx.enode2 to st.nodes[ctx.eid]
+                                set ctx.enode2 to sgi_n_deps(ctx.enode2, sgi_unique(ctx.frame_deps))
+                                if ctx.ok is yes then
+                                    set ctx.enode2 to sgi_n_error(ctx.enode2, nothing)
+                                else
+                                    set ctx.enode2 to sgi_n_error(ctx.enode2, "effect '" + ctx.enode2.name + "' callback raised an error")
+                                    set st.errors to sgi_append_error(st.errors, ctx.enode2.error)
+                                end
+                                set st.nodes to sgi_replace(st.nodes, ctx.eid, ctx.enode2)
+                            end
+                        end
+                    end
+                end
+            end
+            if length(st.pending) > 0 then
+                set ctx.left to st.pending
+                set st.pending to []
+                set ctx.li to 0
+                while ctx.li < length(ctx.left)
+                    set ctx.lid to ctx.left[ctx.li]
+                    set ctx.li to ctx.li + 1
+                    if sgi_valid_id(st.nodes, ctx.lid) then
+                        set ctx.ln to sgi_n_scheduled(st.nodes[ctx.lid], no)
+                        set st.nodes to sgi_replace(st.nodes, ctx.lid, ctx.ln)
+                    end
+                end
+                set st.errors to sgi_append_error(st.errors, "effect flush exceeded " + to_text(st.max_rounds) + " rounds")
+            end
+            set st.flush_rounds to ctx.rounds
+            set st.flushing to no
+            give back sgi_save(rid, st, yes)
+        end
+
+        // ----- manual batching -----
+        if op is "batch_begin" then
+            set st.batch_depth to st.batch_depth + 1
+            give back sgi_save(rid, st, st.batch_depth)
+        end
+
+        if op is "batch_end" then
+            if st.batch_depth <= 0 then
+                set st.errors to sgi_append_error(st.errors, "batch_end without batch_begin")
+                give back sgi_save(rid, st, no)
+            end
+            set st.batch_depth to st.batch_depth - 1
+            if st.batch_depth is 0 and st.flushing is no then
+                sgi_store_only(rid, st)
+                set ctx.ignored to sgi_dispatch(rid, "flush", nothing, nothing, nothing)
+                set st to sgi_registry_get(rid)
+                give back sgi_save(rid, st, yes)
+            end
+            give back sgi_save(rid, st, no)
+        end
+
+        if op is "batch" then
+            if not sgi_is_function(a) then
+                set st.errors to sgi_append_error(st.errors, "batch callback must be a function")
+                give back sgi_save(rid, st, { ok: no, value: nothing, error: "batch callback must be a function" })
+            end
+            set st.batch_depth to st.batch_depth + 1
+            sgi_store_only(rid, st)
+            set ctx.ok to yes
+            set ctx.val to nothing
+            set ctx.fn to a
+            try
+                set ctx.val to sgi_call1(ctx.fn, sgi_handle_for(rid))
+            catch e
+                set ctx.ok to no
+            end
+            set st to sgi_registry_get(rid)
+            if st.batch_depth > 0 then
+                set st.batch_depth to st.batch_depth - 1
+            end
+            if ctx.ok is no then
+                set st.errors to sgi_append_error(st.errors, "batch callback raised an error")
+            end
+            if st.batch_depth is 0 and st.flushing is no then
+                sgi_store_only(rid, st)
+                set ctx.ignored to sgi_dispatch(rid, "flush", nothing, nothing, nothing)
+                set st to sgi_registry_get(rid)
+            end
+            if ctx.ok is yes then
+                set ctx.msg to nothing
+            else
+                set ctx.msg to "batch callback raised an error"
+            end
+            give back sgi_save(rid, st, { ok: ctx.ok, value: ctx.val, error: ctx.msg })
+        end
+
+        // ----- dispose -----
+        if op is "dispose" then
+            if not sgi_valid_id(st.nodes, a) then
+                set st.errors to sgi_append_error(st.errors, "dispose: unknown signal id")
+                give back sgi_save(rid, st, no)
+            end
+            set ctx.id to a
+            set ctx.node to st.nodes[ctx.id]
+            if ctx.node.disposed is yes then
+                give back sgi_save(rid, st, no)
+            end
+            set ctx.node to sgi_n_disposed(ctx.node, yes)
+            set ctx.node to sgi_n_computing(ctx.node, no)
+            set ctx.node to sgi_n_scheduled(ctx.node, no)
+            set ctx.node to sgi_n_dirty(ctx.node, no)
+            set st.nodes to sgi_replace(st.nodes, ctx.id, ctx.node)
+            set st.pending to sgi_remove_id(st.pending, ctx.id)
+            give back sgi_save(rid, st, yes)
+        end
+
+        // ----- read-only getters -----
+        if op is "kind" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].kind
+            end
+            give back "unknown"
+        end
+        if op is "name" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].name
+            end
+            give back ""
+        end
+        if op is "version" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].version
+            end
+            give back 0
+        end
+        if op is "runs" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].runs
+            end
+            give back 0
+        end
+        if op is "deps" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].deps
+            end
+            give back []
+        end
+        if op is "error" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].error
+            end
+            give back nothing
+        end
+        if op is "dirty" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].dirty
+            end
+            give back no
+        end
+        if op is "disposed" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].disposed
+            end
+            give back yes
+        end
+        if op is "scheduled" then
+            if sgi_valid_id(st.nodes, a) then
+                give back st.nodes[a].scheduled
+            end
+            give back no
+        end
+        if op is "node_count" then
+            give back length(st.nodes) - 1
+        end
+        if op is "cycle_count" then
+            give back st.cycle_count
+        end
+        if op is "batch_depth" then
+            give back st.batch_depth
+        end
+        if op is "flush_rounds" then
+            give back st.flush_rounds
+        end
+        if op is "last_error" then
+            if length(st.errors) > 0 then
+                give back st.errors[length(st.errors) - 1]
+            end
+            give back nothing
+        end
+        if op is "errors" then
+            give back st.errors
+        end
+        if op is "clear_errors" then
+            set st.errors to []
+            give back sgi_save(rid, st, yes)
+        end
+        if op is "health" then
+            set ctx.ok to yes
+            if length(st.errors) > 0 then
+                set ctx.ok to no
+            end
+            if st.cycle_count > 0 then
+                set ctx.ok to no
+            end
+            give back {
+                ok: ctx.ok,
+                errors: length(st.errors),
+                cycle_count: st.cycle_count,
+                pending: length(st.pending),
+                batch_depth: st.batch_depth,
+                flushing: st.flushing,
+                node_count: length(st.nodes) - 1,
+                max_rounds: st.max_rounds
+            }
+        end
+        if op is "stats" then
+            set ctx.signals to 0
+            set ctx.computeds to 0
+            set ctx.effects to 0
+            set ctx.i to 1
+            while ctx.i < length(st.nodes)
+                set ctx.n to st.nodes[ctx.i]
+                if ctx.n.kind is "signal" then
+                    set ctx.signals to ctx.signals + 1
+                end
+                if ctx.n.kind is "computed" then
+                    set ctx.computeds to ctx.computeds + 1
+                end
+                if ctx.n.kind is "effect" then
+                    set ctx.effects to ctx.effects + 1
+                end
+                set ctx.i to ctx.i + 1
+            end
+            give back {
+                nodes: length(st.nodes) - 1,
+                signals: ctx.signals,
+                computeds: ctx.computeds,
+                effects: ctx.effects,
+                reads: st.read_count,
+                writes: st.write_count,
+                effect_runs: st.effect_runs,
+                flush_count: st.flush_count,
+                flush_rounds: st.flush_rounds,
+                cycle_count: st.cycle_count,
+                errors: length(st.errors),
+                max_rounds: st.max_rounds
+            }
+        end
+        if op is "snapshot" then
+            set ctx.out to []
+            set ctx.i to 1
+            while ctx.i < length(st.nodes)
+                set ctx.n to st.nodes[ctx.i]
+                set ctx.out to push(ctx.out, {
+                    id: ctx.n.id,
+                    name: ctx.n.name,
+                    kind: ctx.n.kind,
+                    value: ctx.n.value,
+                    has_value: ctx.n.has_value,
+                    version: ctx.n.version,
+                    dirty: ctx.n.dirty,
+                    disposed: ctx.n.disposed,
+                    runs: ctx.n.runs,
+                    scheduled: ctx.n.scheduled,
+                    deps: ctx.n.deps,
+                    error: ctx.n.error
+                })
+                set ctx.i to ctx.i + 1
+            end
+            give back ctx.out
+        end
+
+        give back nothing
+    end
+
+    // ---------- Public runtime API ----------
+
+    to sg_new()
+        give back sg_new_with(100)
+    end
+
+    to sg_new_with(max_rounds)
+        if length(SG_RUNTIMES) >= 256 then
+            give back sgi_inert_handle()
+        end
+        give back sgi_make_handle(sgi_clamp_rounds(max_rounds), length(SG_RUNTIMES) + 1)
+    end
+
+    to sgi_inert_handle()
+        give back to(op, a, b, c)
+            give back sgi_inert_default(op)
+        end
+    end
+
+    to sgi_inert_default(op)
+        if op is "health" then
+            give back { ok: no, errors: 1, cycle_count: 0, pending: 0, batch_depth: 0, flushing: no, node_count: 0, max_rounds: 0 }
+        end
+        if op is "stats" then
+            give back { nodes: 0, signals: 0, computeds: 0, effects: 0, reads: 0, writes: 0, effect_runs: 0, flush_count: 0, flush_rounds: 0, cycle_count: 0, errors: 0, max_rounds: 0 }
+        end
+        if op is "batch" then
+            give back { ok: no, value: nothing, error: "runtime limit reached" }
+        end
+        if op is "kind" then
+            give back "unknown"
+        end
+        if op is "name" then
+            give back ""
+        end
+        if op is "deps" or op is "errors" or op is "snapshot" then
+            give back []
+        end
+        if op is "disposed" then
+            give back yes
+        end
+        if op is "error" or op is "last_error" or op is "read" or op is "peek" then
+            give back nothing
+        end
+        if op is "signal" or op is "computed" or op is "effect" or op is "batch_begin" then
+            give back 0
+        end
+        if op is "set" or op is "dispose" or op is "flush" or op is "batch_end" or op is "clear_errors" then
+            give back no
+        end
+        give back 0
+    end
+
+    to sgi_make_handle(limit, rid)
+        set SG_RUNTIMES to push(SG_RUNTIMES, sgi_initial_state(limit))
+        give back to(op, a, b, c)
+            give back sgi_dispatch(rid, op, a, b, c)
+        end
+    end
+
+    to sg_signal(rt, name, initial)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("signal", name, initial, nothing)
+    end
+
+    to sg_computed(rt, name, fn)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("computed", name, fn, nothing)
+    end
+
+    to sg_effect(rt, name, fn)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("effect", name, fn, nothing)
+    end
+
+    to sg_read(rt, id)
+        if type_of(rt) is not "function" then
+            give back nothing
+        end
+        give back rt("read", id, nothing, nothing)
+    end
+
+    to sg_peek(rt, id)
+        if type_of(rt) is not "function" then
+            give back nothing
+        end
+        give back rt("peek", id, nothing, nothing)
+    end
+
+    to sg_set(rt, id, value)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("set", id, value, nothing)
+    end
+
+    to sg_batch_begin(rt)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("batch_begin", nothing, nothing, nothing)
+    end
+
+    to sg_batch_end(rt)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("batch_end", nothing, nothing, nothing)
+    end
+
+    to sg_batch(rt, fn)
+        if type_of(rt) is not "function" then
+            give back { ok: no, value: nothing, error: "invalid runtime" }
+        end
+        give back rt("batch", fn, nothing, nothing)
+    end
+
+    to sg_make_batch(rt, fn)
+        if type_of(rt) is not "function" then
+            give back { ok: no, value: nothing, error: "invalid runtime" }
+        end
+        give back rt("batch", fn, nothing, nothing)
+    end
+
+    to sg_dispose(rt, id)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("dispose", id, nothing, nothing)
+    end
+
+    to sg_flush(rt)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("flush", nothing, nothing, nothing)
+    end
+
+    to sg_kind(rt, id)
+        if type_of(rt) is not "function" then
+            give back "unknown"
+        end
+        give back rt("kind", id, nothing, nothing)
+    end
+
+    to sg_name(rt, id)
+        if type_of(rt) is not "function" then
+            give back ""
+        end
+        give back rt("name", id, nothing, nothing)
+    end
+
+    to sg_version(rt, id)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("version", id, nothing, nothing)
+    end
+
+    to sg_runs(rt, id)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("runs", id, nothing, nothing)
+    end
+
+    to sg_deps(rt, id)
+        if type_of(rt) is not "function" then
+            give back []
+        end
+        give back rt("deps", id, nothing, nothing)
+    end
+
+    to sg_error(rt, id)
+        if type_of(rt) is not "function" then
+            give back nothing
+        end
+        give back rt("error", id, nothing, nothing)
+    end
+
+    to sg_dirty(rt, id)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("dirty", id, nothing, nothing)
+    end
+
+    to sg_disposed(rt, id)
+        if type_of(rt) is not "function" then
+            give back yes
+        end
+        give back rt("disposed", id, nothing, nothing)
+    end
+
+    to sg_scheduled(rt, id)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("scheduled", id, nothing, nothing)
+    end
+
+    to sg_node_count(rt)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("node_count", nothing, nothing, nothing)
+    end
+
+    to sg_cycle_count(rt)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("cycle_count", nothing, nothing, nothing)
+    end
+
+    to sg_batch_depth(rt)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("batch_depth", nothing, nothing, nothing)
+    end
+
+    to sg_flush_rounds(rt)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        give back rt("flush_rounds", nothing, nothing, nothing)
+    end
+
+    to sg_last_error(rt)
+        if type_of(rt) is not "function" then
+            give back nothing
+        end
+        give back rt("last_error", nothing, nothing, nothing)
+    end
+
+    to sg_errors(rt)
+        if type_of(rt) is not "function" then
+            give back []
+        end
+        give back rt("errors", nothing, nothing, nothing)
+    end
+
+    to sg_clear_errors(rt)
+        if type_of(rt) is not "function" then
+            give back no
+        end
+        give back rt("clear_errors", nothing, nothing, nothing)
+    end
+
+    to sg_health(rt)
+        if type_of(rt) is not "function" then
+            give back { ok: no, errors: 1, cycle_count: 0, pending: 0, batch_depth: 0, flushing: no, node_count: 0, max_rounds: 0 }
+        end
+        give back rt("health", nothing, nothing, nothing)
+    end
+
+    to sg_stats(rt)
+        if type_of(rt) is not "function" then
+            give back { nodes: 0, signals: 0, computeds: 0, effects: 0, reads: 0, writes: 0, effect_runs: 0, flush_count: 0, flush_rounds: 0, cycle_count: 0, errors: 0, max_rounds: 0 }
+        end
+        give back rt("stats", nothing, nothing, nothing)
+    end
+
+    to sg_snapshot(rt)
+        if type_of(rt) is not "function" then
+            give back []
+        end
+        give back rt("snapshot", nothing, nothing, nothing)
+    end
+
+    // ---------- Target helpers: TUI, rbos framebuffer, WASM command stream ----------
+
+    to sg_text_metrics(value)
+        give back sgi_text_metrics_go(value, "", [])
+    end
+
+    to sgi_text_metrics_go(value, s, gl)
+        if is_text(value) then
+            set s to value
+        end
+        set gl to text.graphemes(s)
+        give back {
+            text: s,
+            chars: length(s),
+            bytes: length(bytes_from_text(s)),
+            graphemes: length(gl),
+            empty: length(gl) is 0
+        }
+    end
+
+    to sg_truncate_text(value, max_graphemes)
+        if not is_text(value) then
+            give back ""
+        end
+        if not is_number(max_graphemes) then
+            give back ""
+        end
+        give back sgi_truncate_go(value, floor(max_graphemes))
+    end
+
+    to sgi_truncate_go(value, n)
+        if not sgi_finite(n) then
+            give back ""
+        end
+        set n to floor(n)
+        if n <= 0 then
+            give back ""
+        end
+        if n >= length(text.graphemes(value)) then
+            give back value
+        end
+        give back join(take(text.graphemes(value), n), "")
+    end
+
+    to sg_tui_bar(ratio, width)
+        if not is_number(width) then
+            give back ""
+        end
+        give back sgi_bar_go(floor(width), ratio)
+    end
+
+    to sgi_bar_go(w, ratio)
+        if not sgi_finite(w) then
+            give back ""
+        end
+        set w to floor(w)
+        if w <= 0 then
+            give back ""
+        end
+        if w > 200 then
+            set w to 200
+        end
+        give back sgi_bar_loop(w, floor(sgi_bar_ratio(ratio) * w), 0, "")
+    end
+
+    to sgi_bar_ratio(r)
+        if not sgi_finite(r) then
+            give back 0
+        end
+        if r < 0 then
+            give back 0
+        end
+        if r > 1 then
+            give back 1
+        end
+        give back r
+    end
+
+    to sgi_bar_loop(w, filled, i, out)
+        if filled < 0 then
+            set filled to 0
+        end
+        if filled > w then
+            set filled to w
+        end
+        while i < w
+            if i < filled then
+                set out to out + "#"
+            else
+                set out to out + "."
+            end
+            set i to i + 1
+        end
+        give back out
+    end
+
+    to sgi_dim(v)
+        give back sgi_capped_dim(v, 100000)
+    end
+
+    to sgi_rect_num(v)
+        if not sgi_finite(v) then
+            give back 0
+        end
+        give back sgi_capped_int(v, 100000)
+    end
+
+    to sgi_rect_x(rect)
+        if not is_record(rect) then
+            give back 0
+        end
+        if not contains(keys(rect), "x") then
+            give back 0
+        end
+        give back sgi_rect_num(rect.x)
+    end
+
+    to sgi_rect_y(rect)
+        if not is_record(rect) then
+            give back 0
+        end
+        if not contains(keys(rect), "y") then
+            give back 0
+        end
+        give back sgi_rect_num(rect.y)
+    end
+
+    to sgi_rect_w(rect)
+        if not is_record(rect) then
+            give back 0
+        end
+        if not contains(keys(rect), "w") then
+            give back 0
+        end
+        give back sgi_rect_num(rect.w)
+    end
+
+    to sgi_rect_h(rect)
+        if not is_record(rect) then
+            give back 0
+        end
+        if not contains(keys(rect), "h") then
+            give back 0
+        end
+        give back sgi_rect_num(rect.h)
+    end
+
+    to sgi_clip_axis(start, size, limit)
+        if not sgi_finite(start) then
+            set start to 0
+        end
+        if not sgi_finite(size) then
+            set size to 0
+        end
+        if start < 0 then
+            set size to size + start
+            set start to 0
+        end
+        if start > limit then
+            give back [limit, 0]
+        end
+        if start + size > limit then
+            set size to limit - start
+        end
+        if size < 0 then
+            set size to 0
+        end
+        give back [start, size]
+    end
+
+    to sg_normalize_rect(rect, viewport_w, viewport_h)
+        give back sgi_norm_check(rect, sgi_dim(viewport_w), sgi_dim(viewport_h), sgi_rect_x(rect), sgi_rect_y(rect), sgi_rect_w(rect), sgi_rect_h(rect))
+    end
+
+    to sgi_norm_check(rect, W, H, rx, ry, rw, rh)
+        if W <= 0 or H <= 0 or rw <= 0 or rh <= 0 then
+            give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: W, viewport_h: H }
+        end
+        if rx >= W or ry >= H then
+            give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: W, viewport_h: H }
+        end
+        give back sgi_norm_finish(W, H, sgi_clip_axis(rx, rw, W), sgi_clip_axis(ry, rh, H))
+    end
+
+    to sgi_norm_finish(W, H, xa, ya)
+        if xa[1] <= 0 or ya[1] <= 0 then
+            give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: W, viewport_h: H }
+        end
+        give back { x: xa[0], y: ya[0], w: xa[1], h: ya[1], visible: yes, viewport_w: W, viewport_h: H }
+    end
+
+    to sgi_readable(k)
+        if k is "signal" or k is "computed" then
+            give back yes
+        end
+        give back no
+    end
+
+    to sgi_clamp_ratio(v)
+        if not sgi_finite(v) then
+            give back 0
+        end
+        if v < 0 then
+            give back 0
+        end
+        if v > 1 then
+            give back 1
+        end
+        give back v
+    end
+
+    to sg_signal_ratio(rt, id)
+        if type_of(rt) is not "function" then
+            give back 0
+        end
+        if not is_number(id) then
+            give back 0
+        end
+        if not sgi_readable(sg_kind(rt, id)) then
+            give back 0
+        end
+        give back sgi_clamp_ratio(sg_read(rt, id))
+    end
+
+    to sg_tui_status(rt, id, width)
+        if type_of(rt) is not "function" then
+            give back ""
+        end
+        if not sgi_finite(width) then
+            give back ""
+        end
+        set width to floor(width)
+        if width <= 0 then
+            give back ""
+        end
+        if not sgi_readable(sg_kind(rt, id)) then
+            give back ""
+        end
+        give back sg_truncate_text(sgi_display_line(rt, id), width)
+    end
+
+    to sgi_display_line(rt, id)
+        give back sgi_name_text(sg_name(rt, id)) + ": " + to_text(sg_read(rt, id))
+    end
+
+    to sgi_name_text(nm)
+        if is_text(nm) then
+            give back nm
+        end
+        give back ""
+    end
+
+    to sgi_fill_width(ratio, w)
+        if not sgi_finite(ratio) then
+            give back 0
+        end
+        set ratio to sgi_clamp_ratio(ratio)
+        set w to sgi_dim(w)
+        if ratio <= 0 then
+            give back 0
+        end
+        if ratio >= 1 then
+            give back w
+        end
+        set w to floor(w * ratio)
+        if w < 0 then
+            set w to 0
+        end
+        give back w
+    end
+
+    to sg_rbos_commands(rt, id, viewport_w, viewport_h, rect)
+        give back sgi_rbos_build(rt, id, sg_normalize_rect(rect, viewport_w, viewport_h), [])
+    end
+
+    to sgi_rbos_build(rt, id, norm, cmds)
+        set cmds to push(cmds, { target: "rbos-fb", op: "clear", x: 0, y: 0, w: norm.viewport_w, h: norm.viewport_h, color: 0 })
+        if norm.visible is no then
+            give back cmds
+        end
+        set cmds to push(cmds, { target: "rbos-fb", op: "rect", x: norm.x, y: norm.y, w: norm.w, h: norm.h, color: 1 })
+        give back sgi_rbos_fill(cmds, norm, sgi_fill_width(sg_signal_ratio(rt, id), norm.w))
+    end
+
+    to sgi_rbos_fill(cmds, norm, fw)
+        if fw > 0 then
+            set cmds to push(cmds, { target: "rbos-fb", op: "fill_rect", x: norm.x, y: norm.y, w: fw, h: norm.h, color: 2 })
+        end
+        give back cmds
+    end
+
+    to sg_wasm_commands(rt, id, label)
+        if type_of(rt) is not "function" then
+            give back []
+        end
+        if not is_number(id) then
+            give back []
+        end
+        if not sgi_readable(sg_kind(rt, id)) then
+            give back []
+        end
+        give back sgi_wasm_build(id, sgi_wasm_selector(id, sgi_wasm_label(rt, id, label)), sg_read(rt, id))
+    end
+
+    to sgi_wasm_label(rt, id, label)
+        if is_text(label) then
+            give back sg_truncate_text(label, 64)
+        end
+        give back sg_truncate_text(sgi_name_text(sg_name(rt, id)), 64)
+    end
+
+    to sgi_wasm_selector(id, lbl)
+        if length(lbl) is 0 then
+            give back "#signal-" + to_text(id)
+        end
+        give back "#" + lbl
+    end
+
+    to sgi_wasm_build(id, selector, v)
+        give back [
+            { target: "wasm", op: "bind_text", selector: selector, text: to_text(v) },
+            { target: "wasm", op: "set_attribute", selector: selector, name: "data-signal", value: to_text(v) }
+        ]
+    end
+
+    to sg_wasm_json(rt, id, label)
+        give back json_stringify(sg_wasm_commands(rt, id, label))
+    end
+    // ===== 1. runtime defaults and error list =====
+    set rt1 to sg_new()
+    expect sg_node_count(rt1) to be 0
+    expect sg_batch_depth(rt1) to be 0
+    expect sg_cycle_count(rt1) to be 0
+    expect sg_flush_rounds(rt1) to be 0
+    expect sg_health(rt1).ok to be yes
+    expect sg_health(rt1).max_rounds to be 100
+    expect sg_health(rt1).errors to be 0
+    set st1 to sg_stats(rt1)
+    expect st1.nodes to be 0
+    expect st1.signals to be 0
+    expect st1.computeds to be 0
+    expect st1.effects to be 0
+    expect st1.reads to be 0
+    expect st1.writes to be 0
+    expect sg_read(rt1, 1) to be nothing
+    expect contains(sg_last_error(rt1), "unknown") to be yes
+    expect sg_health(rt1).ok to be no
+    expect sg_clear_errors(rt1) to be yes
+    expect sg_health(rt1).ok to be yes
+    expect sg_last_error(rt1) to be nothing
+    expect sg_errors(rt1) to be []
+
+    // ===== 2. signals, equality, value kinds, value semantics =====
+    set rt2 to sg_new()
+    set a2 to sg_signal(rt2, "alpha", 0)
+    expect a2 to be 1
+    expect sg_kind(rt2, a2) to be "signal"
+    expect sg_name(rt2, a2) to be "alpha"
+    expect sg_version(rt2, a2) to be 0
+    expect sg_read(rt2, a2) to be 0
+    expect sg_peek(rt2, a2) to be 0
+    expect sg_set(rt2, a2, 0) to be no
+    expect sg_version(rt2, a2) to be 0
+    expect sg_set(rt2, a2, 5) to be yes
+    expect sg_version(rt2, a2) to be 1
+    expect sg_read(rt2, a2) to be 5
+    set n2 to sg_signal(rt2, "", nothing)
+    expect sg_name(rt2, n2) to be "signal"
+    expect sg_read(rt2, n2) to be nothing
+    expect sg_set(rt2, n2, nothing) to be no
+    set n2b to sg_signal(rt2, 42, "x")
+    expect sg_name(rt2, n2b) to be "signal"
+    set u2 to sg_signal(rt2, "名字", "héllo")
+    expect sg_name(rt2, u2) to be "名字"
+    expect sg_read(rt2, u2) to be "héllo"
+    expect sg_set(rt2, u2, "héllo") to be no
+    expect sg_set(rt2, u2, "") to be yes
+    expect sg_read(rt2, u2) to be ""
+    set l2 to sg_signal(rt2, "list", [1, 2])
+    expect sg_read(rt2, l2) to be [1, 2]
+    expect sg_set(rt2, l2, [1, 2]) to be no
+    expect sg_set(rt2, l2, [1, 2, 3]) to be yes
+    expect sg_read(rt2, l2) to be [1, 2, 3]
+    set ext2 to sg_read(rt2, l2)
+    set ext2 to push(ext2, 4)
+    expect sg_read(rt2, l2) to be [1, 2, 3]
+    set r2 to sg_signal(rt2, "rec", { a: 1, b: "x" })
+    expect sg_set(rt2, r2, { a: 1, b: "x" }) to be no
+    expect sg_set(rt2, r2, { a: 2, b: "x" }) to be yes
+    set rr2 to sg_read(rt2, r2)
+    expect rr2.a to be 2
+    expect rr2.b to be "x"
+    set fn2 to to(x) give back x * 2 end
+    set f2 to sg_signal(rt2, "fn", fn2)
+    expect type_of(sg_read(rt2, f2)) to be "function"
+    expect sg_set(rt2, f2, fn2) to be no
+    set st2 to sg_stats(rt2)
+    expect st2.writes to be 4
+    expect st2.signals to be 7
+
+    // ===== 3. computed derivations, lazy memoization, chains, dynamic deps =====
+    set rt3 to sg_new()
+    set s3 to sg_signal(rt3, "s", 2)
+    set calls3 to 0
+    set c3 to sg_computed(rt3, "double", to(r)
+        set calls3 to calls3 + 1
+        give back sg_read(r, s3) * 2
+    end)
+    expect sg_dirty(rt3, c3) to be yes
+    expect sg_peek(rt3, c3) to be nothing
+    expect calls3 to be 0
+    expect sg_read(rt3, c3) to be 4
+    expect calls3 to be 1
+    expect sg_dirty(rt3, c3) to be no
+    expect sg_deps(rt3, c3) to be [s3]
+    expect sg_version(rt3, c3) to be 1
+    expect sg_read(rt3, c3) to be 4
+    expect calls3 to be 1
+    expect sg_set(rt3, s3, 3) to be yes
+    expect sg_dirty(rt3, c3) to be yes
+    expect calls3 to be 1
+    expect sg_read(rt3, c3) to be 6
+    expect calls3 to be 2
+    expect sg_version(rt3, c3) to be 2
+    expect sg_set(rt3, s3, 3) to be no
+    expect sg_dirty(rt3, c3) to be no
+    set c3b to sg_computed(rt3, "inc", to(r) give back sg_read(r, c3) + 1 end)
+    expect sg_read(rt3, c3b) to be 7
+    expect sg_deps(rt3, c3b) to be [c3]
+    expect sg_set(rt3, s3, 4) to be yes
+    expect sg_dirty(rt3, c3) to be yes
+    expect sg_dirty(rt3, c3b) to be yes
+    expect calls3 to be 2
+    expect sg_read(rt3, c3b) to be 9
+    expect calls3 to be 3
+    set flag3 to sg_signal(rt3, "flag", yes)
+    set av3 to sg_signal(rt3, "a", 10)
+    set bv3 to sg_signal(rt3, "b", 20)
+    set dyncalls3 to 0
+    set dyn3 to sg_computed(rt3, "dyn", to(r)
+        set dyncalls3 to dyncalls3 + 1
+        if sg_read(r, flag3) then
+            give back sg_read(r, av3)
+        end
+        give back sg_read(r, bv3)
+    end)
+    expect sg_read(rt3, dyn3) to be 10
+    expect dyncalls3 to be 1
+    expect sg_deps(rt3, dyn3) to be [flag3, av3]
+    expect sg_set(rt3, bv3, 21) to be yes
+    expect sg_dirty(rt3, dyn3) to be no
+    expect sg_read(rt3, dyn3) to be 10
+    expect dyncalls3 to be 1
+    expect sg_set(rt3, flag3, no) to be yes
+    expect sg_dirty(rt3, dyn3) to be yes
+    expect sg_read(rt3, dyn3) to be 21
+    expect dyncalls3 to be 2
+    expect sg_deps(rt3, dyn3) to be [flag3, bv3]
+    expect sg_set(rt3, av3, 11) to be yes
+    expect sg_dirty(rt3, dyn3) to be no
+    expect sg_read(rt3, dyn3) to be 21
+    expect dyncalls3 to be 2
+
+    // ===== 4. effects, disposal, dynamic effect dependencies =====
+    set rt4 to sg_new()
+    set s4 to sg_signal(rt4, "s", 0)
+    set hits4 to 0
+    set seen4 to 0
+    set e4 to sg_effect(rt4, "watch", to(r)
+        set seen4 to sg_read(r, s4)
+        set hits4 to hits4 + 1
+    end)
+    expect hits4 to be 1
+    expect seen4 to be 0
+    expect sg_runs(rt4, e4) to be 1
+    expect sg_deps(rt4, e4) to be [s4]
+    expect sg_set(rt4, s4, 1) to be yes
+    expect hits4 to be 2
+    expect seen4 to be 1
+    expect sg_runs(rt4, e4) to be 2
+    expect sg_set(rt4, s4, 1) to be no
+    expect hits4 to be 2
+    expect sg_dispose(rt4, e4) to be yes
+    expect sg_disposed(rt4, e4) to be yes
+    expect sg_dispose(rt4, e4) to be no
+    expect sg_set(rt4, s4, 2) to be yes
+    expect hits4 to be 2
+    expect sg_runs(rt4, e4) to be 2
+    set hits4b to 0
+    set e4b to sg_effect(rt4, "once", to(r)
+        set hits4b to hits4b + 1
+    end)
+    expect hits4b to be 1
+    expect sg_deps(rt4, e4b) to be []
+    expect sg_set(rt4, s4, 3) to be yes
+    expect hits4b to be 1
+    set flag4 to sg_signal(rt4, "flag", yes)
+    set a4 to sg_signal(rt4, "a", 1)
+    set b4 to sg_signal(rt4, "b", 2)
+    set log4 to []
+    set e4d to sg_effect(rt4, "dyn", to(r)
+        if sg_read(r, flag4) then
+            set log4 to push(log4, sg_read(r, a4))
+        else
+            set log4 to push(log4, sg_read(r, b4))
+        end
+    end)
+    expect log4 to be [1]
+    expect sg_deps(rt4, e4d) to be [flag4, a4]
+    set ignored4 to sg_set(rt4, b4, 20)
+    expect log4 to be [1]
+    expect sg_set(rt4, a4, 11) to be yes
+    expect log4 to be [1, 11]
+    expect sg_set(rt4, flag4, no) to be yes
+    expect log4 to be [1, 11, 20]
+    expect sg_deps(rt4, e4d) to be [flag4, b4]
+    set ignored4 to sg_set(rt4, a4, 12)
+    expect log4 to be [1, 11, 20]
+    expect sg_set(rt4, b4, 21) to be yes
+    expect log4 to be [1, 11, 20, 21]
+
+    // ===== 5. batching, nesting, manual begin/end, error safety =====
+    set rt5 to sg_new()
+    set s5 to sg_signal(rt5, "s", 0)
+    set t5 to sg_signal(rt5, "t", 0)
+    set hits5 to 0
+    set sum5 to 0
+    set e5 to sg_effect(rt5, "sum", to(r)
+        set sum5 to sg_read(r, s5) + sg_read(r, t5)
+        set hits5 to hits5 + 1
+    end)
+    expect hits5 to be 1
+    expect sum5 to be 0
+    set bres5 to sg_batch(rt5, to(r)
+        set i5 to sg_set(r, s5, 1)
+        set j5 to sg_set(r, t5, 2)
+        expect i5 to be yes
+        expect j5 to be yes
+        expect hits5 to be 1
+        expect sg_batch_depth(r) to be 1
+    end)
+    expect bres5.ok to be yes
+    expect hits5 to be 2
+    expect sum5 to be 3
+    expect sg_batch_depth(rt5) to be 0
+    set nres5 to sg_batch(rt5, to(r)
+        set ignored to sg_batch(r, to(r2)
+            set ignored to sg_set(r2, s5, 10)
+            set ignored to sg_set(r2, t5, 20)
+        end)
+        expect hits5 to be 2
+        expect sg_batch_depth(r) to be 1
+    end)
+    expect nres5.ok to be yes
+    expect hits5 to be 3
+    expect sum5 to be 30
+    expect sg_batch_begin(rt5) to be 1
+    expect sg_batch_depth(rt5) to be 1
+    set ignored5 to sg_set(rt5, s5, 100)
+    expect hits5 to be 3
+    expect sg_batch_end(rt5) to be yes
+    expect hits5 to be 4
+    expect sum5 to be 120
+    expect sg_batch_end(rt5) to be no
+    expect contains(sg_last_error(rt5), "batch_end") to be yes
+    set ignored5 to sg_clear_errors(rt5)
+    set res5e to sg_batch(rt5, to(r)
+        set ignored to sg_set(r, s5, 100)
+    end)
+    expect res5e.ok to be yes
+    expect hits5 to be 4
+    set late5 to 0
+    set e5b to 0
+    set lbres5 to sg_batch(rt5, to(r)
+        set e5b to sg_effect(r, "late", to(r2)
+            set late5 to late5 + 1
+        end)
+        expect late5 to be 0
+    end)
+    expect lbres5.ok to be yes
+    expect late5 to be 1
+    expect sg_runs(rt5, e5b) to be 1
+    set eres5 to sg_batch(rt5, to(r)
+        set ignored to sg_set(r, s5, 7)
+        give back 1 / 0
+    end)
+    expect eres5.ok to be no
+    expect sg_batch_depth(rt5) to be 0
+    expect hits5 to be 5
+    expect sum5 to be 27
+    expect contains(sg_last_error(rt5), "batch callback") to be yes
+
+    // ===== 6. diamond dependency / glitch freedom =====
+    set rt6 to sg_new()
+    set s6 to sg_signal(rt6, "s", 1)
+    set a6 to sg_computed(rt6, "a", to(r) give back sg_read(r, s6) * 2 end)
+    set b6 to sg_computed(rt6, "b", to(r) give back sg_read(r, s6) * 3 end)
+    set c6 to sg_computed(rt6, "c", to(r) give back sg_read(r, a6) + sg_read(r, b6) end)
+    set log6 to []
+    set pairs6 to []
+    set e6 to sg_effect(rt6, "diamond", to(r)
+        set log6 to push(log6, sg_read(r, c6))
+        set a6v to sg_read(r, a6)
+        set b6v to sg_read(r, b6)
+        set pairs6 to push(pairs6, [a6v, b6v])
+    end)
+    expect log6 to be [5]
+    expect pairs6 to be [[2, 3]]
+    set ignored6 to sg_batch(rt6, to(r)
+        set ignored to sg_set(r, s6, 2)
+        set ignored to sg_set(r, s6, 3)
+        set ignored to sg_set(r, s6, 4)
+    end)
+    expect log6 to be [5, 20]
+    expect pairs6 to be [[2, 3], [8, 12]]
+    expect sg_stats(rt6).effect_runs to be 2
+
+    // ===== 7. computed error containment and cycle guard =====
+    set rt7 to sg_new_with(8)
+    set s7 to sg_signal(rt7, "s", 1)
+    set good7 to sg_computed(rt7, "safe_div", to(r)
+        give back 10 / sg_read(r, s7)
+    end)
+    expect sg_read(rt7, good7) to be 10
+    expect sg_set(rt7, s7, 0) to be yes
+    expect sg_read(rt7, good7) to be 10
+    set ge7 to sg_error(rt7, good7)
+    expect is_text(ge7) to be yes
+    expect contains(ge7, "safe_div") to be yes
+    expect contains(sg_last_error(rt7), "safe_div") to be yes
+    expect sg_health(rt7).ok to be no
+    set ignored7 to sg_clear_errors(rt7)
+    expect sg_set(rt7, s7, 2) to be yes
+    expect sg_read(rt7, good7) to be 5
+    expect sg_error(rt7, good7) to be nothing
+    expect sg_health(rt7).ok to be yes
+    set holder7 to 0
+    set cyc7 to sg_computed(rt7, "self_cycle", to(r) give back sg_read(r, holder7) end)
+    set holder7 to cyc7
+    set ignored7 to sg_clear_errors(rt7)
+    expect sg_read(rt7, cyc7) to be nothing
+    expect sg_cycle_count(rt7) > 0 to be yes
+    expect contains(sg_last_error(rt7), "cycle detected") to be yes
+    expect contains(sg_last_error(rt7), "self_cycle") to be yes
+    set ignored7 to sg_clear_errors(rt7)
+    set ha7 to 0
+    set hb7 to 0
+    set ca7 to sg_computed(rt7, "cycle_a", to(r) give back sg_read(r, hb7) end)
+    set cb7 to sg_computed(rt7, "cycle_b", to(r) give back sg_read(r, ha7) end)
+    set ha7 to ca7
+    set hb7 to cb7
+    set before7 to sg_cycle_count(rt7)
+    set ignored7 to sg_read(rt7, ca7)
+    expect sg_cycle_count(rt7) > before7 to be yes
+    expect contains(sg_last_error(rt7), "cycle") to be yes
+    set ok7 to sg_signal(rt7, "ok", 4)
+    expect sg_set(rt7, ok7, 5) to be yes
+    expect sg_read(rt7, ok7) to be 5
+    set hu7 to 0
+    set cu7 to sg_computed(rt7, "循环", to(r) give back sg_read(r, hu7) end)
+    set hu7 to cu7
+    set ignored7 to sg_read(rt7, cu7)
+    expect contains(sg_last_error(rt7), "循环") to be yes
+
+    // ===== 8. effect loop guard and callback error containment =====
+    set rt8 to sg_new_with(5)
+    set s8 to sg_signal(rt8, "counter", 0)
+    set e8 to sg_effect(rt8, "increment", to(r)
+        set v8 to sg_read(r, s8)
+        set ignored to sg_set(r, s8, v8 + 1)
+    end)
+    expect sg_read(rt8, s8) to be 5
+    expect sg_runs(rt8, e8) to be 5
+    expect sg_flush_rounds(rt8) to be 5
+    expect contains(sg_last_error(rt8), "exceeded") to be yes
+    expect sg_health(rt8).ok to be no
+    expect sg_health(rt8).pending to be 0
+    expect sg_scheduled(rt8, e8) to be no
+    set rt8b to sg_new_with(4)
+    set a8 to sg_signal(rt8b, "a", 0)
+    set b8 to sg_signal(rt8b, "b", 0)
+    set ea8 to sg_effect(rt8b, "ea", to(r)
+        set av8 to sg_read(r, a8)
+        set ignored to sg_set(r, b8, av8 + 1)
+    end)
+    set eb8 to sg_effect(rt8b, "eb", to(r)
+        set bv8 to sg_read(r, b8)
+        set ignored to sg_set(r, a8, bv8 + 1)
+    end)
+    expect contains(sg_last_error(rt8b), "exceeded") to be yes
+    expect sg_flush_rounds(rt8b) to be 4
+    expect sg_health(rt8b).pending to be 0
+    set rt8c to sg_new()
+    set s8c to sg_signal(rt8c, "z", 0)
+    set e8c to sg_effect(rt8c, "boom", to(r)
+        set ignored to sg_read(r, s8c)
+        give back 1 / 0
+    end)
+    expect sg_runs(rt8c, e8c) to be 1
+    expect contains(to_text(sg_error(rt8c, e8c)), "boom") to be yes
+    expect contains(sg_last_error(rt8c), "boom") to be yes
+    set ignored8 to sg_clear_errors(rt8c)
+    expect sg_set(rt8c, s8c, 1) to be yes
+    expect sg_runs(rt8c, e8c) to be 2
+    expect contains(sg_last_error(rt8c), "boom") to be yes
+
+    // ===== 9. invalid inputs, bounds, disposed nodes, invalid runtime =====
+    expect sg_health(sg_new_with(0)).max_rounds to be 1
+    expect sg_health(sg_new_with(-5)).max_rounds to be 1
+    expect sg_health(sg_new_with(0.5)).max_rounds to be 1
+    expect sg_health(sg_new_with("x")).max_rounds to be 100
+    expect sg_health(sg_new_with(nothing)).max_rounds to be 100
+    expect sg_health(sg_new_with(yes)).max_rounds to be 100
+    expect sg_health(sg_new_with(100000)).max_rounds to be 1000
+    expect sg_health(sg_new_with(3.9)).max_rounds to be 3
+    set rt9q to sg_new()
+    expect sg_kind(rt9q, nothing) to be "unknown"
+    expect sg_kind(rt9q, 0) to be "unknown"
+    expect sg_kind(rt9q, -1) to be "unknown"
+    expect sg_kind(rt9q, 1.5) to be "unknown"
+    expect sg_kind(rt9q, "1") to be "unknown"
+    expect sg_kind(rt9q, 999) to be "unknown"
+    expect sg_read(rt9q, nothing) to be nothing
+    expect sg_read(rt9q, 0) to be nothing
+    expect sg_set(rt9q, 0, 1) to be no
+    expect sg_set(rt9q, 1, 1) to be no
+    expect sg_peek(rt9q, 1) to be nothing
+    expect sg_dispose(rt9q, 99) to be no
+    expect sg_version(rt9q, 99) to be 0
+    expect sg_runs(rt9q, 99) to be 0
+    expect sg_deps(rt9q, 99) to be []
+    expect sg_error(rt9q, 99) to be nothing
+    expect sg_dirty(rt9q, 99) to be no
+    expect sg_disposed(rt9q, 99) to be yes
+    expect sg_scheduled(rt9q, 99) to be no
+    expect sg_name(rt9q, 99) to be ""
+    set errs9 to sg_errors(rt9q)
+    expect length(errs9) > 0 to be yes
+    set badf9 to sg_computed(rt9q, "bad", 42)
+    expect badf9 to be 0
+    expect contains(sg_last_error(rt9q), "function") to be yes
+    set bade9 to sg_effect(rt9q, "bad", nothing)
+    expect bade9 to be 0
+    set badb9 to sg_batch(rt9q, 42)
+    expect badb9.ok to be no
+    set s9 to sg_signal(rt9q, "s", 1)
+    set c9 to sg_computed(rt9q, "c", to(r) give back sg_read(r, s9) end)
+    expect sg_set(rt9q, c9, 5) to be no
+    expect sg_kind(rt9q, c9) to be "computed"
+    expect sg_read(rt9q, c9) to be 1
+    set e9 to sg_effect(rt9q, "e", to(r)
+        set ignored to sg_read(r, s9)
+    end)
+    expect sg_read(rt9q, e9) to be nothing
+    expect contains(sg_last_error(rt9q), "effect") to be yes
+    expect sg_dispose(rt9q, s9) to be yes
+    expect sg_disposed(rt9q, s9) to be yes
+    expect sg_read(rt9q, s9) to be 1
+    expect contains(sg_last_error(rt9q), "disposed") to be yes
+    expect sg_set(rt9q, s9, 2) to be no
+    expect sg_signal(nothing, "x", 1) to be 0
+    expect sg_computed(nothing, "x", to() give back 1 end) to be 0
+    expect sg_effect("bad", "x", to() give back 1 end) to be 0
+    expect sg_read("bad", 1) to be nothing
+    expect sg_set(nothing, 1, 2) to be no
+    expect sg_batch(nothing, to() give back 1 end).ok to be no
+    expect sg_health(nothing).ok to be no
+    expect sg_snapshot(nothing) to be []
+    expect sg_cycle_count(nothing) to be 0
+    expect sg_node_count(nothing) to be 0
+    expect sg_errors(nothing) to be []
+    expect sg_last_error(nothing) to be nothing
+    expect sg_flush(nothing) to be no
+
+    // ===== 10. UTF-8 text helpers, truncation, bars and rect normalization =====
+    set m10a to sg_text_metrics("hé")
+    expect m10a.chars to be 2
+    expect m10a.bytes to be 3
+    expect m10a.graphemes to be 2
+    expect m10a.empty to be no
+    set m10b to sg_text_metrics("👨‍👩‍👧")
+    expect m10b.graphemes to be 1
+    expect m10b.chars to be 5
+    expect m10b.bytes > 5 to be yes
+    set m10c to sg_text_metrics("")
+    expect m10c.chars to be 0
+    expect m10c.bytes to be 0
+    expect m10c.graphemes to be 0
+    expect m10c.empty to be yes
+    set m10d to sg_text_metrics(nothing)
+    expect m10d.empty to be yes
+    expect m10d.text to be ""
+    expect sg_truncate_text("héllo", 2) to be "hé"
+    expect sg_truncate_text("héllo", 0) to be ""
+    expect sg_truncate_text("héllo", -3) to be ""
+    expect sg_truncate_text("héllo", nothing) to be ""
+    expect sg_truncate_text("héllo", "2") to be ""
+    expect sg_truncate_text("héllo", 99) to be "héllo"
+    expect sg_truncate_text("👨‍👩‍👧abc", 1) to be "👨‍👩‍👧"
+    expect sg_truncate_text("👨‍👩‍👧abc", 2) to be "👨‍👩‍👧a"
+    expect sg_truncate_text(123, 2) to be ""
+    expect sg_truncate_text("", 5) to be ""
+    expect sg_truncate_text("abc", 2.9) to be "ab"
+    expect sg_tui_bar(0.5, 4) to be "##.."
+    expect sg_tui_bar(0, 4) to be "...."
+    expect sg_tui_bar(1, 4) to be "####"
+    expect sg_tui_bar(2, 4) to be "####"
+    expect sg_tui_bar(-1, 4) to be "...."
+    expect sg_tui_bar("x", 4) to be "...."
+    expect sg_tui_bar(nothing, 4) to be "...."
+    expect sg_tui_bar(0.25, 4) to be "#..."
+    expect sg_tui_bar(0.5, 0) to be ""
+    expect sg_tui_bar(0.5, -2) to be ""
+    expect sg_tui_bar(0.5, nothing) to be ""
+    set n10a to sg_normalize_rect({ x: 10, y: 10, w: 20, h: 10 }, 100, 50)
+    expect n10a.visible to be yes
+    expect n10a.x to be 10
+    expect n10a.y to be 10
+    expect n10a.w to be 20
+    expect n10a.h to be 10
+    set n10b to sg_normalize_rect({ x: -5, y: -5, w: 10, h: 10 }, 100, 50)
+    expect n10b.visible to be yes
+    expect n10b.x to be 0
+    expect n10b.y to be 0
+    expect n10b.w to be 5
+    expect n10b.h to be 5
+    set n10c to sg_normalize_rect({ x: 95, y: 45, w: 20, h: 20 }, 100, 50)
+    expect n10c.visible to be yes
+    expect n10c.x to be 95
+    expect n10c.y to be 45
+    expect n10c.w to be 5
+    expect n10c.h to be 5
+    set n10d to sg_normalize_rect({ x: 100, y: 0, w: 10, h: 10 }, 100, 50)
+    expect n10d.visible to be no
+    expect n10d.w to be 0
+    set n10e to sg_normalize_rect({ x: 0, y: 0, w: 0, h: 10 }, 100, 50)
+    expect n10e.visible to be no
+    set n10f to sg_normalize_rect({ x: 0, y: 0, w: -5, h: 10 }, 100, 50)
+    expect n10f.visible to be no
+    set n10g to sg_normalize_rect({ x: 0, y: 0, w: 10, h: -1 }, 100, 50)
+    expect n10g.visible to be no
+    set n10h to sg_normalize_rect(nothing, 100, 50)
+    expect n10h.visible to be no
+    set n10i to sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, 0, 50)
+    expect n10i.visible to be no
+    set n10j to sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, -10, 50)
+    expect n10j.visible to be no
+    set n10k to sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, nothing, 50)
+    expect n10k.visible to be no
+    set n10l to sg_normalize_rect({ x: 0 }, 100, 50)
+    expect n10l.visible to be no
+    set n10m to sg_normalize_rect({ x: "a", y: 2.9, w: "b", h: 3.9 }, 100, 50)
+    expect n10m.visible to be no
+    set n10n to sg_normalize_rect({ x: 2.9, y: 3.9, w: 4.9, h: 5.9 }, 100, 50)
+    expect n10n.visible to be yes
+    expect n10n.x to be 2
+    expect n10n.y to be 3
+    expect n10n.w to be 4
+    expect n10n.h to be 5
+    set n10o to sg_normalize_rect({ x: -10, y: 0, w: 5, h: 5 }, 100, 50)
+    expect n10o.visible to be no
+    set n10p to sg_normalize_rect({ x: 120, y: 0, w: 5, h: 5 }, 100, 50)
+    expect n10p.visible to be no
+
+    // ===== 11. target integration: TUI, rbos-fb, WASM, snapshot =====
+    set rt10 to sg_new()
+    set s10 to sg_signal(rt10, "温度", 0.5)
+    set line10 to sg_tui_status(rt10, s10, 12)
+    expect line10 to be sg_truncate_text("温度: 0.5", 12)
+    expect text.grapheme_count(line10) <= 12 to be yes
+    expect sg_tui_status(rt10, s10, 2) to be "温度"
+    expect sg_tui_status(rt10, s10, 0) to be ""
+    expect sg_tui_status(rt10, s10, -5) to be ""
+    expect sg_tui_status(rt10, s10, nothing) to be ""
+    expect sg_tui_status(rt10, 999, 10) to be ""
+    set c10 to sg_computed(rt10, "double", to(r) give back sg_read(r, s10) * 2 end)
+    expect sg_tui_status(rt10, c10, 20) to be "double: 1"
+    expect sg_set(rt10, s10, 0.25) to be yes
+    expect sg_tui_status(rt10, c10, 20) to be "double: 0.5"
+    set rt10b to sg_new()
+    set s10b to sg_signal(rt10b, "level", 0.5)
+    set cmds10 to sg_rbos_commands(rt10b, s10b, 80, 24, { x: 0, y: 0, w: 80, h: 24 })
+    expect length(cmds10) to be 3
+    expect cmds10[0].target to be "rbos-fb"
+    expect cmds10[0].op to be "clear"
+    expect cmds10[1].op to be "rect"
+    expect cmds10[2].op to be "fill_rect"
+    expect cmds10[2].w to be 40
+    expect cmds10[2].h to be 24
+    set ignored10 to sg_set(rt10b, s10b, 2)
+    set cmds10b to sg_rbos_commands(rt10b, s10b, 80, 24, { x: -10, y: -10, w: 100, h: 100 })
+    expect length(cmds10b) to be 3
+    expect cmds10b[1].x to be 0
+    expect cmds10b[1].y to be 0
+    expect cmds10b[1].w to be 80
+    expect cmds10b[1].h to be 24
+    expect cmds10b[2].w to be 80
+    set cmds10c to sg_rbos_commands(rt10b, s10b, 80, 24, { x: 0, y: 0, w: 0, h: 24 })
+    expect length(cmds10c) to be 1
+    expect cmds10c[0].op to be "clear"
+    set cmds10d to sg_rbos_commands(rt10b, s10b, 0, 0, { x: 0, y: 0, w: 10, h: 10 })
+    expect length(cmds10d) to be 1
+    set cmds10e to sg_rbos_commands(rt10b, 999, 80, 24, { x: 10, y: 10, w: 20, h: 10 })
+    expect length(cmds10e) to be 2
+    set ignored10 to sg_set(rt10b, s10b, -5)
+    set cmds10f to sg_rbos_commands(rt10b, s10b, 80, 24, { x: 10, y: 10, w: 20, h: 10 })
+    expect length(cmds10f) to be 2
+    set ignored10 to sg_set(rt10b, s10b, 0.1)
+    set cmds10g to sg_rbos_commands(rt10b, s10b, 80, 24, { x: 10, y: 10, w: 5, h: 5 })
+    expect length(cmds10g) to be 2
+    set rt10c to sg_new()
+    set s10c to sg_signal(rt10c, "标题", "hé👨‍👩‍👧")
+    set wcmds10 to sg_wasm_commands(rt10c, s10c, "标题-👨‍👩‍👧-long")
+    expect length(wcmds10) to be 2
+    expect wcmds10[0].target to be "wasm"
+    expect wcmds10[0].op to be "bind_text"
+    expect starts_with(wcmds10[0].selector, "#标题") to be yes
+    expect wcmds10[0].text to be "hé👨‍👩‍👧"
+    expect wcmds10[1].name to be "data-signal"
+    set wempty10 to sg_wasm_commands(rt10c, s10c, "")
+    expect wempty10[0].selector to be "#signal-" + to_text(s10c)
+    set wjson10 to sg_wasm_json(rt10c, s10c, "lbl")
+    expect is_text(wjson10) to be yes
+    expect contains(wjson10, "bind_text") to be yes
+    expect sg_wasm_commands(rt10c, 999, "x") to be []
+    set snap10 to sg_snapshot(rt10)
+    expect length(snap10) to be 2
+    expect snap10[0].id to be s10
+    expect snap10[0].kind to be "signal"
+    expect snap10[1].kind to be "computed"
+    set stats10 to sg_stats(rt10)
+    expect stats10.signals to be 1
+    expect stats10.computeds to be 1
+    expect stats10.effects to be 0
+
+    // ===== 12. multi-signal integration scenario =====
+    set rt11 to sg_new()
+    set tempr11 to sg_signal(rt11, "temp", 20)
+    set unit11 to sg_signal(rt11, "unit", "C")
+    set label11 to sg_computed(rt11, "label", to(r)
+        set tv to sg_read(r, tempr11)
+        set uv to sg_read(r, unit11)
+        if uv is "F" then
+            give back to_text(tv * 9 / 5 + 32) + "F"
+        end
+        give back to_text(tv) + "C"
+    end)
+    set lines11 to []
+    set e11 to sg_effect(rt11, "render", to(r)
+        set lines11 to push(lines11, sg_tui_status(r, label11, 16))
+    end)
+    expect lines11 to be ["label: 20C"]
+    set bres11 to sg_batch(rt11, to(r)
+        set ignored to sg_set(r, tempr11, 25)
+        set ignored to sg_set(r, unit11, "F")
+    end)
+    expect bres11.ok to be yes
+    expect lines11 to be ["label: 20C", "label: 77F"]
+    expect length(lines11) to be 2
+    expect sg_tui_status(rt11, label11, 8) to be sg_truncate_text("label: 77F", 8)
+    set snap11 to sg_snapshot(rt11)
+    expect length(snap11) to be 4
+    set stats11 to sg_stats(rt11)
+    expect stats11.effect_runs to be 2
+    expect stats11.writes to be 2
+    expect stats11.flush_count >= 1 to be yes
+
+    // ===== 13. non-finite / overflow hardening =====
+    set nan12 to nothing
+    try
+        set nan12 to 0 / 0
+    catch e
+    end
+    set inf12 to nothing
+    try
+        set inf12 to 1e999
+    catch e
+    end
+    set ovf12 to nothing
+    try
+        set ovf12 to 1e300 * 1e300
+    catch e
+    end
+    expect nan12 is nothing to be yes
+    expect inf12 is nothing to be yes
+    expect ovf12 is nothing to be yes
+    set rt12 to sg_new_with(1e300)
+    expect sg_health(rt12).max_rounds to be 1000
+    expect sg_health(sg_new_with(-1e300)).max_rounds to be 1
+    expect sg_health(sg_new_with(nan12)).max_rounds to be 100
+    expect sg_health(sg_new_with(inf12)).max_rounds to be 100
+    expect sg_kind(rt12, 1e300) to be "unknown"
+    expect sg_read(rt12, 1e300) to be nothing
+    expect sg_peek(rt12, -1e300) to be nothing
+    expect sg_set(rt12, 0, 1e300) to be no
+    set huge12 to sg_signal(rt12, "huge", 1e300)
+    expect sg_signal_ratio(rt12, huge12) to be 1
+    expect sg_set(rt12, huge12, -1e300) to be yes
+    expect sg_signal_ratio(rt12, huge12) to be 0
+    expect sg_set(rt12, huge12, 1e300) to be yes
+    expect sg_truncate_text("hé👨‍👩‍👧", 1e300) to be "hé👨‍👩‍👧"
+    expect sg_truncate_text("abc", nan12) to be ""
+    expect sg_truncate_text("abc", inf12) to be ""
+    expect length(sg_tui_bar(0.5, 1e300)) to be 200
+    expect sg_tui_bar(0.5, nan12) to be ""
+    expect sg_tui_bar(nan12, 10) to be ".........."
+    expect sg_tui_bar(inf12, 10) to be ".........."
+    expect sg_tui_status(rt12, huge12, 1e300) to be "huge: " + to_text(1e300)
+    expect starts_with(sg_tui_status(rt12, huge12, 8), "huge: 1") to be yes
+    set c12ov to sg_computed(rt12, "overflow", to(r)
+        give back 1e300 * 1e300
+    end)
+    expect sg_read(rt12, c12ov) to be nothing
+    expect contains(to_text(sg_error(rt12, c12ov)), "overflow") to be yes
+    expect sg_signal_ratio(rt12, c12ov) to be 0
+    expect sg_tui_status(rt12, c12ov, 40) to be "overflow: nothing"
+
+    // ===== 14. UTF-8, combining marks, grapheme vs byte/char indexing =====
+    set rt13 to sg_new()
+    set u13 to "é中👨‍👩‍👧"
+    set m13 to sg_text_metrics(u13)
+    expect m13.graphemes to be 3
+    expect m13.chars to be 7
+    expect m13.bytes > m13.chars to be yes
+    expect m13.empty to be no
+    expect sg_truncate_text(u13, 1) to be "é"
+    expect sg_truncate_text(u13, 2) to be "é中"
+    expect sg_truncate_text(u13, 3) to be u13
+    expect sg_truncate_text(u13, 4) to be u13
+    set comb13 to "éa"
+    set mc13 to sg_text_metrics(comb13)
+    expect mc13.graphemes to be 2
+    expect mc13.chars to be 3
+    expect mc13.bytes to be 4
+    expect sg_truncate_text(comb13, 1) to be "é"
+    expect sg_truncate_text(comb13, 2) to be comb13
+    expect text.grapheme_count(sg_truncate_text(comb13, 1)) to be 1
+    set s13 to sg_signal(rt13, "温度", "👨‍👩‍👧")
+    expect sg_tui_status(rt13, s13, 5) to be "温度: 👨‍👩‍👧"
+    expect sg_tui_status(rt13, s13, 4) to be sg_truncate_text("温度: 👨‍👩‍👧", 4)
+    expect text.grapheme_count(sg_tui_status(rt13, s13, 4)) to be 4
+    expect sg_tui_status(rt13, s13, 1) to be "温"
+    set w13 to sg_wasm_commands(rt13, s13, "a👨‍👩‍👧b")
+    expect length(w13) to be 2
+    expect w13[0].selector to be "#a👨‍👩‍👧b"
+    expect w13[0].text to be "👨‍👩‍👧"
+
+    // ===== 15. zero-size, negative, fractional and extreme rects =====
+    set r14 to sg_signal(rt13, "fill", 0.5)
+    set n14a to sg_normalize_rect({ x: 0, y: 0, w: 0, h: 10 }, 100, 50)
+    expect n14a.visible to be no
+    set n14b to sg_normalize_rect({ x: 0, y: 0, w: 10, h: 0 }, 100, 50)
+    expect n14b.visible to be no
+    set n14c to sg_normalize_rect({ x: 0, y: 0, w: -1, h: 10 }, 100, 50)
+    expect n14c.visible to be no
+    set n14d to sg_normalize_rect({ x: -20, y: 0, w: 10, h: 10 }, 100, 50)
+    expect n14d.visible to be no
+    set n14e to sg_normalize_rect({ x: 20, y: 0, w: 10, h: 10 }, 20, 10)
+    expect n14e.visible to be no
+    set n14f to sg_normalize_rect({ x: 19, y: 9, w: 100, h: 100 }, 20, 10)
+    expect n14f.visible to be yes
+    expect n14f.x to be 19
+    expect n14f.y to be 9
+    expect n14f.w to be 1
+    expect n14f.h to be 1
+    set n14g to sg_normalize_rect({ x: 1.9, y: 2.1, w: 3.9, h: 4.1 }, 100, 50)
+    expect n14g.x to be 1
+    expect n14g.y to be 2
+    expect n14g.w to be 3
+    expect n14g.h to be 4
+    expect sg_normalize_rect([1, 2], 100, 50).visible to be no
+    expect sg_normalize_rect("abc", 100, 50).visible to be no
+    expect sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, 1e300, 1e300).viewport_w to be 100000
+    expect sg_normalize_rect({ x: -1e300, y: -1e300, w: 1e300, h: 1e300 }, 80, 24).visible to be no
+    set n14h to sg_normalize_rect({ x: -1000, y: -1000, w: 1e300, h: 1e300 }, 80, 24)
+    expect n14h.visible to be yes
+    expect n14h.x to be 0
+    expect n14h.y to be 0
+    expect n14h.w to be 80
+    expect n14h.h to be 24
+    expect sg_normalize_rect({ x: 1e300, y: 1e300, w: 1e300, h: 1e300 }, 80, 24).visible to be no
+    expect length(sg_rbos_commands(rt13, r14, 100, 50, { x: 0, y: 0, w: 0, h: 5 })) to be 1
+    expect length(sg_rbos_commands(rt13, r14, 100, 50, { x: -10, y: 0, w: 5, h: 5 })) to be 1
+    set cmds14 to sg_rbos_commands(rt13, r14, 1e300, 1e300, { x: 0, y: 0, w: 1e300, h: 1e300 })
+    expect cmds14[0].w to be 100000
+    expect cmds14[0].h to be 100000
+    expect cmds14[1].w to be 100000
+    expect cmds14[2].w to be 50000
+
+    // ===== 16. aliasing and value semantics =====
+    set rt15 to sg_new()
+    set ls15 to sg_signal(rt15, "list", [1, 2])
+    set alias15 to sg_read(rt15, ls15)
+    set alias15 to push(alias15, 3)
+    expect sg_read(rt15, ls15) to be [1, 2]
+    expect sg_set(rt15, ls15, [1, 2]) to be no
+    set rec15 to sg_signal(rt15, "rec", { a: 1, b: "x" })
+    set robj15 to sg_read(rt15, rec15)
+    set robj15.a to 42
+    expect sg_read(rt15, rec15).a to be 1
+    set hits15 to 0
+    set e15 to sg_effect(rt15, "watch", to(r)
+        set ignored to sg_read(r, ls15)
+        set hits15 to hits15 + 1
+    end)
+    expect hits15 to be 1
+    expect sg_set(rt15, ls15, [1, 2]) to be no
+    expect hits15 to be 1
+    set cl15 to sg_computed(rt15, "derived", to(r) give back sg_read(r, ls15) end)
+    set cval15 to sg_read(rt15, cl15)
+    set cval15 to push(cval15, 99)
+    expect sg_read(rt15, cl15) to be [1, 2]
+    set deps15 to sg_deps(rt15, cl15)
+    set deps15 to push(deps15, 999)
+    expect sg_deps(rt15, cl15) to be [ls15]
+    set snap15 to sg_snapshot(rt15)
+    set snap15 to []
+    expect length(sg_snapshot(rt15)) to be 4
+    expect sg_set(rt15, ls15, [1, 2, 3]) to be yes
+    expect hits15 to be 2
+
+    // ===== 17. bounded evaluation, cycle stress and node cap =====
+    to sgi_test_link(r, ids, idx)
+        give back to(rt)
+            give back sg_read(rt, ids[idx - 1]) + 1
+        end
+    end
+    set rt16 to sg_new()
+    set base16 to sg_signal(rt16, "base", 0)
+    set ids16 to [base16]
+    set i16 to 0
+    while i16 < 10
+        set ids16 to push(ids16, sg_computed(rt16, "c" + to_text(i16), sgi_test_link(rt16, ids16, i16 + 1)))
+        set i16 to i16 + 1
+    end
+    expect sg_read(rt16, ids16[length(ids16) - 1]) to be 10
+    expect sg_set(rt16, base16, 5) to be yes
+    expect sg_read(rt16, ids16[length(ids16) - 1]) to be 15
+    expect sg_cycle_count(rt16) to be 0
+    set h16a to 0
+    set h16b to 0
+    set h16c to 0
+    set ca16 to sg_computed(rt16, "ca", to(r) give back sg_read(r, h16b) end)
+    set cb16 to sg_computed(rt16, "cb", to(r) give back sg_read(r, h16c) end)
+    set cc16 to sg_computed(rt16, "cc", to(r) give back sg_read(r, h16a) end)
+    set h16a to ca16
+    set h16b to cb16
+    set h16c to cc16
+    set k16 to 0
+    while k16 < 12
+        set ignored to sg_read(rt16, ca16)
+        set k16 to k16 + 1
+    end
+    expect sg_cycle_count(rt16) > 0 to be yes
+    expect sg_cycle_count(rt16) <= 12 to be yes
+    expect contains(sg_last_error(rt16), "cycle") to be yes
+    expect sg_read(rt16, base16) to be 5
+    expect sg_set(rt16, base16, 6) to be yes
+    expect sg_read(rt16, ids16[length(ids16) - 1]) to be 16
+    set rt17 to sg_new_with(1)
+    set s17 to sg_signal(rt17, "loop", 0)
+    set e17 to sg_effect(rt17, "spin", to(r)
+        set v17 to sg_read(r, s17)
+        set ignored to sg_set(r, s17, v17 + 1)
+    end)
+    expect sg_runs(rt17, e17) to be 1
+    expect sg_flush_rounds(rt17) to be 1
+    expect sg_health(rt17).pending to be 0
+    expect contains(sg_last_error(rt17), "exceeded") to be yes
+    set rt18 to sg_new()
+    set i18 to 0
+    while i18 < 4100
+        set ignored to sg_signal(rt18, "n", i18)
+        set i18 to i18 + 1
+    end
+    expect sg_node_count(rt18) to be 4096
+    expect sg_signal(rt18, "over", 1) to be 0
+    expect contains(sg_last_error(rt18), "node limit") to be yes
+    set rt19 to sg_new()
+    set i19 to 0
+    while i19 < 80
+        set ignored to sg_read(rt19, 999)
+        set i19 to i19 + 1
+    end
+    expect length(sg_errors(rt19)) to be 64
+
+    // ===== 18. runtime registry cap =====
+    while length(SG_RUNTIMES) < 256
+        set ignored to sg_new()
+    end
+    set rt_over to sg_new_with(5)
+    expect sg_health(rt_over).ok to be no
+    expect sg_signal(rt_over, "x", 1) to be 0
+    expect sg_computed(rt_over, "c", to() give back 1 end) to be 0
+    expect sg_read(rt_over, 1) to be nothing
+    expect sg_set(rt_over, 1, 2) to be no
+    expect sg_flush(rt_over) to be no
+    expect sg_kind(rt_over, 1) to be "unknown"
+    expect sg_name(rt_over, 1) to be ""
+    expect sg_disposed(rt_over, 1) to be yes
+    expect sg_deps(rt_over, 1) to be []
+    expect sg_errors(rt_over) to be []
+    expect sg_snapshot(rt_over) to be []
+    expect sg_stats(rt_over).nodes to be 0
+    expect sg_batch(rt_over, to() give back 1 end).ok to be no
+    expect contains(sg_batch(rt_over, to() give back 1 end).error, "runtime limit") to be yes
+end

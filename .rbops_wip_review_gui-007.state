@@ -1,0 +1,61 @@
+ROUND=1
+- `components/gui_signals/src/gui_signals.rbl:266-281` together with `sgi_is_candidate`/`sgi_any_dep_in` (`:235-260`) repeatedly rescans all nodes and linearly searches `affected`, making one write O(n³) on deep chains/dense graphs.
+
+[BLOCKER] CSS/DOM selector injection in WASM command targets:
+- `components/gui_signals/src/gui_signals.rbl:1548-1560` interpolates arbitrary user `label` or node `name` directly as `"#" + lbl`. Inputs like `x, body`, newlines, backslashes, or selector-breaking punctuation can select unintended DOM nodes or make `querySelector` throw. Truncation to 64 graphemes does not make it safe.
+- Tests only cover benign Unicode labels at `components/gui_signals/tests/gui_signals_test.rbl:2156-2168`; no hostile selector cases. Use a strict sanitizer/encoded identifier, not raw text.
+
+[MAJOR] Computed failures silently return and cache stale values:
+- `components/gui_signals/src/gui_signals.rbl:591-602` keeps the prior `value`/`has_value`, sets `dirty` to `no`, and returns the old value after a callback exception. This can silently serve stale derived/security-sensitive state to callers that do not inspect health/error.
+- `components/gui_signals/src/gui_signals.rbl:575-576` also replaces dependencies with only the partial dependency set read before the throw.
+- Existing tests explicitly enshrine the stale fallback at `components/gui_signals/tests/gui_signals_test.rbl:1865-1874`.
+
+[MAJOR] Dispose leaks closures/values and permanently exhausts runtime lifetime capacity:
+- `components/gui_signals/src/gui_signals.rbl:789-806` only sets `disposed=yes`; `fn`, `deps`, `value`, and `error` remain reachable forever, and the node remains in `nodes`.
+- Creation caps at `components/gui_signals/src/gui_signals.rbl:450-459`, `:463-479`, and `:482-503` count disposed nodes, so 4096 create/dispose cycles permanently brick a runtime. Clear references and support safe reclamation/generation tags or active-node accounting.
+
+[MAJOR] Unbounded strings/work before caps:
+- `components/gui_signals/src/gui_signals.rbl:136-143` accepts arbitrarily large names, which are then concatenated into errors and cycle paths (`:307-326`, `:515-520`, `:594-597`), retained in its 64-entry error ring, and snapshotted.
+- `components/gui_signals/src/gui_signals.rbl:1264-1286` fully materializes `text.graphemes(value)` twice even when requesting a tiny truncation; `sgi_wasm_label` (`:1548-1552`) and `sg_tui_status` (`:1468-1483`) therefore do unbounded work on multi-MB attacker input before enforcing 64/width output caps.
+
+[MAJOR] Batch state is unowned and unbounded:
+- `components/gui_signals/src/gui_signals.rbl:733-751` increments `batch_depth` without any maximum; recursive `sg_batch` callbacks (`:753-786`) can exhaust the call stack.
+- A callback can call `sg_batch_end` and prematurely decrement/close an outer batch it does not own, bypassing batching invariants and triggering reentrant flush. Tests at `components/gui_signals/tests/gui_signals_test.rbl:1801-1809` cover only balanced top-level use.
+
+[MAJOR] TUI output allows terminal control injection and miscounts display width:
+- `components/gui_signals/src/gui_signals.rbl:1485-1487` emits raw signal names/values into terminal-bound text without filtering ESC/C0/C1 controls; `:1468-1483` truncates by graphemes, not terminal cells, so ANSI escapes/wide glyphs can spoof or overflow the UI. Sanitize controls and truncate by display width.
+
+[MAJOR] Test suite duplicates production code and overstates non-finite coverage:
+- `components/gui_signals/tests/gui_signals_test.rbl:1-1572` embeds a full copy of the implementation rather than loading/importing `src`; `components/gui_signals/src/gui_signals.rbl:1573-3188` embeds another copy. Tests can pass while production code drifts or is broken.
+- `components/gui_signals/tests/gui_signals_test.rbl:2212-2230` assigns `nan12`, `inf12`, and `ovf12` only after expressions throw, leaving all three as `nothing`; subsequent checks (`:2246-2258`) exercise non-number inputs, not actual NaN/infinity. The NaN/infinity guards in `sgi_finite` (`src:72-83`) are never genuinely tested.
+
+VERDICT: NOT PRODUCTION-READY  
+NEEDS_MORE_SLICES: Eliminate cubic propagation/tracking DoS, sanitize all selector/TUI output, fix error/fallback and disposal lifecycle semantics, bound batch/input work, and replace duplicated/fake tests with production-loading adversarial coverage.
+timestamp=2026-12-24T12:21:04.143Z level=INFO run=6a6fda78 message="Sent HTTP response" http.span=168053 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:21:04.157Z level=INFO run=6a6fda78 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:21:04.157Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=168247 role=server
+timestamp=2026-12-24T12:21:04.163Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:21:04.163Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:21:04.163Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:21:04.164Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:21:04.167Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:21:04.168Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:21:04.168Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:21:04.168Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:21:04.169Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:21:04.169Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:21:04.169Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:21:04.169Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:21:04.169Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:21:04.170Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:21:04.170Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:21:04.198Z level=INFO run=6a6fda78 message="watcher stopped" path=/etc type=entries http.span=168288 role=server
+timestamp=2026-12-24T12:21:04.198Z level=INFO run=6a6fda78 message="watcher stopped" path=/ type=entries http.span=168288 role=server
+timestamp=2026-12-24T12:21:04.198Z level=INFO run=6a6fda78 message="watcher stopped" path=/home type=entries http.span=168288 role=server
+timestamp=2026-12-24T12:21:04.199Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner type=entries http.span=168289 role=server
+timestamp=2026-12-24T12:21:04.199Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work type=entries http.span=168289 role=server
+timestamp=2026-12-24T12:21:04.199Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=168289 role=server
+timestamp=2026-12-24T12:21:04.199Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=168289 role=server
+timestamp=2026-12-24T12:21:04.199Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=168289 role=server
+timestamp=2026-12-24T12:21:04.199Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=168289 role=server
+timestamp=2026-12-24T12:21:04.200Z level=INFO run=6a6fda78 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=168290 role=server
