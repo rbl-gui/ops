@@ -1,0 +1,1368 @@
+import text
+
+module gui_canvas2d
+  export max_dimension_value
+  export max_pixels_value
+  export max_coord_value
+  export max_extent_value
+  export is_finite_number
+  export clamp_whole
+  export sanitize_float
+  export sanitize_color
+  export color_or
+  export is_color
+  export is_transparent
+  export sanitize_rect
+  export make_rect
+  export rect_is_empty
+  export rect_contains
+  export rect_contains_point
+  export rect_intersects
+  export intersect_rects
+  export sanitize_canvas
+  export new_canvas
+  export new_canvas_filled
+  export canvas_bounds
+  export canvas_clip
+  export blank_pixels
+  export pixel_index
+  export in_bounds
+  export in_clip
+  export get_pixel
+  export set_pixel
+  export clear
+  export canvas_fill
+  export fill_rect
+  export stroke_rect
+  export stroke_rect_with
+  export draw_line
+  export stroke_line
+  export line
+  export fill_rounded_rect
+  export stroke_rounded_rect
+  export rounded_rect
+  export rounded_contains
+  export fill_circle
+  export stroke_circle
+  export circle
+  export draw_circle
+  export outline_circle
+  export set_clip
+  export with_clip
+  export clip_rect
+  export push_clip
+  export pop_clip
+  export reset_clip
+  export clear_clip
+  export clip_of
+  export blit
+  export blit_region
+  export copy_rect
+  export pixel_char
+  export tui_rows
+  export tui_rows_with
+  export render_tui
+  export render_tui_with
+  export sanitize_layout
+  export render_frame
+  export render_rbos_fb
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds, finite-number checks, and clamping
+  // ---------------------------------------------------------------------------
+
+  to max_dimension_value()
+    give 4096
+  end
+
+  to max_pixels_value()
+    give 1000000
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_extent_value()
+    give 1000000
+  end
+
+  to max_line_steps_value()
+    give 10000
+  end
+
+  to max_frame_dimension_value()
+    give 4096
+  end
+
+  to is_finite_number(gc7_value)
+    if not (is_number(gc7_value)) then
+      give no
+    end
+    if gc7_value != gc7_value then
+      give no
+    end
+    if gc7_value < 0 - 1e308 then
+      give no
+    end
+    if gc7_value > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_whole(gc8_value, gc8_fallback, gc8_least, gc8_most)
+    if not (is_finite_number(gc8_value)) then
+      give gc8_fallback
+    end
+    if gc8_value < gc8_least then
+      give gc8_least
+    end
+    if gc8_value > gc8_most then
+      give gc8_most
+    end
+    give floor(gc8_value)
+  end
+
+  to sanitize_float(gc9_value, gc9_fallback, gc9_least, gc9_most)
+    if not (is_finite_number(gc9_value)) then
+      give gc9_fallback
+    end
+    if gc9_value < gc9_least then
+      give gc9_least
+    end
+    if gc9_value > gc9_most then
+      give gc9_most
+    end
+    give gc9_value
+  end
+
+  to clamp_coord(gc10_value, gc10_fallback)
+    give clamp_whole(gc10_value, gc10_fallback, 0 - max_coord_value(), max_coord_value())
+  end
+
+  to clamp_float_coord(gc11_value, gc11_fallback)
+    give sanitize_float(gc11_value, gc11_fallback, 0 - max_coord_value(), max_coord_value())
+  end
+
+  // ---------------------------------------------------------------------------
+  // Color normalization (#rgb / #rrggbb, transparent / none / nothing = blank)
+  // ---------------------------------------------------------------------------
+
+  to normalize_hex_case(gc12_value)
+    let gc12_out = gc12_value
+    set gc12_out to text.replace(gc12_out, "A", "a")
+    set gc12_out to text.replace(gc12_out, "B", "b")
+    set gc12_out to text.replace(gc12_out, "C", "c")
+    set gc12_out to text.replace(gc12_out, "D", "d")
+    set gc12_out to text.replace(gc12_out, "E", "e")
+    set gc12_out to text.replace(gc12_out, "F", "f")
+    give gc12_out
+  end
+
+  to is_hex_body(gc13_body)
+    if text.grapheme_count(gc13_body) == 0 then
+      give no
+    end
+    let gc13_rest = gc13_body
+    let gc13_allowed = text.graphemes("0123456789abcdef")
+    let gc13_i = 0
+    while gc13_i < length of gc13_allowed
+      set gc13_rest to text.replace(gc13_rest, gc13_allowed[gc13_i], "")
+      set gc13_i to gc13_i + 1
+    end
+    give text.grapheme_count(gc13_rest) == 0
+  end
+
+  to is_transparent(gc14_value)
+    if gc14_value is nothing then
+      give yes
+    end
+    if not (is_text(gc14_value)) then
+      give no
+    end
+    let gc14_low = normalize_hex_case(text.trim(gc14_value))
+    if gc14_low == "" or gc14_low == "transparent" or gc14_low == "none" then
+      give yes
+    end
+    give no
+  end
+
+  to sanitize_color(gc15_value)
+    if gc15_value is nothing then
+      give ""
+    end
+    if not (is_text(gc15_value)) then
+      give ""
+    end
+    let gc15_low = normalize_hex_case(text.trim(gc15_value))
+    if gc15_low == "" or gc15_low == "transparent" or gc15_low == "none" then
+      give ""
+    end
+    let gc15_gs = text.graphemes(gc15_low)
+    let gc15_n = length of gc15_gs
+    if gc15_n == 4 then
+      if gc15_gs[0] != "#" then
+        give ""
+      end
+      let gc15_body = gc15_gs[1] + gc15_gs[2] + gc15_gs[3]
+      if not (is_hex_body(gc15_body)) then
+        give ""
+      end
+      give "#" + gc15_gs[1] + gc15_gs[1] + gc15_gs[2] + gc15_gs[2] + gc15_gs[3] + gc15_gs[3]
+    end
+    if gc15_n == 7 then
+      if gc15_gs[0] != "#" then
+        give ""
+      end
+      let gc15_body = gc15_gs[1] + gc15_gs[2] + gc15_gs[3] + gc15_gs[4] + gc15_gs[5] + gc15_gs[6]
+      if not (is_hex_body(gc15_body)) then
+        give ""
+      end
+      give gc15_low
+    end
+    give ""
+  end
+
+  to color_or(gc16_value, gc16_fallback)
+    let gc16_c = sanitize_color(gc16_value)
+    if gc16_c == "" then
+      give sanitize_color(gc16_fallback)
+    end
+    give gc16_c
+  end
+
+  to is_color(gc17_value)
+    give sanitize_color(gc17_value) != ""
+  end
+
+  // ---------------------------------------------------------------------------
+  // Rectangle helpers
+  // ---------------------------------------------------------------------------
+
+  to sanitize_rect(gc18_value)
+    let gc18_rx = 0
+    let gc18_ry = 0
+    let gc18_rw = 0
+    let gc18_rh = 0
+    if is_list(gc18_value) then
+      let gc18_n = length of gc18_value
+      if gc18_n >= 2 then
+        set gc18_rx to gc18_value[0]
+        set gc18_ry to gc18_value[1]
+      end
+      if gc18_n >= 4 then
+        set gc18_rw to gc18_value[2]
+        set gc18_rh to gc18_value[3]
+      end
+    else
+      if is_record(gc18_value) then
+        set gc18_rx to gc18_value.x
+        set gc18_ry to gc18_value.y
+        set gc18_rw to gc18_value.width
+        set gc18_rh to gc18_value.height
+      end
+    end
+    give {x: clamp_coord(gc18_rx, 0), y: clamp_coord(gc18_ry, 0), width: clamp_whole(gc18_rw, 0, 0, max_extent_value()), height: clamp_whole(gc18_rh, 0, 0, max_extent_value())}
+  end
+
+  to make_rect(gc19_x, gc19_y, gc19_width, gc19_height)
+    give sanitize_rect({x: gc19_x, y: gc19_y, width: gc19_width, height: gc19_height})
+  end
+
+  to rect_is_empty(gc20_rect)
+    let gc20_r = sanitize_rect(gc20_rect)
+    if gc20_r.width <= 0 or gc20_r.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  to rect_contains(gc21_rect, gc21_px, gc21_py)
+    if not (is_finite_number(gc21_px)) or not (is_finite_number(gc21_py)) then
+      give no
+    end
+    let gc21_r = sanitize_rect(gc21_rect)
+    if gc21_r.width <= 0 or gc21_r.height <= 0 then
+      give no
+    end
+    if gc21_px < gc21_r.x or gc21_py < gc21_r.y then
+      give no
+    end
+    if gc21_px >= gc21_r.x + gc21_r.width or gc21_py >= gc21_r.y + gc21_r.height then
+      give no
+    end
+    give yes
+  end
+
+  to rect_contains_point(gc22_rect, gc22_point)
+    if is_record(gc22_point) then
+      give rect_contains(gc22_rect, gc22_point.x, gc22_point.y)
+    end
+    if is_list(gc22_point) then
+      if length of gc22_point < 2 then
+        give no
+      end
+      give rect_contains(gc22_rect, gc22_point[0], gc22_point[1])
+    end
+    give no
+  end
+
+  to intersect_rects(gc23_a, gc23_b)
+    let gc23_ra = sanitize_rect(gc23_a)
+    let gc23_rb = sanitize_rect(gc23_b)
+    let gc23_x0 = gc23_ra.x
+    if gc23_rb.x > gc23_x0 then
+      set gc23_x0 to gc23_rb.x
+    end
+    let gc23_y0 = gc23_ra.y
+    if gc23_rb.y > gc23_y0 then
+      set gc23_y0 to gc23_rb.y
+    end
+    let gc23_ax1 = gc23_ra.x + gc23_ra.width
+    let gc23_bx1 = gc23_rb.x + gc23_rb.width
+    let gc23_x1 = gc23_ax1
+    if gc23_bx1 < gc23_x1 then
+      set gc23_x1 to gc23_bx1
+    end
+    let gc23_ay1 = gc23_ra.y + gc23_ra.height
+    let gc23_by1 = gc23_rb.y + gc23_rb.height
+    let gc23_y1 = gc23_ay1
+    if gc23_by1 < gc23_y1 then
+      set gc23_y1 to gc23_by1
+    end
+    let gc23_w = gc23_x1 - gc23_x0
+    if gc23_w < 0 then
+      set gc23_w to 0
+    end
+    let gc23_h = gc23_y1 - gc23_y0
+    if gc23_h < 0 then
+      set gc23_h to 0
+    end
+    if gc23_ra.width <= 0 or gc23_ra.height <= 0 or gc23_rb.width <= 0 or gc23_rb.height <= 0 then
+      give {x: gc23_x0, y: gc23_y0, width: 0, height: 0}
+    end
+    give {x: gc23_x0, y: gc23_y0, width: gc23_w, height: gc23_h}
+  end
+
+  to rect_intersects(gc24_a, gc24_b)
+    let gc24_r = intersect_rects(gc24_a, gc24_b)
+    if gc24_r.width > 0 and gc24_r.height > 0 then
+      give yes
+    end
+    give no
+  end
+
+  // ---------------------------------------------------------------------------
+  // Canvas construction and normalization
+  // ---------------------------------------------------------------------------
+
+  to blank_pixels(gc25_count)
+    let gc25_n = clamp_whole(gc25_count, 0, 0, max_pixels_value())
+    let gc25_out = []
+    let gc25_i = 0
+    while gc25_i < gc25_n
+      set gc25_out to push(gc25_out, "")
+      set gc25_i to gc25_i + 1
+    end
+    give gc25_out
+  end
+
+  to repeat_pixels(gc26_count, gc26_color)
+    let gc26_n = clamp_whole(gc26_count, 0, 0, max_pixels_value())
+    let gc26_out = []
+    let gc26_i = 0
+    while gc26_i < gc26_n
+      set gc26_out to push(gc26_out, gc26_color)
+      set gc26_i to gc26_i + 1
+    end
+    give gc26_out
+  end
+
+  to empty_canvas()
+    give {width: 0, height: 0, pixels: [], clip: {x: 0, y: 0, width: 0, height: 0}, clip_stack: []}
+  end
+
+  to sanitize_dimension(gc28_value)
+    give clamp_whole(gc28_value, 0, 0, max_dimension_value())
+  end
+
+  to new_canvas(gc29_width, gc29_height)
+    let gc29_w = sanitize_dimension(gc29_width)
+    let gc29_h = sanitize_dimension(gc29_height)
+    if gc29_w * gc29_h > max_pixels_value() then
+      give empty_canvas()
+    end
+    let gc29_pixels = blank_pixels(gc29_w * gc29_h)
+    give {width: gc29_w, height: gc29_h, pixels: gc29_pixels, clip: {x: 0, y: 0, width: gc29_w, height: gc29_h}, clip_stack: []}
+  end
+
+  to new_canvas_filled(gc30_width, gc30_height, gc30_fill)
+    let gc30_w = sanitize_dimension(gc30_width)
+    let gc30_h = sanitize_dimension(gc30_height)
+    if gc30_w * gc30_h > max_pixels_value() then
+      give empty_canvas()
+    end
+    let gc30_col = sanitize_color(gc30_fill)
+    let gc30_pixels = repeat_pixels(gc30_w * gc30_h, gc30_col)
+    give {width: gc30_w, height: gc30_h, pixels: gc30_pixels, clip: {x: 0, y: 0, width: gc30_w, height: gc30_h}, clip_stack: []}
+  end
+
+  to sanitize_canvas(gc31_canvas)
+    if not (is_record(gc31_canvas)) then
+      give empty_canvas()
+    end
+    let gc31_w = sanitize_dimension(gc31_canvas.width)
+    let gc31_h = sanitize_dimension(gc31_canvas.height)
+    if gc31_w * gc31_h > max_pixels_value() then
+      give empty_canvas()
+    end
+    let gc31_full = {x: 0, y: 0, width: gc31_w, height: gc31_h}
+    let gc31_pixels = gc31_canvas.pixels
+    if not (is_list(gc31_pixels)) then
+      set gc31_pixels to blank_pixels(gc31_w * gc31_h)
+    else
+      if length of gc31_pixels != gc31_w * gc31_h then
+        set gc31_pixels to blank_pixels(gc31_w * gc31_h)
+      end
+    end
+    let gc31_clip_rect_value = gc31_full
+    if is_record(gc31_canvas.clip) or is_list(gc31_canvas.clip) then
+      set gc31_clip_rect_value to intersect_rects(sanitize_rect(gc31_canvas.clip), gc31_full)
+    end
+    let gc31_stack = []
+    if is_list(gc31_canvas.clip_stack) then
+      let gc31_i = 0
+      let gc31_raw_stack = gc31_canvas.clip_stack
+      while gc31_i < length of gc31_raw_stack
+        set gc31_stack to push(gc31_stack, intersect_rects(sanitize_rect(gc31_raw_stack[gc31_i]), gc31_full))
+        set gc31_i to gc31_i + 1
+      end
+    end
+    give {width: gc31_w, height: gc31_h, pixels: gc31_pixels, clip: gc31_clip_rect_value, clip_stack: gc31_stack}
+  end
+
+  to canvas_bounds(gc32_canvas)
+    let gc32_c = sanitize_canvas(gc32_canvas)
+    give {x: 0, y: 0, width: gc32_c.width, height: gc32_c.height}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Pixel access and fill primitives
+  // ---------------------------------------------------------------------------
+
+  to pixel_index(gc33_canvas, gc33_x, gc33_y)
+    let gc33_c = sanitize_canvas(gc33_canvas)
+    if not (is_finite_number(gc33_x)) or not (is_finite_number(gc33_y)) then
+      give nothing
+    end
+    let gc33_px = floor(gc33_x)
+    let gc33_py = floor(gc33_y)
+    if gc33_px < 0 or gc33_py < 0 or gc33_px >= gc33_c.width or gc33_py >= gc33_c.height then
+      give nothing
+    end
+    give gc33_py * gc33_c.width + gc33_px
+  end
+
+  to in_bounds(gc34_canvas, gc34_x, gc34_y)
+    let gc34_c = sanitize_canvas(gc34_canvas)
+    if not (is_finite_number(gc34_x)) or not (is_finite_number(gc34_y)) then
+      give no
+    end
+    let gc34_px = floor(gc34_x)
+    let gc34_py = floor(gc34_y)
+    if gc34_px >= 0 and gc34_py >= 0 and gc34_px < gc34_c.width and gc34_py < gc34_c.height then
+      give yes
+    end
+    give no
+  end
+
+  to in_clip(gc35_canvas, gc35_x, gc35_y)
+    let gc35_c = sanitize_canvas(gc35_canvas)
+    if not (is_finite_number(gc35_x)) or not (is_finite_number(gc35_y)) then
+      give no
+    end
+    let gc35_px = floor(gc35_x)
+    let gc35_py = floor(gc35_y)
+    if rect_contains(gc35_c.clip, gc35_px, gc35_py) then
+      give yes
+    end
+    give no
+  end
+
+  to get_pixel(gc36_canvas, gc36_x, gc36_y)
+    let gc36_c = sanitize_canvas(gc36_canvas)
+    if gc36_c.width <= 0 or gc36_c.height <= 0 then
+      give ""
+    end
+    if not (is_finite_number(gc36_x)) or not (is_finite_number(gc36_y)) then
+      give ""
+    end
+    let gc36_px = floor(gc36_x)
+    let gc36_py = floor(gc36_y)
+    if gc36_px < 0 or gc36_py < 0 or gc36_px >= gc36_c.width or gc36_py >= gc36_c.height then
+      give ""
+    end
+    give gc36_c.pixels[gc36_py * gc36_c.width + gc36_px]
+  end
+
+  to set_pixel_raw(gc37_canvas, gc37_px, gc37_py, gc37_col)
+    if gc37_canvas.width <= 0 or gc37_canvas.height <= 0 then
+      give gc37_canvas
+    end
+    if gc37_px < 0 or gc37_py < 0 or gc37_px >= gc37_canvas.width or gc37_py >= gc37_canvas.height then
+      give gc37_canvas
+    end
+    let gc37_cl = gc37_canvas.clip
+    if gc37_px < gc37_cl.x or gc37_py < gc37_cl.y or gc37_px >= gc37_cl.x + gc37_cl.width or gc37_py >= gc37_cl.y + gc37_cl.height then
+      give gc37_canvas
+    end
+    let gc37_idx = gc37_py * gc37_canvas.width + gc37_px
+    let gc37_old = gc37_canvas.pixels
+    let gc37_out = []
+    let gc37_i = 0
+    while gc37_i < length of gc37_old
+      if gc37_i == gc37_idx then
+        set gc37_out to push(gc37_out, gc37_col)
+      else
+        set gc37_out to push(gc37_out, gc37_old[gc37_i])
+      end
+      set gc37_i to gc37_i + 1
+    end
+    give {width: gc37_canvas.width, height: gc37_canvas.height, pixels: gc37_out, clip: gc37_canvas.clip, clip_stack: gc37_canvas.clip_stack}
+  end
+
+  to set_pixel(gc38_canvas, gc38_x, gc38_y, gc38_color)
+    let gc38_c = sanitize_canvas(gc38_canvas)
+    let gc38_raw = gc38_color
+    let gc38_col = sanitize_color(gc38_raw)
+    if gc38_col == "" and not (is_transparent(gc38_raw)) then
+      give gc38_c
+    end
+    if not (is_finite_number(gc38_x)) or not (is_finite_number(gc38_y)) then
+      give gc38_c
+    end
+    let gc38_px = floor(gc38_x)
+    let gc38_py = floor(gc38_y)
+    let gc38_out = set_pixel_raw(gc38_c, gc38_px, gc38_py, gc38_col)
+    give gc38_out
+  end
+
+  to clear(gc39_canvas, gc39_color)
+    let gc39_c = sanitize_canvas(gc39_canvas)
+    let gc39_raw = gc39_color
+    let gc39_col = sanitize_color(gc39_raw)
+    if gc39_col == "" and not (is_transparent(gc39_raw)) then
+      give gc39_c
+    end
+    if gc39_c.width <= 0 or gc39_c.height <= 0 then
+      give empty_canvas()
+    end
+    let gc39_pixels = repeat_pixels(gc39_c.width * gc39_c.height, gc39_col)
+    let gc39_full = {x: 0, y: 0, width: gc39_c.width, height: gc39_c.height}
+    give {width: gc39_c.width, height: gc39_c.height, pixels: gc39_pixels, clip: gc39_full, clip_stack: []}
+  end
+
+  to canvas_fill(gc40_canvas, gc40_color)
+    give clear(gc40_canvas, gc40_color)
+  end
+
+  to fill_rect(gc41_canvas, gc41_x, gc41_y, gc41_width, gc41_height, gc41_color)
+    let gc41_c = sanitize_canvas(gc41_canvas)
+    let gc41_raw = gc41_color
+    let gc41_col = sanitize_color(gc41_raw)
+    if gc41_col == "" and not (is_transparent(gc41_raw)) then
+      give gc41_c
+    end
+    if gc41_c.width <= 0 or gc41_c.height <= 0 then
+      give gc41_c
+    end
+    let gc41_rect = sanitize_rect({x: gc41_x, y: gc41_y, width: gc41_width, height: gc41_height})
+    let gc41_area = intersect_rects(gc41_rect, gc41_c.clip)
+    if gc41_area.width <= 0 or gc41_area.height <= 0 then
+      give gc41_c
+    end
+    let gc41_x1 = gc41_area.x + gc41_area.width
+    let gc41_y1 = gc41_area.y + gc41_area.height
+    let gc41_out = []
+    let gc41_py = 0
+    while gc41_py < gc41_c.height
+      let gc41_px = 0
+      while gc41_px < gc41_c.width
+        if gc41_px >= gc41_area.x and gc41_px < gc41_x1 and gc41_py >= gc41_area.y and gc41_py < gc41_y1 then
+          set gc41_out to push(gc41_out, gc41_col)
+        else
+          set gc41_out to push(gc41_out, gc41_c.pixels[gc41_py * gc41_c.width + gc41_px])
+        end
+        set gc41_px to gc41_px + 1
+      end
+      set gc41_py to gc41_py + 1
+    end
+    give {width: gc41_c.width, height: gc41_c.height, pixels: gc41_out, clip: gc41_c.clip, clip_stack: gc41_c.clip_stack}
+  end
+
+  to stroke_rect_with(gc42_canvas, gc42_x, gc42_y, gc42_width, gc42_height, gc42_thickness, gc42_color)
+    let gc42_c = sanitize_canvas(gc42_canvas)
+    let gc42_raw = gc42_color
+    let gc42_col = sanitize_color(gc42_raw)
+    if gc42_col == "" and not (is_transparent(gc42_raw)) then
+      give gc42_c
+    end
+    let gc42_rect = sanitize_rect({x: gc42_x, y: gc42_y, width: gc42_width, height: gc42_height})
+    if gc42_rect.width <= 0 or gc42_rect.height <= 0 then
+      give gc42_c
+    end
+    if not (is_finite_number(gc42_thickness)) then
+      give gc42_c
+    end
+    let gc42_t = floor(gc42_thickness)
+    if gc42_t < 1 then
+      give gc42_c
+    end
+    if gc42_t > gc42_rect.width then
+      set gc42_t to gc42_rect.width
+    end
+    if gc42_t > gc42_rect.height then
+      set gc42_t to gc42_rect.height
+    end
+    let gc42_out = fill_rect(gc42_c, gc42_rect.x, gc42_rect.y, gc42_rect.width, gc42_t, gc42_col)
+    set gc42_out to fill_rect(gc42_out, gc42_rect.x, gc42_rect.y + gc42_rect.height - gc42_t, gc42_rect.width, gc42_t, gc42_col)
+    set gc42_out to fill_rect(gc42_out, gc42_rect.x, gc42_rect.y, gc42_t, gc42_rect.height, gc42_col)
+    set gc42_out to fill_rect(gc42_out, gc42_rect.x + gc42_rect.width - gc42_t, gc42_rect.y, gc42_t, gc42_rect.height, gc42_col)
+    give gc42_out
+  end
+
+  to stroke_rect(gc43_canvas, gc43_x, gc43_y, gc43_width, gc43_height, gc43_color)
+    give stroke_rect_with(gc43_canvas, gc43_x, gc43_y, gc43_width, gc43_height, 1, gc43_color)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Clipping
+  // ---------------------------------------------------------------------------
+
+  to set_clip(gc44_canvas, gc44_rect)
+    let gc44_c = sanitize_canvas(gc44_canvas)
+    let gc44_next = intersect_rects(sanitize_rect(gc44_rect), {x: 0, y: 0, width: gc44_c.width, height: gc44_c.height})
+    give {width: gc44_c.width, height: gc44_c.height, pixels: gc44_c.pixels, clip: gc44_next, clip_stack: gc44_c.clip_stack}
+  end
+
+  to with_clip(gc45_canvas, gc45_rect)
+    let gc45_c = sanitize_canvas(gc45_canvas)
+    let gc45_next = intersect_rects(sanitize_rect(gc45_rect), gc45_c.clip)
+    give {width: gc45_c.width, height: gc45_c.height, pixels: gc45_c.pixels, clip: gc45_next, clip_stack: gc45_c.clip_stack}
+  end
+
+  to clip_rect(gc46_canvas, gc46_rect)
+    give with_clip(gc46_canvas, gc46_rect)
+  end
+
+  to push_clip(gc47_canvas, gc47_rect)
+    let gc47_c = sanitize_canvas(gc47_canvas)
+    let gc47_next = intersect_rects(sanitize_rect(gc47_rect), gc47_c.clip)
+    let gc47_stack = push(gc47_c.clip_stack, gc47_c.clip)
+    give {width: gc47_c.width, height: gc47_c.height, pixels: gc47_c.pixels, clip: gc47_next, clip_stack: gc47_stack}
+  end
+
+  to pop_clip(gc48_canvas)
+    let gc48_c = sanitize_canvas(gc48_canvas)
+    let gc48_n = length of gc48_c.clip_stack
+    if gc48_n <= 0 then
+      give gc48_c
+    end
+    let gc48_prev = gc48_c.clip_stack[gc48_n - 1]
+    let gc48_stack = take(gc48_c.clip_stack, gc48_n - 1)
+    give {width: gc48_c.width, height: gc48_c.height, pixels: gc48_c.pixels, clip: gc48_prev, clip_stack: gc48_stack}
+  end
+
+  to reset_clip(gc49_canvas)
+    let gc49_c = sanitize_canvas(gc49_canvas)
+    let gc49_full = {x: 0, y: 0, width: gc49_c.width, height: gc49_c.height}
+    give {width: gc49_c.width, height: gc49_c.height, pixels: gc49_c.pixels, clip: gc49_full, clip_stack: []}
+  end
+
+  to clear_clip(gc50_canvas)
+    give reset_clip(gc50_canvas)
+  end
+
+  to clip_of(gc51_canvas)
+    let gc51_c = sanitize_canvas(gc51_canvas)
+    give gc51_c.clip
+  end
+
+  // ---------------------------------------------------------------------------
+  // Lines (Liang-Barsky clip + Bresenham rasterization)
+  // ---------------------------------------------------------------------------
+
+  to clip_line_edge(gc52_p, gc52_q, gc52_t0, gc52_t1)
+    let gc52_lo = gc52_t0
+    let gc52_hi = gc52_t1
+    let gc52_ok = yes
+    if gc52_p == 0 then
+      if gc52_q < 0 then
+        set gc52_ok to no
+      end
+    else
+      let gc52_r = gc52_q / gc52_p
+      if gc52_p < 0 then
+        if gc52_r > gc52_hi then
+          set gc52_ok to no
+        else
+          if gc52_r > gc52_lo then
+            set gc52_lo to gc52_r
+          end
+        end
+      else
+        if gc52_r < gc52_lo then
+          set gc52_ok to no
+        else
+          if gc52_r < gc52_hi then
+            set gc52_hi to gc52_r
+          end
+        end
+      end
+    end
+    give {ok: gc52_ok, t0: gc52_lo, t1: gc52_hi}
+  end
+
+  to clip_line_to_rect(gc53_x1, gc53_y1, gc53_x2, gc53_y2, gc53_rect)
+    let gc53_r = sanitize_rect(gc53_rect)
+    if gc53_r.width <= 0 or gc53_r.height <= 0 then
+      give {ok: no, x1: 0, y1: 0, x2: 0, y2: 0}
+    end
+    let gc53_xmin = gc53_r.x
+    let gc53_xmax = gc53_r.x + gc53_r.width - 1
+    let gc53_ymin = gc53_r.y
+    let gc53_ymax = gc53_r.y + gc53_r.height - 1
+    let gc53_dx = gc53_x2 - gc53_x1
+    let gc53_dy = gc53_y2 - gc53_y1
+    let gc53_t0 = 0.0
+    let gc53_t1 = 1.0
+    let gc53_ok = yes
+    if gc53_ok then
+      let gc53_a = clip_line_edge(0 - gc53_dx, gc53_x1 - gc53_xmin, gc53_t0, gc53_t1)
+      if gc53_a.ok then
+        set gc53_t0 to gc53_a.t0
+        set gc53_t1 to gc53_a.t1
+      else
+        set gc53_ok to no
+      end
+    end
+    if gc53_ok then
+      let gc53_b = clip_line_edge(gc53_dx, gc53_xmax - gc53_x1, gc53_t0, gc53_t1)
+      if gc53_b.ok then
+        set gc53_t0 to gc53_b.t0
+        set gc53_t1 to gc53_b.t1
+      else
+        set gc53_ok to no
+      end
+    end
+    if gc53_ok then
+      let gc53_c1 = clip_line_edge(0 - gc53_dy, gc53_y1 - gc53_ymin, gc53_t0, gc53_t1)
+      if gc53_c1.ok then
+        set gc53_t0 to gc53_c1.t0
+        set gc53_t1 to gc53_c1.t1
+      else
+        set gc53_ok to no
+      end
+    end
+    if gc53_ok then
+      let gc53_d = clip_line_edge(gc53_dy, gc53_ymax - gc53_y1, gc53_t0, gc53_t1)
+      if gc53_d.ok then
+        set gc53_t0 to gc53_d.t0
+        set gc53_t1 to gc53_d.t1
+      else
+        set gc53_ok to no
+      end
+    end
+    if not gc53_ok then
+      give {ok: no, x1: 0, y1: 0, x2: 0, y2: 0}
+    end
+    if gc53_t0 > gc53_t1 then
+      give {ok: no, x1: 0, y1: 0, x2: 0, y2: 0}
+    end
+    let gc53_rx1 = round(gc53_x1 + gc53_dx * gc53_t0)
+    let gc53_ry1 = round(gc53_y1 + gc53_dy * gc53_t0)
+    let gc53_rx2 = round(gc53_x1 + gc53_dx * gc53_t1)
+    let gc53_ry2 = round(gc53_y1 + gc53_dy * gc53_t1)
+    give {ok: yes, x1: gc53_rx1, y1: gc53_ry1, x2: gc53_rx2, y2: gc53_ry2}
+  end
+
+  to draw_line(gc54_canvas, gc54_x1, gc54_y1, gc54_x2, gc54_y2, gc54_color)
+    let gc54_c = sanitize_canvas(gc54_canvas)
+    let gc54_raw = gc54_color
+    let gc54_col = sanitize_color(gc54_raw)
+    if gc54_col == "" and not (is_transparent(gc54_raw)) then
+      give gc54_c
+    end
+    if gc54_c.width <= 0 or gc54_c.height <= 0 then
+      give gc54_c
+    end
+    if gc54_c.clip.width <= 0 or gc54_c.clip.height <= 0 then
+      give gc54_c
+    end
+    if not (is_finite_number(gc54_x1)) or not (is_finite_number(gc54_y1)) then
+      give gc54_c
+    end
+    if not (is_finite_number(gc54_x2)) or not (is_finite_number(gc54_y2)) then
+      give gc54_c
+    end
+    let gc54_cx1 = clamp_float_coord(gc54_x1, 0)
+    let gc54_cy1 = clamp_float_coord(gc54_y1, 0)
+    let gc54_cx2 = clamp_float_coord(gc54_x2, 0)
+    let gc54_cy2 = clamp_float_coord(gc54_y2, 0)
+    let gc54_clipped = clip_line_to_rect(gc54_cx1, gc54_cy1, gc54_cx2, gc54_cy2, gc54_c.clip)
+    if not gc54_clipped.ok then
+      give gc54_c
+    end
+    let gc54_x = gc54_clipped.x1
+    let gc54_y = gc54_clipped.y1
+    let gc54_xend = gc54_clipped.x2
+    let gc54_yend = gc54_clipped.y2
+    let gc54_dx = gc54_xend - gc54_x
+    if gc54_dx < 0 then
+      set gc54_dx to 0 - gc54_dx
+    end
+    let gc54_dy = gc54_yend - gc54_y
+    if gc54_dy < 0 then
+      set gc54_dy to 0 - gc54_dy
+    end
+    let gc54_sx = 1
+    if gc54_x > gc54_xend then
+      set gc54_sx to 0 - 1
+    end
+    let gc54_sy = 1
+    if gc54_y > gc54_yend then
+      set gc54_sy to 0 - 1
+    end
+    let gc54_err = gc54_dx - gc54_dy
+    let gc54_out = gc54_c
+    let gc54_steps = 0
+    let gc54_done = no
+    while not gc54_done and gc54_steps <= max_line_steps_value()
+      set gc54_out to set_pixel_raw(gc54_out, gc54_x, gc54_y, gc54_col)
+      if gc54_x == gc54_xend and gc54_y == gc54_yend then
+        set gc54_done to yes
+      else
+        let gc54_e2 = gc54_err * 2
+        if gc54_e2 > 0 - gc54_dy then
+          set gc54_err to gc54_err - gc54_dy
+          set gc54_x to gc54_x + gc54_sx
+        end
+        if gc54_e2 < gc54_dx then
+          set gc54_err to gc54_err + gc54_dx
+          set gc54_y to gc54_y + gc54_sy
+        end
+      end
+      set gc54_steps to gc54_steps + 1
+    end
+    give gc54_out
+  end
+
+  to stroke_line(gc55_canvas, gc55_x1, gc55_y1, gc55_x2, gc55_y2, gc55_color)
+    give draw_line(gc55_canvas, gc55_x1, gc55_y1, gc55_x2, gc55_y2, gc55_color)
+  end
+
+  to line(gc56_canvas, gc56_x1, gc56_y1, gc56_x2, gc56_y2, gc56_color)
+    give draw_line(gc56_canvas, gc56_x1, gc56_y1, gc56_x2, gc56_y2, gc56_color)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Rounded rectangles
+  // ---------------------------------------------------------------------------
+
+  to rounded_contains(gc57_px, gc57_py, gc57_rx, gc57_ry, gc57_rw, gc57_rh, gc57_rad)
+    if gc57_rw <= 0 or gc57_rh <= 0 then
+      give no
+    end
+    if gc57_px < gc57_rx or gc57_py < gc57_ry or gc57_px >= gc57_rx + gc57_rw or gc57_py >= gc57_ry + gc57_rh then
+      give no
+    end
+    if gc57_rad <= 0 then
+      give yes
+    end
+    let gc57_cx = gc57_px + 0.5
+    let gc57_cy = gc57_py + 0.5
+    let gc57_r2 = gc57_rad * gc57_rad
+    if gc57_px < gc57_rx + gc57_rad and gc57_py < gc57_ry + gc57_rad then
+      let gc57_dx = gc57_cx - (gc57_rx + gc57_rad)
+      let gc57_dy = gc57_cy - (gc57_ry + gc57_rad)
+      if gc57_dx * gc57_dx + gc57_dy * gc57_dy > gc57_r2 then
+        give no
+      end
+    end
+    let gc57_right = gc57_rx + gc57_rw - gc57_rad
+    if gc57_px >= gc57_right and gc57_py < gc57_ry + gc57_rad then
+      let gc57_dx = gc57_cx - gc57_right
+      let gc57_dy = gc57_cy - (gc57_ry + gc57_rad)
+      if gc57_dx * gc57_dx + gc57_dy * gc57_dy > gc57_r2 then
+        give no
+      end
+    end
+    let gc57_bottom = gc57_ry + gc57_rh - gc57_rad
+    if gc57_px < gc57_rx + gc57_rad and gc57_py >= gc57_bottom then
+      let gc57_dx = gc57_cx - (gc57_rx + gc57_rad)
+      let gc57_dy = gc57_cy - gc57_bottom
+      if gc57_dx * gc57_dx + gc57_dy * gc57_dy > gc57_r2 then
+        give no
+      end
+    end
+    if gc57_px >= gc57_right and gc57_py >= gc57_bottom then
+      let gc57_dx = gc57_cx - gc57_right
+      let gc57_dy = gc57_cy - gc57_bottom
+      if gc57_dx * gc57_dx + gc57_dy * gc57_dy > gc57_r2 then
+        give no
+      end
+    end
+    give yes
+  end
+
+  to fill_rounded_rect(gc58_canvas, gc58_x, gc58_y, gc58_width, gc58_height, gc58_radius, gc58_color)
+    let gc58_c = sanitize_canvas(gc58_canvas)
+    let gc58_raw = gc58_color
+    let gc58_col = sanitize_color(gc58_raw)
+    if gc58_col == "" and not (is_transparent(gc58_raw)) then
+      give gc58_c
+    end
+    if gc58_c.width <= 0 or gc58_c.height <= 0 then
+      give gc58_c
+    end
+    let gc58_rect = sanitize_rect({x: gc58_x, y: gc58_y, width: gc58_width, height: gc58_height})
+    if gc58_rect.width <= 0 or gc58_rect.height <= 0 then
+      give gc58_c
+    end
+    let gc58_min_dim = gc58_rect.width
+    if gc58_rect.height < gc58_min_dim then
+      set gc58_min_dim to gc58_rect.height
+    end
+    let gc58_max_rad = floor(gc58_min_dim / 2)
+    let gc58_rad = clamp_whole(gc58_radius, 0, 0, gc58_max_rad)
+    if gc58_rad <= 0 then
+      give fill_rect(gc58_c, gc58_rect.x, gc58_rect.y, gc58_rect.width, gc58_rect.height, gc58_col)
+    end
+    let gc58_clip_x0 = gc58_c.clip.x
+    let gc58_clip_y0 = gc58_c.clip.y
+    let gc58_clip_x1 = gc58_c.clip.x + gc58_c.clip.width
+    let gc58_clip_y1 = gc58_c.clip.y + gc58_c.clip.height
+    let gc58_out = []
+    let gc58_py = 0
+    while gc58_py < gc58_c.height
+      let gc58_px = 0
+      while gc58_px < gc58_c.width
+        let gc58_idx = gc58_py * gc58_c.width + gc58_px
+        let gc58_in_clip = gc58_px >= gc58_clip_x0 and gc58_px < gc58_clip_x1 and gc58_py >= gc58_clip_y0 and gc58_py < gc58_clip_y1
+        if gc58_in_clip and rounded_contains(gc58_px, gc58_py, gc58_rect.x, gc58_rect.y, gc58_rect.width, gc58_rect.height, gc58_rad) then
+          set gc58_out to push(gc58_out, gc58_col)
+        else
+          set gc58_out to push(gc58_out, gc58_c.pixels[gc58_idx])
+        end
+        set gc58_px to gc58_px + 1
+      end
+      set gc58_py to gc58_py + 1
+    end
+    give {width: gc58_c.width, height: gc58_c.height, pixels: gc58_out, clip: gc58_c.clip, clip_stack: gc58_c.clip_stack}
+  end
+
+  to stroke_rounded_rect(gc59_canvas, gc59_x, gc59_y, gc59_width, gc59_height, gc59_radius, gc59_thickness, gc59_color)
+    let gc59_c = sanitize_canvas(gc59_canvas)
+    let gc59_raw = gc59_color
+    let gc59_col = sanitize_color(gc59_raw)
+    if gc59_col == "" and not (is_transparent(gc59_raw)) then
+      give gc59_c
+    end
+    if gc59_c.width <= 0 or gc59_c.height <= 0 then
+      give gc59_c
+    end
+    let gc59_rect = sanitize_rect({x: gc59_x, y: gc59_y, width: gc59_width, height: gc59_height})
+    if gc59_rect.width <= 0 or gc59_rect.height <= 0 then
+      give gc59_c
+    end
+    if not (is_finite_number(gc59_thickness)) then
+      give gc59_c
+    end
+    let gc59_t = floor(gc59_thickness)
+    if gc59_t < 1 then
+      give gc59_c
+    end
+    let gc59_min_dim = gc59_rect.width
+    if gc59_rect.height < gc59_min_dim then
+      set gc59_min_dim to gc59_rect.height
+    end
+    let gc59_max_rad = floor(gc59_min_dim / 2)
+    let gc59_rad = clamp_whole(gc59_radius, 0, 0, gc59_max_rad)
+    if gc59_rad <= 0 then
+      give stroke_rect_with(gc59_c, gc59_rect.x, gc59_rect.y, gc59_rect.width, gc59_rect.height, gc59_t, gc59_col)
+    end
+    let gc59_iw = gc59_rect.width - gc59_t * 2
+    let gc59_ih = gc59_rect.height - gc59_t * 2
+    let gc59_has_inner = no
+    let gc59_ix = gc59_rect.x + gc59_t
+    let gc59_iy = gc59_rect.y + gc59_t
+    let gc59_irad = 0
+    if gc59_iw > 0 and gc59_ih > 0 and gc59_t < gc59_rect.width and gc59_t < gc59_rect.height then
+      set gc59_has_inner to yes
+      let gc59_inner_min = gc59_iw
+      if gc59_ih < gc59_inner_min then
+        set gc59_inner_min to gc59_ih
+      end
+      let gc59_inner_max = floor(gc59_inner_min / 2)
+      set gc59_irad to gc59_rad - gc59_t
+      if gc59_irad < 0 then
+        set gc59_irad to 0
+      end
+      if gc59_irad > gc59_inner_max then
+        set gc59_irad to gc59_inner_max
+      end
+    end
+    let gc59_clip_x0 = gc59_c.clip.x
+    let gc59_clip_y0 = gc59_c.clip.y
+    let gc59_clip_x1 = gc59_c.clip.x + gc59_c.clip.width
+    let gc59_clip_y1 = gc59_c.clip.y + gc59_c.clip.height
+    let gc59_out = []
+    let gc59_py = 0
+    while gc59_py < gc59_c.height
+      let gc59_px = 0
+      while gc59_px < gc59_c.width
+        let gc59_idx = gc59_py * gc59_c.width + gc59_px
+        let gc59_paint = no
+        if gc59_px >= gc59_clip_x0 and gc59_px < gc59_clip_x1 and gc59_py >= gc59_clip_y0 and gc59_py < gc59_clip_y1 then
+          if rounded_contains(gc59_px, gc59_py, gc59_rect.x, gc59_rect.y, gc59_rect.width, gc59_rect.height, gc59_rad) then
+            set gc59_paint to yes
+          end
+          if gc59_has_inner and rounded_contains(gc59_px, gc59_py, gc59_ix, gc59_iy, gc59_iw, gc59_ih, gc59_irad) then
+            set gc59_paint to no
+          end
+        end
+        if gc59_paint then
+          set gc59_out to push(gc59_out, gc59_col)
+        else
+          set gc59_out to push(gc59_out, gc59_c.pixels[gc59_idx])
+        end
+        set gc59_px to gc59_px + 1
+      end
+      set gc59_py to gc59_py + 1
+    end
+    give {width: gc59_c.width, height: gc59_c.height, pixels: gc59_out, clip: gc59_c.clip, clip_stack: gc59_c.clip_stack}
+  end
+
+  to rounded_rect(gc60_canvas, gc60_x, gc60_y, gc60_width, gc60_height, gc60_radius, gc60_color)
+    give fill_rounded_rect(gc60_canvas, gc60_x, gc60_y, gc60_width, gc60_height, gc60_radius, gc60_color)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Circles
+  // ---------------------------------------------------------------------------
+
+  to fill_circle(gc61_canvas, gc61_cx, gc61_cy, gc61_radius, gc61_color)
+    let gc61_c = sanitize_canvas(gc61_canvas)
+    let gc61_raw = gc61_color
+    let gc61_col = sanitize_color(gc61_raw)
+    if gc61_col == "" and not (is_transparent(gc61_raw)) then
+      give gc61_c
+    end
+    if gc61_c.width <= 0 or gc61_c.height <= 0 then
+      give gc61_c
+    end
+    if not (is_finite_number(gc61_cx)) or not (is_finite_number(gc61_cy)) then
+      give gc61_c
+    end
+    if not (is_finite_number(gc61_radius)) then
+      give gc61_c
+    end
+    if gc61_radius < 0 then
+      give gc61_c
+    end
+    let gc61_fcx = clamp_float_coord(gc61_cx, 0)
+    let gc61_fcy = clamp_float_coord(gc61_cy, 0)
+    let gc61_r = sanitize_float(gc61_radius, 0, 0, max_coord_value())
+    let gc61_r2 = gc61_r * gc61_r
+    let gc61_clip_x0 = gc61_c.clip.x
+    let gc61_clip_y0 = gc61_c.clip.y
+    let gc61_clip_x1 = gc61_c.clip.x + gc61_c.clip.width
+    let gc61_clip_y1 = gc61_c.clip.y + gc61_c.clip.height
+    let gc61_out = []
+    let gc61_py = 0
+    while gc61_py < gc61_c.height
+      let gc61_px = 0
+      while gc61_px < gc61_c.width
+        let gc61_idx = gc61_py * gc61_c.width + gc61_px
+        if gc61_px >= gc61_clip_x0 and gc61_px < gc61_clip_x1 and gc61_py >= gc61_clip_y0 and gc61_py < gc61_clip_y1 then
+          let gc61_dx = gc61_px - gc61_fcx
+          let gc61_dy = gc61_py - gc61_fcy
+          if gc61_dx * gc61_dx + gc61_dy * gc61_dy <= gc61_r2 then
+            set gc61_out to push(gc61_out, gc61_col)
+          else
+            set gc61_out to push(gc61_out, gc61_c.pixels[gc61_idx])
+          end
+        else
+          set gc61_out to push(gc61_out, gc61_c.pixels[gc61_idx])
+        end
+        set gc61_px to gc61_px + 1
+      end
+      set gc61_py to gc61_py + 1
+    end
+    give {width: gc61_c.width, height: gc61_c.height, pixels: gc61_out, clip: gc61_c.clip, clip_stack: gc61_c.clip_stack}
+  end
+
+  to stroke_circle(gc62_canvas, gc62_cx, gc62_cy, gc62_radius, gc62_thickness, gc62_color)
+    let gc62_c = sanitize_canvas(gc62_canvas)
+    let gc62_raw = gc62_color
+    let gc62_col = sanitize_color(gc62_raw)
+    if gc62_col == "" and not (is_transparent(gc62_raw)) then
+      give gc62_c
+    end
+    if gc62_c.width <= 0 or gc62_c.height <= 0 then
+      give gc62_c
+    end
+    if not (is_finite_number(gc62_cx)) or not (is_finite_number(gc62_cy)) then
+      give gc62_c
+    end
+    if not (is_finite_number(gc62_radius)) then
+      give gc62_c
+    end
+    if gc62_radius <= 0 then
+      give gc62_c
+    end
+    if not (is_finite_number(gc62_thickness)) then
+      give gc62_c
+    end
+    if gc62_thickness <= 0 then
+      give gc62_c
+    end
+    let gc62_fcx = clamp_float_coord(gc62_cx, 0)
+    let gc62_fcy = clamp_float_coord(gc62_cy, 0)
+    let gc62_r = sanitize_float(gc62_radius, 0, 0, max_coord_value())
+    let gc62_t = sanitize_float(gc62_thickness, 1, 0, max_coord_value())
+    let gc62_inner = gc62_r - gc62_t
+    let gc62_has_inner = gc62_inner >= 0
+    let gc62_r2 = gc62_r * gc62_r
+    let gc62_inner2 = gc62_inner * gc62_inner
+    let gc62_clip_x0 = gc62_c.clip.x
+    let gc62_clip_y0 = gc62_c.clip.y
+    let gc62_clip_x1 = gc62_c.clip.x + gc62_c.clip.width
+    let gc62_clip_y1 = gc62_c.clip.y + gc62_c.clip.height
+    let gc62_out = []
+    let gc62_py = 0
+    while gc62_py < gc62_c.height
+      let gc62_px = 0
+      while gc62_px < gc62_c.width
+        let gc62_idx = gc62_py * gc62_c.width + gc62_px
+        let gc62_paint = no
+        if gc62_px >= gc62_clip_x0 and gc62_px < gc62_clip_x1 and gc62_py >= gc62_clip_y0 and gc62_py < gc62_clip_y1 then
+          let gc62_dx = gc62_px - gc62_fcx
+          let gc62_dy = gc62_py - gc62_fcy
+          let gc62_d2 = gc62_dx * gc62_dx + gc62_dy * gc62_dy
+          if gc62_d2 <= gc62_r2 then
+            if not gc62_has_inner or gc62_d2 > gc62_inner2 then
+              set gc62_paint to yes
+            end
+          end
+        end
+        if gc62_paint then
+          set gc62_out to push(gc62_out, gc62_col)
+        else
+          set gc62_out to push(gc62_out, gc62_c.pixels[gc62_idx])
+        end
+        set gc62_px to gc62_px + 1
+      end
+      set gc62_py to gc62_py + 1
+    end
+    give {width: gc62_c.width, height: gc62_c.height, pixels: gc62_out, clip: gc62_c.clip, clip_stack: gc62_c.clip_stack}
+  end
+
+  to circle(gc63_canvas, gc63_cx, gc63_cy, gc63_radius, gc63_color)
+    give fill_circle(gc63_canvas, gc63_cx, gc63_cy, gc63_radius, gc63_color)
+  end
+
+  to draw_circle(gc64_canvas, gc64_cx, gc64_cy, gc64_radius, gc64_color)
+    give fill_circle(gc64_canvas, gc64_cx, gc64_cy, gc64_radius, gc64_color)
+  end
+
+  to outline_circle(gc65_canvas, gc65_cx, gc65_cy, gc65_radius, gc65_color)
+    give stroke_circle(gc65_canvas, gc65_cx, gc65_cy, gc65_radius, 1, gc65_color)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Blitting (source-over with transparent skipping)
+  // ---------------------------------------------------------------------------
+
+  to blit_region(gc66_dest, gc66_source, gc66_sx, gc66_sy, gc66_sw, gc66_sh, gc66_dx, gc66_dy)
+    let gc66_d = sanitize_canvas(gc66_dest)
+    let gc66_s = sanitize_canvas(gc66_source)
+    if gc66_d.width <= 0 or gc66_d.height <= 0 or gc66_s.width <= 0 or gc66_s.height <= 0 then
+      give gc66_d
+    end
+    if gc66_d.clip.width <= 0 or gc66_d.clip.height <= 0 then
+      give gc66_d
+    end
+    let gc66_sr = sanitize_rect({x: gc66_sx, y: gc66_sy, width: gc66_sw, height: gc66_sh})
+    if gc66_sr.width <= 0 or gc66_sr.height <= 0 then
+      give gc66_d
+    end
+    let gc66_tdx = clamp_coord(gc66_dx, 0)
+    let gc66_tdy = clamp_coord(gc66_dy, 0)
+    let gc66_clip_x0 = gc66_d.clip.x
+    let gc66_clip_y0 = gc66_d.clip.y
+    let gc66_clip_x1 = gc66_d.clip.x + gc66_d.clip.width
+    let gc66_clip_y1 = gc66_d.clip.y + gc66_d.clip.height
+    let gc66_out = []
+    let gc66_py = 0
+    while gc66_py < gc66_d.height
+      let gc66_px = 0
+      while gc66_px < gc66_d.width
+        let gc66_idx = gc66_py * gc66_d.width + gc66_px
+        let gc66_write = no
+        let gc66_new_col = ""
+        if gc66_px >= gc66_clip_x0 and gc66_px < gc66_clip_x1 and gc66_py >= gc66_clip_y0 and gc66_py < gc66_clip_y1 then
+          let gc66_lx = gc66_px - gc66_tdx
+          let gc66_ly = gc66_py - gc66_tdy
+          if gc66_lx >= 0 and gc66_ly >= 0 and gc66_lx < gc66_sr.width and gc66_ly < gc66_sr.height then
+            let gc66_src_x = gc66_sr.x + gc66_lx
+            let gc66_src_y = gc66_sr.y + gc66_ly
+            if gc66_src_x >= 0 and gc66_src_y >= 0 and gc66_src_x < gc66_s.width and gc66_src_y < gc66_s.height then
+              let gc66_raw_pixel = gc66_s.pixels[gc66_src_y * gc66_s.width + gc66_src_x]
+              let gc66_cpx = sanitize_color(gc66_raw_pixel)
+              if gc66_cpx != "" then
+                set gc66_write to yes
+                set gc66_new_col to gc66_cpx
+              end
+            end
+          end
+        end
+        if gc66_write then
+          set gc66_out to push(gc66_out, gc66_new_col)
+        else
+          set gc66_out to push(gc66_out, gc66_d.pixels[gc66_idx])
+        end
+        set gc66_px to gc66_px + 1
+      end
+      set gc66_py to gc66_py + 1
+    end
+    give {width: gc66_d.width, height: gc66_d.height, pixels: gc66_out, clip: gc66_d.clip, clip_stack: gc66_d.clip_stack}
+  end
+
+  to blit(gc67_dest, gc67_source, gc67_dx, gc67_dy)
+    let gc67_s = sanitize_canvas(gc67_source)
+    give blit_region(gc67_dest, gc67_s, 0, 0, gc67_s.width, gc67_s.height, gc67_dx, gc67_dy)
+  end
+
+  to copy_rect(gc68_dest, gc68_source, gc68_sx, gc68_sy, gc68_sw, gc68_sh, gc68_dx, gc68_dy)
+    give blit_region(gc68_dest, gc68_source, gc68_sx, gc68_sy, gc68_sw, gc68_sh, gc68_dx, gc68_dy)
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI target (deterministic ASCII / grapheme-safe rows)
+  // ---------------------------------------------------------------------------
+
+  to pixel_char(gc69_value)
+    let gc69_c = sanitize_color(gc69_value)
+    if gc69_c == "" then
+      give " "
+    end
+    give "#"
+  end
+
+  to glyph_or(gc70_value, gc70_fallback)
+    if not (is_text(gc70_value)) then
+      give gc70_fallback
+    end
+    if text.grapheme_count(gc70_value) == 0 then
+      give gc70_fallback
+    end
+    give text.graphemes(gc70_value)[0]
+  end
+
+  to tui_rows_with(gc71_canvas, gc71_on_glyph, gc71_off_glyph)
+    let gc71_c = sanitize_canvas(gc71_canvas)
+    let gc71_on = glyph_or(gc71_on_glyph, "#")
+    let gc71_off = glyph_or(gc71_off_glyph, " ")
+    let gc71_rows = []
+    let gc71_py = 0
+    while gc71_py < gc71_c.height
+      let gc71_chars = []
+      let gc71_px = 0
+      while gc71_px < gc71_c.width
+        let gc71_value = gc71_c.pixels[gc71_py * gc71_c.width + gc71_px]
+        let gc71_cell = gc71_off
+        if is_text(gc71_value) then
+          if gc71_value != "" and gc71_value != "transparent" and gc71_value != "none" then
+            set gc71_cell to gc71_on
+          end
+        end
+        set gc71_chars to push(gc71_chars, gc71_cell)
+        set gc71_px to gc71_px + 1
+      end
+      set gc71_rows to push(gc71_rows, join(gc71_chars, ""))
+      set gc71_py to gc71_py + 1
+    end
+    give gc71_rows
+  end
+
+  to tui_rows(gc72_canvas)
+    give tui_rows_with(gc72_canvas, "#", " ")
+  end
+
+  to render_tui_with(gc73_canvas, gc73_on_glyph, gc73_off_glyph)
+    let gc73_c = sanitize_canvas(gc73_canvas)
+    if gc73_c.width <= 0 or gc73_c.height <= 0 then
+      give ""
+    end
+    let gc73_rows = tui_rows_with(gc73_c, gc73_on_glyph, gc73_off_glyph)
+    give join(gc73_rows, "\n")
+  end
+
+  to render_tui(gc74_canvas)
+    give render_tui_with(gc74_canvas, "#", " ")
+  end
+
+  // ---------------------------------------------------------------------------
+  // rbos framebuffer / WASM command-stream targets
+  // ---------------------------------------------------------------------------
+
+  to sanitize_layout(gc75_layout, gc75_canvas)
+    let gc75_c = sanitize_canvas(gc75_canvas)
+    let gc75_src = gc75_layout
+    if not (is_record(gc75_src)) then
+      set gc75_src to {}
+    end
+    let gc75_lx = clamp_coord(gc75_src.x, 0)
+    let gc75_ly = clamp_coord(gc75_src.y, 0)
+    let gc75_lw = clamp_whole(gc75_src.width, gc75_c.width, 0, max_frame_dimension_value())
+    let gc75_lh = clamp_whole(gc75_src.height, gc75_c.height, 0, max_frame_dimension_value())
+    let gc75_bg = sanitize_color(gc75_src.background)
+    give {x: gc75_lx, y: gc75_ly, width: gc75_lw, height: gc75_lh, bg: gc75_bg}
+  end
+
+  to render_frame(gc76_target, gc76_canvas, gc76_layout)
+    let gc76_c = sanitize_canvas(gc76_canvas)
+    let gc76_lay = sanitize_layout(gc76_layout, gc76_c)
+    let gc76_commands = []
+    if gc76_lay.width > 0 and gc76_lay.height > 0 and gc76_c.width > 0 and gc76_c.height > 0 then
+      set gc76_commands to push(gc76_commands, {op: "push_clip", x: gc76_lay.x, y: gc76_lay.y, width: gc76_lay.width, height: gc76_lay.height})
+      if gc76_lay.bg != "" then
+        set gc76_commands to push(gc76_commands, {op: "fill_rect", x: gc76_lay.x, y: gc76_lay.y, width: gc76_lay.width, height: gc76_lay.height, color: gc76_lay.bg})
+      end
+      set gc76_commands to push(gc76_commands, {op: "blit", x: gc76_lay.x, y: gc76_lay.y, width: gc76_c.width, height: gc76_c.height, pixels: gc76_c.pixels})
+      set gc76_commands to push(gc76_commands, {op: "pop_clip"})
+    end
+    give {target: gc76_target, x: gc76_lay.x, y: gc76_lay.y, width: gc76_lay.width, height: gc76_lay.height, canvas_width: gc76_c.width, canvas_height: gc76_c.height, pixels: gc76_c.pixels, commands: gc76_commands}
+  end
+
+  to render_rbos_fb(gc77_canvas, gc77_layout)
+    give render_frame("rbos-fb", gc77_canvas, gc77_layout)
+  end
+
+  to render_wasm(gc78_canvas, gc78_layout)
+    give render_frame("wasm", gc78_canvas, gc78_layout)
+  end
+
+  to fb_frame(gc79_canvas, gc79_layout)
+    give render_rbos_fb(gc79_canvas, gc79_layout)
+  end
+
+  to wasm_frame(gc80_canvas, gc80_layout)
+    give render_wasm(gc80_canvas, gc80_layout)
+  end
+end

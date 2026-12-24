@@ -1,0 +1,937 @@
+import text
+
+module gui_scroll_list
+  export max_scroll
+  export pack_state
+  export clamp_state
+  export new_viewport
+  export scroll_to
+  export scroll_to_item
+  export scroll_by
+  export page_down
+  export page_up
+  export scroll_home
+  export scroll_to_end
+  export with_total
+  export with_height
+  export resize
+  export with_overscan
+  export with_row_height
+  export visible_range
+  export render_range
+  export visible_indices
+  export render_indices
+  export item_at
+  export item_or
+  export visible_items
+  export render_items
+  export select
+  export select_and_reveal
+  export reveal
+  export select_next
+  export select_prev
+  export move_selection
+  export scrollbar
+  export index_at_y
+  export y_for_index
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export marker_text
+  export marker_blank
+  export tui_row
+  export tui_rows
+  export tui_rows_with
+  export tui_rows_virtual
+  export tui_rows_virtual_with
+  export render_tui
+  export render_tui_with
+  export render_tui_virtual
+  export render_tui_virtual_with
+  export sanitize_layout
+  export render_rbos_fb
+  export render_rbos_fb_virtual
+  export render_wasm
+  export render_wasm_virtual
+  export fb_frame
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and normalization helpers
+  // ---------------------------------------------------------------------------
+
+  to max_total_value()
+    give 1000000000
+  end
+
+  to max_height_value()
+    give 1000
+  end
+
+  to max_overscan_value()
+    give 100
+  end
+
+  to max_row_height_value()
+    give 100000
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_frame_width_value()
+    give 4096
+  end
+
+  to clamp_whole(value, fallback, least, most)
+    if not (is_number(value)) then
+      give fallback
+    end
+    if value != value then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give floor(value)
+  end
+
+  to pack_state(total, height, scroll_top, selected, overscan, row_height)
+    give {total: total, height: height, scroll_top: scroll_top, selected: selected, overscan: overscan, row_height: row_height}
+  end
+
+  to clamp_state(state)
+    if not (is_record(state)) then
+      give pack_state(0, 0, 0, nothing, 0, 1)
+    end
+    let gsl_9_total = clamp_whole(state.total, 0, 0, max_total_value())
+    let gsl_9_height = clamp_whole(state.height, 0, 0, max_height_value())
+    let gsl_9_overscan = clamp_whole(state.overscan, 0, 0, max_overscan_value())
+    let gsl_9_row_height = clamp_whole(state.row_height, 1, 1, max_row_height_value())
+    let gsl_9_max_top = gsl_9_total - gsl_9_height
+    if gsl_9_max_top < 0 then
+      set gsl_9_max_top to 0
+    end
+    let gsl_9_top = clamp_whole(state.scroll_top, 0, 0, gsl_9_max_top)
+    let gsl_9_selected = nothing
+    if gsl_9_total > 0 then
+      let gsl_9_raw_selected = state.selected
+      if is_number(gsl_9_raw_selected) then
+        if gsl_9_raw_selected == gsl_9_raw_selected then
+          set gsl_9_selected to clamp_whole(gsl_9_raw_selected, 0, 0, gsl_9_total - 1)
+        end
+      end
+    end
+    give pack_state(gsl_9_total, gsl_9_height, gsl_9_top, gsl_9_selected, gsl_9_overscan, gsl_9_row_height)
+  end
+
+  to new_viewport(total, height)
+    give clamp_state(pack_state(total, height, 0, nothing, 0, 1))
+  end
+
+  to max_scroll(state)
+    let gsl_11_s = clamp_state(state)
+    let gsl_11_result = gsl_11_s.total - gsl_11_s.height
+    if gsl_11_result < 0 then
+      give 0
+    end
+    give gsl_11_result
+  end
+
+  // ---------------------------------------------------------------------------
+  // Scrolling state transitions (immutable)
+  // ---------------------------------------------------------------------------
+
+  to scroll_to(state, top)
+    let gsl_12_s = clamp_state(state)
+    let gsl_12_limit = gsl_12_s.total - gsl_12_s.height
+    if gsl_12_limit < 0 then
+      set gsl_12_limit to 0
+    end
+    let gsl_12_new_top = clamp_whole(top, gsl_12_s.scroll_top, 0, gsl_12_limit)
+    give pack_state(gsl_12_s.total, gsl_12_s.height, gsl_12_new_top, gsl_12_s.selected, gsl_12_s.overscan, gsl_12_s.row_height)
+  end
+
+  to scroll_to_item(state, index)
+    give scroll_to(state, index)
+  end
+
+  to scroll_by(state, delta)
+    let gsl_14_s = clamp_state(state)
+    let gsl_14_bound = max_total_value()
+    let gsl_14_step = clamp_whole(delta, 0, 0 - gsl_14_bound, gsl_14_bound)
+    let gsl_14_limit = gsl_14_s.total - gsl_14_s.height
+    if gsl_14_limit < 0 then
+      set gsl_14_limit to 0
+    end
+    let gsl_14_target = gsl_14_s.scroll_top + gsl_14_step
+    if gsl_14_target < 0 then
+      set gsl_14_target to 0
+    end
+    if gsl_14_target > gsl_14_limit then
+      set gsl_14_target to gsl_14_limit
+    end
+    give pack_state(gsl_14_s.total, gsl_14_s.height, gsl_14_target, gsl_14_s.selected, gsl_14_s.overscan, gsl_14_s.row_height)
+  end
+
+  to page_down(state)
+    let gsl_15_s = clamp_state(state)
+    give scroll_by(gsl_15_s, gsl_15_s.height)
+  end
+
+  to page_up(state)
+    let gsl_16_s = clamp_state(state)
+    give scroll_by(gsl_16_s, 0 - gsl_16_s.height)
+  end
+
+  to scroll_home(state)
+    give scroll_to(state, 0)
+  end
+
+  to scroll_to_end(state)
+    let gsl_18_s = clamp_state(state)
+    let gsl_18_limit = gsl_18_s.total - gsl_18_s.height
+    if gsl_18_limit < 0 then
+      set gsl_18_limit to 0
+    end
+    give scroll_to(gsl_18_s, gsl_18_limit)
+  end
+
+  to with_total(state, total)
+    let gsl_19_s = clamp_state(state)
+    let gsl_19_next_total = clamp_whole(total, gsl_19_s.total, 0, max_total_value())
+    give clamp_state(pack_state(gsl_19_next_total, gsl_19_s.height, gsl_19_s.scroll_top, gsl_19_s.selected, gsl_19_s.overscan, gsl_19_s.row_height))
+  end
+
+  to with_height(state, height)
+    let gsl_20_s = clamp_state(state)
+    let gsl_20_next_height = clamp_whole(height, gsl_20_s.height, 0, max_height_value())
+    give clamp_state(pack_state(gsl_20_s.total, gsl_20_next_height, gsl_20_s.scroll_top, gsl_20_s.selected, gsl_20_s.overscan, gsl_20_s.row_height))
+  end
+
+  to resize(state, height)
+    give with_height(state, height)
+  end
+
+  to with_overscan(state, overscan)
+    let gsl_22_s = clamp_state(state)
+    let gsl_22_next_overscan = clamp_whole(overscan, gsl_22_s.overscan, 0, max_overscan_value())
+    give clamp_state(pack_state(gsl_22_s.total, gsl_22_s.height, gsl_22_s.scroll_top, gsl_22_s.selected, gsl_22_next_overscan, gsl_22_s.row_height))
+  end
+
+  to with_row_height(state, row_height)
+    let gsl_23_s = clamp_state(state)
+    let gsl_23_next_row_height = clamp_whole(row_height, gsl_23_s.row_height, 1, max_row_height_value())
+    give clamp_state(pack_state(gsl_23_s.total, gsl_23_s.height, gsl_23_s.scroll_top, gsl_23_s.selected, gsl_23_s.overscan, gsl_23_next_row_height))
+  end
+
+  // ---------------------------------------------------------------------------
+  // O(1) viewport windows
+  // ---------------------------------------------------------------------------
+
+  to visible_range(state)
+    let gsl_24_s = clamp_state(state)
+    if gsl_24_s.total == 0 or gsl_24_s.height == 0 then
+      give {start: 0, stop: 0, count: 0, first: nothing, last: nothing}
+    end
+    let gsl_24_start = gsl_24_s.scroll_top
+    let gsl_24_stop = gsl_24_start + gsl_24_s.height
+    if gsl_24_stop > gsl_24_s.total then
+      set gsl_24_stop to gsl_24_s.total
+    end
+    let gsl_24_count = gsl_24_stop - gsl_24_start
+    if gsl_24_count < 0 then
+      set gsl_24_count to 0
+    end
+    let gsl_24_first = nothing
+    let gsl_24_last = nothing
+    if gsl_24_count > 0 then
+      set gsl_24_first to gsl_24_start
+      set gsl_24_last to gsl_24_stop - 1
+    end
+    give {start: gsl_24_start, stop: gsl_24_stop, count: gsl_24_count, first: gsl_24_first, last: gsl_24_last}
+  end
+
+  to render_range(state)
+    let gsl_25_s = clamp_state(state)
+    if gsl_25_s.total == 0 or gsl_25_s.height == 0 then
+      give {start: 0, stop: 0, count: 0, first: nothing, last: nothing}
+    end
+    let gsl_25_window = visible_range(gsl_25_s)
+    let gsl_25_start = gsl_25_window.start - gsl_25_s.overscan
+    if gsl_25_start < 0 then
+      set gsl_25_start to 0
+    end
+    let gsl_25_stop = gsl_25_window.stop + gsl_25_s.overscan
+    if gsl_25_stop > gsl_25_s.total then
+      set gsl_25_stop to gsl_25_s.total
+    end
+    let gsl_25_count = gsl_25_stop - gsl_25_start
+    if gsl_25_count < 0 then
+      set gsl_25_count to 0
+    end
+    let gsl_25_first = nothing
+    let gsl_25_last = nothing
+    if gsl_25_count > 0 then
+      set gsl_25_first to gsl_25_start
+      set gsl_25_last to gsl_25_stop - 1
+    end
+    give {start: gsl_25_start, stop: gsl_25_stop, count: gsl_25_count, first: gsl_25_first, last: gsl_25_last}
+  end
+
+  to visible_indices(state)
+    let gsl_26_window = visible_range(state)
+    let gsl_26_out = []
+    let gsl_26_i = gsl_26_window.start
+    while gsl_26_i < gsl_26_window.stop
+      set gsl_26_out to push(gsl_26_out, gsl_26_i)
+      set gsl_26_i to gsl_26_i + 1
+    end
+    give gsl_26_out
+  end
+
+  to render_indices(state)
+    let gsl_27_window = render_range(state)
+    let gsl_27_out = []
+    let gsl_27_i = gsl_27_window.start
+    while gsl_27_i < gsl_27_window.stop
+      set gsl_27_out to push(gsl_27_out, gsl_27_i)
+      set gsl_27_i to gsl_27_i + 1
+    end
+    give gsl_27_out
+  end
+
+  to item_at(items, index)
+    if not (is_list(items)) then
+      give {found: no, value: nothing}
+    end
+    if not (is_number(index)) then
+      give {found: no, value: nothing}
+    end
+    if index != index then
+      give {found: no, value: nothing}
+    end
+    if index < 0 then
+      give {found: no, value: nothing}
+    end
+    let gsl_28_count = length of items
+    if index >= gsl_28_count then
+      give {found: no, value: nothing}
+    end
+    let gsl_28_idx = floor(index)
+    if gsl_28_idx < 0 or gsl_28_idx >= gsl_28_count then
+      give {found: no, value: nothing}
+    end
+    give {found: yes, value: items[gsl_28_idx]}
+  end
+
+  to item_or(items, index, fallback)
+    let gsl_29_result = item_at(items, index)
+    if gsl_29_result.found then
+      give gsl_29_result.value
+    end
+    give fallback
+  end
+
+  to visible_items(items, state)
+    let gsl_30_out = []
+    if not (is_list(items)) then
+      give gsl_30_out
+    end
+    let gsl_30_window = visible_range(state)
+    let gsl_30_count = length of items
+    let gsl_30_i = gsl_30_window.start
+    while gsl_30_i < gsl_30_window.stop
+      if gsl_30_i >= 0 and gsl_30_i < gsl_30_count then
+        set gsl_30_out to push(gsl_30_out, items[gsl_30_i])
+      end
+      set gsl_30_i to gsl_30_i + 1
+    end
+    give gsl_30_out
+  end
+
+  to render_items(items, state)
+    let gsl_31_out = []
+    if not (is_list(items)) then
+      give gsl_31_out
+    end
+    let gsl_31_window = render_range(state)
+    let gsl_31_count = length of items
+    let gsl_31_i = gsl_31_window.start
+    while gsl_31_i < gsl_31_window.stop
+      if gsl_31_i >= 0 and gsl_31_i < gsl_31_count then
+        set gsl_31_out to push(gsl_31_out, items[gsl_31_i])
+      end
+      set gsl_31_i to gsl_31_i + 1
+    end
+    give gsl_31_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Selection and reveal
+  // ---------------------------------------------------------------------------
+
+  to select(state, index)
+    let gsl_32_s = clamp_state(state)
+    if gsl_32_s.total == 0 then
+      give pack_state(gsl_32_s.total, gsl_32_s.height, gsl_32_s.scroll_top, nothing, gsl_32_s.overscan, gsl_32_s.row_height)
+    end
+    if not (is_number(index)) then
+      give pack_state(gsl_32_s.total, gsl_32_s.height, gsl_32_s.scroll_top, nothing, gsl_32_s.overscan, gsl_32_s.row_height)
+    end
+    if index != index then
+      give pack_state(gsl_32_s.total, gsl_32_s.height, gsl_32_s.scroll_top, nothing, gsl_32_s.overscan, gsl_32_s.row_height)
+    end
+    let gsl_32_idx = clamp_whole(index, 0, 0, gsl_32_s.total - 1)
+    give pack_state(gsl_32_s.total, gsl_32_s.height, gsl_32_s.scroll_top, gsl_32_idx, gsl_32_s.overscan, gsl_32_s.row_height)
+  end
+
+  to reveal(state, index)
+    let gsl_33_s = clamp_state(state)
+    if gsl_33_s.total == 0 or gsl_33_s.height == 0 then
+      give gsl_33_s
+    end
+    if not (is_number(index)) then
+      give gsl_33_s
+    end
+    if index != index then
+      give gsl_33_s
+    end
+    let gsl_33_idx = clamp_whole(index, 0, 0, gsl_33_s.total - 1)
+    let gsl_33_top = gsl_33_s.scroll_top
+    if gsl_33_idx < gsl_33_s.scroll_top then
+      set gsl_33_top to gsl_33_idx
+    else
+      let gsl_33_bottom = gsl_33_s.scroll_top + gsl_33_s.height
+      if gsl_33_idx >= gsl_33_bottom then
+        set gsl_33_top to gsl_33_idx - gsl_33_s.height + 1
+      end
+    end
+    give scroll_to(gsl_33_s, gsl_33_top)
+  end
+
+  to select_and_reveal(state, index)
+    let gsl_34_next = select(state, index)
+    if gsl_34_next.selected is nothing then
+      give gsl_34_next
+    end
+    give reveal(gsl_34_next, gsl_34_next.selected)
+  end
+
+  to select_next(state)
+    let gsl_35_s = clamp_state(state)
+    if gsl_35_s.total == 0 then
+      give pack_state(gsl_35_s.total, gsl_35_s.height, gsl_35_s.scroll_top, nothing, gsl_35_s.overscan, gsl_35_s.row_height)
+    end
+    let gsl_35_idx = 0
+    if is_number(gsl_35_s.selected) then
+      set gsl_35_idx to gsl_35_s.selected + 1
+      if gsl_35_idx > gsl_35_s.total - 1 then
+        set gsl_35_idx to gsl_35_s.total - 1
+      end
+    end
+    let gsl_35_next = select(gsl_35_s, gsl_35_idx)
+    give reveal(gsl_35_next, gsl_35_next.selected)
+  end
+
+  to select_prev(state)
+    let gsl_36_s = clamp_state(state)
+    if gsl_36_s.total == 0 then
+      give pack_state(gsl_36_s.total, gsl_36_s.height, gsl_36_s.scroll_top, nothing, gsl_36_s.overscan, gsl_36_s.row_height)
+    end
+    let gsl_36_idx = 0
+    if is_number(gsl_36_s.selected) then
+      set gsl_36_idx to gsl_36_s.selected - 1
+      if gsl_36_idx < 0 then
+        set gsl_36_idx to 0
+      end
+    end
+    let gsl_36_next = select(gsl_36_s, gsl_36_idx)
+    give reveal(gsl_36_next, gsl_36_next.selected)
+  end
+
+  to move_selection(state, delta)
+    let gsl_37_s = clamp_state(state)
+    if gsl_37_s.total == 0 then
+      give pack_state(gsl_37_s.total, gsl_37_s.height, gsl_37_s.scroll_top, nothing, gsl_37_s.overscan, gsl_37_s.row_height)
+    end
+    let gsl_37_base = 0
+    if is_number(gsl_37_s.selected) then
+      set gsl_37_base to gsl_37_s.selected
+    end
+    let gsl_37_step = clamp_whole(delta, 0, 0 - max_total_value(), max_total_value())
+    let gsl_37_target = gsl_37_base + gsl_37_step
+    if gsl_37_target < 0 then
+      set gsl_37_target to 0
+    end
+    if gsl_37_target > gsl_37_s.total - 1 then
+      set gsl_37_target to gsl_37_s.total - 1
+    end
+    let gsl_37_next = select(gsl_37_s, gsl_37_target)
+    give reveal(gsl_37_next, gsl_37_next.selected)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Scrollbar and pixel hit testing
+  // ---------------------------------------------------------------------------
+
+  to scrollbar(state)
+    let gsl_38_s = clamp_state(state)
+    let gsl_38_track = gsl_38_s.height
+    if gsl_38_track <= 0 then
+      give {needed: no, track: 0, thumb_start: 0, thumb_size: 0, ratio: 0}
+    end
+    if gsl_38_s.total <= gsl_38_s.height then
+      give {needed: no, track: gsl_38_track, thumb_start: 0, thumb_size: gsl_38_track, ratio: 1}
+    end
+    let gsl_38_thumb = floor((gsl_38_track * gsl_38_track) / gsl_38_s.total)
+    if gsl_38_thumb < 1 then
+      set gsl_38_thumb to 1
+    end
+    if gsl_38_thumb > gsl_38_track then
+      set gsl_38_thumb to gsl_38_track
+    end
+    let gsl_38_max_top = gsl_38_s.total - gsl_38_s.height
+    if gsl_38_max_top < 1 then
+      set gsl_38_max_top to 1
+    end
+    let gsl_38_travel = gsl_38_track - gsl_38_thumb
+    let gsl_38_start = floor((gsl_38_travel * gsl_38_s.scroll_top) / gsl_38_max_top)
+    if gsl_38_start < 0 then
+      set gsl_38_start to 0
+    end
+    if gsl_38_start > gsl_38_travel then
+      set gsl_38_start to gsl_38_travel
+    end
+    let gsl_38_ratio = gsl_38_s.height / gsl_38_s.total
+    give {needed: yes, track: gsl_38_track, thumb_start: gsl_38_start, thumb_size: gsl_38_thumb, ratio: gsl_38_ratio}
+  end
+
+  to index_at_y(state, y)
+    let gsl_39_s = clamp_state(state)
+    if gsl_39_s.total == 0 or gsl_39_s.height == 0 then
+      give nothing
+    end
+    if not (is_number(y)) then
+      give nothing
+    end
+    if y != y or y < 0 then
+      give nothing
+    end
+    let gsl_39_row = floor(y / gsl_39_s.row_height)
+    if gsl_39_row < 0 or gsl_39_row >= gsl_39_s.height then
+      give nothing
+    end
+    let gsl_39_idx = gsl_39_s.scroll_top + gsl_39_row
+    if gsl_39_idx < 0 or gsl_39_idx >= gsl_39_s.total then
+      give nothing
+    end
+    give gsl_39_idx
+  end
+
+  to y_for_index(state, index)
+    let gsl_40_s = clamp_state(state)
+    if gsl_40_s.total == 0 or gsl_40_s.height == 0 then
+      give nothing
+    end
+    if not (is_number(index)) then
+      give nothing
+    end
+    if index != index or index < 0 then
+      give nothing
+    end
+    if index >= gsl_40_s.total then
+      give nothing
+    end
+    let gsl_40_idx = floor(index)
+    let gsl_40_row = gsl_40_idx - gsl_40_s.scroll_top
+    if gsl_40_row < 0 or gsl_40_row >= gsl_40_s.height then
+      give nothing
+    end
+    give gsl_40_row * gsl_40_s.row_height
+  end
+
+  // ---------------------------------------------------------------------------
+  // UTF-8-safe text helpers (grapheme based, never byte slicing)
+  // ---------------------------------------------------------------------------
+
+  to safe_text(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give value
+    end
+    if is_number(value) then
+      give to_text(value)
+    end
+    if is_list(value) then
+      give to_text(value)
+    end
+    if is_record(value) then
+      give to_text(value)
+    end
+    let gsl_41_kind = type_of(value)
+    if gsl_41_kind == "yes/no" then
+      give to_text(value)
+    end
+    give ""
+  end
+
+  to sanitize_line(value)
+    let gsl_42_s = safe_text(value)
+    set gsl_42_s to text.replace(gsl_42_s, "\r", " ")
+    set gsl_42_s to text.replace(gsl_42_s, "\n", " ")
+    set gsl_42_s to text.replace(gsl_42_s, "\t", " ")
+    give gsl_42_s
+  end
+
+  to spaces(count)
+    let gsl_43_n = clamp_whole(count, 0, 0, max_text_width_value())
+    let gsl_43_out = ""
+    let gsl_43_i = 0
+    while gsl_43_i < gsl_43_n
+      set gsl_43_out to gsl_43_out + " "
+      set gsl_43_i to gsl_43_i + 1
+    end
+    give gsl_43_out
+  end
+
+  to text_width(value)
+    give text.grapheme_count(sanitize_line(value))
+  end
+
+  to truncate_text(value, width)
+    let gsl_45_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if gsl_45_w == 0 then
+      give ""
+    end
+    let gsl_45_s = sanitize_line(value)
+    let gsl_45_clusters = text.graphemes(gsl_45_s)
+    let gsl_45_n = length of gsl_45_clusters
+    if gsl_45_n <= gsl_45_w then
+      give gsl_45_s
+    end
+    give join(take(gsl_45_clusters, gsl_45_w), "")
+  end
+
+  to fit_text(value, width)
+    let gsl_46_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if gsl_46_w == 0 then
+      give ""
+    end
+    let gsl_46_body = truncate_text(value, gsl_46_w)
+    let gsl_46_used = text.grapheme_count(gsl_46_body)
+    let gsl_46_pad = gsl_46_w - gsl_46_used
+    if gsl_46_pad > 0 then
+      give gsl_46_body + spaces(gsl_46_pad)
+    end
+    give gsl_46_body
+  end
+
+  to marker_text(marker)
+    if not (is_text(marker)) then
+      give "> "
+    end
+    let gsl_47_clean = sanitize_line(marker)
+    let gsl_47_clusters = text.graphemes(gsl_47_clean)
+    let gsl_47_n = length of gsl_47_clusters
+    if gsl_47_n == 0 then
+      give "> "
+    end
+    if gsl_47_n > 8 then
+      give join(take(gsl_47_clusters, 8), "")
+    end
+    give gsl_47_clean
+  end
+
+  to marker_blank(marker)
+    let gsl_48_m = marker_text(marker)
+    give spaces(text.grapheme_count(gsl_48_m))
+  end
+
+  to tui_row(index, label, selected, width, marker)
+    let gsl_49_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if gsl_49_w == 0 then
+      give ""
+    end
+    let gsl_49_m = marker_text(marker)
+    let gsl_49_marker_count = text.grapheme_count(gsl_49_m)
+    let gsl_49_prefix = marker_blank(gsl_49_m)
+    if is_number(selected) then
+      if selected == index then
+        set gsl_49_prefix to gsl_49_m
+      end
+    end
+    if gsl_49_w <= gsl_49_marker_count then
+      give fit_text(gsl_49_prefix, gsl_49_w)
+    end
+    give gsl_49_prefix + fit_text(label, gsl_49_w - gsl_49_marker_count)
+  end
+
+  to tui_rows_with(items, state, width, marker)
+    let gsl_50_s = clamp_state(state)
+    let gsl_50_window = visible_range(gsl_50_s)
+    let gsl_50_w = clamp_whole(width, 0, 0, max_text_width_value())
+    let gsl_50_rows = []
+    if gsl_50_s.height == 0 then
+      give gsl_50_rows
+    end
+    let gsl_50_available = 0
+    if is_list(items) then
+      set gsl_50_available to length of items
+    end
+    let gsl_50_row_offset = 0
+    let gsl_50_idx = gsl_50_window.start
+    while gsl_50_row_offset < gsl_50_s.height
+      if gsl_50_idx < gsl_50_s.total and gsl_50_idx < gsl_50_available then
+        set gsl_50_rows to push(gsl_50_rows, tui_row(gsl_50_idx, items[gsl_50_idx], gsl_50_s.selected, gsl_50_w, marker))
+      else
+        set gsl_50_rows to push(gsl_50_rows, fit_text("", gsl_50_w))
+      end
+      set gsl_50_idx to gsl_50_idx + 1
+      set gsl_50_row_offset to gsl_50_row_offset + 1
+    end
+    give gsl_50_rows
+  end
+
+  to tui_rows(items, state, width)
+    give tui_rows_with(items, state, width, "> ")
+  end
+
+  to tui_rows_virtual_with(state, width, marker, label_fn)
+    let gsl_52_s = clamp_state(state)
+    let gsl_52_w = clamp_whole(width, 0, 0, max_text_width_value())
+    let gsl_52_rows = []
+    if gsl_52_s.height == 0 then
+      give gsl_52_rows
+    end
+    let gsl_52_row_offset = 0
+    let gsl_52_idx = gsl_52_s.scroll_top
+    while gsl_52_row_offset < gsl_52_s.height
+      if gsl_52_idx < gsl_52_s.total then
+        set gsl_52_rows to push(gsl_52_rows, tui_row(gsl_52_idx, label_fn(gsl_52_idx), gsl_52_s.selected, gsl_52_w, marker))
+      else
+        set gsl_52_rows to push(gsl_52_rows, fit_text("", gsl_52_w))
+      end
+      set gsl_52_idx to gsl_52_idx + 1
+      set gsl_52_row_offset to gsl_52_row_offset + 1
+    end
+    give gsl_52_rows
+  end
+
+  to tui_rows_virtual(state, width, label_fn)
+    give tui_rows_virtual_with(state, width, "> ", label_fn)
+  end
+
+  to render_tui_with(items, state, width, marker)
+    let gsl_54_rows = tui_rows_with(items, state, width, marker)
+    if length of gsl_54_rows == 0 then
+      give ""
+    end
+    give join(gsl_54_rows, "\n")
+  end
+
+  to render_tui(items, state, width)
+    give render_tui_with(items, state, width, "> ")
+  end
+
+  to render_tui_virtual_with(state, width, marker, label_fn)
+    let gsl_56_rows = tui_rows_virtual_with(state, width, marker, label_fn)
+    if length of gsl_56_rows == 0 then
+      give ""
+    end
+    give join(gsl_56_rows, "\n")
+  end
+
+  to render_tui_virtual(state, width, label_fn)
+    give render_tui_virtual_with(state, width, "> ", label_fn)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Framebuffer / WASM command stream
+  // ---------------------------------------------------------------------------
+
+  to color_or(value, fallback)
+    if is_text(value) then
+      if text.grapheme_count(value) > 0 then
+        give value
+      end
+    end
+    give fallback
+  end
+
+  to sanitize_layout(layout)
+    let gsl_59_source = layout
+    if not (is_record(gsl_59_source)) then
+      set gsl_59_source to {}
+    end
+    let gsl_59_x = clamp_whole(gsl_59_source.x, 0, 0 - max_coord_value(), max_coord_value())
+    let gsl_59_y = clamp_whole(gsl_59_source.y, 0, 0 - max_coord_value(), max_coord_value())
+    let gsl_59_width = clamp_whole(gsl_59_source.width, 320, 0, max_frame_width_value())
+    let gsl_59_padding = clamp_whole(gsl_59_source.padding, 2, 0, 64)
+    let gsl_59_gap = clamp_whole(gsl_59_source.gap, 2, 0, 64)
+    let gsl_59_scrollbar_width = clamp_whole(gsl_59_source.scrollbar_width, 6, 0, 64)
+    let gsl_59_show_bar = yes
+    if not (gsl_59_source.scrollbar is nothing) then
+      if gsl_59_source.scrollbar == no then
+        set gsl_59_show_bar to no
+      end
+    end
+    let gsl_59_bg = color_or(gsl_59_source.background, "#101418")
+    let gsl_59_row_bg = color_or(gsl_59_source.row_background, "#101418")
+    let gsl_59_alt_bg = color_or(gsl_59_source.alternate_background, "#161c22")
+    let gsl_59_selected_bg = color_or(gsl_59_source.selected_background, "#2b6cb0")
+    let gsl_59_fg = color_or(gsl_59_source.text_color, "#e6edf3")
+    let gsl_59_selected_fg = color_or(gsl_59_source.selected_text_color, "#ffffff")
+    let gsl_59_track_color = color_or(gsl_59_source.scrollbar_track_color, "#222a33")
+    let gsl_59_thumb_color = color_or(gsl_59_source.scrollbar_thumb_color, "#4a5568")
+    let gsl_59_marker = marker_text(gsl_59_source.marker)
+    give {x: gsl_59_x, y: gsl_59_y, width: gsl_59_width, padding: gsl_59_padding, gap: gsl_59_gap, scrollbar_width: gsl_59_scrollbar_width, show_bar: gsl_59_show_bar, bg: gsl_59_bg, row_bg: gsl_59_row_bg, alt_bg: gsl_59_alt_bg, selected_bg: gsl_59_selected_bg, fg: gsl_59_fg, selected_fg: gsl_59_selected_fg, track: gsl_59_track_color, thumb: gsl_59_thumb_color, marker: gsl_59_marker}
+  end
+
+  to noop_label(index)
+    give ""
+  end
+
+  to build_frame(target, state, layout, items, use_items, label_fn)
+    let gsl_61_s = clamp_state(state)
+    let gsl_61_lay = sanitize_layout(layout)
+    let gsl_61_frame_w = gsl_61_lay.width
+    let gsl_61_frame_h = gsl_61_s.height * gsl_61_s.row_height
+    let gsl_61_commands = []
+    let gsl_61_window = visible_range(gsl_61_s)
+    if gsl_61_frame_w <= 0 or gsl_61_frame_h <= 0 then
+      give {target: target, width: gsl_61_frame_w, height: gsl_61_frame_h, total: gsl_61_s.total, visible_count: gsl_61_window.count, commands: gsl_61_commands}
+    end
+    set gsl_61_commands to push(gsl_61_commands, {op: "fill_rect", x: gsl_61_lay.x, y: gsl_61_lay.y, width: gsl_61_frame_w, height: gsl_61_frame_h, color: gsl_61_lay.bg})
+    let gsl_61_sb_w = 0
+    if gsl_61_lay.show_bar == yes then
+      if gsl_61_s.total > gsl_61_s.height and gsl_61_lay.scrollbar_width > 0 then
+        if gsl_61_frame_w > gsl_61_lay.scrollbar_width + gsl_61_lay.gap then
+          set gsl_61_sb_w to gsl_61_lay.scrollbar_width
+        end
+      end
+    end
+    let gsl_61_gap_w = 0
+    if gsl_61_sb_w > 0 then
+      set gsl_61_gap_w to gsl_61_lay.gap
+    end
+    let gsl_61_row_w = gsl_61_frame_w - gsl_61_sb_w - gsl_61_gap_w
+    if gsl_61_row_w < 0 then
+      set gsl_61_row_w to 0
+    end
+    let gsl_61_text_w = gsl_61_row_w - gsl_61_lay.padding * 2
+    if gsl_61_text_w < 0 then
+      set gsl_61_text_w to 0
+    end
+    set gsl_61_commands to push(gsl_61_commands, {op: "push_clip", x: gsl_61_lay.x, y: gsl_61_lay.y, width: gsl_61_frame_w, height: gsl_61_frame_h})
+    let gsl_61_window_render = render_range(gsl_61_s)
+    let gsl_61_available = 0
+    if use_items then
+      if is_list(items) then
+        set gsl_61_available to length of items
+      end
+    end
+    let gsl_61_i = gsl_61_window_render.start
+    while gsl_61_i < gsl_61_window_render.stop
+      let gsl_61_label = ""
+      if use_items then
+        if gsl_61_i < gsl_61_available then
+          set gsl_61_label to items[gsl_61_i]
+        end
+      else
+        set gsl_61_label to label_fn(gsl_61_i)
+      end
+      let gsl_61_is_selected = no
+      if is_number(gsl_61_s.selected) then
+        if gsl_61_s.selected == gsl_61_i then
+          set gsl_61_is_selected to yes
+        end
+      end
+      let gsl_61_row_color = gsl_61_lay.row_bg
+      if gsl_61_i % 2 != 0 then
+        set gsl_61_row_color to gsl_61_lay.alt_bg
+      end
+      let gsl_61_text_color = gsl_61_lay.fg
+      if gsl_61_is_selected then
+        set gsl_61_row_color to gsl_61_lay.selected_bg
+        set gsl_61_text_color to gsl_61_lay.selected_fg
+      end
+      let gsl_61_py = gsl_61_lay.y + (gsl_61_i - gsl_61_s.scroll_top) * gsl_61_s.row_height
+      if gsl_61_row_w > 0 then
+        set gsl_61_commands to push(gsl_61_commands, {op: "fill_rect", x: gsl_61_lay.x, y: gsl_61_py, width: gsl_61_row_w, height: gsl_61_s.row_height, color: gsl_61_row_color})
+      end
+      if gsl_61_text_w > 0 then
+        let gsl_61_line = tui_row(gsl_61_i, gsl_61_label, gsl_61_s.selected, gsl_61_text_w, gsl_61_lay.marker)
+        if text.grapheme_count(gsl_61_line) > 0 then
+          set gsl_61_commands to push(gsl_61_commands, {op: "draw_text", x: gsl_61_lay.x + gsl_61_lay.padding, y: gsl_61_py, width: gsl_61_text_w, height: gsl_61_s.row_height, text: gsl_61_line, color: gsl_61_text_color})
+        end
+      end
+      set gsl_61_i to gsl_61_i + 1
+    end
+    set gsl_61_commands to push(gsl_61_commands, {op: "pop_clip"})
+    if gsl_61_sb_w > 0 then
+      let gsl_61_bar = scrollbar(gsl_61_s)
+      if gsl_61_bar.needed then
+        let gsl_61_bar_x = gsl_61_lay.x + gsl_61_frame_w - gsl_61_sb_w
+        set gsl_61_commands to push(gsl_61_commands, {op: "fill_rect", x: gsl_61_bar_x, y: gsl_61_lay.y, width: gsl_61_sb_w, height: gsl_61_frame_h, color: gsl_61_lay.track})
+        let gsl_61_thumb_y = gsl_61_lay.y + gsl_61_bar.thumb_start * gsl_61_s.row_height
+        let gsl_61_thumb_h = gsl_61_bar.thumb_size * gsl_61_s.row_height
+        if gsl_61_thumb_y < gsl_61_lay.y then
+          set gsl_61_thumb_y to gsl_61_lay.y
+        end
+        let gsl_61_frame_bottom = gsl_61_lay.y + gsl_61_frame_h
+        if gsl_61_thumb_y + gsl_61_thumb_h > gsl_61_frame_bottom then
+          set gsl_61_thumb_h to gsl_61_frame_bottom - gsl_61_thumb_y
+        end
+        if gsl_61_thumb_h > 0 then
+          set gsl_61_commands to push(gsl_61_commands, {op: "fill_rect", x: gsl_61_bar_x, y: gsl_61_thumb_y, width: gsl_61_sb_w, height: gsl_61_thumb_h, color: gsl_61_lay.thumb})
+        end
+      end
+    end
+    give {target: target, width: gsl_61_frame_w, height: gsl_61_frame_h, total: gsl_61_s.total, visible_count: gsl_61_window.count, commands: gsl_61_commands}
+  end
+
+  to render_rbos_fb(items, state, layout)
+    give build_frame("rbos-fb", state, layout, items, yes, noop_label)
+  end
+
+  to render_rbos_fb_virtual(state, layout, label_fn)
+    give build_frame("rbos-fb", state, layout, [], no, label_fn)
+  end
+
+  to render_wasm(items, state, layout)
+    give build_frame("wasm", state, layout, items, yes, noop_label)
+  end
+
+  to render_wasm_virtual(state, layout, label_fn)
+    give build_frame("wasm", state, layout, [], no, label_fn)
+  end
+
+  to fb_frame(items, state, layout)
+    give render_rbos_fb(items, state, layout)
+  end
+
+  to wasm_frame(items, state, layout)
+    give render_wasm(items, state, layout)
+  end
+end
+
+test "gui_scroll_list module smoke"
+  import gui_scroll_list as sl
+  let state = sl.new_viewport(100000, 10)
+  expect state.total to be 100000
+  expect (sl.visible_range(state).count) to be 10
+end

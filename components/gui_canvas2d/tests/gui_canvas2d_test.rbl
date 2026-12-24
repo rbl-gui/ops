@@ -1,0 +1,538 @@
+test "bounded numbers, rect sanitization, and color normalization"
+  import gui_canvas2d as cv
+  expect cv.max_dimension_value() to be 4096
+  expect cv.max_pixels_value() to be 1000000
+  expect cv.is_finite_number(12.5) to be yes
+  expect cv.is_finite_number(1e308) to be yes
+  expect cv.is_finite_number("12") to be no
+  expect cv.is_finite_number(nothing) to be no
+  expect cv.is_finite_number(yes) to be no
+  expect cv.clamp_whole(2.9, 7, 0, 10) to be 2
+  expect cv.clamp_whole(99, 7, 0, 10) to be 10
+  expect cv.clamp_whole(-3, 7, 0, 10) to be 0
+  expect cv.clamp_whole("x", 7, 0, 10) to be 7
+  expect cv.sanitize_float(2.5, 0, 0, 10) to be 2.5
+  expect cv.sanitize_float("x", 4, 0, 10) to be 4
+  expect cv.sanitize_float(99, 4, 0, 10) to be 10
+
+  expect cv.sanitize_rect(nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_rect("bad") to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_rect({}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_rect({x: 2.9, y: -2.9, width: 10.8, height: -4}) to be {x: 2, y: -3, width: 10, height: 0}
+  expect cv.sanitize_rect({x: 0 - 1e308, y: 1e308, width: 1e308, height: 1e308}) to be {x: -1000000, y: 1000000, width: 1000000, height: 1000000}
+  expect cv.sanitize_rect([1, 2, 3, 4]) to be {x: 1, y: 2, width: 3, height: 4}
+  expect cv.sanitize_rect([7, 8]) to be {x: 7, y: 8, width: 0, height: 0}
+  expect cv.make_rect("x", nothing, -5, 2) to be {x: 0, y: 0, width: 0, height: 2}
+
+  expect cv.sanitize_color("#ABC") to be "#aabbcc"
+  expect cv.sanitize_color("#FF00AA") to be "#ff00aa"
+  expect cv.sanitize_color("  #123  ") to be "#112233"
+  expect cv.sanitize_color("transparent") to be ""
+  expect cv.sanitize_color("NONE") to be ""
+  expect cv.sanitize_color(nothing) to be ""
+  expect cv.sanitize_color("#12") to be ""
+  expect cv.sanitize_color("#ggg") to be ""
+  expect cv.sanitize_color("#1234567") to be ""
+  expect cv.sanitize_color(123) to be ""
+  expect cv.is_color("#fff") to be yes
+  expect cv.is_color("not-a-color") to be no
+  expect cv.is_transparent(nothing) to be yes
+  expect cv.is_transparent("") to be yes
+  expect cv.is_transparent("transparent") to be yes
+  expect cv.is_transparent("none") to be yes
+  expect cv.is_transparent("#000") to be no
+  expect cv.color_or("bad", "#ABC") to be "#aabbcc"
+  expect cv.color_or("#123456", "#fff") to be "#123456"
+end
+
+test "rect containment, empty rects, intersections, and clipping helpers"
+  import gui_canvas2d as cv
+  let r = {x: 10, y: 20, width: 30, height: 40}
+  expect cv.rect_is_empty(r) to be no
+  expect cv.rect_is_empty({x: 0, y: 0, width: 0, height: 10}) to be yes
+  expect cv.rect_is_empty({x: 0, y: 0, width: -5, height: 10}) to be yes
+  expect cv.rect_contains(r, 10, 20) to be yes
+  expect cv.rect_contains(r, 39.9, 59.9) to be yes
+  expect cv.rect_contains(r, 40, 20) to be no
+  expect cv.rect_contains(r, 10, 60) to be no
+  expect cv.rect_contains(r, "10", 20) to be no
+  expect cv.rect_contains(r, 10, nothing) to be no
+  expect cv.rect_contains_point(r, {x: 15, y: 25}) to be yes
+  expect cv.rect_contains_point(r, [15, 25]) to be yes
+  expect cv.rect_contains_point(r, [15]) to be no
+  expect cv.rect_contains_point(r, 15) to be no
+  let a = {x: 0, y: 0, width: 20, height: 20}
+  let b = {x: 10, y: 10, width: 20, height: 20}
+  expect cv.rect_intersects(a, b) to be yes
+  expect cv.intersect_rects(a, b) to be {x: 10, y: 10, width: 10, height: 10}
+  expect cv.rect_intersects(a, {x: 20, y: 0, width: 5, height: 5}) to be no
+  expect cv.intersect_rects(a, {x: 100, y: 100, width: 5, height: 5}) to be {x: 100, y: 100, width: 0, height: 0}
+  expect cv.intersect_rects({x: 0, y: 0, width: 0, height: 5}, a) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.rect_intersects(nothing, a) to be no
+end
+
+test "canvas construction, bounds, normalization, and alias safety"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(4, 3)
+  expect c.width to be 4
+  expect c.height to be 3
+  expect (length of c.pixels) to be 12
+  expect c.pixels[0] to be ""
+  expect c.clip to be {x: 0, y: 0, width: 4, height: 3}
+  expect (length of c.clip_stack) to be 0
+  expect cv.canvas_bounds(c) to be {x: 0, y: 0, width: 4, height: 3}
+
+  let bad = cv.new_canvas(-2, "x")
+  expect bad.width to be 0
+  expect bad.height to be 0
+  expect (length of bad.pixels) to be 0
+  let rounded = cv.new_canvas(2.9, 3.1)
+  expect rounded.width to be 2
+  expect rounded.height to be 3
+  let wide = cv.new_canvas(5000, 0)
+  expect wide.width to be 4096
+  expect wide.height to be 0
+  expect (length of wide.pixels) to be 0
+  let huge = cv.new_canvas(1e308, 1e308)
+  expect huge.width to be 0
+  expect huge.height to be 0
+  expect (length of huge.pixels) to be 0
+
+  let filled = cv.new_canvas_filled(3, 2, "#FFF")
+  expect (length of filled.pixels) to be 6
+  expect filled.pixels[0] to be "#ffffff"
+  expect filled.pixels[5] to be "#ffffff"
+  let blank_filled = cv.new_canvas_filled(2, 2, "bogus")
+  expect blank_filled.pixels[0] to be ""
+
+  let repaired = cv.sanitize_canvas({width: 2, height: 2, pixels: []})
+  expect (length of repaired.pixels) to be 4
+  expect repaired.pixels[0] to be ""
+  expect cv.sanitize_canvas(nothing).width to be 0
+  expect cv.sanitize_canvas("bad").width to be 0
+  let pre = cv.set_pixel(c, 1, 1, "#f00")
+  expect pre.width to be 4
+  expect (cv.get_pixel(pre, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(c, 1, 1)) to be ""
+  expect (length of cv.blank_pixels(3)) to be 3
+  expect (length of cv.blank_pixels(-5)) to be 0
+end
+
+test "pixel access, clipping, and transparent erasing"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 3)
+  let p = cv.set_pixel(c, 1.9, 2.1, "#0F0")
+  expect (cv.get_pixel(p, 1, 2)) to be "#00ff00"
+  expect (cv.pixel_index(p, 1, 2)) to be 7
+  expect (cv.pixel_index(p, 9, 2) is nothing) to be yes
+  expect (cv.pixel_index(p, "x", 2) is nothing) to be yes
+  expect cv.in_bounds(p, 1, 2) to be yes
+  expect cv.in_bounds(p, 3, 2) to be no
+  expect cv.in_bounds(p, nothing, 2) to be no
+  expect cv.in_clip(p, 1, 2) to be yes
+  expect (cv.get_pixel(p, 9, 2)) to be ""
+  expect (cv.get_pixel(p, -1, 2)) to be ""
+  expect (cv.get_pixel(p, nothing, 2)) to be ""
+  let ignored = cv.set_pixel(p, 0, 0, "not-a-color")
+  expect ignored.pixels[0] to be ""
+  expect (cv.get_pixel(p, 0, 0)) to be ""
+  let outside = cv.set_pixel(p, 10, 10, "#fff")
+  expect outside.pixels[7] to be "#00ff00"
+  let erased = cv.set_pixel(p, 1, 2, "transparent")
+  expect (cv.get_pixel(erased, 1, 2)) to be ""
+  expect (cv.get_pixel(p, 1, 2)) to be "#00ff00"
+
+  let clipped = cv.set_clip(c, {x: 1, y: 1, width: 1, height: 1})
+  expect cv.clip_of(clipped) to be {x: 1, y: 1, width: 1, height: 1}
+  expect cv.in_clip(clipped, 1, 1) to be yes
+  expect cv.in_clip(clipped, 0, 0) to be no
+  let blocked = cv.set_pixel(clipped, 0, 0, "#f00")
+  expect (cv.get_pixel(blocked, 0, 0)) to be ""
+  let allowed = cv.set_pixel(clipped, 1, 1, "#f00")
+  expect (cv.get_pixel(allowed, 1, 1)) to be "#ff0000"
+end
+
+test "rect fill, stroke rect, clear, and negative or zero geometry"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(4, 4)
+  let f = cv.fill_rect(c, 1, 1, 2, 2, "#F00")
+  expect f.pixels[5] to be "#ff0000"
+  expect f.pixels[6] to be "#ff0000"
+  expect f.pixels[9] to be "#ff0000"
+  expect f.pixels[10] to be "#ff0000"
+  expect f.pixels[0] to be ""
+  expect f.pixels[4] to be ""
+  expect (cv.get_pixel(c, 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(c, 1, 1, 0, 2, "#f00"), 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(c, 1, 1, -2, 2, "#f00"), 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(c, -10, -10, 11, 11, "#f00"), 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(cv.fill_rect(c, 1, 1, 2, 2, "bad"), 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(f, 1, 1, 2, 2, "transparent"), 1, 1)) to be ""
+
+  let s = cv.stroke_rect(c, 0, 0, 4, 4, "#00f")
+  expect (cv.get_pixel(s, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(s, 3, 0)) to be "#0000ff"
+  expect (cv.get_pixel(s, 0, 3)) to be "#0000ff"
+  expect (cv.get_pixel(s, 3, 3)) to be "#0000ff"
+  expect (cv.get_pixel(s, 1, 1)) to be ""
+  let thick = cv.stroke_rect_with(c, 0, 0, 6, 6, 2, "#fff")
+  expect (cv.get_pixel(thick, 1, 1)) to be "#ffffff"
+  expect (cv.get_pixel(thick, 2, 2)) to be ""
+  expect (cv.get_pixel(thick, 3, 3)) to be ""
+  expect (cv.get_pixel(cv.stroke_rect_with(c, 0, 0, 4, 4, 0, "#fff"), 0, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rect_with(c, 0, 0, 4, 4, "x", "#fff"), 0, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rect(c, 0, 0, 0, 4, "#fff"), 0, 0)) to be ""
+
+  let cleared = cv.clear(f, "#000")
+  expect cleared.pixels[0] to be "#000000"
+  expect cleared.pixels[5] to be "#000000"
+  expect cleared.clip to be {x: 0, y: 0, width: 4, height: 4}
+  let still = cv.clear(f, "not-a-color")
+  expect (cv.get_pixel(still, 1, 1)) to be "#ff0000"
+  let filled = cv.canvas_fill(c, "#ABC")
+  expect (cv.get_pixel(filled, 3, 3)) to be "#aabbcc"
+end
+
+test "clip stack: set, intersect, push, pop, reset, empty"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(5, 5, "#000")
+  let sc = cv.set_clip(base, {x: 1, y: 1, width: 3, height: 3})
+  expect sc.clip to be {x: 1, y: 1, width: 3, height: 3}
+  let painted = cv.fill_rect(sc, 0, 0, 5, 5, "#f00")
+  expect (cv.get_pixel(painted, 0, 0)) to be "#000000"
+  expect (cv.get_pixel(painted, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(painted, 3, 3)) to be "#ff0000"
+  expect (cv.get_pixel(painted, 4, 4)) to be "#000000"
+
+  let c2 = cv.with_clip(sc, {x: 2, y: 2, width: 4, height: 4})
+  expect c2.clip to be {x: 2, y: 2, width: 2, height: 2}
+  expect cv.clip_rect(sc, {x: 2, y: 2, width: 4, height: 4}).clip to be {x: 2, y: 2, width: 2, height: 2}
+
+  let pushed = cv.push_clip(base, {x: 1, y: 1, width: 3, height: 3})
+  expect (length of pushed.clip_stack) to be 1
+  expect pushed.clip to be {x: 1, y: 1, width: 3, height: 3}
+  let pushed2 = cv.push_clip(pushed, {x: 2, y: 2, width: 3, height: 3})
+  expect (length of pushed2.clip_stack) to be 2
+  expect pushed2.clip to be {x: 2, y: 2, width: 2, height: 2}
+  let popped = cv.pop_clip(pushed2)
+  expect popped.clip to be {x: 1, y: 1, width: 3, height: 3}
+  expect (length of popped.clip_stack) to be 1
+  let root = cv.pop_clip(popped)
+  expect root.clip to be {x: 0, y: 0, width: 5, height: 5}
+  expect (length of root.clip_stack) to be 0
+  expect (length of cv.pop_clip(root).clip_stack) to be 0
+  expect cv.reset_clip(pushed2).clip to be {x: 0, y: 0, width: 5, height: 5}
+  expect (length of cv.clear_clip(pushed2).clip_stack) to be 0
+
+  let empty = cv.set_clip(base, {x: 20, y: 20, width: 5, height: 5})
+  expect empty.clip.width to be 0
+  expect empty.clip.height to be 0
+  let no_paint = cv.fill_rect(empty, 0, 0, 5, 5, "#fff")
+  expect (cv.get_pixel(no_paint, 0, 0)) to be "#000000"
+  expect cv.push_clip(base, nothing).clip.width to be 0
+end
+
+test "lines: horizontal, vertical, diagonal, reversed, single point, and clipping"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(5, 5)
+  let h = cv.draw_line(c, 0, 2, 4, 2, "#f00")
+  expect (cv.get_pixel(h, 0, 2)) to be "#ff0000"
+  expect (cv.get_pixel(h, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(h, 4, 2)) to be "#ff0000"
+  expect (cv.get_pixel(h, 2, 1)) to be ""
+  let rev = cv.draw_line(c, 4, 2, 0, 2, "#f00")
+  expect rev.pixels to be h.pixels
+  let v = cv.stroke_line(c, 3, 0, 3, 4, "#0f0")
+  expect (cv.get_pixel(v, 3, 0)) to be "#00ff00"
+  expect (cv.get_pixel(v, 3, 4)) to be "#00ff00"
+  let d = cv.line(c, 0, 0, 4, 4, "#00f")
+  expect (cv.get_pixel(d, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(d, 1, 1)) to be "#0000ff"
+  expect (cv.get_pixel(d, 4, 4)) to be "#0000ff"
+  let steep = cv.draw_line(c, 1, 0, 2, 4, "#fff")
+  expect (cv.get_pixel(steep, 1, 0)) to be "#ffffff"
+  expect (cv.get_pixel(steep, 2, 4)) to be "#ffffff"
+  let dot = cv.draw_line(c, 2, 2, 2, 2, "#fff")
+  expect (cv.get_pixel(dot, 2, 2)) to be "#ffffff"
+
+  let clipped = cv.draw_line(c, -10, 2, 10, 2, "#f00")
+  expect (cv.get_pixel(clipped, 0, 2)) to be "#ff0000"
+  expect (cv.get_pixel(clipped, 4, 2)) to be "#ff0000"
+  let diag = cv.draw_line(c, 0, 0, 10, 10, "#00f")
+  expect (cv.get_pixel(diag, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(diag, 4, 4)) to be "#0000ff"
+  let outside = cv.draw_line(c, 10, 10, 20, 20, "#fff")
+  expect outside.pixels to be c.pixels
+  let huge = cv.draw_line(c, 0 - 1e308, 0, 1e308, 0, "#f00")
+  expect (cv.get_pixel(huge, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(huge, 4, 0)) to be "#ff0000"
+  let bad = cv.draw_line(c, "x", 0, 4, 4, "#fff")
+  expect bad.pixels to be c.pixels
+  expect (cv.draw_line(c, nothing, 0, 4, 4, "#fff").pixels) to be c.pixels
+
+  let clipped_canvas = cv.set_clip(cv.new_canvas(5, 5), {x: 1, y: 1, width: 2, height: 2})
+  let restricted = cv.draw_line(clipped_canvas, 0, 1, 4, 1, "#f00")
+  expect (cv.get_pixel(restricted, 0, 1)) to be ""
+  expect (cv.get_pixel(restricted, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(restricted, 2, 1)) to be "#ff0000"
+  expect (cv.get_pixel(restricted, 3, 1)) to be ""
+  let erase_line = cv.draw_line(h, 0, 2, 4, 2, "transparent")
+  expect (cv.get_pixel(erase_line, 2, 2)) to be ""
+end
+
+test "rounded rectangles: fill, stroke, radii clamping, and edge cases"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(8, 8)
+  let rr = cv.fill_rounded_rect(c, 0, 0, 8, 8, 2, "#f00")
+  expect (cv.get_pixel(rr, 0, 0)) to be ""
+  expect (cv.get_pixel(rr, 7, 0)) to be ""
+  expect (cv.get_pixel(rr, 0, 7)) to be ""
+  expect (cv.get_pixel(rr, 7, 7)) to be ""
+  expect (cv.get_pixel(rr, 1, 0)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 0, 1)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 7, 1)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 1, 7)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 4, 4)) to be "#ff0000"
+  let flat = cv.fill_rounded_rect(c, 1, 1, 4, 4, 0, "#0f0")
+  expect (cv.get_pixel(flat, 1, 1)) to be "#00ff00"
+  expect (cv.get_pixel(flat, 4, 4)) to be "#00ff00"
+  let flat_neg = cv.fill_rounded_rect(c, 1, 1, 4, 4, -5, "#0f0")
+  expect (cv.get_pixel(flat_neg, 1, 1)) to be "#00ff00"
+  let flat_bad = cv.fill_rounded_rect(c, 1, 1, 4, 4, "x", "#0f0")
+  expect (cv.get_pixel(flat_bad, 1, 1)) to be "#00ff00"
+  let clamped = cv.fill_rounded_rect(c, 0, 0, 8, 8, 999, "#00f")
+  expect (cv.get_pixel(clamped, 0, 0)) to be ""
+  expect (cv.get_pixel(clamped, 4, 4)) to be "#0000ff"
+  expect cv.rounded_rect(c, 0, 0, 8, 8, 2, "#f00").pixels to be rr.pixels
+  expect (cv.get_pixel(cv.fill_rounded_rect(c, 0, 0, 0, 8, 2, "#f00"), 0, 0)) to be ""
+  expect (cv.get_pixel(cv.fill_rounded_rect(c, 0, 0, -4, 8, 2, "#f00"), 0, 0)) to be ""
+
+  let sr = cv.stroke_rounded_rect(c, 0, 0, 8, 8, 2, 1, "#fff")
+  expect (cv.get_pixel(sr, 0, 0)) to be ""
+  expect (cv.get_pixel(sr, 1, 0)) to be "#ffffff"
+  expect (cv.get_pixel(sr, 4, 0)) to be "#ffffff"
+  expect (cv.get_pixel(sr, 4, 1)) to be ""
+  expect (cv.get_pixel(sr, 1, 1)) to be ""
+  expect (cv.get_pixel(sr, 4, 4)) to be ""
+  expect (cv.get_pixel(sr, 4, 7)) to be "#ffffff"
+  let sflat = cv.stroke_rounded_rect(c, 0, 0, 5, 5, 0, 1, "#fff")
+  expect (cv.get_pixel(sflat, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(sflat, 1, 1)) to be ""
+  let sfull = cv.stroke_rounded_rect(c, 0, 0, 5, 5, 0, 99, "#fff")
+  expect (cv.get_pixel(sfull, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(cv.stroke_rounded_rect(c, 0, 0, 8, 8, 2, 0, "#fff"), 1, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rounded_rect(c, 0, 0, 8, 8, 2, "x", "#fff"), 1, 0)) to be ""
+
+  let clipped = cv.set_clip(c, {x: 2, y: 2, width: 2, height: 2})
+  let rrc = cv.fill_rounded_rect(clipped, 0, 0, 8, 8, 2, "#f00")
+  expect (cv.get_pixel(rrc, 1, 1)) to be ""
+  expect (cv.get_pixel(rrc, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(rrc, 3, 3)) to be "#ff0000"
+  expect (cv.get_pixel(rrc, 4, 4)) to be ""
+  expect cv.rounded_contains(0, 0, 0, 0, 8, 8, 2) to be no
+  expect cv.rounded_contains(4, 4, 0, 0, 8, 8, 2) to be yes
+  expect cv.rounded_contains(0, 0, 0, 0, 0, 8, 2) to be no
+end
+
+test "circles: fill, stroke, radius edge cases, clipping, and aliases"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(5, 5)
+  let fc = cv.fill_circle(c, 2, 2, 1, "#f00")
+  expect (cv.get_pixel(fc, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 1, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 3, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 2, 1)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 2, 3)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 1, 1)) to be ""
+  let dot = cv.circle(c, 2, 2, 0, "#fff")
+  expect (cv.get_pixel(dot, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(dot, 1, 2)) to be ""
+  let frac = cv.draw_circle(c, 2, 2, 1.5, "#0f0")
+  expect (cv.get_pixel(frac, 1, 1)) to be "#00ff00"
+  expect (cv.get_pixel(frac, 0, 0)) to be ""
+  expect (cv.get_pixel(cv.fill_circle(c, 2, 2, -1, "#f00"), 2, 2)) to be ""
+  expect (cv.get_pixel(cv.fill_circle(c, 2, 2, "x", "#f00"), 2, 2)) to be ""
+  expect (cv.get_pixel(cv.fill_circle(c, nothing, 2, 1, "#f00"), 2, 2)) to be ""
+
+  let sc = cv.stroke_circle(c, 2, 2, 2, 1, "#00f")
+  expect (cv.get_pixel(sc, 2, 2)) to be ""
+  expect (cv.get_pixel(sc, 4, 2)) to be "#0000ff"
+  expect (cv.get_pixel(sc, 2, 4)) to be "#0000ff"
+  expect (cv.get_pixel(sc, 3, 2)) to be ""
+  expect (cv.get_pixel(sc, 3, 3)) to be "#0000ff"
+  let oc = cv.outline_circle(c, 2, 2, 1, "#fff")
+  expect (cv.get_pixel(oc, 2, 2)) to be ""
+  expect (cv.get_pixel(oc, 3, 2)) to be "#ffffff"
+  let solid = cv.stroke_circle(c, 2, 2, 1, 5, "#fff")
+  expect (cv.get_pixel(solid, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(solid, 3, 2)) to be "#ffffff"
+  expect (cv.get_pixel(cv.stroke_circle(c, 2, 2, 0, 1, "#fff"), 2, 2)) to be ""
+  expect (cv.get_pixel(cv.stroke_circle(c, 2, 2, 2, 0, "#fff"), 4, 2)) to be ""
+
+  let edge = cv.fill_circle(cv.new_canvas(3, 3), 0, 0, 1, "#f00")
+  expect (cv.get_pixel(edge, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(edge, 1, 0)) to be "#ff0000"
+  expect (cv.get_pixel(edge, 0, 1)) to be "#ff0000"
+  expect (cv.get_pixel(edge, 1, 1)) to be ""
+  let clipped = cv.set_clip(c, {x: 2, y: 2, width: 2, height: 1})
+  let fcl = cv.fill_circle(clipped, 2, 2, 2, "#f00")
+  expect (cv.get_pixel(fcl, 1, 2)) to be ""
+  expect (cv.get_pixel(fcl, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fcl, 3, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fcl, 2, 3)) to be ""
+end
+
+test "blit and blit_region: transparency, clipping, offsets, and alias safety"
+  import gui_canvas2d as cv
+  let dest = cv.new_canvas_filled(4, 4, "#000")
+  let src = cv.new_canvas(2, 2)
+  set src to cv.set_pixel(src, 0, 0, "#FFF")
+  set src to cv.set_pixel(src, 1, 1, "#F00")
+  let out = cv.blit(dest, src, 1, 1)
+  expect (cv.get_pixel(out, 1, 1)) to be "#ffffff"
+  expect (cv.get_pixel(out, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(out, 2, 1)) to be "#000000"
+  expect (cv.get_pixel(out, 1, 2)) to be "#000000"
+  expect (cv.get_pixel(out, 0, 0)) to be "#000000"
+  expect (cv.get_pixel(dest, 1, 1)) to be "#000000"
+
+  let neg = cv.blit(dest, src, -1, -1)
+  expect (cv.get_pixel(neg, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(neg, 1, 0)) to be "#000000"
+  expect (cv.get_pixel(neg, 0, 1)) to be "#000000"
+  expect (cv.get_pixel(neg, 1, 1)) to be "#000000"
+
+  let big_src = cv.new_canvas_filled(4, 4, "#00f")
+  let region = cv.blit_region(dest, big_src, 1, 1, 2, 1, 2, 2)
+  expect (cv.get_pixel(region, 2, 2)) to be "#0000ff"
+  expect (cv.get_pixel(region, 3, 2)) to be "#0000ff"
+  expect (cv.get_pixel(region, 2, 3)) to be "#000000"
+  expect (cv.get_pixel(region, 1, 2)) to be "#000000"
+  let alias_region = cv.copy_rect(dest, big_src, 0, 0, 4, 4, 0, 0)
+  expect (cv.get_pixel(alias_region, 3, 3)) to be "#0000ff"
+
+  let restricted = cv.set_clip(dest, {x: 1, y: 1, width: 1, height: 1})
+  let clipped = cv.blit(restricted, src, 0, 0)
+  expect (cv.get_pixel(clipped, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(clipped, 0, 0)) to be "#000000"
+  let single = cv.set_pixel(cv.new_canvas(2, 2), 0, 0, "#fff")
+  expect (cv.get_pixel(cv.blit(restricted, single, 1, 1), 1, 1)) to be "#ffffff"
+
+  let zero = cv.new_canvas(0, 0)
+  expect cv.blit(dest, zero, 0, 0).pixels to be dest.pixels
+  expect cv.blit(dest, nothing, 0, 0).pixels to be dest.pixels
+  expect cv.blit(dest, src, 100, 100).pixels to be dest.pixels
+  expect cv.blit_region(dest, src, 0, 0, 0, 2, 0, 0).pixels to be dest.pixels
+  expect cv.blit_region(dest, src, 0, 0, 2, 2, "x", "y").pixels to be cv.blit(dest, src, 0, 0).pixels
+
+  let shifted = cv.blit(dest, dest, 1, 0)
+  expect (cv.get_pixel(shifted, 1, 0)) to be "#000000"
+  expect (cv.get_pixel(dest, 1, 0)) to be "#000000"
+  let patterned = cv.new_canvas_filled(2, 1, "#111")
+  set patterned to cv.set_pixel(patterned, 0, 0, "#fff")
+  let self_shift = cv.blit(patterned, patterned, 1, 0)
+  expect (cv.get_pixel(self_shift, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(self_shift, 1, 0)) to be "#ffffff"
+  expect (cv.get_pixel(patterned, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(patterned, 1, 0)) to be "#111111"
+end
+
+test "TUI target: rows, custom glyphs, UTF-8, and empty canvases"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 2)
+  set c to cv.set_pixel(c, 0, 0, "#f00")
+  set c to cv.set_pixel(c, 2, 1, "#00f")
+  expect cv.pixel_char("#fff") to be "#"
+  expect cv.pixel_char("") to be " "
+  expect cv.pixel_char("bogus") to be " "
+  expect cv.tui_rows(c) to be ["#  ", "  #"]
+  expect cv.render_tui(c) to be "#  \n  #"
+  expect cv.tui_rows_with(c, "█", "·") to be ["█··", "··█"]
+  expect cv.render_tui_with(c, "◆", " ") to be "◆  \n  ◆"
+  expect cv.tui_rows_with(c, "", "") to be ["#  ", "  #"]
+  expect cv.render_tui(cv.new_canvas(0, 3)) to be ""
+  expect cv.render_tui(cv.new_canvas(3, 0)) to be ""
+  expect cv.render_tui(cv.new_canvas(0, 0)) to be ""
+  expect (length of cv.tui_rows(cv.new_canvas(3, 2))) to be 2
+end
+
+test "rbos framebuffer and WASM command-stream targets"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 2)
+  set c to cv.set_pixel(c, 0, 0, "#F00")
+  let lay = cv.sanitize_layout({x: 5, y: 6, background: "#ABC"}, c)
+  expect lay to be {x: 5, y: 6, width: 3, height: 2, bg: "#aabbcc"}
+  let fallback = cv.sanitize_layout("bad", c)
+  expect fallback to be {x: 0, y: 0, width: 3, height: 2, bg: ""}
+  let clamped = cv.sanitize_layout({x: 0 - 1e308, y: 1e308, width: -4, height: 1e308}, c)
+  expect clamped.x to be -1000000
+  expect clamped.y to be 1000000
+  expect clamped.width to be 0
+  expect clamped.height to be 4096
+
+  let frame = cv.render_rbos_fb(c, {x: 5, y: 6, background: "#ABC"})
+  expect frame.target to be "rbos-fb"
+  expect frame.x to be 5
+  expect frame.y to be 6
+  expect frame.width to be 3
+  expect frame.height to be 2
+  expect frame.canvas_width to be 3
+  expect frame.canvas_height to be 2
+  expect frame.pixels to be c.pixels
+  expect (length of frame.commands) to be 4
+  expect frame.commands[0].op to be "push_clip"
+  expect frame.commands[0].x to be 5
+  expect frame.commands[1].op to be "fill_rect"
+  expect frame.commands[1].color to be "#aabbcc"
+  expect frame.commands[2].op to be "blit"
+  expect frame.commands[2].width to be 3
+  expect frame.commands[2].height to be 2
+  expect frame.commands[2].pixels to be c.pixels
+  expect frame.commands[3].op to be "pop_clip"
+
+  let fb = cv.fb_frame(c, {width: 10, height: 5})
+  expect fb.target to be "rbos-fb"
+  expect (length of fb.commands) to be 3
+  expect fb.commands[1].op to be "blit"
+  let wf = cv.wasm_frame(c, {})
+  expect wf.target to be "wasm"
+  expect (length of wf.commands) to be 3
+  let rw = cv.render_wasm(c, {width: 0, height: 2})
+  expect rw.target to be "wasm"
+  expect rw.width to be 0
+  expect (length of rw.commands) to be 0
+  let nz = cv.render_rbos_fb(cv.new_canvas(0, 0), {width: 4, height: 4})
+  expect (length of nz.commands) to be 0
+  expect nz.width to be 4
+  expect nz.canvas_width to be 0
+  let bad = cv.render_frame("custom", c, nothing)
+  expect bad.target to be "custom"
+  expect (length of bad.commands) to be 3
+end
+
+test "malformed inputs and large coordinates stay bounded"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(4, 4)
+  expect cv.get_pixel(nothing, 1, 1) to be ""
+  expect cv.in_bounds(nothing, 1, 1) to be no
+  expect cv.in_clip(nothing, 1, 1) to be no
+  expect cv.clip_of(nothing).width to be 0
+  expect cv.clip_of({width: 2, height: 2, pixels: []}).width to be 2
+  let repaired = cv.sanitize_canvas({width: 2, height: 2, pixels: ["#fff"], clip: {x: 1, y: 1, width: 1, height: 1}, clip_stack: [{x: 0, y: 0, width: 2, height: 2}, "bad"]})
+  expect (length of repaired.pixels) to be 4
+  expect repaired.pixels[0] to be ""
+  expect repaired.clip to be {x: 1, y: 1, width: 1, height: 1}
+  expect (length of repaired.clip_stack) to be 2
+  expect repaired.clip_stack[1].width to be 0
+
+  let p = cv.set_pixel(c, 1, 1, "#fff")
+  expect cv.fill_rect(p, "x", 0, 4, 4, "#f00").pixels[0] to be "#ff0000"
+  expect cv.fill_rect(p, 0, 0, "w", 4, "#f00").pixels to be p.pixels
+  expect cv.fill_rect(p, 0, 0, 4, 4, nothing).pixels to be c.pixels
+  expect cv.draw_line(p, 0, 0, "x", 4, "#f00").pixels to be p.pixels
+  expect cv.fill_circle(p, 1, 1, "r", "#f00").pixels to be p.pixels
+  expect cv.fill_rounded_rect(p, 0, 0, 4, 4, "r", "#f00").pixels[0] to be "#ff0000"
+  expect (length of cv.get_pixel(p, 1, 1)) to be 7
+  expect cv.set_pixel(p, 1, 1, "#fff").pixels to be p.pixels
+  expect cv.clear(nothing, "#fff").width to be 0
+end

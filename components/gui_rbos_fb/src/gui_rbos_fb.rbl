@@ -1,0 +1,1954 @@
+import text
+
+module gui_rbos_fb
+  export max_dimension_value
+  export max_pixels_value
+  export max_coord_value
+  export max_extent_value
+  export max_dirty_rects_value
+  export max_color_value
+  export is_finite_number
+  export clamp_whole
+  export sanitize_float
+  export sanitize_channel
+  export sanitize_u32
+  export sanitize_rect
+  export make_rect
+  export rect_is_empty
+  export rect_contains_point
+  export rect_contains
+  export rect_intersects
+  export intersect_rects
+  export clip_rect
+  export union_rect
+  export offset_rect
+  export rect_area
+  export rects_touch
+  export sanitize_format
+  export format_layout
+  export pack_rgba
+  export pack_argb
+  export unpack_rgba
+  export unpack_argb
+  export pack_channels
+  export unpack_color
+  export rgba
+  export argb
+  export color_channels
+  export parse_color_value
+  export pack_color
+  export sanitize_color
+  export sanitize_color_with
+  export sanitize_color_value
+  export convert_color
+  export convert_pixel
+  export round_div
+  export round_channel
+  export blend_channels
+  export blend_pixel
+  export color_alpha
+  export color_is_opaque
+  export color_is_transparent
+  export blank_pixels
+  export repeat_pixels
+  export empty_framebuffer
+  export sanitize_dimension
+  export sanitize_framebuffer
+  export new_framebuffer
+  export new_framebuffer_with
+  export full_bounds
+  export fb_bounds
+  export fb_dimensions
+  export fb_clip
+  export set_clip
+  export reset_clip
+  export normalize_dirty_rects
+  export sanitize_dirty_rects
+  export mark_dirty
+  export mark_dirty_rects
+  export mark_all_dirty
+  export clear_dirty
+  export dirty_rects
+  export dirty_bounds
+  export dirty_area
+  export dirty_count
+  export has_dirty
+  export fb_get_pixel
+  export fb_get_pixel_or
+  export fb_set_pixel
+  export fb_fill_rect
+  export fb_clear
+  export fb_clear_with
+  export fb_fill
+  export extract_rect_pixels
+  export fb_blit_region
+  export fb_blit_region_replace
+  export fb_blit_region_mode
+  export fb_blit
+  export fb_blit_replace
+  export fb_copy_rect
+  export fb_blit_dirty
+  export fb_blit_dirty_blend
+  export fb_blit_dirty_mode
+  export pixel_char
+  export tui_rows
+  export tui_rows_with
+  export render_tui
+  export render_tui_with
+  export frame_commands
+  export fb_commands
+  export render_frame
+  export render_rbos_fb
+  export fb_frame
+  export render_wasm
+  export wasm_frame
+  export wasm_commands
+
+  // ---------------------------------------------------------------------------
+  // Bounds, numeric checks, and rectangle geometry
+  // ---------------------------------------------------------------------------
+
+  to max_dimension_value()
+    give 4096
+  end
+
+  to max_pixels_value()
+    give 1000000
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_extent_value()
+    // Coordinate endpoints live in [-max_coord_value, 2 * max_coord_value]
+    // and origins in [-max_coord_value, max_coord_value], so the largest
+    // representable extent spanning that closed domain is 3 * max_coord_value.
+    give 3000000
+  end
+
+  to max_dirty_input_value()
+    // Boundary guard: dirty lists are untrusted and may be arbitrarily large.
+    give 4096
+  end
+
+  to max_dirty_rects_value()
+    give 256
+  end
+
+  to max_color_value()
+    give 4294967295
+  end
+
+  to is_finite_number(gfb_fin_value)
+    if not (is_number(gfb_fin_value)) then
+      give no
+    end
+    if gfb_fin_value != gfb_fin_value then
+      give no
+    end
+    if gfb_fin_value < 0 - 1e308 then
+      give no
+    end
+    if gfb_fin_value > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_whole(gfb_cw_value, gfb_cw_fallback, gfb_cw_least, gfb_cw_most)
+    if not (is_finite_number(gfb_cw_least)) or not (is_finite_number(gfb_cw_most)) then
+      give 0
+    end
+    if gfb_cw_least > gfb_cw_most then
+      give gfb_cw_least
+    end
+    if not (is_finite_number(gfb_cw_value)) then
+      if not (is_finite_number(gfb_cw_fallback)) then
+        give gfb_cw_least
+      end
+      if gfb_cw_fallback < gfb_cw_least then
+        give gfb_cw_least
+      end
+      if gfb_cw_fallback > gfb_cw_most then
+        give gfb_cw_most
+      end
+      give floor(gfb_cw_fallback)
+    end
+    if gfb_cw_value < gfb_cw_least then
+      give gfb_cw_least
+    end
+    if gfb_cw_value > gfb_cw_most then
+      give gfb_cw_most
+    end
+    give floor(gfb_cw_value)
+  end
+
+  to sanitize_float(gfb_sf_value, gfb_sf_fallback, gfb_sf_least, gfb_sf_most)
+    if not (is_finite_number(gfb_sf_least)) or not (is_finite_number(gfb_sf_most)) then
+      give 0
+    end
+    if gfb_sf_least > gfb_sf_most then
+      give gfb_sf_least
+    end
+    if not (is_finite_number(gfb_sf_value)) then
+      if not (is_finite_number(gfb_sf_fallback)) then
+        give gfb_sf_least
+      end
+      if gfb_sf_fallback < gfb_sf_least then
+        give gfb_sf_least
+      end
+      if gfb_sf_fallback > gfb_sf_most then
+        give gfb_sf_most
+      end
+      give gfb_sf_fallback
+    end
+    if gfb_sf_value < gfb_sf_least then
+      give gfb_sf_least
+    end
+    if gfb_sf_value > gfb_sf_most then
+      give gfb_sf_most
+    end
+    give gfb_sf_value
+  end
+
+  to sanitize_channel(gfb_ch_value, gfb_ch_fallback)
+    give clamp_whole(gfb_ch_value, gfb_ch_fallback, 0, 255)
+  end
+
+  to sanitize_u32(gfb_u32_value)
+    give clamp_whole(gfb_u32_value, 0, 0, max_color_value())
+  end
+
+  to sanitize_rect(gfb_r_value)
+    let gfb_r_x = 0
+    let gfb_r_y = 0
+    let gfb_r_w = 0
+    let gfb_r_h = 0
+    let gfb_r_src = gfb_r_value
+    if is_list(gfb_r_src) then
+      let gfb_r_n = length of gfb_r_src
+      if gfb_r_n > 0 then
+        set gfb_r_x to gfb_r_src[0]
+      end
+      if gfb_r_n > 1 then
+        set gfb_r_y to gfb_r_src[1]
+      end
+      if gfb_r_n > 2 then
+        set gfb_r_w to gfb_r_src[2]
+      end
+      if gfb_r_n > 3 then
+        set gfb_r_h to gfb_r_src[3]
+      end
+    else
+      if is_record(gfb_r_src) then
+        set gfb_r_x to gfb_r_src.x
+        set gfb_r_y to gfb_r_src.y
+        set gfb_r_w to gfb_r_src.width
+        set gfb_r_h to gfb_r_src.height
+      end
+    end
+    let gfb_r_rx = clamp_whole(gfb_r_x, 0, 0 - max_coord_value(), max_coord_value())
+    let gfb_r_ry = clamp_whole(gfb_r_y, 0, 0 - max_coord_value(), max_coord_value())
+    let gfb_r_rw = clamp_whole(gfb_r_w, 0, 0, max_extent_value())
+    let gfb_r_rh = clamp_whole(gfb_r_h, 0, 0, max_extent_value())
+    // Keep far edges inside the closed coordinate domain so repeated
+    // union/geometry operations never lose covered area.
+    let gfb_r_far = max_coord_value() * 2
+    if gfb_r_rx + gfb_r_rw > gfb_r_far then
+      set gfb_r_rw to gfb_r_far - gfb_r_rx
+    end
+    if gfb_r_ry + gfb_r_rh > gfb_r_far then
+      set gfb_r_rh to gfb_r_far - gfb_r_ry
+    end
+    give {x: gfb_r_rx, y: gfb_r_ry, width: gfb_r_rw, height: gfb_r_rh}
+  end
+
+  to make_rect(gfb_mr_x, gfb_mr_y, gfb_mr_width, gfb_mr_height)
+    give sanitize_rect({x: gfb_mr_x, y: gfb_mr_y, width: gfb_mr_width, height: gfb_mr_height})
+  end
+
+  to rect_is_empty(gfb_re_rect)
+    let gfb_re_r = sanitize_rect(gfb_re_rect)
+    if gfb_re_r.width <= 0 or gfb_re_r.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  to rect_contains_point(gfb_rcp_rect, gfb_rcp_point)
+    let gfb_rcp_r = sanitize_rect(gfb_rcp_rect)
+    if gfb_rcp_r.width <= 0 or gfb_rcp_r.height <= 0 then
+      give no
+    end
+    let gfb_rcp_x = nothing
+    let gfb_rcp_y = nothing
+    if is_list(gfb_rcp_point) then
+      if length of gfb_rcp_point > 0 then
+        set gfb_rcp_x to gfb_rcp_point[0]
+      end
+      if length of gfb_rcp_point > 1 then
+        set gfb_rcp_y to gfb_rcp_point[1]
+      end
+    else
+      if is_record(gfb_rcp_point) then
+        set gfb_rcp_x to gfb_rcp_point.x
+        set gfb_rcp_y to gfb_rcp_point.y
+      end
+    end
+    if not (is_finite_number(gfb_rcp_x)) or not (is_finite_number(gfb_rcp_y)) then
+      give no
+    end
+    let gfb_rcp_px = floor(gfb_rcp_x)
+    let gfb_rcp_py = floor(gfb_rcp_y)
+    if gfb_rcp_px < gfb_rcp_r.x or gfb_rcp_py < gfb_rcp_r.y then
+      give no
+    end
+    if gfb_rcp_px >= gfb_rcp_r.x + gfb_rcp_r.width or gfb_rcp_py >= gfb_rcp_r.y + gfb_rcp_r.height then
+      give no
+    end
+    give yes
+  end
+
+  to rect_contains(gfb_rc_rect, gfb_rc_x, gfb_rc_y)
+    if not (is_finite_number(gfb_rc_x)) or not (is_finite_number(gfb_rc_y)) then
+      give no
+    end
+    give rect_contains_point(gfb_rc_rect, {x: gfb_rc_x, y: gfb_rc_y})
+  end
+
+  to intersect_rects(gfb_ir_a, gfb_ir_b)
+    let gfb_ir_ra = sanitize_rect(gfb_ir_a)
+    let gfb_ir_rb = sanitize_rect(gfb_ir_b)
+    if gfb_ir_ra.width <= 0 or gfb_ir_ra.height <= 0 or gfb_ir_rb.width <= 0 or gfb_ir_rb.height <= 0 then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    let gfb_ir_ax1 = gfb_ir_ra.x + gfb_ir_ra.width
+    let gfb_ir_ay1 = gfb_ir_ra.y + gfb_ir_ra.height
+    let gfb_ir_bx1 = gfb_ir_rb.x + gfb_ir_rb.width
+    let gfb_ir_by1 = gfb_ir_rb.y + gfb_ir_rb.height
+    let gfb_ir_x0 = gfb_ir_ra.x
+    if gfb_ir_rb.x > gfb_ir_x0 then
+      set gfb_ir_x0 to gfb_ir_rb.x
+    end
+    let gfb_ir_y0 = gfb_ir_ra.y
+    if gfb_ir_rb.y > gfb_ir_y0 then
+      set gfb_ir_y0 to gfb_ir_rb.y
+    end
+    let gfb_ir_x1 = gfb_ir_ax1
+    if gfb_ir_bx1 < gfb_ir_x1 then
+      set gfb_ir_x1 to gfb_ir_bx1
+    end
+    let gfb_ir_y1 = gfb_ir_ay1
+    if gfb_ir_by1 < gfb_ir_y1 then
+      set gfb_ir_y1 to gfb_ir_by1
+    end
+    if gfb_ir_x1 <= gfb_ir_x0 or gfb_ir_y1 <= gfb_ir_y0 then
+      give {x: gfb_ir_x0, y: gfb_ir_y0, width: 0, height: 0}
+    end
+    give {x: gfb_ir_x0, y: gfb_ir_y0, width: gfb_ir_x1 - gfb_ir_x0, height: gfb_ir_y1 - gfb_ir_y0}
+  end
+
+  to clip_rect(gfb_cr_rect, gfb_cr_clip)
+    give intersect_rects(gfb_cr_rect, gfb_cr_clip)
+  end
+
+  to rect_intersects(gfb_ri_a, gfb_ri_b)
+    let gfb_ri_r = intersect_rects(gfb_ri_a, gfb_ri_b)
+    if gfb_ri_r.width > 0 and gfb_ri_r.height > 0 then
+      give yes
+    end
+    give no
+  end
+
+  to union_rect(gfb_ur_a, gfb_ur_b)
+    let gfb_ur_ra = sanitize_rect(gfb_ur_a)
+    let gfb_ur_rb = sanitize_rect(gfb_ur_b)
+    let gfb_ur_a_empty = gfb_ur_ra.width <= 0 or gfb_ur_ra.height <= 0
+    let gfb_ur_b_empty = gfb_ur_rb.width <= 0 or gfb_ur_rb.height <= 0
+    if gfb_ur_a_empty and gfb_ur_b_empty then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    if gfb_ur_a_empty then
+      give gfb_ur_rb
+    end
+    if gfb_ur_b_empty then
+      give gfb_ur_ra
+    end
+    let gfb_ur_x0 = gfb_ur_ra.x
+    if gfb_ur_rb.x < gfb_ur_x0 then
+      set gfb_ur_x0 to gfb_ur_rb.x
+    end
+    let gfb_ur_y0 = gfb_ur_ra.y
+    if gfb_ur_rb.y < gfb_ur_y0 then
+      set gfb_ur_y0 to gfb_ur_rb.y
+    end
+    // Inputs are already clamped to the closed coordinate domain, so their
+    // union is also in-domain and contains both source rectangles exactly.
+    let gfb_ur_x1 = gfb_ur_ra.x + gfb_ur_ra.width
+    if gfb_ur_rb.x + gfb_ur_rb.width > gfb_ur_x1 then
+      set gfb_ur_x1 to gfb_ur_rb.x + gfb_ur_rb.width
+    end
+    let gfb_ur_y1 = gfb_ur_ra.y + gfb_ur_ra.height
+    if gfb_ur_rb.y + gfb_ur_rb.height > gfb_ur_y1 then
+      set gfb_ur_y1 to gfb_ur_rb.y + gfb_ur_rb.height
+    end
+    give sanitize_rect({x: gfb_ur_x0, y: gfb_ur_y0, width: gfb_ur_x1 - gfb_ur_x0, height: gfb_ur_y1 - gfb_ur_y0})
+  end
+
+  to offset_rect(gfb_or_rect, gfb_or_dx, gfb_or_dy)
+    let gfb_or_r = sanitize_rect(gfb_or_rect)
+    let gfb_or_x = gfb_or_r.x
+    if is_finite_number(gfb_or_dx) then
+      set gfb_or_x to clamp_whole(gfb_or_r.x + gfb_or_dx, gfb_or_r.x, 0 - max_coord_value(), max_coord_value())
+    end
+    let gfb_or_y = gfb_or_r.y
+    if is_finite_number(gfb_or_dy) then
+      set gfb_or_y to clamp_whole(gfb_or_r.y + gfb_or_dy, gfb_or_r.y, 0 - max_coord_value(), max_coord_value())
+    end
+    if gfb_or_r.width <= 0 or gfb_or_r.height <= 0 then
+      give {x: gfb_or_x, y: gfb_or_y, width: 0, height: 0}
+    end
+    give sanitize_rect({x: gfb_or_x, y: gfb_or_y, width: gfb_or_r.width, height: gfb_or_r.height})
+  end
+
+  to rect_area(gfb_ra_rect)
+    let gfb_ra_r = sanitize_rect(gfb_ra_rect)
+    if gfb_ra_r.width <= 0 or gfb_ra_r.height <= 0 then
+      give 0
+    end
+    give gfb_ra_r.width * gfb_ra_r.height
+  end
+
+  to rects_touch(gfb_rt_a, gfb_rt_b)
+    let gfb_rt_ra = sanitize_rect(gfb_rt_a)
+    let gfb_rt_rb = sanitize_rect(gfb_rt_b)
+    if gfb_rt_ra.width <= 0 or gfb_rt_ra.height <= 0 or gfb_rt_rb.width <= 0 or gfb_rt_rb.height <= 0 then
+      give no
+    end
+    let gfb_rt_ax0 = gfb_rt_ra.x
+    let gfb_rt_ay0 = gfb_rt_ra.y
+    let gfb_rt_ax1 = gfb_rt_ra.x + gfb_rt_ra.width
+    let gfb_rt_ay1 = gfb_rt_ra.y + gfb_rt_ra.height
+    let gfb_rt_bx0 = gfb_rt_rb.x
+    let gfb_rt_by0 = gfb_rt_rb.y
+    let gfb_rt_bx1 = gfb_rt_rb.x + gfb_rt_rb.width
+    let gfb_rt_by1 = gfb_rt_rb.y + gfb_rt_rb.height
+    let gfb_rt_x_adj = gfb_rt_ax0 <= gfb_rt_bx1 and gfb_rt_bx0 <= gfb_rt_ax1
+    let gfb_rt_y_adj = gfb_rt_ay0 <= gfb_rt_by1 and gfb_rt_by0 <= gfb_rt_ay1
+    if not gfb_rt_x_adj or not gfb_rt_y_adj then
+      give no
+    end
+    let gfb_rt_x_overlap = gfb_rt_ax0 < gfb_rt_bx1 and gfb_rt_bx0 < gfb_rt_ax1
+    let gfb_rt_y_overlap = gfb_rt_ay0 < gfb_rt_by1 and gfb_rt_by0 < gfb_rt_ay1
+    if gfb_rt_x_overlap or gfb_rt_y_overlap then
+      give yes
+    end
+    give no
+  end
+
+  // ---------------------------------------------------------------------------
+  // 32-bit ARGB / RGBA color handling
+  // ---------------------------------------------------------------------------
+
+  to sanitize_format(gfb_fmt_value)
+    let gfb_fmt_s = gfb_fmt_value
+    if not (is_text(gfb_fmt_s)) then
+      give "rgba"
+    end
+    if text.grapheme_count(gfb_fmt_s) > 16 then
+      give "rgba"
+    end
+    set gfb_fmt_s to text.trim(gfb_fmt_s)
+    set gfb_fmt_s to text.replace(gfb_fmt_s, "A", "a")
+    set gfb_fmt_s to text.replace(gfb_fmt_s, "R", "r")
+    set gfb_fmt_s to text.replace(gfb_fmt_s, "G", "g")
+    set gfb_fmt_s to text.replace(gfb_fmt_s, "B", "b")
+    if gfb_fmt_s == "argb" then
+      give "argb"
+    end
+    give "rgba"
+  end
+
+  to format_layout(gfb_fl_format)
+    let gfb_fl_f = sanitize_format(gfb_fl_format)
+    if gfb_fl_f == "argb" then
+      give {format: "argb", bytes_per_pixel: 4, red_shift: 16, green_shift: 8, blue_shift: 0, alpha_shift: 24}
+    end
+    give {format: "rgba", bytes_per_pixel: 4, red_shift: 24, green_shift: 16, blue_shift: 8, alpha_shift: 0}
+  end
+
+  to pack_rgba(gfb_pr_r, gfb_pr_g, gfb_pr_b, gfb_pr_a)
+    let gfb_pr_rr = sanitize_channel(gfb_pr_r, 0)
+    let gfb_pr_gg = sanitize_channel(gfb_pr_g, 0)
+    let gfb_pr_bb = sanitize_channel(gfb_pr_b, 0)
+    let gfb_pr_aa = sanitize_channel(gfb_pr_a, 255)
+    give gfb_pr_rr * 16777216 + gfb_pr_gg * 65536 + gfb_pr_bb * 256 + gfb_pr_aa
+  end
+
+  to pack_argb(gfb_pa_a, gfb_pa_r, gfb_pa_g, gfb_pa_b)
+    let gfb_pa_aa = sanitize_channel(gfb_pa_a, 255)
+    let gfb_pa_rr = sanitize_channel(gfb_pa_r, 0)
+    let gfb_pa_gg = sanitize_channel(gfb_pa_g, 0)
+    let gfb_pa_bb = sanitize_channel(gfb_pa_b, 0)
+    give gfb_pa_aa * 16777216 + gfb_pa_rr * 65536 + gfb_pa_gg * 256 + gfb_pa_bb
+  end
+
+  to unpack_rgba(gfb_ur_pixel)
+    let gfb_ur_p = sanitize_u32(gfb_ur_pixel)
+    let gfb_ur_r = floor(gfb_ur_p / 16777216) % 256
+    let gfb_ur_g = floor(gfb_ur_p / 65536) % 256
+    let gfb_ur_b = floor(gfb_ur_p / 256) % 256
+    let gfb_ur_a = gfb_ur_p % 256
+    give {r: gfb_ur_r, g: gfb_ur_g, b: gfb_ur_b, a: gfb_ur_a}
+  end
+
+  to unpack_argb(gfb_ua_pixel)
+    let gfb_ua_p = sanitize_u32(gfb_ua_pixel)
+    let gfb_ua_a = floor(gfb_ua_p / 16777216) % 256
+    let gfb_ua_r = floor(gfb_ua_p / 65536) % 256
+    let gfb_ua_g = floor(gfb_ua_p / 256) % 256
+    let gfb_ua_b = gfb_ua_p % 256
+    give {r: gfb_ua_r, g: gfb_ua_g, b: gfb_ua_b, a: gfb_ua_a}
+  end
+
+  to pack_channels(gfb_pc_channels, gfb_pc_format)
+    let gfb_pc_f = sanitize_format(gfb_pc_format)
+    let gfb_pc_ch = gfb_pc_channels
+    if not (is_record(gfb_pc_ch)) then
+      set gfb_pc_ch to {}
+    end
+    let gfb_pc_r = sanitize_channel(gfb_pc_ch.r, 0)
+    let gfb_pc_g = sanitize_channel(gfb_pc_ch.g, 0)
+    let gfb_pc_b = sanitize_channel(gfb_pc_ch.b, 0)
+    let gfb_pc_a = sanitize_channel(gfb_pc_ch.a, 255)
+    if gfb_pc_f == "argb" then
+      give gfb_pc_a * 16777216 + gfb_pc_r * 65536 + gfb_pc_g * 256 + gfb_pc_b
+    end
+    give gfb_pc_r * 16777216 + gfb_pc_g * 65536 + gfb_pc_b * 256 + gfb_pc_a
+  end
+
+  to unpack_color(gfb_uc_pixel, gfb_uc_format)
+    let gfb_uc_f = sanitize_format(gfb_uc_format)
+    if gfb_uc_f == "argb" then
+      give unpack_argb(gfb_uc_pixel)
+    end
+    give unpack_rgba(gfb_uc_pixel)
+  end
+
+  to rgba(gfb_rgba_r, gfb_rgba_g, gfb_rgba_b, gfb_rgba_a)
+    give pack_rgba(gfb_rgba_r, gfb_rgba_g, gfb_rgba_b, gfb_rgba_a)
+  end
+
+  to argb(gfb_argb_a, gfb_argb_r, gfb_argb_g, gfb_argb_b)
+    give pack_argb(gfb_argb_a, gfb_argb_r, gfb_argb_g, gfb_argb_b)
+  end
+
+  to lower_ascii(gfb_la_value)
+    if not (is_text(gfb_la_value)) then
+      give ""
+    end
+    if text.grapheme_count(gfb_la_value) > 64 then
+      give gfb_la_value
+    end
+    let gfb_la_s = gfb_la_value
+    set gfb_la_s to text.replace(gfb_la_s, "A", "a")
+    set gfb_la_s to text.replace(gfb_la_s, "B", "b")
+    set gfb_la_s to text.replace(gfb_la_s, "C", "c")
+    set gfb_la_s to text.replace(gfb_la_s, "D", "d")
+    set gfb_la_s to text.replace(gfb_la_s, "E", "e")
+    set gfb_la_s to text.replace(gfb_la_s, "F", "f")
+    set gfb_la_s to text.replace(gfb_la_s, "G", "g")
+    set gfb_la_s to text.replace(gfb_la_s, "H", "h")
+    set gfb_la_s to text.replace(gfb_la_s, "I", "i")
+    set gfb_la_s to text.replace(gfb_la_s, "J", "j")
+    set gfb_la_s to text.replace(gfb_la_s, "K", "k")
+    set gfb_la_s to text.replace(gfb_la_s, "L", "l")
+    set gfb_la_s to text.replace(gfb_la_s, "M", "m")
+    set gfb_la_s to text.replace(gfb_la_s, "N", "n")
+    set gfb_la_s to text.replace(gfb_la_s, "O", "o")
+    set gfb_la_s to text.replace(gfb_la_s, "P", "p")
+    set gfb_la_s to text.replace(gfb_la_s, "Q", "q")
+    set gfb_la_s to text.replace(gfb_la_s, "R", "r")
+    set gfb_la_s to text.replace(gfb_la_s, "S", "s")
+    set gfb_la_s to text.replace(gfb_la_s, "T", "t")
+    set gfb_la_s to text.replace(gfb_la_s, "U", "u")
+    set gfb_la_s to text.replace(gfb_la_s, "V", "v")
+    set gfb_la_s to text.replace(gfb_la_s, "W", "w")
+    set gfb_la_s to text.replace(gfb_la_s, "X", "x")
+    set gfb_la_s to text.replace(gfb_la_s, "Y", "y")
+    set gfb_la_s to text.replace(gfb_la_s, "Z", "z")
+    give gfb_la_s
+  end
+
+  to hex_digit(gfb_hd_ch)
+    let gfb_hd_chars = text.graphemes("0123456789abcdef")
+    let gfb_hd_i = 0
+    while gfb_hd_i < 16
+      if gfb_hd_chars[gfb_hd_i] == gfb_hd_ch then
+        give gfb_hd_i
+      end
+      set gfb_hd_i to gfb_hd_i + 1
+    end
+    give 0 - 1
+  end
+
+  to parse_hex_color(gfb_ph_text, gfb_ph_format)
+    if not (is_text(gfb_ph_text)) then
+      give {valid: no, r: 0, g: 0, b: 0, a: 0}
+    end
+    if text.grapheme_count(gfb_ph_text) > 32 then
+      give {valid: no, r: 0, g: 0, b: 0, a: 0}
+    end
+    let gfb_ph_norm = lower_ascii(text.trim(gfb_ph_text))
+    let gfb_ph_gs = text.graphemes(gfb_ph_norm)
+    let gfb_ph_n = length of gfb_ph_gs
+    if gfb_ph_n < 4 then
+      give {valid: no, r: 0, g: 0, b: 0, a: 0}
+    end
+    if gfb_ph_gs[0] != "#" then
+      give {valid: no, r: 0, g: 0, b: 0, a: 0}
+    end
+    let gfb_ph_body = []
+    let gfb_ph_i = 1
+    while gfb_ph_i < gfb_ph_n
+      if gfb_ph_gs[gfb_ph_i] == "#" then
+        give {valid: no, r: 0, g: 0, b: 0, a: 0}
+      end
+      set gfb_ph_body to push(gfb_ph_body, gfb_ph_gs[gfb_ph_i])
+      set gfb_ph_i to gfb_ph_i + 1
+    end
+    let gfb_ph_len = length of gfb_ph_body
+    let gfb_ph_d = []
+    let gfb_ph_j = 0
+    while gfb_ph_j < gfb_ph_len
+      let gfb_ph_dv = hex_digit(gfb_ph_body[gfb_ph_j])
+      if gfb_ph_dv < 0 then
+        give {valid: no, r: 0, g: 0, b: 0, a: 0}
+      end
+      set gfb_ph_d to push(gfb_ph_d, gfb_ph_dv)
+      set gfb_ph_j to gfb_ph_j + 1
+    end
+    let gfb_ph_f = sanitize_format(gfb_ph_format)
+    if gfb_ph_len == 3 then
+      give {valid: yes, r: gfb_ph_d[0] * 17, g: gfb_ph_d[1] * 17, b: gfb_ph_d[2] * 17, a: 255}
+    end
+    if gfb_ph_len == 6 then
+      give {valid: yes, r: gfb_ph_d[0] * 16 + gfb_ph_d[1], g: gfb_ph_d[2] * 16 + gfb_ph_d[3], b: gfb_ph_d[4] * 16 + gfb_ph_d[5], a: 255}
+    end
+    if gfb_ph_len == 4 then
+      if gfb_ph_f == "argb" then
+        give {valid: yes, r: gfb_ph_d[1] * 17, g: gfb_ph_d[2] * 17, b: gfb_ph_d[3] * 17, a: gfb_ph_d[0] * 17}
+      end
+      give {valid: yes, r: gfb_ph_d[0] * 17, g: gfb_ph_d[1] * 17, b: gfb_ph_d[2] * 17, a: gfb_ph_d[3] * 17}
+    end
+    if gfb_ph_len == 8 then
+      if gfb_ph_f == "argb" then
+        give {valid: yes, r: gfb_ph_d[2] * 16 + gfb_ph_d[3], g: gfb_ph_d[4] * 16 + gfb_ph_d[5], b: gfb_ph_d[6] * 16 + gfb_ph_d[7], a: gfb_ph_d[0] * 16 + gfb_ph_d[1]}
+      end
+      give {valid: yes, r: gfb_ph_d[0] * 16 + gfb_ph_d[1], g: gfb_ph_d[2] * 16 + gfb_ph_d[3], b: gfb_ph_d[4] * 16 + gfb_ph_d[5], a: gfb_ph_d[6] * 16 + gfb_ph_d[7]}
+    end
+    give {valid: no, r: 0, g: 0, b: 0, a: 0}
+  end
+
+  to color_channels(gfb_cc_value, gfb_cc_format)
+    let gfb_cc_f = sanitize_format(gfb_cc_format)
+    if is_number(gfb_cc_value) then
+      give unpack_color(gfb_cc_value, gfb_cc_f)
+    end
+    if is_record(gfb_cc_value) then
+      let gfb_cc_a = gfb_cc_value.a
+      if gfb_cc_a is nothing then
+        set gfb_cc_a to 255
+      end
+      give {r: sanitize_channel(gfb_cc_value.r, 0), g: sanitize_channel(gfb_cc_value.g, 0), b: sanitize_channel(gfb_cc_value.b, 0), a: sanitize_channel(gfb_cc_a, 255)}
+    end
+    if is_text(gfb_cc_value) then
+      if text.grapheme_count(gfb_cc_value) > 64 then
+        give {r: 0, g: 0, b: 0, a: 0}
+      end
+      let gfb_cc_trim = text.trim(gfb_cc_value)
+      let gfb_cc_low = lower_ascii(gfb_cc_trim)
+      if gfb_cc_low == "" or gfb_cc_low == "transparent" or gfb_cc_low == "none" then
+        give {r: 0, g: 0, b: 0, a: 0}
+      end
+      if gfb_cc_low == "black" then
+        give {r: 0, g: 0, b: 0, a: 255}
+      end
+      if gfb_cc_low == "white" then
+        give {r: 255, g: 255, b: 255, a: 255}
+      end
+      if gfb_cc_low == "red" then
+        give {r: 255, g: 0, b: 0, a: 255}
+      end
+      if gfb_cc_low == "green" then
+        give {r: 0, g: 128, b: 0, a: 255}
+      end
+      if gfb_cc_low == "blue" then
+        give {r: 0, g: 0, b: 255, a: 255}
+      end
+      let gfb_cc_parsed = parse_hex_color(gfb_cc_value, gfb_cc_f)
+      if gfb_cc_parsed.valid == yes then
+        give {r: gfb_cc_parsed.r, g: gfb_cc_parsed.g, b: gfb_cc_parsed.b, a: gfb_cc_parsed.a}
+      end
+    end
+    give {r: 0, g: 0, b: 0, a: 0}
+  end
+
+  to parse_color_value(gfb_pcv_value, gfb_pcv_format)
+    give pack_channels(color_channels(gfb_pcv_value, gfb_pcv_format), gfb_pcv_format)
+  end
+
+  to pack_color(gfb_pcol_value, gfb_pcol_format, gfb_pcol_fallback)
+    let gfb_pcol_f = sanitize_format(gfb_pcol_format)
+    let gfb_pcol_fb = sanitize_u32(gfb_pcol_fallback)
+    if gfb_pcol_value is nothing then
+      give gfb_pcol_fb
+    end
+    if is_number(gfb_pcol_value) then
+      give sanitize_u32(gfb_pcol_value)
+    end
+    if is_record(gfb_pcol_value) then
+      give pack_channels(color_channels(gfb_pcol_value, gfb_pcol_f), gfb_pcol_f)
+    end
+    if not (is_text(gfb_pcol_value)) then
+      give gfb_pcol_fb
+    end
+    if text.grapheme_count(gfb_pcol_value) > 64 then
+      give gfb_pcol_fb
+    end
+    let gfb_pcol_s = text.trim(gfb_pcol_value)
+    let gfb_pcol_low = lower_ascii(gfb_pcol_s)
+    if gfb_pcol_low == "" or gfb_pcol_low == "transparent" or gfb_pcol_low == "none" then
+      give 0
+    end
+    if gfb_pcol_low == "black" or gfb_pcol_low == "white" or gfb_pcol_low == "red" or gfb_pcol_low == "green" or gfb_pcol_low == "blue" then
+      give pack_channels(color_channels(gfb_pcol_value, gfb_pcol_f), gfb_pcol_f)
+    end
+    let gfb_pcol_gs = text.graphemes(gfb_pcol_s)
+    if length of gfb_pcol_gs == 0 then
+      give gfb_pcol_fb
+    end
+    if gfb_pcol_gs[0] != "#" then
+      give gfb_pcol_fb
+    end
+    let gfb_pcol_parsed = parse_hex_color(gfb_pcol_value, gfb_pcol_f)
+    if gfb_pcol_parsed.valid != yes then
+      give gfb_pcol_fb
+    end
+    give pack_channels(gfb_pcol_parsed, gfb_pcol_f)
+  end
+
+  to sanitize_color(gfb_sc_value)
+    give pack_color(gfb_sc_value, "rgba", 0)
+  end
+
+  to sanitize_color_with(gfb_scw_value, gfb_scw_format, gfb_scw_fallback)
+    give pack_color(gfb_scw_value, gfb_scw_format, gfb_scw_fallback)
+  end
+
+  to sanitize_color_value(gfb_scv_value, gfb_scv_format, gfb_scv_fallback)
+    give pack_color(gfb_scv_value, gfb_scv_format, gfb_scv_fallback)
+  end
+
+  to convert_color(gfb_ccol_pixel, gfb_ccol_from, gfb_ccol_to)
+    let gfb_ccol_ff = sanitize_format(gfb_ccol_from)
+    let gfb_ccol_tt = sanitize_format(gfb_ccol_to)
+    let gfb_ccol_p = sanitize_u32(gfb_ccol_pixel)
+    if gfb_ccol_ff == gfb_ccol_tt then
+      give gfb_ccol_p
+    end
+    give pack_channels(unpack_color(gfb_ccol_p, gfb_ccol_ff), gfb_ccol_tt)
+  end
+
+  to convert_pixel(gfb_cpix_pixel, gfb_cpix_from, gfb_cpix_to)
+    give convert_color(gfb_cpix_pixel, gfb_cpix_from, gfb_cpix_to)
+  end
+
+  to round_div(gfb_rd_num, gfb_rd_den)
+    if not (is_finite_number(gfb_rd_num)) or not (is_finite_number(gfb_rd_den)) then
+      give 0
+    end
+    if gfb_rd_num <= 0 or gfb_rd_den <= 0 then
+      give 0
+    end
+    // Overflow-safe positive half-up division: split quotient and remainder
+    // and avoid doubling values that could overflow near 1e308.
+    let gfb_rd_q = floor(gfb_rd_num / gfb_rd_den)
+    let gfb_rd_r = gfb_rd_num - gfb_rd_q * gfb_rd_den
+    if gfb_rd_r <= 0 then
+      give gfb_rd_q
+    end
+    if gfb_rd_r >= gfb_rd_den - gfb_rd_r then
+      give gfb_rd_q + 1
+    end
+    give gfb_rd_q
+  end
+
+  to round_channel(gfb_rc_value)
+    if not (is_finite_number(gfb_rc_value)) then
+      give 0
+    end
+    if gfb_rc_value <= 0 then
+      give 0
+    end
+    if gfb_rc_value >= 255 then
+      give 255
+    end
+    // Deterministic integer half-up rounding: split into whole and fractional
+    // parts and only compare the fraction against 0.5 (no scaled float math).
+    let gfb_rc_whole = floor(gfb_rc_value)
+    let gfb_rc_frac = gfb_rc_value - gfb_rc_whole
+    if gfb_rc_frac >= 0.5 then
+      if gfb_rc_whole + 1 >= 255 then
+        give 255
+      end
+      give gfb_rc_whole + 1
+    end
+    give gfb_rc_whole
+  end
+
+  to clamp_channel_value(gfb_ccv_value)
+    if gfb_ccv_value <= 0 then
+      give 0
+    end
+    if gfb_ccv_value >= 255 then
+      give 255
+    end
+    give floor(gfb_ccv_value)
+  end
+
+  to blend_channels(gfb_bc_dst, gfb_bc_src)
+    let gfb_bc_d = gfb_bc_dst
+    let gfb_bc_s = gfb_bc_src
+    if not (is_record(gfb_bc_d)) then
+      set gfb_bc_d to {r: 0, g: 0, b: 0, a: 0}
+    end
+    if not (is_record(gfb_bc_s)) then
+      set gfb_bc_s to {r: 0, g: 0, b: 0, a: 0}
+    end
+    let gfb_bc_dr = sanitize_channel(gfb_bc_d.r, 0)
+    let gfb_bc_dg = sanitize_channel(gfb_bc_d.g, 0)
+    let gfb_bc_db = sanitize_channel(gfb_bc_d.b, 0)
+    let gfb_bc_da = sanitize_channel(gfb_bc_d.a, 255)
+    let gfb_bc_sr = sanitize_channel(gfb_bc_s.r, 0)
+    let gfb_bc_sg = sanitize_channel(gfb_bc_s.g, 0)
+    let gfb_bc_sb = sanitize_channel(gfb_bc_s.b, 0)
+    let gfb_bc_sa = sanitize_channel(gfb_bc_s.a, 255)
+    if gfb_bc_sa <= 0 then
+      give {r: gfb_bc_dr, g: gfb_bc_dg, b: gfb_bc_db, a: gfb_bc_da}
+    end
+    if gfb_bc_sa >= 255 then
+      give {r: gfb_bc_sr, g: gfb_bc_sg, b: gfb_bc_sb, a: 255}
+    end
+    let gfb_bc_inv = 255 - gfb_bc_sa
+    let gfb_bc_outa = gfb_bc_sa + round_div(gfb_bc_da * gfb_bc_inv, 255)
+    if gfb_bc_outa <= 0 then
+      give {r: 0, g: 0, b: 0, a: 0}
+    end
+    let gfb_bc_den = gfb_bc_outa * 255
+    let gfb_bc_rnum = gfb_bc_sr * gfb_bc_sa * 255 + gfb_bc_dr * gfb_bc_da * gfb_bc_inv
+    let gfb_bc_gnum = gfb_bc_sg * gfb_bc_sa * 255 + gfb_bc_dg * gfb_bc_da * gfb_bc_inv
+    let gfb_bc_bnum = gfb_bc_sb * gfb_bc_sa * 255 + gfb_bc_db * gfb_bc_da * gfb_bc_inv
+    give {r: clamp_channel_value(round_div(gfb_bc_rnum, gfb_bc_den)), g: clamp_channel_value(round_div(gfb_bc_gnum, gfb_bc_den)), b: clamp_channel_value(round_div(gfb_bc_bnum, gfb_bc_den)), a: clamp_channel_value(gfb_bc_outa)}
+  end
+
+  to blend_pixel(gfb_bp_dest, gfb_bp_src, gfb_bp_dest_format, gfb_bp_src_format)
+    let gfb_bp_df = sanitize_format(gfb_bp_dest_format)
+    let gfb_bp_sf = sanitize_format(gfb_bp_src_format)
+    let gfb_bp_d = unpack_color(sanitize_u32(gfb_bp_dest), gfb_bp_df)
+    let gfb_bp_s = unpack_color(sanitize_u32(gfb_bp_src), gfb_bp_sf)
+    if gfb_bp_s.a <= 0 then
+      give sanitize_u32(gfb_bp_dest)
+    end
+    if gfb_bp_s.a >= 255 then
+      give pack_channels(gfb_bp_s, gfb_bp_df)
+    end
+    give pack_channels(blend_channels(gfb_bp_d, gfb_bp_s), gfb_bp_df)
+  end
+
+  to color_alpha(gfb_ca_pixel, gfb_ca_format)
+    let gfb_ca_ch = unpack_color(gfb_ca_pixel, gfb_ca_format)
+    give gfb_ca_ch.a
+  end
+
+  to color_is_opaque(gfb_cio_pixel, gfb_cio_format)
+    if color_alpha(gfb_cio_pixel, gfb_cio_format) >= 255 then
+      give yes
+    end
+    give no
+  end
+
+  to color_is_transparent(gfb_cit_pixel, gfb_cit_format)
+    if color_alpha(gfb_cit_pixel, gfb_cit_format) <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  // ---------------------------------------------------------------------------
+  // Framebuffer normalization and constructors
+  // ---------------------------------------------------------------------------
+
+  to blank_pixels(gfb_bpix_count)
+    let gfb_bpix_n = clamp_whole(gfb_bpix_count, 0, 0, max_pixels_value())
+    let gfb_bpix_out = []
+    let gfb_bpix_i = 0
+    while gfb_bpix_i < gfb_bpix_n
+      set gfb_bpix_out to push(gfb_bpix_out, 0)
+      set gfb_bpix_i to gfb_bpix_i + 1
+    end
+    give gfb_bpix_out
+  end
+
+  to repeat_pixels(gfb_rpix_count, gfb_rpix_value)
+    let gfb_rpix_n = clamp_whole(gfb_rpix_count, 0, 0, max_pixels_value())
+    let gfb_rpix_col = sanitize_u32(gfb_rpix_value)
+    let gfb_rpix_out = []
+    let gfb_rpix_i = 0
+    while gfb_rpix_i < gfb_rpix_n
+      set gfb_rpix_out to push(gfb_rpix_out, gfb_rpix_col)
+      set gfb_rpix_i to gfb_rpix_i + 1
+    end
+    give gfb_rpix_out
+  end
+
+  // Internal capability token attached to framebuffers produced by this
+  // module after full boundary validation. Each seal is a unique private
+  // closure registered in a module-private table that caller code cannot
+  // modify. Copying a seal onto tampered fields resolves to the original
+  // trusted framebuffer instead of bypassing validation.
+  let gfb_seal_registry = []
+  let gfb_seal_cap = 256
+
+  to internal_fb_seal()
+    to gfb_ifs_token()
+      give nothing
+    end
+    give gfb_ifs_token
+  end
+
+  to register_fb_seal(gfb_rfs_fb)
+    let gfb_rfs_token = internal_fb_seal()
+    let gfb_rfs_sealed = {width: gfb_rfs_fb.width, height: gfb_rfs_fb.height, stride: gfb_rfs_fb.stride, format: gfb_rfs_fb.format, pixels: gfb_rfs_fb.pixels, clip: gfb_rfs_fb.clip, dirty_rects: gfb_rfs_fb.dirty_rects, _gfb_seal: gfb_rfs_token}
+    set gfb_seal_registry to push(gfb_seal_registry, {token: gfb_rfs_token, fb: gfb_rfs_sealed})
+    if length of gfb_seal_registry > gfb_seal_cap then
+      let gfb_rfs_trimmed = []
+      let gfb_rfs_i = 1
+      while gfb_rfs_i < length of gfb_seal_registry
+        set gfb_rfs_trimmed to push(gfb_rfs_trimmed, gfb_seal_registry[gfb_rfs_i])
+        set gfb_rfs_i to gfb_rfs_i + 1
+      end
+      set gfb_seal_registry to gfb_rfs_trimmed
+    end
+    give gfb_rfs_sealed
+  end
+
+  to lookup_fb_seal(gfb_lfs_value)
+    let gfb_lfs_i = 0
+    while gfb_lfs_i < length of gfb_seal_registry
+      if gfb_seal_registry[gfb_lfs_i].token == gfb_lfs_value._gfb_seal then
+        give gfb_seal_registry[gfb_lfs_i].fb
+      end
+      set gfb_lfs_i to gfb_lfs_i + 1
+    end
+    give nothing
+  end
+
+  to has_internal_fb_seal(gfb_hifs_value)
+    if not (is_record(gfb_hifs_value)) then
+      give no
+    end
+    if type_of(gfb_hifs_value._gfb_seal) != "function" then
+      give no
+    end
+    if lookup_fb_seal(gfb_hifs_value) is nothing then
+      give no
+    end
+    give yes
+  end
+
+  to empty_framebuffer()
+    give register_fb_seal({width: 0, height: 0, stride: 0, format: "rgba", pixels: [], clip: {x: 0, y: 0, width: 0, height: 0}, dirty_rects: []})
+  end
+
+  to sanitize_dimension(gfb_sd_value)
+    give clamp_whole(gfb_sd_value, 0, 0, max_dimension_value())
+  end
+
+  to collapse_dirty_rects(gfb_cdr_rects)
+    let gfb_cdr_collapsed = {x: 0, y: 0, width: 0, height: 0}
+    let gfb_cdr_i = 0
+    while gfb_cdr_i < length of gfb_cdr_rects
+      set gfb_cdr_collapsed to union_rect(gfb_cdr_collapsed, gfb_cdr_rects[gfb_cdr_i])
+      set gfb_cdr_i to gfb_cdr_i + 1
+    end
+    give gfb_cdr_collapsed
+  end
+
+  to sanitize_dirty_rects(gfb_sdr_rects, gfb_sdr_width, gfb_sdr_height)
+    let gfb_sdr_out = []
+    if not (is_list(gfb_sdr_rects)) then
+      give gfb_sdr_out
+    end
+    let gfb_sdr_w = sanitize_dimension(gfb_sdr_width)
+    let gfb_sdr_h = sanitize_dimension(gfb_sdr_height)
+    if gfb_sdr_w <= 0 or gfb_sdr_h <= 0 then
+      give gfb_sdr_out
+    end
+    let gfb_sdr_bounds = {x: 0, y: 0, width: gfb_sdr_w, height: gfb_sdr_h}
+    let gfb_sdr_valid = []
+    let gfb_sdr_i = 0
+    let gfb_sdr_limit = length of gfb_sdr_rects
+    let gfb_sdr_cap_in = max_dirty_input_value()
+    if gfb_sdr_limit > gfb_sdr_cap_in then
+      set gfb_sdr_limit to gfb_sdr_cap_in
+    end
+    while gfb_sdr_i < gfb_sdr_limit
+      let gfb_sdr_cur = intersect_rects(sanitize_rect(gfb_sdr_rects[gfb_sdr_i]), gfb_sdr_bounds)
+      if gfb_sdr_cur.width > 0 and gfb_sdr_cur.height > 0 then
+        set gfb_sdr_valid to push(gfb_sdr_valid, gfb_sdr_cur)
+      end
+      set gfb_sdr_i to gfb_sdr_i + 1
+    end
+    // Sorting by x lets each rect merge backward into already-normalized rects
+    // in a single bounded pass, instead of repeated full-list scans.
+    let gfb_sdr_sorted = sort(gfb_sdr_valid, "x")
+    let gfb_sdr_cap = max_dirty_rects_value()
+    let gfb_sdr_collapsed = no
+    let gfb_sdr_bbox = {x: 0, y: 0, width: 0, height: 0}
+    set gfb_sdr_i to 0
+    while gfb_sdr_i < length of gfb_sdr_sorted
+      let gfb_sdr_cur = gfb_sdr_sorted[gfb_sdr_i]
+      if gfb_sdr_collapsed then
+        set gfb_sdr_bbox to union_rect(gfb_sdr_bbox, gfb_sdr_cur)
+      else
+        // Merge against every existing rect. Unioning can expand cur into
+        // contact with rects already skipped earlier in the same pass, so
+        // repeat until a full pass finds no more touching rects.
+        let gfb_sdr_merging = yes
+        while gfb_sdr_merging
+          set gfb_sdr_merging to no
+          let gfb_sdr_next = []
+          let gfb_sdr_j = 0
+          while gfb_sdr_j < length of gfb_sdr_out
+            let gfb_sdr_cand = gfb_sdr_out[gfb_sdr_j]
+            if rects_touch(gfb_sdr_cand, gfb_sdr_cur) then
+              set gfb_sdr_cur to union_rect(gfb_sdr_cand, gfb_sdr_cur)
+              set gfb_sdr_merging to yes
+            else
+              set gfb_sdr_next to push(gfb_sdr_next, gfb_sdr_cand)
+            end
+            set gfb_sdr_j to gfb_sdr_j + 1
+          end
+          set gfb_sdr_out to gfb_sdr_next
+        end
+        set gfb_sdr_out to push(gfb_sdr_out, gfb_sdr_cur)
+        if length of gfb_sdr_out > gfb_sdr_cap then
+          set gfb_sdr_collapsed to yes
+          set gfb_sdr_bbox to collapse_dirty_rects(gfb_sdr_out)
+          set gfb_sdr_out to []
+        end
+      end
+      set gfb_sdr_i to gfb_sdr_i + 1
+    end
+    if gfb_sdr_collapsed then
+      give [gfb_sdr_bbox]
+    end
+    give gfb_sdr_out
+  end
+
+  to normalize_dirty_rects(gfb_ndr_rects, gfb_ndr_width, gfb_ndr_height)
+    let gfb_ndr_w = sanitize_dimension(gfb_ndr_width)
+    let gfb_ndr_h = sanitize_dimension(gfb_ndr_height)
+    give sanitize_dirty_rects(gfb_ndr_rects, gfb_ndr_w, gfb_ndr_h)
+  end
+
+  to sanitize_framebuffer(gfb_sfb_fb)
+    if is_record(gfb_sfb_fb) then
+      if type_of(gfb_sfb_fb._gfb_seal) == "function" then
+        let gfb_sfb_trusted = lookup_fb_seal(gfb_sfb_fb)
+        if gfb_sfb_trusted is not nothing then
+          give gfb_sfb_trusted
+        end
+      end
+    end
+    if not (is_record(gfb_sfb_fb)) then
+      give empty_framebuffer()
+    end
+    let gfb_sfb_w = sanitize_dimension(gfb_sfb_fb.width)
+    let gfb_sfb_h = sanitize_dimension(gfb_sfb_fb.height)
+    if gfb_sfb_w * gfb_sfb_h > max_pixels_value() then
+      give empty_framebuffer()
+    end
+    let gfb_sfb_fmt = sanitize_format(gfb_sfb_fb.format)
+    let gfb_sfb_full = {x: 0, y: 0, width: gfb_sfb_w, height: gfb_sfb_h}
+    let gfb_sfb_pixels = gfb_sfb_fb.pixels
+    if not (is_list(gfb_sfb_pixels)) then
+      set gfb_sfb_pixels to blank_pixels(gfb_sfb_w * gfb_sfb_h)
+    else
+      if length of gfb_sfb_pixels != gfb_sfb_w * gfb_sfb_h then
+        set gfb_sfb_pixels to blank_pixels(gfb_sfb_w * gfb_sfb_h)
+      else
+        // Validate every element so attacker-controlled pixel lists cannot
+        // bypass the u32 invariant, but reuse the original list when every
+        // element is already a normalized integer (avoids O(n) copy churn on
+        // repeated calls over large framebuffers). The checks are inlined to
+        // avoid a function call per pixel, and NaN is rejected by p == p.
+        let gfb_sfb_needs_norm = no
+        let gfb_sfb_pi = 0
+        while gfb_sfb_pi < length of gfb_sfb_pixels
+          let gfb_sfb_p = gfb_sfb_pixels[gfb_sfb_pi]
+          if not (is_number(gfb_sfb_p)) then
+            set gfb_sfb_needs_norm to yes
+          else
+            if gfb_sfb_p != gfb_sfb_p or gfb_sfb_p < 0 or gfb_sfb_p > max_color_value() or gfb_sfb_p != floor(gfb_sfb_p) then
+              set gfb_sfb_needs_norm to yes
+            end
+          end
+          set gfb_sfb_pi to gfb_sfb_pi + 1
+        end
+        if gfb_sfb_needs_norm then
+          let gfb_sfb_norm_pixels = []
+          set gfb_sfb_pi to 0
+          while gfb_sfb_pi < length of gfb_sfb_pixels
+            set gfb_sfb_norm_pixels to push(gfb_sfb_norm_pixels, sanitize_u32(gfb_sfb_pixels[gfb_sfb_pi]))
+            set gfb_sfb_pi to gfb_sfb_pi + 1
+          end
+          set gfb_sfb_pixels to gfb_sfb_norm_pixels
+        end
+      end
+    end
+    let gfb_sfb_clip = gfb_sfb_full
+    if is_record(gfb_sfb_fb.clip) or is_list(gfb_sfb_fb.clip) then
+      set gfb_sfb_clip to intersect_rects(sanitize_rect(gfb_sfb_fb.clip), gfb_sfb_full)
+    end
+    let gfb_sfb_dirty = sanitize_dirty_rects(gfb_sfb_fb.dirty_rects, gfb_sfb_w, gfb_sfb_h)
+    give register_fb_seal({width: gfb_sfb_w, height: gfb_sfb_h, stride: gfb_sfb_w, format: gfb_sfb_fmt, pixels: gfb_sfb_pixels, clip: gfb_sfb_clip, dirty_rects: gfb_sfb_dirty})
+  end
+
+  to new_framebuffer_with(gfb_nfw_width, gfb_nfw_height, gfb_nfw_options)
+    let gfb_nfw_w = sanitize_dimension(gfb_nfw_width)
+    let gfb_nfw_h = sanitize_dimension(gfb_nfw_height)
+    if gfb_nfw_w * gfb_nfw_h > max_pixels_value() then
+      give empty_framebuffer()
+    end
+    let gfb_nfw_opts = gfb_nfw_options
+    if not (is_record(gfb_nfw_opts)) then
+      set gfb_nfw_opts to {}
+    end
+    let gfb_nfw_fmt = sanitize_format(gfb_nfw_opts.format)
+    let gfb_nfw_bg = pack_color(gfb_nfw_opts.background, gfb_nfw_fmt, 0)
+    let gfb_nfw_pixels = repeat_pixels(gfb_nfw_w * gfb_nfw_h, gfb_nfw_bg)
+    let gfb_nfw_full = {x: 0, y: 0, width: gfb_nfw_w, height: gfb_nfw_h}
+    let gfb_nfw_clip = gfb_nfw_full
+    if is_record(gfb_nfw_opts.clip) or is_list(gfb_nfw_opts.clip) then
+      set gfb_nfw_clip to intersect_rects(sanitize_rect(gfb_nfw_opts.clip), gfb_nfw_full)
+    end
+    let gfb_nfw_dirty = []
+    let gfb_nfw_mark = yes
+    if gfb_nfw_opts.dirty == no or gfb_nfw_opts.mark_dirty == no then
+      set gfb_nfw_mark to no
+    end
+    if gfb_nfw_mark and gfb_nfw_w > 0 and gfb_nfw_h > 0 then
+      set gfb_nfw_dirty to [gfb_nfw_full]
+    end
+    give register_fb_seal({width: gfb_nfw_w, height: gfb_nfw_h, stride: gfb_nfw_w, format: gfb_nfw_fmt, pixels: gfb_nfw_pixels, clip: gfb_nfw_clip, dirty_rects: gfb_nfw_dirty})
+  end
+
+  to new_framebuffer(gfb_nf_width, gfb_nf_height)
+    give new_framebuffer_with(gfb_nf_width, gfb_nf_height, {})
+  end
+
+  to full_bounds(gfb_fbnd_width, gfb_fbnd_height)
+    give {x: 0, y: 0, width: sanitize_dimension(gfb_fbnd_width), height: sanitize_dimension(gfb_fbnd_height)}
+  end
+
+  to fb_bounds(gfb_fbb_fb)
+    let gfb_fbb_c = sanitize_framebuffer(gfb_fbb_fb)
+    give {x: 0, y: 0, width: gfb_fbb_c.width, height: gfb_fbb_c.height}
+  end
+
+  to fb_dimensions(gfb_fbd_fb)
+    let gfb_fbd_c = sanitize_framebuffer(gfb_fbd_fb)
+    give {width: gfb_fbd_c.width, height: gfb_fbd_c.height}
+  end
+
+  to fb_clip(gfb_fbc_fb)
+    let gfb_fbc_c = sanitize_framebuffer(gfb_fbc_fb)
+    give gfb_fbc_c.clip
+  end
+
+  to set_clip_clean(gfb_scc_c, gfb_scc_rect)
+    let gfb_scc_full = {x: 0, y: 0, width: gfb_scc_c.width, height: gfb_scc_c.height}
+    let gfb_scc_newclip = intersect_rects(sanitize_rect(gfb_scc_rect), gfb_scc_full)
+    give register_fb_seal({width: gfb_scc_c.width, height: gfb_scc_c.height, stride: gfb_scc_c.width, format: gfb_scc_c.format, pixels: gfb_scc_c.pixels, clip: gfb_scc_newclip, dirty_rects: gfb_scc_c.dirty_rects})
+  end
+
+  to set_clip(gfb_sc_fb, gfb_sc_rect)
+    let gfb_sc_c = sanitize_framebuffer(gfb_sc_fb)
+    give set_clip_clean(gfb_sc_c, gfb_sc_rect)
+  end
+
+  to reset_clip(gfb_rc_fb)
+    let gfb_rc_c = sanitize_framebuffer(gfb_rc_fb)
+    give set_clip_clean(gfb_rc_c, {x: 0, y: 0, width: gfb_rc_c.width, height: gfb_rc_c.height})
+  end
+
+  // ---------------------------------------------------------------------------
+  // Dirty-rectangle tracking
+  // ---------------------------------------------------------------------------
+
+  to is_compact_rect_list(gfb_icrl_value)
+    if not (is_list(gfb_icrl_value)) then
+      give no
+    end
+    let gfb_icrl_n = length of gfb_icrl_value
+    if gfb_icrl_n < 2 or gfb_icrl_n > 4 then
+      give no
+    end
+    let gfb_icrl_i = 0
+    while gfb_icrl_i < gfb_icrl_n
+      if not (is_number(gfb_icrl_value[gfb_icrl_i])) then
+        give no
+      end
+      set gfb_icrl_i to gfb_icrl_i + 1
+    end
+    give yes
+  end
+
+  to append_range(gfb_ar_out, gfb_ar_src, gfb_ar_from, gfb_ar_to)
+    let gfb_ar_i = gfb_ar_from
+    while gfb_ar_i < gfb_ar_to
+      set gfb_ar_out to push(gfb_ar_out, gfb_ar_src[gfb_ar_i])
+      set gfb_ar_i to gfb_ar_i + 1
+    end
+    give gfb_ar_out
+  end
+
+  to append_repeat(gfb_arep_out, gfb_arep_value, gfb_arep_count)
+    let gfb_arep_i = 0
+    while gfb_arep_i < gfb_arep_count
+      set gfb_arep_out to push(gfb_arep_out, gfb_arep_value)
+      set gfb_arep_i to gfb_arep_i + 1
+    end
+    give gfb_arep_out
+  end
+
+  // Internal constructor for already-sanitized framebuffers.
+  to clean_framebuffer(gfb_cfb_fb, gfb_cfb_pixels, gfb_cfb_dirty)
+    give register_fb_seal({width: gfb_cfb_fb.width, height: gfb_cfb_fb.height, stride: gfb_cfb_fb.width, format: gfb_cfb_fb.format, pixels: gfb_cfb_pixels, clip: gfb_cfb_fb.clip, dirty_rects: gfb_cfb_dirty})
+  end
+
+  // Internal dirty-rect update for an already-sanitized framebuffer: avoids
+  // a redundant full pixel-list validation on every drawing operation.
+  to mark_dirty_clean(gfb_mdc_fb, gfb_mdc_rects)
+    if gfb_mdc_fb.width <= 0 or gfb_mdc_fb.height <= 0 then
+      give gfb_mdc_fb
+    end
+    let gfb_mdc_combined = []
+    set gfb_mdc_combined to append_range(gfb_mdc_combined, gfb_mdc_fb.dirty_rects, 0, length of gfb_mdc_fb.dirty_rects)
+    if is_compact_rect_list(gfb_mdc_rects) then
+      set gfb_mdc_combined to push(gfb_mdc_combined, sanitize_rect(gfb_mdc_rects))
+    else
+      if is_list(gfb_mdc_rects) then
+        let gfb_mdc_j = 0
+        while gfb_mdc_j < length of gfb_mdc_rects
+          set gfb_mdc_combined to push(gfb_mdc_combined, gfb_mdc_rects[gfb_mdc_j])
+          set gfb_mdc_j to gfb_mdc_j + 1
+        end
+      else
+        set gfb_mdc_combined to push(gfb_mdc_combined, gfb_mdc_rects)
+      end
+    end
+    let gfb_mdc_norm = sanitize_dirty_rects(gfb_mdc_combined, gfb_mdc_fb.width, gfb_mdc_fb.height)
+    give clean_framebuffer(gfb_mdc_fb, gfb_mdc_fb.pixels, gfb_mdc_norm)
+  end
+
+  to mark_dirty_rects(gfb_mdr_fb, gfb_mdr_rects)
+    let gfb_mdr_c = sanitize_framebuffer(gfb_mdr_fb)
+    if gfb_mdr_c.width <= 0 or gfb_mdr_c.height <= 0 then
+      give gfb_mdr_c
+    end
+    give mark_dirty_clean(gfb_mdr_c, gfb_mdr_rects)
+  end
+
+  to mark_dirty(gfb_md_fb, gfb_md_rect)
+    give mark_dirty_rects(gfb_md_fb, [gfb_md_rect])
+  end
+
+  to mark_all_dirty(gfb_mad_fb)
+    let gfb_mad_c = sanitize_framebuffer(gfb_mad_fb)
+    if gfb_mad_c.width <= 0 or gfb_mad_c.height <= 0 then
+      give gfb_mad_c
+    end
+    give mark_dirty_clean(gfb_mad_c, {x: 0, y: 0, width: gfb_mad_c.width, height: gfb_mad_c.height})
+  end
+
+  to clear_dirty(gfb_cd_fb)
+    let gfb_cd_c = sanitize_framebuffer(gfb_cd_fb)
+    give clean_framebuffer(gfb_cd_c, gfb_cd_c.pixels, [])
+  end
+
+  to dirty_rects(gfb_dr_fb)
+    let gfb_dr_c = sanitize_framebuffer(gfb_dr_fb)
+    give gfb_dr_c.dirty_rects
+  end
+
+  to dirty_count(gfb_dc_fb)
+    let gfb_dc_c = sanitize_framebuffer(gfb_dc_fb)
+    give length of gfb_dc_c.dirty_rects
+  end
+
+  to has_dirty(gfb_hd_fb)
+    let gfb_hd_c = sanitize_framebuffer(gfb_hd_fb)
+    if length of gfb_hd_c.dirty_rects > 0 then
+      give yes
+    end
+    give no
+  end
+
+  to dirty_bounds(gfb_db_fb)
+    let gfb_db_c = sanitize_framebuffer(gfb_db_fb)
+    let gfb_db_out = {x: 0, y: 0, width: 0, height: 0}
+    let gfb_db_i = 0
+    while gfb_db_i < length of gfb_db_c.dirty_rects
+      set gfb_db_out to union_rect(gfb_db_out, gfb_db_c.dirty_rects[gfb_db_i])
+      set gfb_db_i to gfb_db_i + 1
+    end
+    give gfb_db_out
+  end
+
+  to dirty_area(gfb_da_fb)
+    let gfb_da_c = sanitize_framebuffer(gfb_da_fb)
+    let gfb_da_total = 0
+    let gfb_da_i = 0
+    while gfb_da_i < length of gfb_da_c.dirty_rects
+      set gfb_da_total to gfb_da_total + rect_area(gfb_da_c.dirty_rects[gfb_da_i])
+      set gfb_da_i to gfb_da_i + 1
+    end
+    give gfb_da_total
+  end
+
+  // ---------------------------------------------------------------------------
+  // Pixel access and drawing primitives
+  // ---------------------------------------------------------------------------
+
+  to fb_get_pixel_or(gfb_gp_fb, gfb_gp_x, gfb_gp_y, gfb_gp_fallback)
+    let gfb_gp_c = sanitize_framebuffer(gfb_gp_fb)
+    if gfb_gp_c.width <= 0 or gfb_gp_c.height <= 0 then
+      give gfb_gp_fallback
+    end
+    if not (is_finite_number(gfb_gp_x)) or not (is_finite_number(gfb_gp_y)) then
+      give gfb_gp_fallback
+    end
+    let gfb_gp_px = floor(gfb_gp_x)
+    let gfb_gp_py = floor(gfb_gp_y)
+    if gfb_gp_px < 0 or gfb_gp_py < 0 or gfb_gp_px >= gfb_gp_c.width or gfb_gp_py >= gfb_gp_c.height then
+      give gfb_gp_fallback
+    end
+    let gfb_gp_raw = gfb_gp_c.pixels[gfb_gp_py * gfb_gp_c.width + gfb_gp_px]
+    if not (is_number(gfb_gp_raw)) then
+      give gfb_gp_fallback
+    end
+    give sanitize_u32(gfb_gp_raw)
+  end
+
+  to fb_get_pixel(gfb_g_fb, gfb_g_x, gfb_g_y)
+    give fb_get_pixel_or(gfb_g_fb, gfb_g_x, gfb_g_y, 0)
+  end
+
+  to fb_set_pixel(gfb_sp_fb, gfb_sp_x, gfb_sp_y, gfb_sp_color)
+    let gfb_sp_c = sanitize_framebuffer(gfb_sp_fb)
+    if gfb_sp_c.width <= 0 or gfb_sp_c.height <= 0 then
+      give gfb_sp_c
+    end
+    if not (is_finite_number(gfb_sp_x)) or not (is_finite_number(gfb_sp_y)) then
+      give gfb_sp_c
+    end
+    let gfb_sp_px = floor(gfb_sp_x)
+    let gfb_sp_py = floor(gfb_sp_y)
+    if not (rect_contains(gfb_sp_c.clip, gfb_sp_px, gfb_sp_py)) then
+      give gfb_sp_c
+    end
+    let gfb_sp_col = pack_color(gfb_sp_color, gfb_sp_c.format, 0)
+    let gfb_sp_idx = gfb_sp_py * gfb_sp_c.width + gfb_sp_px
+    let gfb_sp_old = gfb_sp_c.pixels[gfb_sp_idx]
+    if is_number(gfb_sp_old) and sanitize_u32(gfb_sp_old) == gfb_sp_col then
+      give gfb_sp_c
+    end
+    // Rebuild only by prefix / changed pixel / suffix, avoiding a branch on
+    // every pixel of a large framebuffer.
+    let gfb_sp_out = []
+    set gfb_sp_out to append_range(gfb_sp_out, gfb_sp_c.pixels, 0, gfb_sp_idx)
+    set gfb_sp_out to push(gfb_sp_out, gfb_sp_col)
+    set gfb_sp_out to append_range(gfb_sp_out, gfb_sp_c.pixels, gfb_sp_idx + 1, length of gfb_sp_c.pixels)
+    let gfb_sp_updated = clean_framebuffer(gfb_sp_c, gfb_sp_out, gfb_sp_c.dirty_rects)
+    give mark_dirty_clean(gfb_sp_updated, {x: gfb_sp_px, y: gfb_sp_py, width: 1, height: 1})
+  end
+
+  to fill_rect_clean(gfb_frc_fb, gfb_frc_r, gfb_frc_col)
+    if gfb_frc_r.width <= 0 or gfb_frc_r.height <= 0 then
+      give gfb_frc_fb
+    end
+    let gfb_frc_w = gfb_frc_fb.width
+    let gfb_frc_px = gfb_frc_fb.pixels
+    // Skip full-list rebuilds when the target rect already holds the color.
+    let gfb_frc_unchanged = yes
+    let gfb_frc_y = gfb_frc_r.y
+    while gfb_frc_unchanged and gfb_frc_y < gfb_frc_r.y + gfb_frc_r.height
+      let gfb_frc_row = gfb_frc_y * gfb_frc_w
+      let gfb_frc_x = gfb_frc_r.x
+      while gfb_frc_unchanged and gfb_frc_x < gfb_frc_r.x + gfb_frc_r.width
+        let gfb_frc_old = gfb_frc_px[gfb_frc_row + gfb_frc_x]
+        if not (is_number(gfb_frc_old)) or sanitize_u32(gfb_frc_old) != gfb_frc_col then
+          set gfb_frc_unchanged to no
+        end
+        set gfb_frc_x to gfb_frc_x + 1
+      end
+      set gfb_frc_y to gfb_frc_y + 1
+    end
+    if gfb_frc_unchanged then
+      give gfb_frc_fb
+    end
+    let gfb_frc_out = []
+    set gfb_frc_out to append_range(gfb_frc_out, gfb_frc_px, 0, gfb_frc_r.y * gfb_frc_w)
+    set gfb_frc_y to gfb_frc_r.y
+    while gfb_frc_y < gfb_frc_r.y + gfb_frc_r.height
+      let gfb_frc_row = gfb_frc_y * gfb_frc_w
+      set gfb_frc_out to append_range(gfb_frc_out, gfb_frc_px, gfb_frc_row, gfb_frc_row + gfb_frc_r.x)
+      set gfb_frc_out to append_repeat(gfb_frc_out, gfb_frc_col, gfb_frc_r.width)
+      set gfb_frc_out to append_range(gfb_frc_out, gfb_frc_px, gfb_frc_row + gfb_frc_r.x + gfb_frc_r.width, gfb_frc_row + gfb_frc_w)
+      set gfb_frc_y to gfb_frc_y + 1
+    end
+    set gfb_frc_out to append_range(gfb_frc_out, gfb_frc_px, (gfb_frc_r.y + gfb_frc_r.height) * gfb_frc_w, length of gfb_frc_px)
+    let gfb_frc_updated = clean_framebuffer(gfb_frc_fb, gfb_frc_out, gfb_frc_fb.dirty_rects)
+    give mark_dirty_clean(gfb_frc_updated, gfb_frc_r)
+  end
+
+  to fb_fill_rect(gfb_fr_fb, gfb_fr_rect, gfb_fr_color)
+    let gfb_fr_c = sanitize_framebuffer(gfb_fr_fb)
+    if gfb_fr_c.width <= 0 or gfb_fr_c.height <= 0 then
+      give gfb_fr_c
+    end
+    let gfb_fr_r = intersect_rects(sanitize_rect(gfb_fr_rect), gfb_fr_c.clip)
+    if gfb_fr_r.width <= 0 or gfb_fr_r.height <= 0 then
+      give gfb_fr_c
+    end
+    let gfb_fr_col = pack_color(gfb_fr_color, gfb_fr_c.format, 0)
+    give fill_rect_clean(gfb_fr_c, gfb_fr_r, gfb_fr_col)
+  end
+
+  to fb_clear_with(gfb_fcw_fb, gfb_fcw_color)
+    let gfb_fcw_c = sanitize_framebuffer(gfb_fcw_fb)
+    if gfb_fcw_c.width <= 0 or gfb_fcw_c.height <= 0 then
+      give gfb_fcw_c
+    end
+    let gfb_fcw_r = gfb_fcw_c.clip
+    if gfb_fcw_r.width <= 0 or gfb_fcw_r.height <= 0 then
+      give gfb_fcw_c
+    end
+    let gfb_fcw_col = pack_color(gfb_fcw_color, gfb_fcw_c.format, 0)
+    give fill_rect_clean(gfb_fcw_c, gfb_fcw_r, gfb_fcw_col)
+  end
+
+  to fb_clear(gfb_fc_fb)
+    give fb_clear_with(gfb_fc_fb, 0)
+  end
+
+  to fb_fill(gfb_ff_fb, gfb_ff_color)
+    give fb_clear_with(gfb_ff_fb, gfb_ff_color)
+  end
+
+  to extract_rect_pixels(gfb_erp_fb, gfb_erp_rect)
+    let gfb_erp_c = sanitize_framebuffer(gfb_erp_fb)
+    let gfb_erp_full = {x: 0, y: 0, width: gfb_erp_c.width, height: gfb_erp_c.height}
+    let gfb_erp_r = intersect_rects(sanitize_rect(gfb_erp_rect), gfb_erp_full)
+    let gfb_erp_out = []
+    if gfb_erp_r.width <= 0 or gfb_erp_r.height <= 0 then
+      give gfb_erp_out
+    end
+    let gfb_erp_y = gfb_erp_r.y
+    while gfb_erp_y < gfb_erp_r.y + gfb_erp_r.height
+      let gfb_erp_x = gfb_erp_r.x
+      while gfb_erp_x < gfb_erp_r.x + gfb_erp_r.width
+        let gfb_erp_idx = gfb_erp_y * gfb_erp_c.width + gfb_erp_x
+        set gfb_erp_out to push(gfb_erp_out, sanitize_u32(gfb_erp_c.pixels[gfb_erp_idx]))
+        set gfb_erp_x to gfb_erp_x + 1
+      end
+      set gfb_erp_y to gfb_erp_y + 1
+    end
+    give gfb_erp_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Alpha-aware and raw dirty-rectangle blitting
+  // ---------------------------------------------------------------------------
+
+  to is_replace_mode(gfb_irm_mode)
+    if not (is_text(gfb_irm_mode)) then
+      give no
+    end
+    if text.grapheme_count(gfb_irm_mode) > 16 then
+      give no
+    end
+    let gfb_irm_mlow = lower_ascii(text.trim(gfb_irm_mode))
+    if gfb_irm_mlow == "replace" or gfb_irm_mlow == "copy" or gfb_irm_mlow == "opaque" or gfb_irm_mlow == "source" then
+      give yes
+    end
+    give no
+  end
+
+  to fb_blit_region_mode(gfb_brm_dest, gfb_brm_source, gfb_brm_sx, gfb_brm_sy, gfb_brm_sw, gfb_brm_sh, gfb_brm_dx, gfb_brm_dy, gfb_brm_mode)
+    let gfb_brm_d = sanitize_framebuffer(gfb_brm_dest)
+    let gfb_brm_s = sanitize_framebuffer(gfb_brm_source)
+    if gfb_brm_d.width <= 0 or gfb_brm_d.height <= 0 then
+      give gfb_brm_d
+    end
+    if gfb_brm_s.width <= 0 or gfb_brm_s.height <= 0 then
+      give gfb_brm_d
+    end
+    if not (is_finite_number(gfb_brm_sx)) or not (is_finite_number(gfb_brm_sy)) or not (is_finite_number(gfb_brm_sw)) or not (is_finite_number(gfb_brm_sh)) then
+      give gfb_brm_d
+    end
+    let gfb_brm_sr = sanitize_rect({x: gfb_brm_sx, y: gfb_brm_sy, width: gfb_brm_sw, height: gfb_brm_sh})
+    if gfb_brm_sr.width <= 0 or gfb_brm_sr.height <= 0 then
+      give gfb_brm_d
+    end
+    let gfb_brm_sbounds = {x: 0, y: 0, width: gfb_brm_s.width, height: gfb_brm_s.height}
+    let gfb_brm_cs = intersect_rects(gfb_brm_sr, gfb_brm_sbounds)
+    if gfb_brm_cs.width <= 0 or gfb_brm_cs.height <= 0 then
+      give gfb_brm_d
+    end
+    if not (is_finite_number(gfb_brm_dx)) or not (is_finite_number(gfb_brm_dy)) then
+      give gfb_brm_d
+    end
+    let gfb_brm_dx0 = clamp_whole(gfb_brm_dx, 0, 0 - max_extent_value(), max_extent_value())
+    let gfb_brm_dy0 = clamp_whole(gfb_brm_dy, 0, 0 - max_extent_value(), max_extent_value())
+    set gfb_brm_dx0 to gfb_brm_dx0 + (gfb_brm_cs.x - gfb_brm_sr.x)
+    set gfb_brm_dy0 to gfb_brm_dy0 + (gfb_brm_cs.y - gfb_brm_sr.y)
+    let gfb_brm_dr = intersect_rects({x: gfb_brm_dx0, y: gfb_brm_dy0, width: gfb_brm_cs.width, height: gfb_brm_cs.height}, gfb_brm_d.clip)
+    if gfb_brm_dr.width <= 0 or gfb_brm_dr.height <= 0 then
+      give gfb_brm_d
+    end
+    let gfb_brm_replace = is_replace_mode(gfb_brm_mode)
+    // Only inspect the clipped target region for effective changes; a no-op
+    // blit returns the original framebuffer without a full-list rebuild.
+    let gfb_brm_changed = no
+    let gfb_brm_y = gfb_brm_dr.y
+    while not gfb_brm_changed and gfb_brm_y < gfb_brm_dr.y + gfb_brm_dr.height
+      let gfb_brm_srcy = gfb_brm_cs.y + (gfb_brm_y - gfb_brm_dy0)
+      let gfb_brm_row = gfb_brm_y * gfb_brm_d.width
+      let gfb_brm_x = gfb_brm_dr.x
+      while not gfb_brm_changed and gfb_brm_x < gfb_brm_dr.x + gfb_brm_dr.width
+        let gfb_brm_srcx = gfb_brm_cs.x + (gfb_brm_x - gfb_brm_dx0)
+        let gfb_brm_spixel = sanitize_u32(gfb_brm_s.pixels[gfb_brm_srcy * gfb_brm_s.width + gfb_brm_srcx])
+        let gfb_brm_dpixel = sanitize_u32(gfb_brm_d.pixels[gfb_brm_row + gfb_brm_x])
+        let gfb_brm_want = 0
+        if gfb_brm_replace then
+          set gfb_brm_want to convert_pixel(gfb_brm_spixel, gfb_brm_s.format, gfb_brm_d.format)
+        else
+          set gfb_brm_want to blend_pixel(gfb_brm_dpixel, gfb_brm_spixel, gfb_brm_d.format, gfb_brm_s.format)
+        end
+        if gfb_brm_want != gfb_brm_dpixel then
+          set gfb_brm_changed to yes
+        end
+        set gfb_brm_x to gfb_brm_x + 1
+      end
+      set gfb_brm_y to gfb_brm_y + 1
+    end
+    if not gfb_brm_changed then
+      give gfb_brm_d
+    end
+    let gfb_brm_out = []
+    set gfb_brm_out to append_range(gfb_brm_out, gfb_brm_d.pixels, 0, gfb_brm_dr.y * gfb_brm_d.width)
+    set gfb_brm_y to gfb_brm_dr.y
+    while gfb_brm_y < gfb_brm_dr.y + gfb_brm_dr.height
+      let gfb_brm_row = gfb_brm_y * gfb_brm_d.width
+      let gfb_brm_srcy = gfb_brm_cs.y + (gfb_brm_y - gfb_brm_dy0)
+      set gfb_brm_out to append_range(gfb_brm_out, gfb_brm_d.pixels, gfb_brm_row, gfb_brm_row + gfb_brm_dr.x)
+      let gfb_brm_x = gfb_brm_dr.x
+      while gfb_brm_x < gfb_brm_dr.x + gfb_brm_dr.width
+        let gfb_brm_srcx = gfb_brm_cs.x + (gfb_brm_x - gfb_brm_dx0)
+        let gfb_brm_spixel = sanitize_u32(gfb_brm_s.pixels[gfb_brm_srcy * gfb_brm_s.width + gfb_brm_srcx])
+        let gfb_brm_dpixel = sanitize_u32(gfb_brm_d.pixels[gfb_brm_row + gfb_brm_x])
+        if gfb_brm_replace then
+          set gfb_brm_out to push(gfb_brm_out, convert_pixel(gfb_brm_spixel, gfb_brm_s.format, gfb_brm_d.format))
+        else
+          set gfb_brm_out to push(gfb_brm_out, blend_pixel(gfb_brm_dpixel, gfb_brm_spixel, gfb_brm_d.format, gfb_brm_s.format))
+        end
+        set gfb_brm_x to gfb_brm_x + 1
+      end
+      set gfb_brm_out to append_range(gfb_brm_out, gfb_brm_d.pixels, gfb_brm_row + gfb_brm_dr.x + gfb_brm_dr.width, gfb_brm_row + gfb_brm_d.width)
+      set gfb_brm_y to gfb_brm_y + 1
+    end
+    set gfb_brm_out to append_range(gfb_brm_out, gfb_brm_d.pixels, (gfb_brm_dr.y + gfb_brm_dr.height) * gfb_brm_d.width, length of gfb_brm_d.pixels)
+    let gfb_brm_updated = clean_framebuffer(gfb_brm_d, gfb_brm_out, gfb_brm_d.dirty_rects)
+    give mark_dirty_clean(gfb_brm_updated, gfb_brm_dr)
+  end
+
+  to fb_blit_region(gfb_br_dest, gfb_br_source, gfb_br_sx, gfb_br_sy, gfb_br_sw, gfb_br_sh, gfb_br_dx, gfb_br_dy)
+    give fb_blit_region_mode(gfb_br_dest, gfb_br_source, gfb_br_sx, gfb_br_sy, gfb_br_sw, gfb_br_sh, gfb_br_dx, gfb_br_dy, "source-over")
+  end
+
+  to fb_blit_region_replace(gfb_brr_dest, gfb_brr_source, gfb_brr_sx, gfb_brr_sy, gfb_brr_sw, gfb_brr_sh, gfb_brr_dx, gfb_brr_dy)
+    give fb_blit_region_mode(gfb_brr_dest, gfb_brr_source, gfb_brr_sx, gfb_brr_sy, gfb_brr_sw, gfb_brr_sh, gfb_brr_dx, gfb_brr_dy, "replace")
+  end
+
+  to fb_blit(gfb_bl_dest, gfb_bl_source, gfb_bl_dx, gfb_bl_dy)
+    let gfb_bl_s = sanitize_framebuffer(gfb_bl_source)
+    give fb_blit_region_mode(gfb_bl_dest, gfb_bl_s, 0, 0, gfb_bl_s.width, gfb_bl_s.height, gfb_bl_dx, gfb_bl_dy, "source-over")
+  end
+
+  to fb_blit_replace(gfb_blr_dest, gfb_blr_source, gfb_blr_dx, gfb_blr_dy)
+    let gfb_blr_s = sanitize_framebuffer(gfb_blr_source)
+    give fb_blit_region_mode(gfb_blr_dest, gfb_blr_s, 0, 0, gfb_blr_s.width, gfb_blr_s.height, gfb_blr_dx, gfb_blr_dy, "replace")
+  end
+
+  to fb_copy_rect(gfb_cp_dest, gfb_cp_source, gfb_cp_sx, gfb_cp_sy, gfb_cp_sw, gfb_cp_sh, gfb_cp_dx, gfb_cp_dy)
+    give fb_blit_region_mode(gfb_cp_dest, gfb_cp_source, gfb_cp_sx, gfb_cp_sy, gfb_cp_sw, gfb_cp_sh, gfb_cp_dx, gfb_cp_dy, "replace")
+  end
+
+  to fb_blit_dirty_mode(gfb_bdm_dest, gfb_bdm_source, gfb_bdm_offset_x, gfb_bdm_offset_y, gfb_bdm_mode)
+    let gfb_bdm_s = sanitize_framebuffer(gfb_bdm_source)
+    let gfb_bdm_d = sanitize_framebuffer(gfb_bdm_dest)
+    if gfb_bdm_s.width <= 0 or gfb_bdm_s.height <= 0 then
+      give gfb_bdm_d
+    end
+    if length of gfb_bdm_s.dirty_rects == 0 then
+      give gfb_bdm_d
+    end
+    if not (is_finite_number(gfb_bdm_offset_x)) or not (is_finite_number(gfb_bdm_offset_y)) then
+      give gfb_bdm_d
+    end
+    let gfb_bdm_ox = clamp_whole(gfb_bdm_offset_x, 0, 0 - max_extent_value(), max_extent_value())
+    let gfb_bdm_oy = clamp_whole(gfb_bdm_offset_y, 0, 0 - max_extent_value(), max_extent_value())
+    // Build clipped destination intervals and copy only dirty pixels in a
+    // single pass over the destination, avoiding one full rebuild per rect.
+    let gfb_bdm_targets = []
+    let gfb_bdm_dirty = []
+    let gfb_bdm_i = 0
+    while gfb_bdm_i < length of gfb_bdm_s.dirty_rects
+      let gfb_bdm_r = gfb_bdm_s.dirty_rects[gfb_bdm_i]
+      let gfb_bdm_shift = sanitize_rect({x: gfb_bdm_ox + gfb_bdm_r.x, y: gfb_bdm_oy + gfb_bdm_r.y, width: gfb_bdm_r.width, height: gfb_bdm_r.height})
+      let gfb_bdm_clip = intersect_rects(gfb_bdm_shift, gfb_bdm_d.clip)
+      if gfb_bdm_clip.width > 0 and gfb_bdm_clip.height > 0 then
+        set gfb_bdm_targets to push(gfb_bdm_targets, {x: gfb_bdm_clip.x, y: gfb_bdm_clip.y, width: gfb_bdm_clip.width, height: gfb_bdm_clip.height, sx: gfb_bdm_r.x + (gfb_bdm_clip.x - gfb_bdm_shift.x), sy: gfb_bdm_r.y + (gfb_bdm_clip.y - gfb_bdm_shift.y)})
+        set gfb_bdm_dirty to push(gfb_bdm_dirty, gfb_bdm_clip)
+      end
+      set gfb_bdm_i to gfb_bdm_i + 1
+    end
+    if length of gfb_bdm_targets == 0 then
+      give gfb_bdm_d
+    end
+    let gfb_bdm_replace = is_replace_mode(gfb_bdm_mode)
+    // Avoid full-list rebuilds when every targeted pixel already matches.
+    let gfb_bdm_changed = no
+    let gfb_bdm_ci = 0
+    while not gfb_bdm_changed and gfb_bdm_ci < length of gfb_bdm_targets
+      let gfb_bdm_t = gfb_bdm_targets[gfb_bdm_ci]
+      let gfb_bdm_cy = gfb_bdm_t.y
+      while not gfb_bdm_changed and gfb_bdm_cy < gfb_bdm_t.y + gfb_bdm_t.height
+        let gfb_bdm_csy = gfb_bdm_t.sy + (gfb_bdm_cy - gfb_bdm_t.y)
+        let gfb_bdm_cx = gfb_bdm_t.x
+        while not gfb_bdm_changed and gfb_bdm_cx < gfb_bdm_t.x + gfb_bdm_t.width
+          let gfb_bdm_csx = gfb_bdm_t.sx + (gfb_bdm_cx - gfb_bdm_t.x)
+          let gfb_bdm_spixel = sanitize_u32(gfb_bdm_s.pixels[gfb_bdm_csy * gfb_bdm_s.width + gfb_bdm_csx])
+          let gfb_bdm_dpixel = sanitize_u32(gfb_bdm_d.pixels[gfb_bdm_cy * gfb_bdm_d.width + gfb_bdm_cx])
+          let gfb_bdm_want = 0
+          if gfb_bdm_replace then
+            set gfb_bdm_want to convert_pixel(gfb_bdm_spixel, gfb_bdm_s.format, gfb_bdm_d.format)
+          else
+            set gfb_bdm_want to blend_pixel(gfb_bdm_dpixel, gfb_bdm_spixel, gfb_bdm_d.format, gfb_bdm_s.format)
+          end
+          if gfb_bdm_want != gfb_bdm_dpixel then
+            set gfb_bdm_changed to yes
+          end
+          set gfb_bdm_cx to gfb_bdm_cx + 1
+        end
+        set gfb_bdm_cy to gfb_bdm_cy + 1
+      end
+      set gfb_bdm_ci to gfb_bdm_ci + 1
+    end
+    if not gfb_bdm_changed then
+      give gfb_bdm_d
+    end
+    let gfb_bdm_rows = sort(gfb_bdm_targets, "y")
+    let gfb_bdm_out = []
+    let gfb_bdm_y = 0
+    let gfb_bdm_next = 0
+    let gfb_bdm_active = []
+    while gfb_bdm_y < gfb_bdm_d.height
+      let gfb_bdm_kept = []
+      let gfb_bdm_k = 0
+      while gfb_bdm_k < length of gfb_bdm_active
+        if gfb_bdm_active[gfb_bdm_k].y + gfb_bdm_active[gfb_bdm_k].height > gfb_bdm_y then
+          set gfb_bdm_kept to push(gfb_bdm_kept, gfb_bdm_active[gfb_bdm_k])
+        end
+        set gfb_bdm_k to gfb_bdm_k + 1
+      end
+      set gfb_bdm_active to gfb_bdm_kept
+      let gfb_bdm_adding = yes
+      while gfb_bdm_adding and gfb_bdm_next < length of gfb_bdm_rows
+        if gfb_bdm_rows[gfb_bdm_next].y == gfb_bdm_y then
+          set gfb_bdm_active to push(gfb_bdm_active, gfb_bdm_rows[gfb_bdm_next])
+          set gfb_bdm_next to gfb_bdm_next + 1
+        else
+          set gfb_bdm_adding to no
+        end
+      end
+      set gfb_bdm_active to sort(gfb_bdm_active, "x")
+      let gfb_bdm_row = gfb_bdm_y * gfb_bdm_d.width
+      let gfb_bdm_cursor = 0
+      let gfb_bdm_k = 0
+      while gfb_bdm_k < length of gfb_bdm_active
+        let gfb_bdm_hit = gfb_bdm_active[gfb_bdm_k]
+        // Copy untouched gap, then blit the entire interval span for this row.
+        set gfb_bdm_out to append_range(gfb_bdm_out, gfb_bdm_d.pixels, gfb_bdm_row + gfb_bdm_cursor, gfb_bdm_row + gfb_bdm_hit.x)
+        let gfb_bdm_sy = gfb_bdm_hit.sy + (gfb_bdm_y - gfb_bdm_hit.y)
+        let gfb_bdm_sx = gfb_bdm_hit.sx
+        let gfb_bdm_x = gfb_bdm_hit.x
+        while gfb_bdm_x < gfb_bdm_hit.x + gfb_bdm_hit.width
+          let gfb_bdm_spixel = sanitize_u32(gfb_bdm_s.pixels[gfb_bdm_sy * gfb_bdm_s.width + gfb_bdm_sx])
+          let gfb_bdm_dpixel = sanitize_u32(gfb_bdm_d.pixels[gfb_bdm_row + gfb_bdm_x])
+          if gfb_bdm_replace then
+            set gfb_bdm_out to push(gfb_bdm_out, convert_pixel(gfb_bdm_spixel, gfb_bdm_s.format, gfb_bdm_d.format))
+          else
+            set gfb_bdm_out to push(gfb_bdm_out, blend_pixel(gfb_bdm_dpixel, gfb_bdm_spixel, gfb_bdm_d.format, gfb_bdm_s.format))
+          end
+          set gfb_bdm_sx to gfb_bdm_sx + 1
+          set gfb_bdm_x to gfb_bdm_x + 1
+        end
+        if gfb_bdm_hit.x + gfb_bdm_hit.width > gfb_bdm_cursor then
+          set gfb_bdm_cursor to gfb_bdm_hit.x + gfb_bdm_hit.width
+        end
+        set gfb_bdm_k to gfb_bdm_k + 1
+      end
+      set gfb_bdm_out to append_range(gfb_bdm_out, gfb_bdm_d.pixels, gfb_bdm_row + gfb_bdm_cursor, gfb_bdm_row + gfb_bdm_d.width)
+      set gfb_bdm_y to gfb_bdm_y + 1
+    end
+    let gfb_bdm_updated = clean_framebuffer(gfb_bdm_d, gfb_bdm_out, gfb_bdm_d.dirty_rects)
+    give mark_dirty_clean(gfb_bdm_updated, gfb_bdm_dirty)
+  end
+
+  to fb_blit_dirty(gfb_bd_dest, gfb_bd_source, gfb_bd_offset_x, gfb_bd_offset_y)
+    give fb_blit_dirty_mode(gfb_bd_dest, gfb_bd_source, gfb_bd_offset_x, gfb_bd_offset_y, "replace")
+  end
+
+  to fb_blit_dirty_blend(gfb_bdb_dest, gfb_bdb_source, gfb_bdb_offset_x, gfb_bdb_offset_y)
+    give fb_blit_dirty_mode(gfb_bdb_dest, gfb_bdb_source, gfb_bdb_offset_x, gfb_bdb_offset_y, "source-over")
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI preview and target renderers (rbos-fb, wasm)
+  // ---------------------------------------------------------------------------
+
+  to pixel_char(gfb_pchar_value, gfb_pchar_format)
+    let gfb_pchar_a = color_alpha(gfb_pchar_value, gfb_pchar_format)
+    if gfb_pchar_a <= 0 then
+      give " "
+    end
+    if gfb_pchar_a < 128 then
+      give "."
+    end
+    give "#"
+  end
+
+  to is_safe_glyph(gfb_isg_ch)
+    // Only single-cell printable ASCII and a curated set of safe box/block/
+    // geometric symbols are allowed. This rejects ANSI/CSI escapes, line and
+    // paragraph separators, C0/C1 controls, bidi/invisible format characters,
+    // combining marks, non-breaking spaces, and wide CJK/fullwidth glyphs that
+    // could inject terminal commands or corrupt row widths.
+    let gfb_isg_ascii = text.graphemes(" !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~")
+    let gfb_isg_symbols = text.graphemes("·•▪▫■□░▒▓█▀▄▌▐◆◇◈○●◉◎★☆◀▶▲▼×÷±°µ─│┌┐└┘├┤┬┴┼═║╔╗╚╝╠╣╦╩╬→←↑↓↔✓✔✗✘°")
+    let gfb_isg_i = 0
+    while gfb_isg_i < length of gfb_isg_ascii
+      if gfb_isg_ch == gfb_isg_ascii[gfb_isg_i] then
+        give yes
+      end
+      set gfb_isg_i to gfb_isg_i + 1
+    end
+    set gfb_isg_i to 0
+    while gfb_isg_i < length of gfb_isg_symbols
+      if gfb_isg_ch == gfb_isg_symbols[gfb_isg_i] then
+        give yes
+      end
+      set gfb_isg_i to gfb_isg_i + 1
+    end
+    give no
+  end
+
+  to glyph_or(gfb_go_value, gfb_go_fallback)
+    if not (is_text(gfb_go_value)) then
+      give gfb_go_fallback
+    end
+    let gfb_go_n = text.grapheme_count(gfb_go_value)
+    if gfb_go_n == 0 or gfb_go_n > 64 then
+      give gfb_go_fallback
+    end
+    let gfb_go_ch = text.graphemes(gfb_go_value)[0]
+    if not (is_safe_glyph(gfb_go_ch)) then
+      give gfb_go_fallback
+    end
+    give gfb_go_ch
+  end
+
+  to tui_rows_clean(gfb_trc_c)
+    let gfb_trc_rows = []
+    let gfb_trc_y = 0
+    while gfb_trc_y < gfb_trc_c.height
+      let gfb_trc_chars = []
+      let gfb_trc_x = 0
+      while gfb_trc_x < gfb_trc_c.width
+        let gfb_trc_p = gfb_trc_c.pixels[gfb_trc_y * gfb_trc_c.width + gfb_trc_x]
+        set gfb_trc_chars to push(gfb_trc_chars, pixel_char(gfb_trc_p, gfb_trc_c.format))
+        set gfb_trc_x to gfb_trc_x + 1
+      end
+      set gfb_trc_rows to push(gfb_trc_rows, join(gfb_trc_chars, ""))
+      set gfb_trc_y to gfb_trc_y + 1
+    end
+    give gfb_trc_rows
+  end
+
+  to tui_rows(gfb_tr_fb)
+    let gfb_tr_c = sanitize_framebuffer(gfb_tr_fb)
+    give tui_rows_clean(gfb_tr_c)
+  end
+
+  to tui_rows_with_clean(gfb_trwc_c, gfb_trwc_on, gfb_trwc_off)
+    let gfb_trwc_on_g = glyph_or(gfb_trwc_on, "#")
+    let gfb_trwc_off_g = glyph_or(gfb_trwc_off, " ")
+    let gfb_trwc_rows = []
+    let gfb_trwc_y = 0
+    while gfb_trwc_y < gfb_trwc_c.height
+      let gfb_trwc_chars = []
+      let gfb_trwc_x = 0
+      while gfb_trwc_x < gfb_trwc_c.width
+        let gfb_trwc_p = gfb_trwc_c.pixels[gfb_trwc_y * gfb_trwc_c.width + gfb_trwc_x]
+        if color_alpha(gfb_trwc_p, gfb_trwc_c.format) <= 0 then
+          set gfb_trwc_chars to push(gfb_trwc_chars, gfb_trwc_off_g)
+        else
+          set gfb_trwc_chars to push(gfb_trwc_chars, gfb_trwc_on_g)
+        end
+        set gfb_trwc_x to gfb_trwc_x + 1
+      end
+      set gfb_trwc_rows to push(gfb_trwc_rows, join(gfb_trwc_chars, ""))
+      set gfb_trwc_y to gfb_trwc_y + 1
+    end
+    give gfb_trwc_rows
+  end
+
+  to tui_rows_with(gfb_trw_fb, gfb_trw_on, gfb_trw_off)
+    let gfb_trw_c = sanitize_framebuffer(gfb_trw_fb)
+    give tui_rows_with_clean(gfb_trw_c, gfb_trw_on, gfb_trw_off)
+  end
+
+  to render_tui(gfb_rt_fb)
+    let gfb_rt_c = sanitize_framebuffer(gfb_rt_fb)
+    if gfb_rt_c.width <= 0 or gfb_rt_c.height <= 0 then
+      give ""
+    end
+    give join(tui_rows_clean(gfb_rt_c), "\n")
+  end
+
+  to render_tui_with(gfb_rtw_fb, gfb_rtw_on, gfb_rtw_off)
+    let gfb_rtw_c = sanitize_framebuffer(gfb_rtw_fb)
+    if gfb_rtw_c.width <= 0 or gfb_rtw_c.height <= 0 then
+      give ""
+    end
+    give join(tui_rows_with_clean(gfb_rtw_c, gfb_rtw_on, gfb_rtw_off), "\n")
+  end
+
+  to dirty_area_clean(gfb_dac_c)
+    let gfb_dac_total = 0
+    let gfb_dac_i = 0
+    while gfb_dac_i < length of gfb_dac_c.dirty_rects
+      set gfb_dac_total to gfb_dac_total + rect_area(gfb_dac_c.dirty_rects[gfb_dac_i])
+      set gfb_dac_i to gfb_dac_i + 1
+    end
+    give gfb_dac_total
+  end
+
+  to frame_commands_clean(gfb_fcc_c)
+    let gfb_fcc_out = []
+    if gfb_fcc_c.width <= 0 or gfb_fcc_c.height <= 0 then
+      give gfb_fcc_out
+    end
+    set gfb_fcc_out to push(gfb_fcc_out, {op: "fb_create", width: gfb_fcc_c.width, height: gfb_fcc_c.height, stride: gfb_fcc_c.width, format: gfb_fcc_c.format, bytes_per_pixel: 4, pixels: gfb_fcc_c.pixels})
+    let gfb_fcc_i = 0
+    while gfb_fcc_i < length of gfb_fcc_c.dirty_rects
+      let gfb_fcc_r = gfb_fcc_c.dirty_rects[gfb_fcc_i]
+      let gfb_fcc_px = []
+      let gfb_fcc_y = gfb_fcc_r.y
+      while gfb_fcc_y < gfb_fcc_r.y + gfb_fcc_r.height
+        let gfb_fcc_x = gfb_fcc_r.x
+        while gfb_fcc_x < gfb_fcc_r.x + gfb_fcc_r.width
+          set gfb_fcc_px to push(gfb_fcc_px, gfb_fcc_c.pixels[gfb_fcc_y * gfb_fcc_c.width + gfb_fcc_x])
+          set gfb_fcc_x to gfb_fcc_x + 1
+        end
+        set gfb_fcc_y to gfb_fcc_y + 1
+      end
+      set gfb_fcc_out to push(gfb_fcc_out, {op: "fb_blit_rect", x: gfb_fcc_r.x, y: gfb_fcc_r.y, width: gfb_fcc_r.width, height: gfb_fcc_r.height, dx: gfb_fcc_r.x, dy: gfb_fcc_r.y, format: gfb_fcc_c.format, pixels: gfb_fcc_px})
+      set gfb_fcc_i to gfb_fcc_i + 1
+    end
+    set gfb_fcc_out to push(gfb_fcc_out, {op: "fb_commit", rects: length of gfb_fcc_c.dirty_rects, area: dirty_area_clean(gfb_fcc_c)})
+    give gfb_fcc_out
+  end
+
+  to frame_commands(gfb_fc_cmd_fb)
+    let gfb_fc_cmd_c = sanitize_framebuffer(gfb_fc_cmd_fb)
+    give frame_commands_clean(gfb_fc_cmd_c)
+  end
+
+  to fb_commands(gfb_fcm_fb)
+    give frame_commands(gfb_fcm_fb)
+  end
+
+  to render_rbos_fb(gfb_rrfb_fb)
+    let gfb_rrfb_c = sanitize_framebuffer(gfb_rrfb_fb)
+    let gfb_rrfb_cmds = frame_commands_clean(gfb_rrfb_c)
+    give {target: "rbos-fb", width: gfb_rrfb_c.width, height: gfb_rrfb_c.height, stride: gfb_rrfb_c.width, format: gfb_rrfb_c.format, bytes_per_pixel: 4, pixels: gfb_rrfb_c.pixels, dirty_rects: gfb_rrfb_c.dirty_rects, dirty_area: dirty_area_clean(gfb_rrfb_c), commands: gfb_rrfb_cmds}
+  end
+
+  to fb_frame(gfb_ffr_fb)
+    give render_rbos_fb(gfb_ffr_fb)
+  end
+
+  to render_wasm(gfb_rw_fb)
+    let gfb_rw_c = sanitize_framebuffer(gfb_rw_fb)
+    let gfb_rw_cmds = frame_commands_clean(gfb_rw_c)
+    give {target: "wasm", width: gfb_rw_c.width, height: gfb_rw_c.height, stride: gfb_rw_c.width, format: gfb_rw_c.format, bytes_per_pixel: 4, pixels: gfb_rw_c.pixels, dirty_rects: gfb_rw_c.dirty_rects, dirty_area: dirty_area_clean(gfb_rw_c), commands: gfb_rw_cmds}
+  end
+
+  to wasm_frame(gfb_wf_fb)
+    give render_wasm(gfb_wf_fb)
+  end
+
+  to wasm_commands(gfb_wc_fb)
+    give frame_commands(gfb_wc_fb)
+  end
+
+  to render_frame(gfb_rfram_target, gfb_rfram_fb)
+    let gfb_rfram_t = gfb_rfram_target
+    if is_text(gfb_rfram_t) then
+      if text.grapheme_count(gfb_rfram_t) > 16 then
+        set gfb_rfram_t to ""
+      else
+        set gfb_rfram_t to lower_ascii(text.trim(gfb_rfram_t))
+      end
+    else
+      set gfb_rfram_t to ""
+    end
+    if gfb_rfram_t == "tui" then
+      give render_tui(gfb_rfram_fb)
+    end
+    if gfb_rfram_t == "wasm" then
+      give render_wasm(gfb_rfram_fb)
+    end
+    if gfb_rfram_t == "rbos-fb" or gfb_rfram_t == "rbos" or gfb_rfram_t == "fb" then
+      give render_rbos_fb(gfb_rfram_fb)
+    end
+    give render_rbos_fb(gfb_rfram_fb)
+  end
+end

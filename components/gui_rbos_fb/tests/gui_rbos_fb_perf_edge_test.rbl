@@ -1,0 +1,262 @@
+// Segmented-copy, no-op elision, and command-completeness regressions for gui_rbos_fb.
+
+test "no-op edits avoid full pixel rebuilds and dirty churn"
+  import gui_rbos_fb as fb
+  let base = fb.clear_dirty(fb.new_framebuffer_with(6, 4, {format: "argb", background: "#80112233", dirty: no}))
+  let same_col = fb.pack_argb(128, 17, 34, 51)
+
+  expect fb.fb_set_pixel(base, 2, 1, same_col).pixels to be base.pixels
+  expect fb.fb_set_pixel(base, 2, 1, same_col).dirty_rects to be []
+  expect fb.fb_fill_rect(base, {x: 1, y: 1, width: 3, height: 2}, same_col).pixels to be base.pixels
+  expect fb.fb_fill_rect(base, {x: 1, y: 1, width: 3, height: 2}, same_col).dirty_rects to be []
+  expect fb.fb_clear_with(base, same_col).pixels to be base.pixels
+  expect fb.fb_clear_with(base, same_col).dirty_rects to be []
+  expect fb.fb_fill(base, same_col).dirty_rects to be []
+
+  let identical = fb.clear_dirty(fb.new_framebuffer_with(6, 4, {format: "argb", background: "#80112233", dirty: no}))
+  let empty_src = fb.clear_dirty(fb.new_framebuffer_with(6, 4, {format: "argb", dirty: no}))
+  expect fb.fb_blit(base, empty_src, 0, 0).pixels to be base.pixels
+  expect fb.fb_blit(base, empty_src, 0, 0).dirty_rects to be []
+  expect fb.fb_blit_region_replace(base, identical, 0, 0, 6, 4, 0, 0).dirty_rects to be []
+  expect fb.fb_blit_dirty(base, fb.mark_all_dirty(identical), 0, 0).pixels to be base.pixels
+  expect fb.fb_blit_dirty(base, fb.mark_all_dirty(identical), 0, 0).dirty_rects to be []
+
+  // Transparent source-over blits are exact no-ops; translucent ones use
+  // source-over math and remain deterministic.
+  let transparent = fb.mark_all_dirty(fb.new_framebuffer_with(2, 2, {format: "argb", background: "#00000000", dirty: no}))
+  expect fb.fb_blit_dirty_blend(base, transparent, 1, 1).pixels to be base.pixels
+  expect fb.fb_blit_dirty_blend(base, transparent, 1, 1).dirty_rects to be []
+  let blended = fb.fb_blit_dirty_blend(base, fb.mark_all_dirty(identical), 0, 0)
+  expect fb.fb_get_pixel(blended, 0, 0) to be fb.pack_argb(192, 17, 34, 51)
+  expect base.dirty_rects to be []
+  expect base.pixels[0] to be same_col
+end
+
+test "segmented row copies match a pixel-by-pixel reference under clipping"
+  import gui_rbos_fb as fb
+  to replace_pixel(gfb_rp_pixels, gfb_rp_w, gfb_rp_x, gfb_rp_y, gfb_rp_value)
+    let gfb_rp_idx = gfb_rp_y * gfb_rp_w + gfb_rp_x
+    let gfb_rp_out = []
+    let gfb_rp_i = 0
+    while gfb_rp_i < length of gfb_rp_pixels
+      if gfb_rp_i == gfb_rp_idx then
+        set gfb_rp_out to push(gfb_rp_out, gfb_rp_value)
+      else
+        set gfb_rp_out to push(gfb_rp_out, gfb_rp_pixels[gfb_rp_i])
+      end
+      set gfb_rp_i to gfb_rp_i + 1
+    end
+    give gfb_rp_out
+  end
+
+  let w = 9
+  let h = 7
+  let bg = fb.pack_rgba(11, 22, 33, 255)
+  let red = fb.pack_rgba(255, 0, 0, 128)
+  let green = fb.pack_rgba(0, 255, 0, 255)
+  let base = fb.clear_dirty(fb.new_framebuffer_with(w, h, {background: bg, dirty: no}))
+  let clipped = fb.set_clip(base, {x: 1, y: 1, width: 6, height: 4})
+
+  let ref = []
+  let i = 0
+  while i < w * h
+    set ref to push(ref, bg)
+    set i to i + 1
+  end
+
+  let cur = clipped
+  let spots = [{x: 0, y: 0}, {x: 1, y: 1}, {x: 6, y: 4}, {x: 4, y: 2}, {x: 7, y: 5}]
+  let cols = [red, red, red, green, green]
+  set i to 0
+  while i < length of spots
+    set cur to fb.fb_set_pixel(cur, spots[i].x, spots[i].y, cols[i])
+    let sx = spots[i].x
+    let sy = spots[i].y
+    if sx >= 1 and sx <= 6 and sy >= 1 and sy <= 4 then
+      set ref to replace_pixel(ref, w, sx, sy, cols[i])
+    end
+    set i to i + 1
+  end
+
+  let fill = {x: 0, y: 2, width: 8, height: 4}
+  set cur to fb.fb_fill_rect(cur, fill, red)
+  set i to 0
+  while i < length of ref
+    let y = floor(i / w)
+    let x = i % w
+    if x >= 1 and x <= 6 and y >= 1 and y <= 4 and x >= fill.x and x < fill.x + fill.width and y >= fill.y and y < fill.y + fill.height then
+      set ref to replace_pixel(ref, w, x, y, red)
+    end
+    set i to i + 1
+  end
+
+  set cur to fb.fb_clear_with(cur, green)
+  set i to 0
+  while i < length of ref
+    let y = floor(i / w)
+    let x = i % w
+    if x >= 1 and x <= 6 and y >= 1 and y <= 4 then
+      set ref to replace_pixel(ref, w, x, y, green)
+    end
+    set i to i + 1
+  end
+
+  expect cur.pixels to be ref
+  expect cur.clip to be {x: 1, y: 1, width: 6, height: 4}
+  expect fb.dirty_bounds(cur) to be {x: 1, y: 1, width: 6, height: 4}
+  expect fb.frame_commands(cur)[0].pixels to be ref
+  expect base.pixels[0] to be bg
+end
+
+test "segmented blit and dirty blit agree with per-rect reference on non-square surfaces"
+  import gui_rbos_fb as fb
+  to replace_pixel(gfb_rp_pixels, gfb_rp_w, gfb_rp_x, gfb_rp_y, gfb_rp_value)
+    let gfb_rp_idx = gfb_rp_y * gfb_rp_w + gfb_rp_x
+    let gfb_rp_out = []
+    let gfb_rp_i = 0
+    while gfb_rp_i < length of gfb_rp_pixels
+      if gfb_rp_i == gfb_rp_idx then
+        set gfb_rp_out to push(gfb_rp_out, gfb_rp_value)
+      else
+        set gfb_rp_out to push(gfb_rp_out, gfb_rp_pixels[gfb_rp_i])
+      end
+      set gfb_rp_i to gfb_rp_i + 1
+    end
+    give gfb_rp_out
+  end
+
+  let bg = fb.pack_rgba(7, 8, 9, 255)
+  let dest = fb.clear_dirty(fb.new_framebuffer_with(11, 7, {background: bg, dirty: no}))
+  let clipped = fb.set_clip(dest, {x: 2, y: 1, width: 7, height: 5})
+
+  let src = fb.clear_dirty(fb.new_framebuffer_with(6, 5, {format: "argb", background: "#00000000", dirty: no}))
+  let spots = [{x: 0, y: 0, width: 2, height: 1}, {x: 3, y: 2, width: 2, height: 2}, {x: 1, y: 4, width: 4, height: 1}, {x: 5, y: 1, width: 1, height: 3}]
+  let cols = ["#c0ff0000", "#40ffff00", "#800000ff", "#ff00ffff"]
+  let i = 0
+  while i < length of spots
+    set src to fb.fb_fill_rect(src, spots[i], cols[i])
+    set i to i + 1
+  end
+  let dirty_src = fb.clear_dirty(src)
+  set i to 0
+  while i < length of spots
+    set dirty_src to fb.mark_dirty(dirty_src, spots[i])
+    set i to i + 1
+  end
+  let norm_dirty = fb.dirty_rects(dirty_src)
+
+  let fast_replace = fb.fb_blit_dirty(clipped, dirty_src, -1, 1)
+  let fast_blend = fb.fb_blit_dirty_blend(clipped, dirty_src, -1, 1)
+  let ref_replace = clipped
+  let ref_blend = clipped
+  set i to 0
+  while i < length of norm_dirty
+    let r = norm_dirty[i]
+    set ref_replace to fb.fb_blit_region_mode(ref_replace, src, r.x, r.y, r.width, r.height, -1 + r.x, 1 + r.y, "replace")
+    set ref_blend to fb.fb_blit_region_mode(ref_blend, src, r.x, r.y, r.width, r.height, -1 + r.x, 1 + r.y, "source-over")
+    set i to i + 1
+  end
+  expect fast_replace.pixels to be ref_replace.pixels
+  expect fast_replace.dirty_rects to be ref_replace.dirty_rects
+  expect fast_blend.pixels to be ref_blend.pixels
+  expect fast_blend.dirty_rects to be ref_blend.dirty_rects
+
+  // Full-region segmented blits match a direct pixel-by-pixel replacement.
+  let full = fb.fb_blit_region_replace(clipped, src, 0, 0, 6, 5, -1, 1)
+  let ref_full = clipped.pixels
+  let y = 1
+  while y <= 5
+    let x = 2
+    while x <= 8
+      let sx = x + 1
+      let sy = y - 1
+      if sx >= 0 and sx < 6 and sy >= 0 and sy < 5 then
+        let idx = y * 11 + x
+        let src_idx = sy * 6 + sx
+        set ref_full to replace_pixel(ref_full, 11, x, y, fb.convert_pixel(src.pixels[src_idx], "argb", "rgba"))
+      end
+      set x to x + 1
+    end
+    set y to y + 1
+  end
+  expect full.pixels to be ref_full
+  expect dest.pixels[0] to be bg
+  expect fb.frame_commands(fast_replace)[0].pixels to be fast_replace.pixels
+end
+
+test "large adversarial dirty batches collapse to bounded coverage without dropping rects"
+  import gui_rbos_fb as fb
+  let batch = []
+  let i = 0
+  while i < 1200
+    set batch to push(batch, {x: (i % 40) * 3, y: floor(i / 40) * 3, width: 1, height: 1})
+    set i to i + 1
+  end
+  let out = fb.sanitize_dirty_rects(batch, 120, 90)
+  expect (length of out) to be 1
+  expect out[0].x to be 0
+  expect out[0].y to be 0
+  expect out[0].width to be 118
+  expect out[0].height to be 88
+  expect (length of fb.sanitize_dirty_rects(batch, 0, 0)) to be 0
+
+  // Non-numeric dimensions and rect fields never trigger comparison errors.
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: "2", height: 2}], 10, 10) to be []
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: yes, height: 2}], 10, 10) to be []
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: nothing, height: 2}], 10, 10) to be []
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: 2, height: 2}], "10", 10) to be []
+end
+
+test "oversized dirty lists are bounded before sorting"
+  import gui_rbos_fb as fb
+  let huge = []
+  let i = 0
+  while i < 6000
+    set huge to push(huge, {x: (i % 64) * 2, y: floor(i / 64) * 2, width: 1, height: 1})
+    set i to i + 1
+  end
+  let out = fb.sanitize_dirty_rects(huge, 256, 256)
+  expect (length of out) to be 1
+  expect out[0].width <= 256 to be yes
+  expect out[0].height <= 256 to be yes
+  expect fb.rect_contains_point(out[0], {x: 0, y: 0}) to be yes
+  expect fb.normalize_dirty_rects(huge, 256, 256)[0].width <= 256 to be yes
+
+  let all_dupes = []
+  set i to 0
+  while i < 5000
+    set all_dupes to push(all_dupes, {x: 5, y: 5, width: 1, height: 1})
+    set i to i + 1
+  end
+  expect fb.sanitize_dirty_rects(all_dupes, 20, 20) to be [{x: 5, y: 5, width: 1, height: 1}]
+end
+
+test "repeated pixel access and render commands reuse normalized frames"
+  import gui_rbos_fb as fb
+  let frame = fb.clear_dirty(fb.new_framebuffer_with(100, 100, {format: "argb", background: "#80112233", dirty: no}))
+  let expected = fb.pack_argb(128, 17, 34, 51)
+  let i = 0
+  while i < 3000
+    expect fb.fb_get_pixel(frame, i % 100, floor(i / 100) % 100) to be expected
+    set i to i + 1
+  end
+  let j = 0
+  while j < 25
+    let cmds = fb.frame_commands(frame)
+    expect (length of cmds) to be 2
+    expect cmds[0].pixels to be frame.pixels
+    set j to j + 1
+  end
+  let painted = frame
+  let k = 0
+  while k < 10
+    set painted to fb.fb_set_pixel(painted, k, k, "#ff00ff00")
+    set k to k + 1
+  end
+  expect fb.fb_get_pixel(painted, 9, 9) to be fb.pack_argb(255, 0, 255, 0)
+  let rendered = fb.render_rbos_fb(painted)
+  expect rendered.pixels to be painted.pixels
+  expect rendered.commands[0].pixels to be painted.pixels
+  expect rendered.dirty_area to be 10
+  expect fb.render_wasm(painted).commands[0].pixels to be painted.pixels
+end

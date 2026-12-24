@@ -1,0 +1,318 @@
+// Adversarial and edge-case regression tests for gui_rbos_fb (gui-014).
+
+test "corner-only contact does not merge adversarial single-pixel patterns"
+  import gui_rbos_fb as fb
+
+  expect fb.rects_touch({x: 0, y: 0, width: 1, height: 1}, {x: 1, y: 1, width: 1, height: 1}) to be no
+  expect fb.rects_touch({x: 1, y: 1, width: 1, height: 1}, {x: 0, y: 0, width: 1, height: 1}) to be no
+  expect fb.rects_touch({x: 0, y: 0, width: 4, height: 4}, {x: 4, y: 4, width: 2, height: 2}) to be no
+  expect fb.rects_touch({x: 0, y: 0, width: 4, height: 4}, {x: 3, y: 4, width: 2, height: 2}) to be yes
+
+  let diagonal = []
+  let i = 0
+  while i < 12
+    set diagonal to push(diagonal, {x: i, y: i, width: 1, height: 1})
+    set i to i + 1
+  end
+  let diag_out = fb.normalize_dirty_rects(diagonal, 16, 16)
+  expect (length of diag_out) to be 12
+  expect fb.sanitize_dirty_rects(diagonal, 16, 16) to be diagonal
+  expect fb.dirty_area({width: 16, height: 16, pixels: [], dirty_rects: diag_out}) to be 12
+
+  // Even-parity checker: every pair meets at corners only, no edge contact.
+  let checker = [{x: 0, y: 0, width: 1, height: 1}, {x: 2, y: 0, width: 1, height: 1}, {x: 1, y: 1, width: 1, height: 1}, {x: 0, y: 2, width: 1, height: 1}, {x: 2, y: 2, width: 1, height: 1}]
+  let checker_out = fb.normalize_dirty_rects(checker, 4, 4)
+  expect (length of checker_out) to be 5
+  expect fb.dirty_area({width: 4, height: 4, pixels: [], dirty_rects: checker_out}) to be 5
+
+  // Edge contact still merges, including cascading merges.
+  let chained = fb.normalize_dirty_rects([{x: 2, y: 0, width: 1, height: 1}, {x: 0, y: 0, width: 1, height: 1}, {x: 1, y: 0, width: 1, height: 1}], 8, 8)
+  expect chained to be [{x: 0, y: 0, width: 3, height: 1}]
+
+  // Reversed order plus cascading vertical merge.
+  let cascading = fb.normalize_dirty_rects([{x: 0, y: 3, width: 1, height: 1}, {x: 0, y: 1, width: 1, height: 1}, {x: 0, y: 2, width: 1, height: 1}], 8, 8)
+  expect cascading to be [{x: 0, y: 1, width: 1, height: 3}]
+
+  // Union with an earlier rect can expand into a later skipped rect. The
+  // merge must re-check survivors until touching rects are fully coalesced.
+  let transitive = fb.normalize_dirty_rects([{x: 0, y: 0, width: 6, height: 1}, {x: 1, y: 2, width: 1, height: 1}, {x: 4, y: 1, width: 1, height: 1}], 10, 10)
+  expect transitive to be [{x: 0, y: 0, width: 6, height: 3}]
+  expect fb.dirty_area({width: 10, height: 10, pixels: [], dirty_rects: transitive}) to be 18
+end
+
+test "dirty rectangle normalization rejects malformed entries and bounds extents"
+  import gui_rbos_fb as fb
+  let frame = fb.clear_dirty(fb.new_framebuffer(20, 20))
+
+  expect fb.sanitize_dirty_rects(["bad", 0, 2, 2], 20, 20) to be []
+  expect fb.sanitize_dirty_rects([nothing, nothing, nothing, nothing], 20, 20) to be []
+  expect fb.sanitize_dirty_rects([{x: "bad", y: 0, width: 2, height: 2}], 20, 20) to be [{x: 0, y: 0, width: 2, height: 2}]
+  expect fb.sanitize_dirty_rects([{x: 0, y: nothing, width: 2, height: 2}], 20, 20) to be [{x: 0, y: 0, width: 2, height: 2}]
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: 1e308, height: 1e308}], 20, 20) to be [{x: 0, y: 0, width: 20, height: 20}]
+  expect fb.sanitize_dirty_rects([1e308, -1e308, 1e308, 1e308], 20, 20) to be []
+  expect fb.mark_dirty_rects(frame, [2, 3, 4, 5]).dirty_rects to be [{x: 2, y: 3, width: 4, height: 5}]
+  expect fb.mark_dirty_rects(frame, [2, 3, 4]).dirty_rects to be []
+  expect fb.mark_dirty_rects(frame, [nothing, 1, 2, 3]).dirty_rects to be []
+  expect fb.mark_dirty_rects(frame, "bad").dirty_rects to be []
+  expect fb.mark_dirty_rects(frame, nothing).dirty_rects to be []
+  expect fb.mark_dirty_rects(frame, [1.9, 2.9, 2.9, 2.9]).dirty_rects to be [{x: 1, y: 2, width: 2, height: 2}]
+  expect fb.mark_dirty_rects(frame, [18, 18, 5, 5]).dirty_rects to be [{x: 18, y: 18, width: 2, height: 2}]
+  expect fb.mark_dirty_rects(frame, [0 - 5, 0 - 5, 7, 7]).dirty_rects to be [{x: 0, y: 0, width: 2, height: 2}]
+  expect frame.dirty_rects to be []
+  expect fb.sanitize_dirty_rects([[2, 3, 4, 5]], 20, 20) to be [{x: 2, y: 3, width: 4, height: 5}]
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: "bad", height: 2}], 20, 20) to be []
+  expect fb.sanitize_dirty_rects([{x: 0, y: 0, width: 2, height: 1e308}], 20, 20) to be [{x: 0, y: 0, width: 2, height: 20}]
+  expect fb.sanitize_dirty_rects([{x: 1e308, y: 0, width: 2, height: 2}], 20, 20) to be []
+
+  let union_a = {x: 1000000, y: 1000000, width: 1000000, height: 1000000}
+  let union_b = {x: -1000000, y: -1000000, width: 1000000, height: 1000000}
+  let union_out = fb.union_rect(union_a, union_b)
+  expect union_out to be {x: -1000000, y: -1000000, width: 3000000, height: 3000000}
+  expect fb.rect_contains_point(union_out, {x: union_a.x, y: union_a.y}) to be yes
+  expect fb.rect_contains_point(union_out, {x: union_a.x + union_a.width - 1, y: union_a.y + union_a.height - 1}) to be yes
+  expect fb.rect_contains_point(union_out, {x: union_b.x, y: union_b.y}) to be yes
+  expect fb.rect_contains_point(union_out, {x: union_b.x + union_b.width - 1, y: union_b.y + union_b.height - 1}) to be yes
+  expect fb.offset_rect({x: 1000000, y: 0, width: 10, height: 10}, 1e308, -1e308).x to be 1000000
+  expect fb.rect_area({x: 1000000, y: 1000000, width: 1000000, height: 1000000}) to be 1000000000000
+end
+
+test "dirty rect cap collapses to bounded coverage without silent truncation"
+  import gui_rbos_fb as fb
+  let sparse = []
+  let i = 0
+  while i < 512
+    set sparse to push(sparse, {x: (i % 32) * 8, y: floor(i / 32) * 8, width: 1, height: 1})
+    set i to i + 1
+  end
+  let out = fb.normalize_dirty_rects(sparse, 300, 200)
+  expect (length of out) to be 1
+  expect out[0] to be {x: 0, y: 0, width: 249, height: 121}
+  // Every submitted single-pixel rect is contained in the collapsed bbox.
+  expect fb.rect_contains(out[0], 0, 0) to be yes
+  expect fb.rect_contains(out[0], 248, 120) to be yes
+  expect fb.rect_contains(out[0], 249, 120) to be no
+
+  let duplicates = []
+  set i to 0
+  while i < 600
+    set duplicates to push(duplicates, {x: 3, y: 3, width: 1, height: 1})
+    set i to i + 1
+  end
+  set duplicates to push(duplicates, {x: 9, y: 9, width: 1, height: 1})
+  let dedup = fb.normalize_dirty_rects(duplicates, 20, 20)
+  expect dedup to be [{x: 3, y: 3, width: 1, height: 1}, {x: 9, y: 9, width: 1, height: 1}]
+end
+
+test "blend_channels alpha defaults and deterministic fixed-point rounding"
+  import gui_rbos_fb as fb
+  let opaque_red = {r: 255, g: 0, b: 0}
+  let opaque_black = {r: 0, g: 0, b: 0}
+  // Omitted alpha defaults to 255, matching pack_channels / color_channels.
+  expect fb.blend_channels(opaque_black, opaque_red) to be {r: 255, g: 0, b: 0, a: 255}
+  expect fb.blend_channels({r: 10, g: 20, b: 30}, {r: 255, g: 0, b: 0, a: 128}) to be {r: 133, g: 10, b: 15, a: 255}
+  expect fb.blend_channels({r: 10, g: 20, b: 30, a: "bad"}, {r: 1, g: 2, b: 3, a: nothing}) to be {r: 1, g: 2, b: 3, a: 255}
+  expect fb.blend_channels({r: 10, g: 20, b: 30, a: 0}, {r: 1, g: 2, b: 3}) to be {r: 1, g: 2, b: 3, a: 255}
+  expect fb.blend_channels({r: 10, g: 20, b: 30}, {r: 1, g: 2, b: 3, a: 0}) to be {r: 10, g: 20, b: 30, a: 255}
+
+  // Exact halfway rounding boundaries with 1/255 source alpha.
+  expect fb.blend_channels({r: 0, g: 0, b: 0, a: 255}, {r: 127, g: 0, b: 0, a: 1}).r to be 0
+  expect fb.blend_channels({r: 0, g: 0, b: 0, a: 255}, {r: 128, g: 0, b: 0, a: 1}).r to be 1
+  expect fb.blend_channels({r: 255, g: 255, b: 255, a: 255}, {r: 127, g: 128, b: 0, a: 1}) to be {r: 254, g: 255, b: 254, a: 255}
+  expect fb.blend_channels({r: 0, g: 0, b: 0, a: 0}, {r: 255, g: 0, b: 0, a: 1}) to be {r: 255, g: 0, b: 0, a: 1}
+  expect fb.blend_channels({r: 200, g: 100, b: 50, a: 255}, {r: 10, g: 20, b: 30, a: 1}) to be {r: 199, g: 100, b: 50, a: 255}
+  expect fb.blend_pixel(fb.pack_rgba(0, 0, 0, 255), fb.pack_rgba(128, 0, 0, 1), "rgba", "rgba") to be fb.pack_rgba(1, 0, 0, 255)
+  // High-alpha boundaries and opaque translucent destination.
+  expect fb.blend_channels({r: 0, g: 0, b: 0, a: 255}, {r: 255, g: 255, b: 255, a: 254}) to be {r: 254, g: 254, b: 254, a: 255}
+  expect fb.blend_channels({r: 0, g: 0, b: 0, a: 128}, {r: 255, g: 0, b: 0, a: 128}) to be {r: 170, g: 0, b: 0, a: 192}
+  expect fb.blend_channels({r: 255, g: 255, b: 255, a: 254}, {r: 0, g: 0, b: 0, a: 254}) to be {r: 1, g: 1, b: 1, a: 255}
+end
+
+test "TUI custom glyphs reject terminal injection and width-corrupting characters"
+  import gui_rbos_fb as fb
+  let blank = fb.new_framebuffer(2, 1)
+  let injected = ["\u001b", "\u001b[31m", "\n", "\r", "\t", "\u0000", "\u0007", "\u007f", "\u0085", "\u009b", "\u2028", "\u2029", "\u202e", "\u200b", "\u200f", "\u2066", "\ufeff", "\u00a0", "\u00ad", "\u0301", "\u3000", "中", "Ａ", "😀"]
+  let i = 0
+  while i < length of injected
+    expect fb.render_tui_with(blank, injected[i], " ") to be "  "
+    expect fb.render_tui_with(blank, " ", injected[i]) to be "  "
+    set i to i + 1
+  end
+  expect fb.render_tui_with(blank, "\u25a0", "\u00b7") to be "··"
+  expect fb.render_tui_with(blank, "█", "─") to be "──"
+  expect fb.render_tui_with(blank, "✓", "✗") to be "✗✗"
+  expect fb.render_tui_with(blank, "X\nY", "Z\r\n") to be "ZZ"
+  let opaque = fb.fb_fill(blank, "#ff0000ff")
+  expect fb.render_tui_with(opaque, "X\nY", "Z\r\n") to be "XX"
+end
+
+test "frame commands carry clean backgrounds and replay exactly"
+  import gui_rbos_fb as fb
+  to replay_frame_commands(rfc_cmds, rfc_width, rfc_height)
+    let rfc_px = []
+    let rfc_i = 0
+    while rfc_i < rfc_width * rfc_height
+      set rfc_px to push(rfc_px, 0)
+      set rfc_i to rfc_i + 1
+    end
+    set rfc_i to 0
+    while rfc_i < length of rfc_cmds
+      let rfc_cmd = rfc_cmds[rfc_i]
+      if rfc_cmd.op == "fb_create" then
+        set rfc_px to rfc_cmd.pixels
+      end
+      if rfc_cmd.op == "fb_blit_rect" then
+        let rfc_src_i = 0
+        let rfc_y = rfc_cmd.y
+        while rfc_y < rfc_cmd.y + rfc_cmd.height
+          let rfc_x = rfc_cmd.x
+          while rfc_x < rfc_cmd.x + rfc_cmd.width
+            let rfc_idx = rfc_y * rfc_width + rfc_x
+            if rfc_idx >= 0 and rfc_idx < length of rfc_px then
+              let rfc_next = []
+              let rfc_k = 0
+              while rfc_k < length of rfc_px
+                if rfc_k == rfc_idx then
+                  set rfc_next to push(rfc_next, rfc_cmd.pixels[rfc_src_i])
+                else
+                  set rfc_next to push(rfc_next, rfc_px[rfc_k])
+                end
+                set rfc_k to rfc_k + 1
+              end
+              set rfc_px to rfc_next
+            end
+            set rfc_src_i to rfc_src_i + 1
+            set rfc_x to rfc_x + 1
+          end
+          set rfc_y to rfc_y + 1
+        end
+      end
+      set rfc_i to rfc_i + 1
+    end
+    give rfc_px
+  end
+  let argb_bg = fb.new_framebuffer_with(3, 2, {format: "argb", background: "#80ff0000", dirty: no})
+  let cmds = fb.frame_commands(argb_bg)
+  expect (length of cmds) to be 2
+  expect cmds[0] to be {op: "fb_create", width: 3, height: 2, stride: 3, format: "argb", bytes_per_pixel: 4, pixels: argb_bg.pixels}
+  expect cmds[0].pixels[0] to be fb.pack_argb(128, 255, 0, 0)
+  expect cmds[1] to be {op: "fb_commit", rects: 0, area: 0}
+  expect replay_frame_commands(cmds, 3, 2) to be argb_bg.pixels
+
+  // Non-zero background plus a single dirty pixel: fb_create is still complete.
+  let painted = fb.fb_set_pixel(argb_bg, 1, 1, "#ff00ff00")
+  let painted_cmds = fb.frame_commands(painted)
+  expect (length of painted_cmds) to be 3
+  expect painted_cmds[0].pixels to be painted.pixels
+  expect painted_cmds[1].pixels to be [fb.pack_argb(255, 0, 255, 0)]
+  expect replay_frame_commands(painted_cmds, 3, 2) to be painted.pixels
+  expect replay_frame_commands(fb.wasm_commands(fb.clear_dirty(painted)), 3, 2) to be painted.pixels
+
+  // Malformed input pixels are normalized before entering command streams.
+  let malformed = fb.sanitize_framebuffer({width: 2, height: 2, format: "rgba", pixels: ["bad", -9, 4294967296, 1.9]})
+  expect malformed.pixels to be [0, 0, 4294967295, 1]
+  let malformed_cmds = fb.frame_commands(malformed)
+  expect malformed_cmds[0].pixels to be malformed.pixels
+  expect replay_frame_commands(malformed_cmds, 2, 2) to be malformed.pixels
+  expect fb.frame_commands(fb.empty_framebuffer()) to be []
+end
+
+test "multi-rect dirty blitter matches sequential reference with clipping and blending"
+  import gui_rbos_fb as fb
+  to replay_frame_commands(rfc_cmds, rfc_width, rfc_height)
+    let rfc_px = []
+    let rfc_i = 0
+    while rfc_i < rfc_width * rfc_height
+      set rfc_px to push(rfc_px, 0)
+      set rfc_i to rfc_i + 1
+    end
+    set rfc_i to 0
+    while rfc_i < length of rfc_cmds
+      let rfc_cmd = rfc_cmds[rfc_i]
+      if rfc_cmd.op == "fb_create" then
+        set rfc_px to rfc_cmd.pixels
+      end
+      if rfc_cmd.op == "fb_blit_rect" then
+        let rfc_src_i = 0
+        let rfc_y = rfc_cmd.y
+        while rfc_y < rfc_cmd.y + rfc_cmd.height
+          let rfc_x = rfc_cmd.x
+          while rfc_x < rfc_cmd.x + rfc_cmd.width
+            let rfc_idx = rfc_y * rfc_width + rfc_x
+            if rfc_idx >= 0 and rfc_idx < length of rfc_px then
+              let rfc_next = []
+              let rfc_k = 0
+              while rfc_k < length of rfc_px
+                if rfc_k == rfc_idx then
+                  set rfc_next to push(rfc_next, rfc_cmd.pixels[rfc_src_i])
+                else
+                  set rfc_next to push(rfc_next, rfc_px[rfc_k])
+                end
+                set rfc_k to rfc_k + 1
+              end
+              set rfc_px to rfc_next
+            end
+            set rfc_src_i to rfc_src_i + 1
+            set rfc_x to rfc_x + 1
+          end
+          set rfc_y to rfc_y + 1
+        end
+      end
+      set rfc_i to rfc_i + 1
+    end
+    give rfc_px
+  end
+  let base = fb.clear_dirty(fb.new_framebuffer_with(10, 8, {format: "rgba", background: "#112233ff"}))
+  let src = fb.new_framebuffer_with(10, 8, {format: "argb", background: "#00000000", dirty: no})
+  let src_painted = src
+  let colors = ["#80ff0000", "#40ffff00", "#c00000ff", "#200000ff", "#ff00ff00", "#80ffffff", "#60ff8800", "#fffedcba"]
+  let spots = [{x: 1, y: 0, width: 2, height: 1}, {x: 0, y: 2, width: 1, height: 2}, {x: 5, y: 1, width: 2, height: 2}, {x: 8, y: 6, width: 2, height: 1}, {x: 3, y: 5, width: 1, height: 1}, {x: 7, y: 3, width: 1, height: 2}, {x: 2, y: 7, width: 3, height: 1}, {x: 9, y: 0, width: 1, height: 1}]
+  let i = 0
+  while i < length of spots
+    set src_painted to fb.fb_fill_rect(src_painted, spots[i], colors[i])
+    set i to i + 1
+  end
+  let dirty_src = fb.clear_dirty(src_painted)
+  set i to 0
+  while i < length of spots
+    set dirty_src to fb.mark_dirty(dirty_src, spots[i])
+    set i to i + 1
+  end
+  expect (length of fb.dirty_rects(dirty_src)) to be 8
+
+  let clipped_dest = fb.set_clip(base, {x: 1, y: 1, width: 8, height: 6})
+  let fast_replace = fb.fb_blit_dirty_mode(clipped_dest, dirty_src, -1, 1, "replace")
+  let fast_blend = fb.fb_blit_dirty_blend(clipped_dest, dirty_src, -1, 1)
+  let ref_replace = clipped_dest
+  let ref_blend = clipped_dest
+  set i to 0
+  while i < length of spots
+    let r = spots[i]
+    set ref_replace to fb.fb_blit_region_mode(ref_replace, dirty_src, r.x, r.y, r.width, r.height, -1 + r.x, 1 + r.y, "replace")
+    set ref_blend to fb.fb_blit_region_mode(ref_blend, dirty_src, r.x, r.y, r.width, r.height, -1 + r.x, 1 + r.y, "source-over")
+    set i to i + 1
+  end
+  expect fast_replace.pixels to be ref_replace.pixels
+  expect fast_replace.dirty_rects to be ref_replace.dirty_rects
+  expect fast_blend.pixels to be ref_blend.pixels
+  expect fast_blend.dirty_rects to be ref_blend.dirty_rects
+  expect replay_frame_commands(fb.frame_commands(fast_replace), 10, 8) to be fast_replace.pixels
+
+  // Many sparse dirty rects on a larger target, with offset outside bounds.
+  let wide = fb.clear_dirty(fb.new_framebuffer_with(16, 12, {background: "#010203ff"}))
+  let many_src = fb.clear_dirty(fb.new_framebuffer_with(16, 12, {background: "#00000000", dirty: no}))
+  let many_dirty = many_src
+  let many_ref = wide
+  set i to 0
+  while i < 32
+    let sx = (i % 8) * 2
+    let sy = floor(i / 8) * 3
+    set many_src to fb.fb_set_pixel(many_src, sx, sy, "#ff0000ff")
+    set many_dirty to fb.mark_dirty(many_src, {x: sx, y: sy, width: 1, height: 1})
+    set many_ref to fb.fb_blit_region_mode(many_ref, many_src, sx, sy, 1, 1, sx - 2, sy + 1, "replace")
+    set i to i + 1
+  end
+  let many_fast = fb.fb_blit_dirty(wide, many_dirty, -2, 1)
+  expect many_fast.pixels to be many_ref.pixels
+  expect many_fast.dirty_rects to be many_ref.dirty_rects
+  expect fb.fb_blit_dirty(wide, many_dirty, 100, 100).dirty_rects to be []
+end
