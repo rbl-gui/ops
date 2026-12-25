@@ -1,0 +1,4059 @@
+import text
+import collections
+
+module gui_a11y
+  export max_nodes_value
+  export max_depth_value
+  export max_issues_value
+  export max_text_width_value
+  export spaces
+  export safe_text
+  export sanitize_line
+  export trim_text
+  export lower_ascii
+  export text_width
+  export truncate_text
+  export fit_text
+  export split_ids
+  export clamp_whole
+  export sanitize_rect
+  export roles_list
+  export abstract_roles_list
+  export valid_role
+  export validate_role
+  export role_category
+  export role_focusable
+  export role_interactive
+  export role_requires_name
+  export role_required_states
+  export allowed_child_roles
+  export empty_states
+  export validate_states
+  export normalize_states
+  export normalize_node
+  export validate_node
+  export build_tree
+  export find_node
+  export root_ids
+  export preorder
+  export child_nodes
+  export path_to
+  export ancestors
+  export descendants
+  export depth_of
+  export subtree_size
+  export is_visible
+  export is_disabled
+  export accessible_name
+  export accessible_description
+  export audit_tree
+  export tab_order
+  export tab_next
+  export handle_key
+  export composite_items
+  export composite_active
+  export audit_keyboard
+  export audit_all
+  export sanitize_layout
+  export node_line
+  export tui_lines
+  export render_tui
+  export render_rbos_fb
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds
+  // ---------------------------------------------------------------------------
+
+  to max_nodes_value()
+    give 1024
+  end
+
+  to max_depth_value()
+    give 64
+  end
+
+  to max_issues_value()
+    give 4096
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_frame_width_value()
+    give 4096
+  end
+
+  to max_frame_height_value()
+    give 100000
+  end
+
+  to max_rows_value()
+    give 512
+  end
+
+  to max_row_height_value()
+    give 1024
+  end
+
+  to max_layout_padding_value()
+    give 64
+  end
+
+  to max_id_token_value()
+    give 256
+  end
+
+  to max_ids_value()
+    give 128
+  end
+
+  to clamp_whole(value, fallback, least, most)
+    if not (is_number(value)) then
+      give fallback
+    end
+    if value != value then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give floor(value)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Text helpers (bounded, control-safe, display-cell aware)
+  // ---------------------------------------------------------------------------
+
+  to is_plain_ascii(s)
+    let a11y_42_bs = bytes_from_text(s)
+    let a11y_42_i = 0
+    while a11y_42_i < length of a11y_42_bs
+      let a11y_42_b = a11y_42_bs[a11y_42_i]
+      if a11y_42_b < 32 or a11y_42_b > 126 then
+        give no
+      end
+      set a11y_42_i to a11y_42_i + 1
+    end
+    give yes
+  end
+
+  to bound_text(value, limit)
+    let a11y_41_limit = clamp_whole(limit, 0, 0, max_text_width_value())
+    if a11y_41_limit == 0 then
+      give ""
+    end
+    if not (is_text(value)) then
+      give ""
+    end
+    let a11y_41_s = value
+    let a11y_41_n = length of a11y_41_s
+    if a11y_41_n <= a11y_41_limit then
+      give a11y_41_s
+    end
+    if a11y_41_n > a11y_41_limit * 4 then
+      give text.slice(a11y_41_s, 0, a11y_41_limit)
+    end
+    if is_plain_ascii(a11y_41_s) then
+      give text.slice(a11y_41_s, 0, a11y_41_limit)
+    end
+    let a11y_41_gs = text.graphemes(a11y_41_s)
+    if length of a11y_41_gs > a11y_41_limit then
+      give join(take(a11y_41_gs, a11y_41_limit), "")
+    end
+    give a11y_41_s
+  end
+
+  to safe_text_leaf(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give bound_text(value, max_text_width_value())
+    end
+    if is_number(value) then
+      give bound_text(to_text(value), 128)
+    end
+    let a11y_41_kind = type_of(value)
+    if a11y_41_kind == "yes/no" then
+      give to_text(value)
+    end
+    give ""
+  end
+
+  to safe_text_level3(value)
+    if is_list(value) then
+      give "[...]"
+    end
+    if is_record(value) then
+      give "{...}"
+    end
+    give safe_text_leaf(value)
+  end
+
+  to safe_text_level2(value)
+    if is_list(value) then
+      let a11y_41_parts = []
+      let a11y_41_n = length of value
+      let a11y_41_shown = a11y_41_n
+      if a11y_41_shown > 16 then
+        set a11y_41_shown to 16
+      end
+      let a11y_41_i = 0
+      while a11y_41_i < a11y_41_shown
+        set a11y_41_parts to push(a11y_41_parts, safe_text_level3(value[a11y_41_i]))
+        set a11y_41_i to a11y_41_i + 1
+      end
+      let a11y_41_out = "[" + join(a11y_41_parts, ", ")
+      if a11y_41_n > 16 then
+        set a11y_41_out to a11y_41_out + ", ..."
+      end
+      give bound_text(a11y_41_out + "]", 512)
+    end
+    if is_record(value) then
+      let a11y_41_keys = keys(value)
+      let a11y_41_vals = values(value)
+      let a11y_41_parts = []
+      let a11y_41_n = length of a11y_41_keys
+      let a11y_41_shown = a11y_41_n
+      if a11y_41_shown > 16 then
+        set a11y_41_shown to 16
+      end
+      let a11y_41_i = 0
+      while a11y_41_i < a11y_41_shown
+        let a11y_41_k = bound_text(safe_text_level3(a11y_41_keys[a11y_41_i]), 32)
+        let a11y_41_v = safe_text_level3(a11y_41_vals[a11y_41_i])
+        set a11y_41_parts to push(a11y_41_parts, a11y_41_k + ": " + a11y_41_v)
+        set a11y_41_i to a11y_41_i + 1
+      end
+      let a11y_41_out = "{" + join(a11y_41_parts, ", ")
+      if a11y_41_n > 16 then
+        set a11y_41_out to a11y_41_out + ", ..."
+      end
+      give bound_text(a11y_41_out + "}", 512)
+    end
+    give safe_text_leaf(value)
+  end
+
+  to safe_text_level1(value)
+    if is_list(value) then
+      let a11y_41_parts = []
+      let a11y_41_n = length of value
+      let a11y_41_shown = a11y_41_n
+      if a11y_41_shown > 16 then
+        set a11y_41_shown to 16
+      end
+      let a11y_41_i = 0
+      while a11y_41_i < a11y_41_shown
+        set a11y_41_parts to push(a11y_41_parts, safe_text_level2(value[a11y_41_i]))
+        set a11y_41_i to a11y_41_i + 1
+      end
+      let a11y_41_out = "[" + join(a11y_41_parts, ", ")
+      if a11y_41_n > 16 then
+        set a11y_41_out to a11y_41_out + ", ..."
+      end
+      give bound_text(a11y_41_out + "]", 512)
+    end
+    if is_record(value) then
+      let a11y_41_keys = keys(value)
+      let a11y_41_vals = values(value)
+      let a11y_41_parts = []
+      let a11y_41_n = length of a11y_41_keys
+      let a11y_41_shown = a11y_41_n
+      if a11y_41_shown > 16 then
+        set a11y_41_shown to 16
+      end
+      let a11y_41_i = 0
+      while a11y_41_i < a11y_41_shown
+        let a11y_41_k = bound_text(safe_text_level2(a11y_41_keys[a11y_41_i]), 32)
+        let a11y_41_v = safe_text_level2(a11y_41_vals[a11y_41_i])
+        set a11y_41_parts to push(a11y_41_parts, a11y_41_k + ": " + a11y_41_v)
+        set a11y_41_i to a11y_41_i + 1
+      end
+      let a11y_41_out = "{" + join(a11y_41_parts, ", ")
+      if a11y_41_n > 16 then
+        set a11y_41_out to a11y_41_out + ", ..."
+      end
+      give bound_text(a11y_41_out + "}", 512)
+    end
+    give safe_text_leaf(value)
+  end
+
+  to safe_text_level0(value)
+    if is_list(value) then
+      let a11y_41_parts = []
+      let a11y_41_n = length of value
+      let a11y_41_shown = a11y_41_n
+      if a11y_41_shown > 16 then
+        set a11y_41_shown to 16
+      end
+      let a11y_41_i = 0
+      while a11y_41_i < a11y_41_shown
+        set a11y_41_parts to push(a11y_41_parts, safe_text_level1(value[a11y_41_i]))
+        set a11y_41_i to a11y_41_i + 1
+      end
+      let a11y_41_out = "[" + join(a11y_41_parts, ", ")
+      if a11y_41_n > 16 then
+        set a11y_41_out to a11y_41_out + ", ..."
+      end
+      give bound_text(a11y_41_out + "]", 512)
+    end
+    if is_record(value) then
+      let a11y_41_keys = keys(value)
+      let a11y_41_vals = values(value)
+      let a11y_41_parts = []
+      let a11y_41_n = length of a11y_41_keys
+      let a11y_41_shown = a11y_41_n
+      if a11y_41_shown > 16 then
+        set a11y_41_shown to 16
+      end
+      let a11y_41_i = 0
+      while a11y_41_i < a11y_41_shown
+        let a11y_41_k = bound_text(safe_text_level1(a11y_41_keys[a11y_41_i]), 32)
+        let a11y_41_v = safe_text_level1(a11y_41_vals[a11y_41_i])
+        set a11y_41_parts to push(a11y_41_parts, a11y_41_k + ": " + a11y_41_v)
+        set a11y_41_i to a11y_41_i + 1
+      end
+      let a11y_41_out = "{" + join(a11y_41_parts, ", ")
+      if a11y_41_n > 16 then
+        set a11y_41_out to a11y_41_out + ", ..."
+      end
+      give bound_text(a11y_41_out + "}", 512)
+    end
+    give safe_text_leaf(value)
+  end
+
+  to safe_text_depth(value, depth)
+    if depth <= 0 then
+      give safe_text_level0(value)
+    end
+    if depth == 1 then
+      give safe_text_level1(value)
+    end
+    if depth == 2 then
+      give safe_text_level2(value)
+    end
+    give safe_text_level3(value)
+  end
+
+  to safe_text(value)
+    give safe_text_depth(value, 0)
+  end
+
+  to spaces(count)
+    let a11y_43_n = clamp_whole(count, 0, 0, max_text_width_value())
+    let a11y_43_out = ""
+    let a11y_43_i = 0
+    while a11y_43_i < a11y_43_n
+      set a11y_43_out to a11y_43_out + " "
+      set a11y_43_i to a11y_43_i + 1
+    end
+    give a11y_43_out
+  end
+
+  to decode_codepoints(s)
+    let a11y_44_bs = bytes_from_text(s)
+    let a11y_44_out = []
+    let a11y_44_n = length of a11y_44_bs
+    let a11y_44_i = 0
+    while a11y_44_i < a11y_44_n
+      let a11y_44_b = a11y_44_bs[a11y_44_i]
+      let a11y_44_cp = 0
+      let a11y_44_adv = 1
+      if a11y_44_b < 128 then
+        set a11y_44_cp to a11y_44_b
+      else
+        if a11y_44_b < 224 and a11y_44_i + 1 < a11y_44_n then
+          set a11y_44_cp to ((a11y_44_b - 192) * 64) + (a11y_44_bs[a11y_44_i + 1] - 128)
+          set a11y_44_adv to 2
+        else
+          if a11y_44_b < 240 and a11y_44_i + 2 < a11y_44_n then
+            set a11y_44_cp to ((a11y_44_b - 224) * 4096) + ((a11y_44_bs[a11y_44_i + 1] - 128) * 64) + (a11y_44_bs[a11y_44_i + 2] - 128)
+            set a11y_44_adv to 3
+          else
+            if a11y_44_b < 248 and a11y_44_i + 3 < a11y_44_n then
+              set a11y_44_cp to ((a11y_44_b - 240) * 262144) + ((a11y_44_bs[a11y_44_i + 1] - 128) * 4096) + ((a11y_44_bs[a11y_44_i + 2] - 128) * 64) + (a11y_44_bs[a11y_44_i + 3] - 128)
+              set a11y_44_adv to 4
+            end
+          end
+        end
+      end
+      set a11y_44_out to push(a11y_44_out, a11y_44_cp)
+      set a11y_44_i to a11y_44_i + a11y_44_adv
+    end
+    give a11y_44_out
+  end
+
+  to is_zero_width_codepoint(cp)
+    if cp == 0 then
+      give yes
+    end
+    if cp >= 768 and cp <= 879 then
+      give yes
+    end
+    if cp >= 1155 and cp <= 1161 then
+      give yes
+    end
+    if cp >= 1425 and cp <= 1469 then
+      give yes
+    end
+    if cp >= 1552 and cp <= 1562 then
+      give yes
+    end
+    if cp >= 1611 and cp <= 1631 then
+      give yes
+    end
+    if cp >= 1750 and cp <= 1773 then
+      give yes
+    end
+    if cp >= 1809 and cp <= 1809 then
+      give yes
+    end
+    if cp >= 1840 and cp <= 1866 then
+      give yes
+    end
+    if cp >= 1958 and cp <= 2035 then
+      give yes
+    end
+    if cp >= 2070 and cp <= 2093 then
+      give yes
+    end
+    if cp >= 2137 and cp <= 2139 then
+      give yes
+    end
+    if cp >= 2259 and cp <= 2307 then
+      give yes
+    end
+    if cp >= 2362 and cp <= 2383 then
+      give yes
+    end
+    if cp >= 2385 and cp <= 2391 then
+      give yes
+    end
+    if cp >= 2402 and cp <= 2403 then
+      give yes
+    end
+    if cp >= 2433 and cp <= 2435 then
+      give yes
+    end
+    if cp >= 2492 and cp <= 2509 then
+      give yes
+    end
+    if cp >= 3633 and cp <= 3642 then
+      give yes
+    end
+    if cp >= 3655 and cp <= 3662 then
+      give yes
+    end
+    if cp >= 3953 and cp <= 3972 then
+      give yes
+    end
+    if cp >= 6832 and cp <= 6911 then
+      give yes
+    end
+    if cp >= 7616 and cp <= 7679 then
+      give yes
+    end
+    if cp >= 8203 and cp <= 8207 then
+      give yes
+    end
+    if cp >= 8234 and cp <= 8238 then
+      give yes
+    end
+    if cp >= 8288 and cp <= 8303 then
+      give yes
+    end
+    if cp >= 8400 and cp <= 8432 then
+      give yes
+    end
+    if cp >= 12441 and cp <= 12442 then
+      give yes
+    end
+    if cp >= 65024 and cp <= 65039 then
+      give yes
+    end
+    if cp >= 65056 and cp <= 65071 then
+      give yes
+    end
+    if cp == 65279 then
+      give yes
+    end
+    if cp >= 917760 and cp <= 917999 then
+      give yes
+    end
+    if cp >= 917504 and cp <= 917631 then
+      give yes
+    end
+    give no
+  end
+
+  to is_wide_codepoint(cp)
+    if cp >= 4352 and cp <= 4447 then
+      give yes
+    end
+    if cp >= 8986 and cp <= 8987 then
+      give yes
+    end
+    if cp >= 9193 and cp <= 9210 then
+      give yes
+    end
+    if cp >= 9725 and cp <= 9726 then
+      give yes
+    end
+    if cp >= 9748 and cp <= 9749 then
+      give yes
+    end
+    if cp >= 9800 and cp <= 9811 then
+      give yes
+    end
+    if cp == 9855 or cp == 9875 or cp == 9889 then
+      give yes
+    end
+    if cp >= 9898 and cp <= 9899 then
+      give yes
+    end
+    if cp >= 9917 and cp <= 9918 then
+      give yes
+    end
+    if cp >= 9924 and cp <= 9925 then
+      give yes
+    end
+    if cp == 9934 or cp == 9940 or cp == 9962 or cp == 9973 or cp == 9978 or cp == 9981 then
+      give yes
+    end
+    if cp >= 9970 and cp <= 9971 then
+      give yes
+    end
+    if cp == 9989 or cp == 10024 or cp == 10060 or cp == 10062 or cp == 10071 or cp == 10160 or cp == 10175 or cp == 11088 or cp == 11093 then
+      give yes
+    end
+    if cp >= 9994 and cp <= 9995 then
+      give yes
+    end
+    if cp >= 10067 and cp <= 10069 then
+      give yes
+    end
+    if cp >= 10133 and cp <= 10135 then
+      give yes
+    end
+    if cp >= 11035 and cp <= 11036 then
+      give yes
+    end
+    if cp >= 11904 and cp <= 12350 then
+      give yes
+    end
+    if cp >= 12353 and cp <= 13311 then
+      give yes
+    end
+    if cp >= 13312 and cp <= 19903 then
+      give yes
+    end
+    if cp >= 19968 and cp <= 40959 then
+      give yes
+    end
+    if cp >= 40960 and cp <= 42191 then
+      give yes
+    end
+    if cp >= 43360 and cp <= 43391 then
+      give yes
+    end
+    if cp >= 44032 and cp <= 55203 then
+      give yes
+    end
+    if cp >= 63744 and cp <= 64255 then
+      give yes
+    end
+    if cp >= 65040 and cp <= 65049 then
+      give yes
+    end
+    if cp >= 65072 and cp <= 65135 then
+      give yes
+    end
+    if cp >= 65280 and cp <= 65376 then
+      give yes
+    end
+    if cp >= 65504 and cp <= 65510 then
+      give yes
+    end
+    if cp >= 110592 and cp <= 111359 then
+      give yes
+    end
+    if cp >= 126976 and cp <= 129791 then
+      give yes
+    end
+    if cp >= 131072 and cp <= 262141 then
+      give yes
+    end
+    give no
+  end
+
+  to grapheme_width(g)
+    if g == "" then
+      give 0
+    end
+    let a11y_45_cps = decode_codepoints(g)
+    if length of a11y_45_cps == 0 then
+      give 0
+    end
+    let a11y_45_visible = no
+    let a11y_45_wide = no
+    let a11y_45_emoji_style = no
+    let a11y_45_i = 0
+    while a11y_45_i < length of a11y_45_cps
+      let a11y_45_cp = a11y_45_cps[a11y_45_i]
+      if (a11y_45_cp == 65039 or a11y_45_cp == 8419) and a11y_45_visible == yes then
+        set a11y_45_emoji_style to yes
+      end
+      if is_zero_width_codepoint(a11y_45_cp) == no then
+        set a11y_45_visible to yes
+      end
+      if is_wide_codepoint(a11y_45_cp) == yes then
+        set a11y_45_wide to yes
+      end
+      set a11y_45_i to a11y_45_i + 1
+    end
+    if a11y_45_wide or a11y_45_emoji_style then
+      give 2
+    end
+    if a11y_45_visible == no then
+      if g == " " then
+        give 1
+      end
+      give 0
+    end
+    give 1
+  end
+
+  to display_width_text(s)
+    if s == "" then
+      give 0
+    end
+    if is_plain_ascii(s) then
+      if length of s > max_text_width_value() then
+        give max_text_width_value()
+      end
+      give length of s
+    end
+    let a11y_46_gs = text.graphemes(s)
+    let a11y_46_total = 0
+    let a11y_46_i = 0
+    while a11y_46_i < length of a11y_46_gs
+      let a11y_46_w = grapheme_width(a11y_46_gs[a11y_46_i])
+      if a11y_46_total + a11y_46_w > max_text_width_value() then
+        give max_text_width_value()
+      end
+      set a11y_46_total to a11y_46_total + a11y_46_w
+      set a11y_46_i to a11y_46_i + 1
+    end
+    give a11y_46_total
+  end
+
+  to clip_display_text(s, width)
+    let a11y_46b_cap = clamp_whole(width, 0, 0, max_text_width_value())
+    if a11y_46b_cap == 0 or s == "" then
+      give ""
+    end
+    if is_plain_ascii(s) then
+      if length of s <= a11y_46b_cap then
+        give s
+      end
+      give text.slice(s, 0, a11y_46b_cap)
+    end
+    let a11y_46b_gs = text.graphemes(s)
+    let a11y_46b_out = ""
+    let a11y_46b_used = 0
+    let a11y_46b_i = 0
+    while a11y_46b_i < length of a11y_46b_gs
+      let a11y_46b_cw = grapheme_width(a11y_46b_gs[a11y_46b_i])
+      if a11y_46b_used + a11y_46b_cw > a11y_46b_cap then
+        give a11y_46b_out
+      end
+      set a11y_46b_out to a11y_46b_out + a11y_46b_gs[a11y_46b_i]
+      set a11y_46b_used to a11y_46b_used + a11y_46b_cw
+      set a11y_46b_i to a11y_46b_i + 1
+    end
+    give a11y_46b_out
+  end
+
+  to sanitize_line(value)
+    let a11y_42_s = bound_text(safe_text(value), max_text_width_value())
+    if a11y_42_s == "" then
+      give ""
+    end
+    if is_plain_ascii(a11y_42_s) then
+      give a11y_42_s
+    end
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x1b\\[[0-?]*[ -/]*[@-~]", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x9b[0-?]*[ -/]*[@-~]", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x1b\\][^\\x07]*\\x07", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x1b\\][^\\x1b]*\\x1b\\\\", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x9d[^\\x07]*\\x07", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x1b[PX^_][^\\x1b]*\\x1b\\\\", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "\\x1b[ -/]*[@-~]", "")
+    set a11y_42_s to regex_replace(a11y_42_s, "[\\x00-\\x1F\\x7F-\\x9F]", " ")
+    set a11y_42_s to regex_replace(a11y_42_s, "[\u00AD\u061C\u180E\u200B\u200C\u200E\u200F\u2028-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB]", "")
+    give clip_display_text(a11y_42_s, max_text_width_value())
+  end
+
+  to text_width(value)
+    give display_width_text(sanitize_line(value))
+  end
+
+  to truncate_text(value, width)
+    let a11y_47_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if a11y_47_w == 0 then
+      give ""
+    end
+    let a11y_47_s = sanitize_line(value)
+    give clip_display_text(a11y_47_s, a11y_47_w)
+  end
+
+  to fit_text(value, width)
+    let a11y_48_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if a11y_48_w == 0 then
+      give ""
+    end
+    let a11y_48_body = truncate_text(value, a11y_48_w)
+    let a11y_48_used = display_width_text(a11y_48_body)
+    let a11y_48_pad = a11y_48_w - a11y_48_used
+    if a11y_48_pad > 0 then
+      give a11y_48_body + spaces(a11y_48_pad)
+    end
+    give a11y_48_body
+  end
+
+  to grapheme_is_whitespace(g)
+    if g == " " or g == "\t" or g == "\n" or g == "\r" then
+      give yes
+    end
+    let a11y_49_cps = decode_codepoints(g)
+    if length of a11y_49_cps == 0 then
+      give yes
+    end
+    let a11y_49_cp = a11y_49_cps[0]
+    if a11y_49_cp == 160 or a11y_49_cp == 5760 or a11y_49_cp == 8239 or a11y_49_cp == 8287 or a11y_49_cp == 12288 then
+      give yes
+    end
+    if a11y_49_cp >= 8192 and a11y_49_cp <= 8202 then
+      give yes
+    end
+    give no
+  end
+
+  to trim_text(value)
+    let a11y_50_s = truncate_text(value, max_text_width_value())
+    if a11y_50_s == "" then
+      give ""
+    end
+    if is_plain_ascii(a11y_50_s) then
+      let a11y_50_bs = bytes_from_text(a11y_50_s)
+      let a11y_50_n = length of a11y_50_bs
+      let a11y_50_start = 0
+      let a11y_50_lead_scan = yes
+      while a11y_50_start < a11y_50_n and a11y_50_lead_scan == yes
+        if a11y_50_bs[a11y_50_start] <= 32 then
+          set a11y_50_start to a11y_50_start + 1
+        else
+          set a11y_50_lead_scan to no
+        end
+      end
+      let a11y_50_stop = a11y_50_n
+      let a11y_50_trail_scan = yes
+      while a11y_50_stop > a11y_50_start and a11y_50_trail_scan == yes
+        if a11y_50_bs[a11y_50_stop - 1] <= 32 then
+          set a11y_50_stop to a11y_50_stop - 1
+        else
+          set a11y_50_trail_scan to no
+        end
+      end
+      if a11y_50_start >= a11y_50_stop then
+        give ""
+      end
+      give text.slice(a11y_50_s, a11y_50_start, a11y_50_stop - a11y_50_start)
+    end
+    let a11y_50_chars = text.graphemes(a11y_50_s)
+    let a11y_50_n = length of a11y_50_chars
+    let a11y_50_start = 0
+    let a11y_50_lead = yes
+    while a11y_50_start < a11y_50_n and a11y_50_lead == yes
+      if grapheme_is_whitespace(a11y_50_chars[a11y_50_start]) == yes then
+        set a11y_50_start to a11y_50_start + 1
+      else
+        set a11y_50_lead to no
+      end
+    end
+    let a11y_50_stop = a11y_50_n
+    let a11y_50_trail = yes
+    while a11y_50_stop > a11y_50_start and a11y_50_trail == yes
+      if grapheme_is_whitespace(a11y_50_chars[a11y_50_stop - 1]) == yes then
+        set a11y_50_stop to a11y_50_stop - 1
+      else
+        set a11y_50_trail to no
+      end
+    end
+    if a11y_50_start >= a11y_50_stop then
+      give ""
+    end
+    let a11y_50_out = ""
+    let a11y_50_i = a11y_50_start
+    while a11y_50_i < a11y_50_stop
+      set a11y_50_out to a11y_50_out + a11y_50_chars[a11y_50_i]
+      set a11y_50_i to a11y_50_i + 1
+    end
+    give a11y_50_out
+  end
+
+  to has_visible_text(s)
+    if is_plain_ascii(s) then
+      let a11y_51_bs = bytes_from_text(s)
+      let a11y_51_i = 0
+      while a11y_51_i < length of a11y_51_bs
+        if a11y_51_bs[a11y_51_i] > 32 then
+          give yes
+        end
+        set a11y_51_i to a11y_51_i + 1
+      end
+      give no
+    end
+    let a11y_51_gs = text.graphemes(s)
+    let a11y_51_i = 0
+    while a11y_51_i < length of a11y_51_gs
+      let a11y_51_g = a11y_51_gs[a11y_51_i]
+      if grapheme_is_whitespace(a11y_51_g) == no then
+        if grapheme_width(a11y_51_g) > 0 then
+          give yes
+        end
+      end
+      set a11y_51_i to a11y_51_i + 1
+    end
+    give no
+  end
+
+  to canonical_text(value, limit)
+    let a11y_52_raw = safe_text(value)
+    if a11y_52_raw == "" then
+      give ""
+    end
+    let a11y_52_s = trim_text(sanitize_line(a11y_52_raw))
+    if a11y_52_s == "" then
+      give ""
+    end
+    if not (has_visible_text(a11y_52_s)) then
+      give ""
+    end
+    if display_width_text(a11y_52_s) <= clamp_whole(limit, 0, 0, max_text_width_value()) then
+      give a11y_52_s
+    end
+    give truncate_text(a11y_52_s, limit)
+  end
+
+  to canonical_id_text(value)
+    let a11y_53_src = safe_text(value)
+    if a11y_53_src == "" then
+      give ""
+    end
+    let a11y_53_raw = trim_text(sanitize_line(a11y_53_src))
+    if a11y_53_raw == "" then
+      give ""
+    end
+    if not (has_visible_text(a11y_53_raw)) then
+      give ""
+    end
+    if is_plain_ascii(a11y_53_raw) then
+      let a11y_53_has_ws = no
+      let a11y_53_raws = bytes_from_text(a11y_53_raw)
+      let a11y_53_bi = 0
+      while a11y_53_bi < length of a11y_53_raws
+        if a11y_53_raws[a11y_53_bi] <= 32 then
+          set a11y_53_has_ws to yes
+        end
+        set a11y_53_bi to a11y_53_bi + 1
+      end
+      if a11y_53_has_ws then
+        give ""
+      end
+      if length of a11y_53_raw > max_id_token_value() then
+        give text.slice(a11y_53_raw, 0, max_id_token_value())
+      end
+      give a11y_53_raw
+    end
+    let a11y_53_gs = text.graphemes(a11y_53_raw)
+    let a11y_53_out = ""
+    let a11y_53_used = 0
+    let a11y_53_i = 0
+    let a11y_53_gn = length of a11y_53_gs
+    while a11y_53_i < a11y_53_gn
+      let a11y_53_g = a11y_53_gs[a11y_53_i]
+      if grapheme_is_whitespace(a11y_53_g) == yes then
+        give ""
+      end
+      let a11y_53_gw = grapheme_width(a11y_53_g)
+      if a11y_53_i < max_id_token_value() and a11y_53_used + a11y_53_gw <= max_id_token_value() then
+        set a11y_53_out to a11y_53_out + a11y_53_g
+        set a11y_53_used to a11y_53_used + a11y_53_gw
+      end
+      set a11y_53_i to a11y_53_i + 1
+    end
+    if a11y_53_out == "" or not (has_visible_text(a11y_53_out)) then
+      give ""
+    end
+    if length of a11y_53_out > max_id_token_value() then
+      set a11y_53_out to text.slice(a11y_53_out, 0, max_id_token_value())
+    end
+    give a11y_53_out
+  end
+
+  to lower_ascii(value)
+    let a11y_54_s = sanitize_line(value)
+    if a11y_54_s == "" then
+      give ""
+    end
+    give bound_text(lowercase(a11y_54_s), max_text_width_value())
+  end
+
+  to token_key(value, limit)
+    let a11y_55_cap = clamp_whole(limit, 0, 0, max_text_width_value())
+    if a11y_55_cap == 0 then
+      give ""
+    end
+    if is_text(value) then
+      if length of value <= max_text_width_value() and is_plain_ascii(value) then
+        let a11y_55_s = value
+        if length of a11y_55_s > a11y_55_cap then
+          set a11y_55_s to text.slice(a11y_55_s, 0, a11y_55_cap)
+        end
+        give trim_text(lowercase(a11y_55_s))
+      end
+    end
+    let a11y_55_s = bound_text(safe_text(value), a11y_55_cap)
+    give trim_text(lowercase(a11y_55_s))
+  end
+
+  to list_has(items, needle)
+    if not (is_list(items)) then
+      give no
+    end
+    let a11y_56_n = length of items
+    let a11y_56_i = 0
+    let a11y_56_found = no
+    while a11y_56_i < a11y_56_n and a11y_56_found == no
+      if items[a11y_56_i] == needle then
+        set a11y_56_found to yes
+      end
+      set a11y_56_i to a11y_56_i + 1
+    end
+    give a11y_56_found
+  end
+
+  to list_set(items, index, value)
+    let a11y_57b_out = []
+    let a11y_57b_i = 0
+    let a11y_57b_n = length of items
+    while a11y_57b_i < a11y_57b_n
+      if a11y_57b_i == index then
+        set a11y_57b_out to push(a11y_57b_out, value)
+      else
+        set a11y_57b_out to push(a11y_57b_out, items[a11y_57b_i])
+      end
+      set a11y_57b_i to a11y_57b_i + 1
+    end
+    give a11y_57b_out
+  end
+
+  to add_unique_token(out, token)
+    let a11y_57_next = out
+    if token == "" then
+      give a11y_57_next
+    end
+    if length of a11y_57_next >= max_ids_value() then
+      give a11y_57_next
+    end
+    if not (list_has(a11y_57_next, token)) then
+      set a11y_57_next to push(a11y_57_next, token)
+    end
+    give a11y_57_next
+  end
+
+  to split_ids_text(value)
+    let a11y_58_s = truncate_text(sanitize_line(safe_text(value)), 2048)
+    let a11y_58_chars = text.graphemes(a11y_58_s)
+    let a11y_58_n = length of a11y_58_chars
+    let a11y_58_out = []
+    let a11y_58_token = ""
+    let a11y_58_i = 0
+    while a11y_58_i < a11y_58_n
+      let a11y_58_ch = a11y_58_chars[a11y_58_i]
+      if grapheme_is_whitespace(a11y_58_ch) == yes then
+        if a11y_58_token != "" then
+          let a11y_58_tok = canonical_id_text(a11y_58_token)
+          if a11y_58_tok != "" then
+            set a11y_58_out to add_unique_token(a11y_58_out, a11y_58_tok)
+          end
+          set a11y_58_token to ""
+        end
+      else
+        if text.grapheme_count(a11y_58_token) < max_id_token_value() then
+          set a11y_58_token to a11y_58_token + a11y_58_ch
+        end
+      end
+      set a11y_58_i to a11y_58_i + 1
+    end
+    if a11y_58_token != "" then
+      let a11y_58_tok = canonical_id_text(a11y_58_token)
+      if a11y_58_tok != "" then
+        set a11y_58_out to add_unique_token(a11y_58_out, a11y_58_tok)
+      end
+    end
+    give a11y_58_out
+  end
+
+  to split_ids(value)
+    let a11y_59_out = []
+    if is_list(value) then
+      let a11y_59_n = length of value
+      if a11y_59_n > max_ids_value() then
+        set a11y_59_n to max_ids_value()
+      end
+      let a11y_59_i = 0
+      while a11y_59_i < a11y_59_n
+        let a11y_59_part = split_ids_text(value[a11y_59_i])
+        let a11y_59_j = 0
+        while a11y_59_j < length of a11y_59_part
+          set a11y_59_out to add_unique_token(a11y_59_out, a11y_59_part[a11y_59_j])
+          set a11y_59_j to a11y_59_j + 1
+        end
+        set a11y_59_i to a11y_59_i + 1
+      end
+      give a11y_59_out
+    end
+    if value is nothing then
+      give a11y_59_out
+    end
+    give split_ids_text(value)
+  end
+
+  // ---------------------------------------------------------------------------
+  // State parsing and validation
+  // ---------------------------------------------------------------------------
+
+  to parse_bool(value)
+    if value is nothing then
+      give {provided: no, ok: yes, value: nothing}
+    end
+    if value == yes then
+      give {provided: yes, ok: yes, value: yes}
+    end
+    if value == no then
+      give {provided: yes, ok: yes, value: no}
+    end
+    if is_text(value) then
+      let a11y_52_t = token_key(value, 32)
+      if a11y_52_t == "true" then
+        give {provided: yes, ok: yes, value: yes}
+      end
+      if a11y_52_t == "false" then
+        give {provided: yes, ok: yes, value: no}
+      end
+    end
+    give {provided: yes, ok: no, value: nothing}
+  end
+
+  to parse_tristate(value)
+    if value is nothing then
+      give {provided: no, ok: yes, value: nothing}
+    end
+    if value == yes then
+      give {provided: yes, ok: yes, value: "true"}
+    end
+    if value == no then
+      give {provided: yes, ok: yes, value: "false"}
+    end
+    if is_text(value) then
+      let a11y_53_t = token_key(value, 32)
+      if a11y_53_t == "true" then
+        give {provided: yes, ok: yes, value: "true"}
+      end
+      if a11y_53_t == "false" then
+        give {provided: yes, ok: yes, value: "false"}
+      end
+      if a11y_53_t == "mixed" then
+        give {provided: yes, ok: yes, value: "mixed"}
+      end
+      if a11y_53_t == "undefined" then
+        give {provided: yes, ok: yes, value: nothing}
+      end
+    end
+    give {provided: yes, ok: no, value: nothing}
+  end
+
+  to parse_number(value)
+    if value is nothing then
+      give {provided: no, ok: yes, value: nothing}
+    end
+    if not (is_number(value)) then
+      give {provided: yes, ok: no, value: nothing}
+    end
+    if value != value then
+      give {provided: yes, ok: no, value: nothing}
+    end
+    if value > 1e308 or value < 0 - 1e308 then
+      give {provided: yes, ok: no, value: nothing}
+    end
+    give {provided: yes, ok: yes, value: value}
+  end
+
+  to parse_token(value, allowed)
+    if value is nothing then
+      give {provided: no, ok: yes, value: nothing}
+    end
+    if not (is_text(value)) then
+      if value == yes then
+        if list_has(allowed, "true") then
+          give {provided: yes, ok: yes, value: "true"}
+        end
+        if list_has(allowed, "yes") then
+          give {provided: yes, ok: yes, value: "yes"}
+        end
+      end
+      if value == no then
+        if list_has(allowed, "false") then
+          give {provided: yes, ok: yes, value: "false"}
+        end
+        if list_has(allowed, "no") then
+          give {provided: yes, ok: yes, value: "no"}
+        end
+      end
+      give {provided: yes, ok: no, value: nothing}
+    end
+    let a11y_55_t = token_key(value, 64)
+    if a11y_55_t == "" then
+      give {provided: yes, ok: no, value: nothing}
+    end
+    if list_has(allowed, a11y_55_t) then
+      give {provided: yes, ok: yes, value: a11y_55_t}
+    end
+    give {provided: yes, ok: no, value: nothing}
+  end
+
+  to make_issue(code, severity, node_id, field, message)
+    give {code: code, severity: severity, node_id: node_id, field: field, message: message}
+  end
+
+  to append_issue(issues, issue)
+    let a11y_57_next = issues
+    let a11y_57_cap = max_issues_value()
+    let a11y_57_n = length of a11y_57_next
+    if a11y_57_n > 0 then
+      let a11y_57_last = a11y_57_next[a11y_57_n - 1]
+      if a11y_57_last is not nothing then
+        if a11y_57_last.code == "issue_limit_exceeded" then
+          give a11y_57_next
+        end
+      end
+    end
+    if a11y_57_n < a11y_57_cap - 1 then
+      give push(a11y_57_next, issue)
+    end
+    let a11y_57_marker = make_issue("issue_limit_exceeded", "error", "", "issues", "Issue list exceeded the maximum size; further issues were collapsed")
+    if a11y_57_n < a11y_57_cap then
+      give push(a11y_57_next, a11y_57_marker)
+    end
+    if a11y_57_n <= 1 then
+      give [a11y_57_marker]
+    end
+    let a11y_57_out = take(a11y_57_next, a11y_57_cap - 1)
+    give push(a11y_57_out, a11y_57_marker)
+  end
+
+  to stamp_issue(issue, node_id)
+    give {code: issue.code, severity: issue.severity, node_id: node_id, field: issue.field, message: issue.message}
+  end
+
+  to empty_states()
+    give {hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing}
+  end
+
+  to validate_states(source)
+    if not (is_record(source)) then
+      let a11y_60_bad = [make_issue("invalid_states", "error", "", "states", "State source is not a record")]
+      give {valid: no, normalized: empty_states(), issues: a11y_60_bad}
+    end
+    let a11y_60_st = empty_states()
+    let a11y_60_issues = []
+
+    let a11y_60_b = parse_bool(source.hidden)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.hidden to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "hidden", "hidden must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.disabled)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.disabled to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "disabled", "disabled must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.modal)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.modal to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "modal", "modal must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.readonly)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.readonly to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "readonly", "readonly must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.required)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.required to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "required", "required must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.busy)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.busy to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "busy", "busy must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.expanded)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.expanded to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "expanded", "expanded must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.selected)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.selected to a11y_60_b.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "selected", "selected must be a boolean"))
+      end
+    end
+
+    let a11y_60_b = parse_bool(source.grabbed)
+    if a11y_60_b.provided then
+      if a11y_60_b.ok then
+        set a11y_60_st.grabbed to a11y_60_b.value
+      else
+        if is_text(source.grabbed) then
+          if token_key(source.grabbed, 32) == "undefined" then
+            set a11y_60_st.grabbed to nothing
+          else
+            set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "grabbed", "grabbed must be true, false, or undefined"))
+          end
+        else
+          set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "grabbed", "grabbed must be true, false, or undefined"))
+        end
+      end
+    end
+
+    let a11y_60_t = parse_tristate(source.checked)
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.checked to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "checked", "checked must be true, false, or mixed"))
+      end
+    end
+
+    let a11y_60_t = parse_tristate(source.pressed)
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.pressed to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "pressed", "pressed must be true, false, or mixed"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.invalid, ["false", "true", "grammar", "spelling"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.invalid to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "invalid", "invalid has an unsupported token"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.live, ["off", "polite", "assertive"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.live to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "live", "live must be off, polite, or assertive"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.haspopup, ["false", "true", "menu", "listbox", "tree", "grid", "dialog"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.haspopup to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "haspopup", "haspopup has an unsupported token"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.orientation, ["horizontal", "vertical", "undefined"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        if a11y_60_t.value == "undefined" then
+          set a11y_60_st.orientation to nothing
+        else
+          set a11y_60_st.orientation to a11y_60_t.value
+        end
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "orientation", "orientation must be horizontal or vertical"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.current, ["false", "true", "page", "step", "location", "date", "time"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.current to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "current", "current has an unsupported token"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.autocomplete, ["inline", "list", "both", "none", "true", "false"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.autocomplete to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "autocomplete", "autocomplete has an unsupported token"))
+      end
+    end
+
+    let a11y_60_t = parse_token(source.sort, ["none", "ascending", "descending", "other"])
+    if a11y_60_t.provided then
+      if a11y_60_t.ok then
+        set a11y_60_st.sort to a11y_60_t.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "sort", "sort has an unsupported token"))
+      end
+    end
+
+    let a11y_60_d = source.dropeffect
+    if a11y_60_d is not nothing then
+      if is_text(a11y_60_d) then
+        let a11y_60_tokens = split_ids(token_key(a11y_60_d, 512))
+        let a11y_60_allowed = ["none", "copy", "execute", "link", "move", "popup"]
+        let a11y_60_dok = yes
+        let a11y_60_di = 0
+        while a11y_60_di < length of a11y_60_tokens
+          if not (list_has(a11y_60_allowed, a11y_60_tokens[a11y_60_di])) then
+            set a11y_60_dok to no
+          end
+          set a11y_60_di to a11y_60_di + 1
+        end
+        if a11y_60_tokens == [] then
+          set a11y_60_st.dropeffect to "none"
+        else
+          if a11y_60_dok then
+            set a11y_60_st.dropeffect to join(a11y_60_tokens, " ")
+          else
+            set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "dropeffect", "dropeffect has an unsupported token"))
+          end
+        end
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "dropeffect", "dropeffect must be a token string"))
+      end
+    end
+
+    let a11y_60_n = parse_number(source.valuemin)
+    if a11y_60_n.provided then
+      if a11y_60_n.ok then
+        set a11y_60_st.valuemin to a11y_60_n.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "valuemin", "valuemin must be a finite number"))
+      end
+    end
+
+    let a11y_60_n = parse_number(source.valuemax)
+    if a11y_60_n.provided then
+      if a11y_60_n.ok then
+        set a11y_60_st.valuemax to a11y_60_n.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "valuemax", "valuemax must be a finite number"))
+      end
+    end
+
+    let a11y_60_n = parse_number(source.valuenow)
+    if a11y_60_n.provided then
+      if a11y_60_n.ok then
+        set a11y_60_st.valuenow to a11y_60_n.value
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "valuenow", "valuenow must be a finite number"))
+      end
+    end
+
+    if is_number(a11y_60_st.valuemin) and is_number(a11y_60_st.valuemax) then
+      if a11y_60_st.valuemin > a11y_60_st.valuemax then
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_range", "error", "", "valuemin", "valuemin must not exceed valuemax"))
+      else
+        if is_number(a11y_60_st.valuenow) then
+          if a11y_60_st.valuenow < a11y_60_st.valuemin or a11y_60_st.valuenow > a11y_60_st.valuemax then
+            set a11y_60_issues to append_issue(a11y_60_issues, make_issue("value_out_of_range", "error", "", "valuenow", "valuenow must be between valuemin and valuemax"))
+          end
+        end
+      end
+    end
+
+    let a11y_60_n = parse_number(source.level)
+    if a11y_60_n.provided then
+      if a11y_60_n.ok then
+        let a11y_60_lv = floor(a11y_60_n.value)
+        if a11y_60_lv < 1 or a11y_60_lv > 100 then
+          set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "level", "level must be between 1 and 100"))
+        else
+          set a11y_60_st.level to a11y_60_lv
+        end
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "level", "level must be a finite number"))
+      end
+    end
+
+    let a11y_60_n = parse_number(source.tabindex)
+    if a11y_60_n.provided then
+      if a11y_60_n.ok then
+        let a11y_60_ti = floor(a11y_60_n.value)
+        if a11y_60_ti < 0 - 1 then
+          set a11y_60_ti to 0 - 1
+        end
+        if a11y_60_ti > 32767 then
+          set a11y_60_ti to 32767
+        end
+        set a11y_60_st.tabindex to a11y_60_ti
+      else
+        set a11y_60_issues to append_issue(a11y_60_issues, make_issue("invalid_state", "error", "", "tabindex", "tabindex must be a finite integer"))
+      end
+    end
+
+    let a11y_60_valid = yes
+    let a11y_60_ii = 0
+    while a11y_60_ii < length of a11y_60_issues
+      if a11y_60_issues[a11y_60_ii].severity == "error" then
+        set a11y_60_valid to no
+      end
+      set a11y_60_ii to a11y_60_ii + 1
+    end
+    give {valid: a11y_60_valid, normalized: a11y_60_st, issues: a11y_60_issues}
+  end
+
+  to normalize_states(source)
+    give validate_states(source).normalized
+  end
+
+  // ---------------------------------------------------------------------------
+  // Role registry
+  // ---------------------------------------------------------------------------
+
+  to roles_list()
+    give ["alert", "alertdialog", "application", "article", "banner", "button", "cell", "checkbox", "columnheader", "combobox", "complementary", "contentinfo", "definition", "dialog", "directory", "document", "feed", "figure", "form", "generic", "grid", "gridcell", "group", "heading", "img", "link", "list", "listbox", "listitem", "log", "main", "marquee", "math", "menu", "menubar", "menuitem", "menuitemcheckbox", "menuitemradio", "meter", "navigation", "none", "note", "option", "presentation", "progressbar", "radio", "radiogroup", "region", "row", "rowgroup", "rowheader", "scrollbar", "search", "searchbox", "separator", "slider", "spinbutton", "status", "switch", "tab", "table", "tablist", "tabpanel", "term", "textbox", "timer", "toolbar", "tooltip", "tree", "treegrid", "treeitem"]
+  end
+
+  to abstract_roles_list()
+    give ["command", "composite", "input", "landmark", "range", "roletype", "section", "sectionhead", "select", "structure", "widget", "window"]
+  end
+
+  to widget_roles_list()
+    give ["button", "checkbox", "gridcell", "link", "menuitem", "menuitemcheckbox", "menuitemradio", "option", "progressbar", "radio", "scrollbar", "searchbox", "slider", "spinbutton", "switch", "tab", "textbox", "treeitem"]
+  end
+
+  to composite_roles_list()
+    give ["combobox", "grid", "listbox", "menu", "menubar", "radiogroup", "tablist", "tree", "treegrid"]
+  end
+
+  to landmark_roles_list()
+    give ["banner", "complementary", "contentinfo", "form", "main", "navigation", "region", "search"]
+  end
+
+  to live_roles_list()
+    give ["alert", "log", "marquee", "status", "timer"]
+  end
+
+  to window_roles_list()
+    give ["alertdialog", "dialog"]
+  end
+
+  to valid_role(role)
+    let a11y_62_r = token_key(role, 64)
+    if a11y_62_r == "" then
+      give no
+    end
+    give list_has(roles_list(), a11y_62_r)
+  end
+
+  to role_category(role)
+    let a11y_63_r = token_key(role, 64)
+    if list_has(abstract_roles_list(), a11y_63_r) then
+      give "abstract"
+    end
+    if list_has(widget_roles_list(), a11y_63_r) then
+      give "widget"
+    end
+    if list_has(composite_roles_list(), a11y_63_r) then
+      give "composite"
+    end
+    if list_has(landmark_roles_list(), a11y_63_r) then
+      give "landmark"
+    end
+    if list_has(live_roles_list(), a11y_63_r) then
+      give "live"
+    end
+    if list_has(window_roles_list(), a11y_63_r) then
+      give "window"
+    end
+    if list_has(["generic", "none", "presentation"], a11y_63_r) then
+      give "generic"
+    end
+    if list_has(roles_list(), a11y_63_r) then
+      give "structure"
+    end
+    give "unknown"
+  end
+
+  to role_focusable(role)
+    let a11y_64_r = token_key(role, 64)
+    if a11y_64_r == "progressbar" then
+      give no
+    end
+    if list_has(widget_roles_list(), a11y_64_r) then
+      give yes
+    end
+    if list_has(composite_roles_list(), a11y_64_r) then
+      give yes
+    end
+    give no
+  end
+
+  to role_interactive(role)
+    give role_focusable(role)
+  end
+
+  to role_requires_name(role)
+    let a11y_65_r = token_key(role, 64)
+    let a11y_65_list = ["button", "checkbox", "combobox", "dialog", "alertdialog", "grid", "heading", "img", "link", "listbox", "menuitem", "menuitemcheckbox", "menuitemradio", "menu", "menubar", "option", "progressbar", "radio", "radiogroup", "region", "searchbox", "slider", "spinbutton", "switch", "tab", "tablist", "textbox", "tree", "treegrid", "treeitem"]
+    give list_has(a11y_65_list, a11y_65_r)
+  end
+
+  to role_required_states(role)
+    let a11y_66_r = token_key(role, 64)
+    if list_has(["checkbox", "menuitemcheckbox", "menuitemradio", "radio", "switch"], a11y_66_r) then
+      give ["checked"]
+    end
+    if list_has(["option", "tab"], a11y_66_r) then
+      give ["selected"]
+    end
+    if a11y_66_r == "combobox" then
+      give ["expanded"]
+    end
+    if a11y_66_r == "heading" then
+      give ["level"]
+    end
+    if list_has(["slider", "spinbutton", "scrollbar"], a11y_66_r) then
+      give ["valuenow"]
+    end
+    give []
+  end
+
+  to allowed_child_roles(role)
+    let a11y_67_r = token_key(role, 64)
+    if a11y_67_r == "list" then
+      give ["listitem"]
+    end
+    if a11y_67_r == "listbox" then
+      give ["option", "group"]
+    end
+    if a11y_67_r == "menu" or a11y_67_r == "menubar" then
+      give ["menuitem", "menuitemcheckbox", "menuitemradio", "group", "separator"]
+    end
+    if a11y_67_r == "radiogroup" then
+      give ["radio"]
+    end
+    if a11y_67_r == "tablist" then
+      give ["tab"]
+    end
+    if a11y_67_r == "tree" then
+      give ["treeitem", "group"]
+    end
+    if a11y_67_r == "treegrid" then
+      give ["row", "rowgroup"]
+    end
+    if a11y_67_r == "grid" then
+      give ["row", "rowgroup", "gridcell"]
+    end
+    if a11y_67_r == "table" then
+      give ["row", "rowgroup"]
+    end
+    if a11y_67_r == "row" then
+      give ["cell", "gridcell", "columnheader", "rowheader"]
+    end
+    if a11y_67_r == "rowgroup" then
+      give ["row"]
+    end
+    give []
+  end
+
+  to validate_role(role)
+    let a11y_68_raw = token_key(role, 64)
+    let a11y_68_known = list_has(roles_list(), a11y_68_raw)
+    let a11y_68_abstract = list_has(abstract_roles_list(), a11y_68_raw)
+    let a11y_68_valid = a11y_68_known
+    let a11y_68_issues = []
+    if a11y_68_raw == "" then
+      set a11y_68_issues to append_issue(a11y_68_issues, make_issue("missing_role", "error", "", "role", "Node has no ARIA role"))
+    else
+      if a11y_68_abstract then
+        set a11y_68_issues to append_issue(a11y_68_issues, make_issue("abstract_role", "error", "", "role", "Abstract ARIA roles must not be used directly"))
+      else
+        if not a11y_68_known then
+          set a11y_68_issues to append_issue(a11y_68_issues, make_issue("invalid_role", "error", "", "role", "Unknown ARIA role"))
+        end
+      end
+    end
+    give {role: a11y_68_raw, valid: a11y_68_valid, known: a11y_68_known, abstract: a11y_68_abstract, category: role_category(a11y_68_raw), focusable: role_focusable(a11y_68_raw), requires_name: role_requires_name(a11y_68_raw), required_states: role_required_states(a11y_68_raw), issues: a11y_68_issues}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Node normalization and bounds
+  // ---------------------------------------------------------------------------
+
+  to sanitize_rect(rect)
+    let a11y_69_src = rect
+    if not (is_record(a11y_69_src)) then
+      set a11y_69_src to {}
+    end
+    let a11y_69_x = clamp_whole(a11y_69_src.x, 0, 0 - max_coord_value(), max_coord_value())
+    let a11y_69_y = clamp_whole(a11y_69_src.y, 0, 0 - max_coord_value(), max_coord_value())
+    let a11y_69_w = clamp_whole(a11y_69_src.width, 0, 0, max_coord_value())
+    let a11y_69_h = clamp_whole(a11y_69_src.height, 0, 0, max_coord_value())
+    give {x: a11y_69_x, y: a11y_69_y, width: a11y_69_w, height: a11y_69_h}
+  end
+
+  to first_token(value)
+    let a11y_70_ids = split_ids(value)
+    if length of a11y_70_ids == 0 then
+      give nothing
+    end
+    give a11y_70_ids[0]
+  end
+
+  to normalize_node(node)
+    let a11y_72_src = node
+    if not (is_record(a11y_72_src)) then
+      set a11y_72_src to {}
+    end
+    let a11y_72_id = canonical_id_text(a11y_72_src.id)
+    let a11y_72_role = token_key(truncate_text(sanitize_line(safe_text(a11y_72_src.role)), 64), 64)
+    let a11y_72_name = canonical_text(a11y_72_src.name, 1024)
+    if a11y_72_name == "" then
+      set a11y_72_name to canonical_text(a11y_72_src.aria_label, 1024)
+    end
+    if a11y_72_name == "" then
+      set a11y_72_name to canonical_text(a11y_72_src.label, 1024)
+    end
+    let a11y_72_desc = canonical_text(a11y_72_src.description, 1024)
+    let a11y_72_value = canonical_text(a11y_72_src.value, 1024)
+    let a11y_72_text = canonical_text(a11y_72_src.text, 1024)
+    let a11y_72_bounds = sanitize_rect(a11y_72_src.bounds)
+    let a11y_72_labelledby = split_ids(a11y_72_src.labelledby)
+    let a11y_72_describedby = split_ids(a11y_72_src.describedby)
+    let a11y_72_controls = split_ids(a11y_72_src.controls)
+    let a11y_72_raw_children = split_ids(a11y_72_src.children)
+    let a11y_72_parent = first_token(a11y_72_src.parent)
+    let a11y_72_issues = []
+    let a11y_72_raw_id = safe_text(a11y_72_src.id)
+    if a11y_72_raw_id != "" and a11y_72_id == "" then
+      set a11y_72_issues to append_issue(a11y_72_issues, make_issue("invalid_id", "error", "", "id", "Node id must be a bounded token without whitespace"))
+    end
+
+    let a11y_72_st = validate_states(a11y_72_src)
+    let a11y_72_ii = 0
+    while a11y_72_ii < length of a11y_72_st.issues
+      set a11y_72_issues to append_issue(a11y_72_issues, stamp_issue(a11y_72_st.issues[a11y_72_ii], a11y_72_id))
+      set a11y_72_ii to a11y_72_ii + 1
+    end
+
+    let a11y_72_f = parse_bool(a11y_72_src.focusable)
+    let a11y_72_focusable = role_focusable(a11y_72_role)
+    if a11y_72_f.provided then
+      if a11y_72_f.ok then
+        set a11y_72_focusable to a11y_72_f.value
+      else
+        set a11y_72_issues to append_issue(a11y_72_issues, make_issue("invalid_state", "error", a11y_72_id, "focusable", "focusable must be a boolean"))
+      end
+    end
+
+    let a11y_72_f = parse_bool(a11y_72_src.on_click)
+    let a11y_72_on_click = no
+    if a11y_72_f.provided then
+      if a11y_72_f.ok then
+        set a11y_72_on_click to a11y_72_f.value
+      else
+        set a11y_72_issues to append_issue(a11y_72_issues, make_issue("invalid_state", "error", a11y_72_id, "on_click", "on_click must be a boolean"))
+      end
+    end
+
+    let a11y_72_f = parse_bool(a11y_72_src.on_key)
+    let a11y_72_on_key = no
+    if a11y_72_f.provided then
+      if a11y_72_f.ok then
+        set a11y_72_on_key to a11y_72_f.value
+      else
+        set a11y_72_issues to append_issue(a11y_72_issues, make_issue("invalid_state", "error", a11y_72_id, "on_key", "on_key must be a boolean"))
+      end
+    end
+
+    let a11y_72_f = parse_bool(a11y_72_src.focus_visible)
+    let a11y_72_focus_visible = yes
+    if a11y_72_f.provided then
+      if a11y_72_f.ok then
+        set a11y_72_focus_visible to a11y_72_f.value
+      else
+        set a11y_72_issues to append_issue(a11y_72_issues, make_issue("invalid_state", "error", a11y_72_id, "focus_visible", "focus_visible must be a boolean"))
+      end
+    end
+
+    let a11y_72_interactive = yes
+    if role_interactive(a11y_72_role) == no and a11y_72_on_click == no then
+      set a11y_72_interactive to no
+    end
+
+    let a11y_72_valid = yes
+    if length of a11y_72_issues > 0 then
+      set a11y_72_valid to no
+    end
+
+    give {id: a11y_72_id, role: a11y_72_role, name: a11y_72_name, description: a11y_72_desc, value: a11y_72_value, text: a11y_72_text, bounds: a11y_72_bounds, labelledby: a11y_72_labelledby, describedby: a11y_72_describedby, controls: a11y_72_controls, raw_children: a11y_72_raw_children, parent_hint: a11y_72_parent, states: a11y_72_st.normalized, hidden: a11y_72_st.normalized.hidden, disabled: a11y_72_st.normalized.disabled, checked: a11y_72_st.normalized.checked, expanded: a11y_72_st.normalized.expanded, selected: a11y_72_st.normalized.selected, pressed: a11y_72_st.normalized.pressed, invalid: a11y_72_st.normalized.invalid, live: a11y_72_st.normalized.live, modal: a11y_72_st.normalized.modal, readonly: a11y_72_st.normalized.readonly, required: a11y_72_st.normalized.required, busy: a11y_72_st.normalized.busy, grabbed: a11y_72_st.normalized.grabbed, haspopup: a11y_72_st.normalized.haspopup, orientation: a11y_72_st.normalized.orientation, current: a11y_72_st.normalized.current, autocomplete: a11y_72_st.normalized.autocomplete, sort: a11y_72_st.normalized.sort, dropeffect: a11y_72_st.normalized.dropeffect, valuemin: a11y_72_st.normalized.valuemin, valuemax: a11y_72_st.normalized.valuemax, valuenow: a11y_72_st.normalized.valuenow, level: a11y_72_st.normalized.level, tabindex: a11y_72_st.normalized.tabindex, focusable: a11y_72_focusable, on_click: a11y_72_on_click, on_key: a11y_72_on_key, focus_visible: a11y_72_focus_visible, interactive: a11y_72_interactive, issues: a11y_72_issues, valid: a11y_72_valid, children: [], parent: nothing, depth: 0, hidden_effective: a11y_72_st.normalized.hidden, disabled_effective: a11y_72_st.normalized.disabled}
+  end
+
+  to validate_node(node)
+    let a11y_73_norm = normalize_node(node)
+    let a11y_73_valid = a11y_73_norm.valid
+    if not (valid_role(a11y_73_norm.role)) then
+      set a11y_73_valid to no
+    end
+    give {valid: a11y_73_valid, issues: a11y_73_norm.issues, node: a11y_73_norm}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Tree construction and traversal
+  // ---------------------------------------------------------------------------
+
+  to id_index(nodes, id)
+    if not (is_text(id)) then
+      give 0 - 1
+    end
+    let a11y_73_n = length of nodes
+    let a11y_73_i = 0
+    let a11y_73_found = 0 - 1
+    while a11y_73_i < a11y_73_n and a11y_73_found < 0
+      if nodes[a11y_73_i].id == id then
+        set a11y_73_found to a11y_73_i
+      end
+      set a11y_73_i to a11y_73_i + 1
+    end
+    give a11y_73_found
+  end
+
+  to is_bool_flag(value)
+    if value == yes or value == no then
+      give yes
+    end
+    give no
+  end
+
+  to is_canonical_id_value(text_value)
+    if not (is_text(text_value)) or text_value == "" then
+      give no
+    end
+    if length of text_value > max_id_token_value() then
+      give no
+    end
+    if is_plain_ascii(text_value) then
+      let a11y_143_bs = bytes_from_text(text_value)
+      let a11y_143_i = 0
+      while a11y_143_i < length of a11y_143_bs
+        if a11y_143_bs[a11y_143_i] <= 32 then
+          give no
+        end
+        set a11y_143_i to a11y_143_i + 1
+      end
+      give yes
+    end
+    if canonical_id_text(text_value) == text_value then
+      give yes
+    end
+    give no
+  end
+
+  to is_canonical_token_value(text_value, limit)
+    if not (is_text(text_value)) then
+      give no
+    end
+    if length of text_value > limit then
+      give no
+    end
+    if text_value == "" then
+      give yes
+    end
+    if is_plain_ascii(text_value) then
+      let a11y_140_tb = bytes_from_text(text_value)
+      let a11y_140_ti = 0
+      let a11y_140_tn = length of a11y_140_tb
+      if a11y_140_tb[0] <= 32 or a11y_140_tb[a11y_140_tn - 1] <= 32 then
+        give no
+      end
+      while a11y_140_ti < a11y_140_tn
+        let a11y_140_tc = a11y_140_tb[a11y_140_ti]
+        if a11y_140_tc >= 65 and a11y_140_tc <= 90 then
+          give no
+        end
+        set a11y_140_ti to a11y_140_ti + 1
+      end
+      give yes
+    end
+    if trim_text(text_value) != text_value then
+      give no
+    end
+    if lowercase(text_value) != text_value then
+      give no
+    end
+    if token_key(text_value, limit) == text_value then
+      give yes
+    end
+    give no
+  end
+
+  to is_canonical_text_field(text_value, limit)
+    if not (is_text(text_value)) then
+      give no
+    end
+    if text_value == "" then
+      give yes
+    end
+    if length of text_value > limit then
+      if display_width_text(sanitize_line(text_value)) > limit then
+        give no
+      end
+    end
+    if is_plain_ascii(text_value) then
+      let a11y_140_tb = bytes_from_text(text_value)
+      let a11y_140_tn = length of a11y_140_tb
+      if a11y_140_tb[0] <= 32 or a11y_140_tb[a11y_140_tn - 1] <= 32 then
+        give no
+      end
+      // Printable ASCII always has visible content here; reject all-space safely.
+      let a11y_140_ti = 0
+      while a11y_140_ti < a11y_140_tn
+        if a11y_140_tb[a11y_140_ti] > 32 then
+          give yes
+        end
+        set a11y_140_ti to a11y_140_ti + 1
+      end
+      give no
+    end
+    if display_width_text(sanitize_line(text_value)) > limit then
+      give no
+    end
+    if canonical_text(text_value, limit) == text_value then
+      give yes
+    end
+    give no
+  end
+
+  to is_valid_issue_record(issue)
+    if not (is_record(issue)) then
+      give no
+    end
+    if not (is_text(issue.code)) or not (is_text(issue.severity)) or not (is_text(issue.node_id)) or not (is_text(issue.field)) or not (is_text(issue.message)) then
+      give no
+    end
+    if issue.severity != "error" and issue.severity != "warning" and issue.severity != "info" then
+      give no
+    end
+    if is_canonical_token_value(issue.code, 128) == no or issue.code == "" then
+      give no
+    end
+    if issue.field != "" and is_canonical_token_value(issue.field, 128) == no then
+      give no
+    end
+    if is_canonical_text_field(issue.message, 1024) == no then
+      give no
+    end
+    if issue.node_id != "" and is_canonical_id_value(issue.node_id) == no then
+      give no
+    end
+    give yes
+  end
+
+  to is_valid_issue_list(issues, limit, allow_terminal_marker)
+    if not (is_list(issues)) then
+      give no
+    end
+    if length of issues > limit then
+      give no
+    end
+    let a11y_141_i = 0
+    while a11y_141_i < length of issues
+      if not (is_record(issues[a11y_141_i])) then
+        give no
+      end
+      // The overflow marker is audit-owned. Untrusted node issue lists must
+      // never supply it; a genuine tree record may only carry it as the final
+      // audit-owned entry so overflow cannot hide or drop prior findings.
+      if issues[a11y_141_i].code == "issue_limit_exceeded" then
+        if allow_terminal_marker != yes or a11y_141_i != (length of issues) - 1 then
+          give no
+        end
+        if issues[a11y_141_i].severity != "error" then
+          give no
+        end
+      end
+      if is_valid_issue_record(issues[a11y_141_i]) == no then
+        give no
+      end
+      set a11y_141_i to a11y_141_i + 1
+    end
+    give yes
+  end
+
+  to is_valid_id_list(items, limit)
+    if not (is_list(items)) then
+      give no
+    end
+    if length of items > limit then
+      give no
+    end
+    let a11y_142_seen = collections.defaultdict(no)
+    let a11y_142_i = 0
+    while a11y_142_i < length of items
+      let a11y_142_id = items[a11y_142_i]
+      if is_canonical_id_value(a11y_142_id) == no then
+        give no
+      end
+      let a11y_142_found = collections.get(a11y_142_seen, a11y_142_id)
+      if a11y_142_found.value == yes then
+        give no
+      end
+      set a11y_142_seen to collections.put(a11y_142_seen, a11y_142_id, yes)
+      set a11y_142_i to a11y_142_i + 1
+    end
+    give yes
+  end
+
+  to is_valid_state_fields(n)
+    if not (is_record(n.states)) then
+      give no
+    end
+    if is_bool_flag(n.hidden) == no or is_bool_flag(n.disabled) == no or is_bool_flag(n.modal) == no or is_bool_flag(n.readonly) == no or is_bool_flag(n.required) == no or is_bool_flag(n.busy) == no then
+      give no
+    end
+    if not (n.expanded == yes or n.expanded == no or n.expanded is nothing) then
+      give no
+    end
+    if not (n.selected == yes or n.selected == no or n.selected is nothing) then
+      give no
+    end
+    if not (n.grabbed == yes or n.grabbed == no or n.grabbed is nothing) then
+      give no
+    end
+    if n.checked is not nothing then
+      if not (is_text(n.checked)) or not (list_has(["true", "false", "mixed"], n.checked)) then
+        give no
+      end
+    end
+    if n.pressed is not nothing then
+      if not (is_text(n.pressed)) or not (list_has(["true", "false", "mixed"], n.pressed)) then
+        give no
+      end
+    end
+    if n.invalid is not nothing then
+      if not (is_text(n.invalid)) or not (list_has(["false", "true", "grammar", "spelling"], n.invalid)) then
+        give no
+      end
+    end
+    if n.live is not nothing then
+      if not (is_text(n.live)) or not (list_has(["off", "polite", "assertive"], n.live)) then
+        give no
+      end
+    end
+    if n.haspopup is not nothing then
+      if not (is_text(n.haspopup)) or not (list_has(["false", "true", "menu", "listbox", "tree", "grid", "dialog"], n.haspopup)) then
+        give no
+      end
+    end
+    if n.orientation is not nothing then
+      if not (is_text(n.orientation)) or not (list_has(["horizontal", "vertical"], n.orientation)) then
+        give no
+      end
+    end
+    if n.current is not nothing then
+      if not (is_text(n.current)) or not (list_has(["false", "true", "page", "step", "location", "date", "time"], n.current)) then
+        give no
+      end
+    end
+    if n.autocomplete is not nothing then
+      if not (is_text(n.autocomplete)) or not (list_has(["inline", "list", "both", "none", "true", "false"], n.autocomplete)) then
+        give no
+      end
+    end
+    if n.sort is not nothing then
+      if not (is_text(n.sort)) or not (list_has(["none", "ascending", "descending", "other"], n.sort)) then
+        give no
+      end
+    end
+    if n.dropeffect is not nothing then
+      if not (is_text(n.dropeffect)) then
+        give no
+      end
+      let a11y_144_tokens = split_ids(n.dropeffect)
+      let a11y_144_allowed = ["none", "copy", "execute", "link", "move", "popup"]
+      if length of a11y_144_tokens == 0 then
+        give no
+      end
+      let a11y_144_i = 0
+      while a11y_144_i < length of a11y_144_tokens
+        if not (list_has(a11y_144_allowed, a11y_144_tokens[a11y_144_i])) then
+          give no
+        end
+        if text_width(a11y_144_tokens[a11y_144_i]) == 0 then
+          give no
+        end
+        set a11y_144_i to a11y_144_i + 1
+      end
+      if join(a11y_144_tokens, " ") != n.dropeffect then
+        give no
+      end
+    end
+    if n.valuemin is not nothing then
+      if not (is_number(n.valuemin)) or n.valuemin != n.valuemin or n.valuemin < 0 - 1e308 or n.valuemin > 1e308 then
+        give no
+      end
+    end
+    if n.valuemax is not nothing then
+      if not (is_number(n.valuemax)) or n.valuemax != n.valuemax or n.valuemax < 0 - 1e308 or n.valuemax > 1e308 then
+        give no
+      end
+    end
+    if n.valuenow is not nothing then
+      if not (is_number(n.valuenow)) or n.valuenow != n.valuenow or n.valuenow < 0 - 1e308 or n.valuenow > 1e308 then
+        give no
+      end
+    end
+    if n.level is not nothing then
+      if not (is_number(n.level)) or n.level < 1 or n.level > 100 or floor(n.level) != n.level then
+        give no
+      end
+    end
+    if n.tabindex is not nothing then
+      if not (is_number(n.tabindex)) or n.tabindex < 0 - 1 or n.tabindex > 32767 or floor(n.tabindex) != n.tabindex then
+        give no
+      end
+    end
+    let a11y_144_expected = {hidden: n.hidden, disabled: n.disabled, checked: n.checked, expanded: n.expanded, selected: n.selected, pressed: n.pressed, invalid: n.invalid, live: n.live, modal: n.modal, readonly: n.readonly, required: n.required, busy: n.busy, grabbed: n.grabbed, haspopup: n.haspopup, orientation: n.orientation, current: n.current, autocomplete: n.autocomplete, sort: n.sort, dropeffect: n.dropeffect, valuemin: n.valuemin, valuemax: n.valuemax, valuenow: n.valuenow, level: n.level, tabindex: n.tabindex}
+    if n.states != a11y_144_expected then
+      give no
+    end
+    give yes
+  end
+
+  to is_valid_bounds_record(bounds)
+    if not (is_record(bounds)) then
+      give no
+    end
+    if not (is_number(bounds.x)) or not (is_number(bounds.y)) or not (is_number(bounds.width)) or not (is_number(bounds.height)) then
+      give no
+    end
+    if bounds.x < 0 - max_coord_value() or bounds.x > max_coord_value() or bounds.y < 0 - max_coord_value() or bounds.y > max_coord_value() then
+      give no
+    end
+    if bounds.width < 0 or bounds.width > max_coord_value() or bounds.height < 0 or bounds.height > max_coord_value() then
+      give no
+    end
+    if floor(bounds.x) != bounds.x or floor(bounds.y) != bounds.y or floor(bounds.width) != bounds.width or floor(bounds.height) != bounds.height then
+      give no
+    end
+    if bounds != {x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height} then
+      give no
+    end
+    give yes
+  end
+
+  to issues_have_error(issues)
+    if not (is_list(issues)) then
+      give yes
+    end
+    let a11y_140e_i = 0
+    while a11y_140e_i < length of issues
+      if not (is_record(issues[a11y_140e_i])) then
+        give yes
+      end
+      if issues[a11y_140e_i].severity == "error" then
+        give yes
+      end
+      set a11y_140e_i to a11y_140e_i + 1
+    end
+    give no
+  end
+
+  to is_valid_tree_record(value)
+    if not (is_record(value)) then
+      give no
+    end
+    if value.schema != "gui_a11y_tree_v1" then
+      give no
+    end
+    if not (is_list(value.nodes)) or not (is_list(value.roots)) or not (is_list(value.issues)) then
+      give no
+    end
+    if is_bool_flag(value.valid) == no then
+      give no
+    end
+    if is_valid_issue_list(value.issues, max_issues_value(), yes) == no then
+      give no
+    end
+    let a11y_140_tree_issues_error = issues_have_error(value.issues)
+    if is_valid_id_list(value.roots, max_nodes_value()) == no then
+      give no
+    end
+    let a11y_140_nodes = value.nodes
+    let a11y_140_node_error = no
+    let a11y_140_count = length of a11y_140_nodes
+    if a11y_140_count > max_nodes_value() then
+      give no
+    end
+    if length of value.roots > a11y_140_count then
+      give no
+    end
+    let a11y_140_idmap = collections.defaultdict(nothing)
+    let a11y_140_i = 0
+    while a11y_140_i < a11y_140_count
+      let a11y_140_n = a11y_140_nodes[a11y_140_i]
+      if not (is_record(a11y_140_n)) then
+        give no
+      end
+      if is_canonical_id_value(a11y_140_n.id) == no then
+        give no
+      end
+      let a11y_140_existing = collections.get(a11y_140_idmap, a11y_140_n.id)
+      if a11y_140_existing.value is not nothing then
+        give no
+      end
+      set a11y_140_idmap to collections.put(a11y_140_idmap, a11y_140_n.id, a11y_140_i)
+      if not (is_text(a11y_140_n.role)) or not (is_text(a11y_140_n.name)) or not (is_text(a11y_140_n.description)) or not (is_text(a11y_140_n.value)) or not (is_text(a11y_140_n.text)) then
+        give no
+      end
+      if is_canonical_token_value(a11y_140_n.role, 64) == no then
+        give no
+      end
+      if is_canonical_text_field(a11y_140_n.name, 1024) == no or is_canonical_text_field(a11y_140_n.description, 1024) == no or is_canonical_text_field(a11y_140_n.value, 1024) == no or is_canonical_text_field(a11y_140_n.text, 1024) == no then
+        give no
+      end
+      if is_valid_bounds_record(a11y_140_n.bounds) == no then
+        give no
+      end
+      if is_valid_state_fields(a11y_140_n) == no then
+        give no
+      end
+      if is_valid_id_list(a11y_140_n.labelledby, max_ids_value()) == no or is_valid_id_list(a11y_140_n.describedby, max_ids_value()) == no or is_valid_id_list(a11y_140_n.controls, max_ids_value()) == no or is_valid_id_list(a11y_140_n.children, max_ids_value()) == no then
+        give no
+      end
+      if is_valid_id_list(a11y_140_n.raw_children, max_ids_value()) == no then
+        give no
+      end
+      if a11y_140_n.parent_hint is not nothing then
+        if is_canonical_id_value(a11y_140_n.parent_hint) == no then
+          give no
+        end
+      end
+      if is_valid_issue_list(a11y_140_n.issues, max_ids_value(), no) == no then
+        give no
+      end
+      let a11y_140_node_valid = yes
+      if issues_have_error(a11y_140_n.issues) then
+        set a11y_140_node_valid to no
+        set a11y_140_node_error to yes
+      end
+      if a11y_140_n.valid != a11y_140_node_valid then
+        give no
+      end
+      if not (is_number(a11y_140_n.depth)) or a11y_140_n.depth < 0 or a11y_140_n.depth > max_depth_value() or floor(a11y_140_n.depth) != a11y_140_n.depth then
+        give no
+      end
+      if a11y_140_n.parent is not nothing then
+        if is_canonical_id_value(a11y_140_n.parent) == no then
+          give no
+        end
+      end
+      if is_bool_flag(a11y_140_n.hidden) == no or is_bool_flag(a11y_140_n.disabled) == no or is_bool_flag(a11y_140_n.hidden_effective) == no or is_bool_flag(a11y_140_n.disabled_effective) == no then
+        give no
+      end
+      if is_bool_flag(a11y_140_n.focusable) == no or is_bool_flag(a11y_140_n.interactive) == no or is_bool_flag(a11y_140_n.on_click) == no or is_bool_flag(a11y_140_n.on_key) == no or is_bool_flag(a11y_140_n.focus_visible) == no or is_bool_flag(a11y_140_n.valid) == no then
+        give no
+      end
+      let a11y_140_expected_interactive = no
+      if role_interactive(a11y_140_n.role) or a11y_140_n.on_click == yes then
+        set a11y_140_expected_interactive to yes
+      end
+      if a11y_140_n.interactive != a11y_140_expected_interactive then
+        give no
+      end
+      set a11y_140_i to a11y_140_i + 1
+    end
+
+    let a11y_140_rootmap = collections.defaultdict(no)
+    let a11y_140_ri = 0
+    while a11y_140_ri < length of value.roots
+      let a11y_140_ridx = collections.get(a11y_140_idmap, value.roots[a11y_140_ri])
+      if a11y_140_ridx.value is nothing then
+        give no
+      end
+      if a11y_140_nodes[a11y_140_ridx.value].parent is not nothing then
+        give no
+      end
+      set a11y_140_rootmap to collections.put(a11y_140_rootmap, value.roots[a11y_140_ri], yes)
+      set a11y_140_ri to a11y_140_ri + 1
+    end
+
+    // Verify structure, parent/child links, roots, depths, and effective flags.
+    let a11y_140_i = 0
+    while a11y_140_i < a11y_140_count
+      let a11y_140_n = a11y_140_nodes[a11y_140_i]
+      let a11y_140_parent = a11y_140_n.parent
+      if a11y_140_parent is nothing then
+        if a11y_140_n.depth != 0 then
+          give no
+        end
+        if collections.get(a11y_140_rootmap, a11y_140_n.id).value != yes then
+          give no
+        end
+      else
+        if collections.get(a11y_140_rootmap, a11y_140_n.id).value == yes then
+          give no
+        end
+        let a11y_140_pidx = collections.get(a11y_140_idmap, a11y_140_parent).value
+        if a11y_140_pidx is nothing then
+          give no
+        end
+        let a11y_140_par = a11y_140_nodes[a11y_140_pidx]
+        if a11y_140_n.depth != a11y_140_par.depth + 1 then
+          give no
+        end
+        if not (list_has(a11y_140_par.children, a11y_140_n.id)) then
+          give no
+        end
+      end
+      let a11y_140_ci = 0
+      while a11y_140_ci < length of a11y_140_n.children
+        let a11y_140_cidx = collections.get(a11y_140_idmap, a11y_140_n.children[a11y_140_ci]).value
+        if a11y_140_cidx is nothing then
+          give no
+        end
+        if a11y_140_nodes[a11y_140_cidx].parent != a11y_140_n.id then
+          give no
+        end
+        set a11y_140_ci to a11y_140_ci + 1
+      end
+      let a11y_140_hid = a11y_140_n.hidden
+      let a11y_140_dis = a11y_140_n.disabled
+      let a11y_140_cur = a11y_140_parent
+      let a11y_140_steps = 0
+      while a11y_140_cur is not nothing and a11y_140_steps <= a11y_140_count
+        let a11y_140_aidx = collections.get(a11y_140_idmap, a11y_140_cur).value
+        if a11y_140_aidx is nothing then
+          give no
+        end
+        let a11y_140_an = a11y_140_nodes[a11y_140_aidx]
+        if a11y_140_an.hidden == yes then
+          set a11y_140_hid to yes
+        end
+        if a11y_140_an.disabled == yes then
+          set a11y_140_dis to yes
+        end
+        set a11y_140_cur to a11y_140_an.parent
+        set a11y_140_steps to a11y_140_steps + 1
+      end
+      if a11y_140_steps > a11y_140_count then
+        give no
+      end
+      if a11y_140_hid != a11y_140_n.hidden_effective or a11y_140_dis != a11y_140_n.disabled_effective then
+        give no
+      end
+      set a11y_140_i to a11y_140_i + 1
+    end
+    let a11y_140_expected_valid = yes
+    if a11y_140_tree_issues_error or a11y_140_node_error then
+      set a11y_140_expected_valid to no
+    end
+    if value.valid != a11y_140_expected_valid then
+      give no
+    end
+    give yes
+  end
+
+  to build_tree(input)
+    let a11y_74_raw = input
+    if is_record(a11y_74_raw) then
+      if is_list(a11y_74_raw.nodes) then
+        set a11y_74_raw to a11y_74_raw.nodes
+      end
+    end
+    if not (is_list(a11y_74_raw)) then
+      set a11y_74_raw to []
+    end
+    let a11y_74_issues = []
+    let a11y_74_nodes = []
+    let a11y_74_source_n = length of a11y_74_raw
+    if a11y_74_source_n > max_nodes_value() then
+      set a11y_74_source_n to max_nodes_value()
+      set a11y_74_issues to append_issue(a11y_74_issues, make_issue("tree_truncated", "warning", "", "nodes", "Node list exceeded maximum size and was truncated"))
+    end
+    let a11y_74_i = 0
+    while a11y_74_i < a11y_74_source_n
+      if not (is_record(a11y_74_raw[a11y_74_i])) then
+        set a11y_74_issues to append_issue(a11y_74_issues, make_issue("invalid_node", "error", "", "node", "Node entry is not a record"))
+      else
+        let a11y_74_n = normalize_node(a11y_74_raw[a11y_74_i])
+        if a11y_74_n.id == "" then
+          set a11y_74_n.id to "node-" + to_text(a11y_74_i)
+          let a11y_74_fix = []
+          let a11y_74_ii = 0
+          while a11y_74_ii < length of a11y_74_n.issues
+            set a11y_74_fix to push(a11y_74_fix, stamp_issue(a11y_74_n.issues[a11y_74_ii], a11y_74_n.id))
+            set a11y_74_ii to a11y_74_ii + 1
+          end
+          set a11y_74_n.issues to a11y_74_fix
+          set a11y_74_issues to append_issue(a11y_74_issues, make_issue("missing_id", "error", a11y_74_n.id, "id", "Node had no id; a generated id was assigned"))
+        end
+        if id_index(a11y_74_nodes, a11y_74_n.id) < 0 then
+          append("a11y_74_nodes", a11y_74_n)
+        else
+          set a11y_74_issues to append_issue(a11y_74_issues, make_issue("duplicate_id", "error", a11y_74_n.id, "id", "Duplicate node id was ignored"))
+        end
+      end
+      set a11y_74_i to a11y_74_i + 1
+    end
+
+    let a11y_74_nn = length of a11y_74_nodes
+    let a11y_74_parents = []
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      append("a11y_74_parents", 0 - 1)
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+
+    // First resolve explicit parent hints.
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_ph = a11y_74_nodes[a11y_74_pi].parent_hint
+      if a11y_74_ph is not nothing then
+        let a11y_74_pidx = id_index(a11y_74_nodes, a11y_74_ph)
+        if a11y_74_pidx < 0 then
+          set a11y_74_issues to append_issue(a11y_74_issues, make_issue("missing_parent", "error", a11y_74_nodes[a11y_74_pi].id, "parent", "Parent id does not exist"))
+        else
+          if a11y_74_pidx == a11y_74_pi then
+            set a11y_74_issues to append_issue(a11y_74_issues, make_issue("self_parent", "error", a11y_74_nodes[a11y_74_pi].id, "parent", "Node cannot be its own parent"))
+          else
+            set a11y_74_parents to list_set(a11y_74_parents, a11y_74_pi, a11y_74_pidx)
+          end
+        end
+      end
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+
+    // Then resolve declared children lists.
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_kids_decl = a11y_74_nodes[a11y_74_pi].raw_children
+      let a11y_74_ki = 0
+      while a11y_74_ki < length of a11y_74_kids_decl
+        let a11y_74_cid = a11y_74_kids_decl[a11y_74_ki]
+        let a11y_74_cidx = id_index(a11y_74_nodes, a11y_74_cid)
+        if a11y_74_cidx < 0 then
+          set a11y_74_issues to append_issue(a11y_74_issues, make_issue("missing_child", "error", a11y_74_nodes[a11y_74_pi].id, "children", "Child id does not exist"))
+        else
+          if a11y_74_cidx == a11y_74_pi then
+            set a11y_74_issues to append_issue(a11y_74_issues, make_issue("self_parent", "error", a11y_74_nodes[a11y_74_pi].id, "children", "Node cannot list itself as a child"))
+          else
+            if a11y_74_parents[a11y_74_cidx] == 0 - 1 then
+              set a11y_74_parents to list_set(a11y_74_parents, a11y_74_cidx, a11y_74_pi)
+            else
+              if a11y_74_parents[a11y_74_cidx] != a11y_74_pi then
+                set a11y_74_issues to append_issue(a11y_74_issues, make_issue("multiple_parents", "error", a11y_74_cid, "parent", "Node is claimed by more than one parent"))
+              end
+            end
+          end
+        end
+        set a11y_74_ki to a11y_74_ki + 1
+      end
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+
+    // Break cycles deterministically.
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_cur = a11y_74_parents[a11y_74_pi]
+      let a11y_74_steps = 0
+      let a11y_74_cyclic = no
+      while a11y_74_cur >= 0 and a11y_74_steps <= a11y_74_nn and a11y_74_cyclic == no
+        if a11y_74_cur == a11y_74_pi then
+          set a11y_74_cyclic to yes
+        else
+          set a11y_74_cur to a11y_74_parents[a11y_74_cur]
+          set a11y_74_steps to a11y_74_steps + 1
+        end
+      end
+      if a11y_74_cyclic then
+        set a11y_74_parents to list_set(a11y_74_parents, a11y_74_pi, 0 - 1)
+        set a11y_74_issues to append_issue(a11y_74_issues, make_issue("cycle", "error", a11y_74_nodes[a11y_74_pi].id, "parent", "Parent cycle was broken"))
+      end
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+
+    // Enforce maximum depth by re-rooting overly deep nodes.
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_cur = a11y_74_parents[a11y_74_pi]
+      let a11y_74_d = 0
+      while a11y_74_cur >= 0 and a11y_74_d <= a11y_74_nn
+        set a11y_74_d to a11y_74_d + 1
+        set a11y_74_cur to a11y_74_parents[a11y_74_cur]
+      end
+      if a11y_74_d > max_depth_value() then
+        set a11y_74_parents to list_set(a11y_74_parents, a11y_74_pi, 0 - 1)
+        set a11y_74_issues to append_issue(a11y_74_issues, make_issue("max_depth_exceeded", "error", a11y_74_nodes[a11y_74_pi].id, "depth", "Node depth exceeded the maximum and was re-rooted"))
+      end
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+
+    // Recompute depths after any re-rooting so every node is consistent.
+    let a11y_74_depths = []
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_cur = a11y_74_parents[a11y_74_pi]
+      let a11y_74_d = 0
+      while a11y_74_cur >= 0 and a11y_74_d <= a11y_74_nn
+        set a11y_74_d to a11y_74_d + 1
+        set a11y_74_cur to a11y_74_parents[a11y_74_cur]
+      end
+      append("a11y_74_depths", a11y_74_d)
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+
+    // Wire parent/children and effective flags.
+    let a11y_74_roots = []
+    let a11y_74_wired = []
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_node = a11y_74_nodes[a11y_74_pi]
+      let a11y_74_pidx = a11y_74_parents[a11y_74_pi]
+      if a11y_74_pidx >= 0 then
+        set a11y_74_node.parent to a11y_74_nodes[a11y_74_pidx].id
+      else
+        set a11y_74_node.parent to nothing
+        append("a11y_74_roots", a11y_74_node.id)
+      end
+      set a11y_74_node.depth to a11y_74_depths[a11y_74_pi]
+      let a11y_74_hidden_eff = a11y_74_node.hidden
+      let a11y_74_disabled_eff = a11y_74_node.disabled
+      let a11y_74_cur = a11y_74_pidx
+      let a11y_74_steps = 0
+      while a11y_74_cur >= 0 and a11y_74_steps <= a11y_74_nn
+        if a11y_74_nodes[a11y_74_cur].hidden == yes then
+          set a11y_74_hidden_eff to yes
+        end
+        if a11y_74_nodes[a11y_74_cur].disabled == yes then
+          set a11y_74_disabled_eff to yes
+        end
+        set a11y_74_cur to a11y_74_parents[a11y_74_cur]
+        set a11y_74_steps to a11y_74_steps + 1
+      end
+      set a11y_74_node.hidden_effective to a11y_74_hidden_eff
+      set a11y_74_node.disabled_effective to a11y_74_disabled_eff
+      set a11y_74_node.children to []
+      append("a11y_74_wired", a11y_74_node)
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+    set a11y_74_nodes to a11y_74_wired
+
+    // Populate children preserving declared order first, then remaining nodes.
+    let a11y_74_parented = []
+    let a11y_74_pi = 0
+    while a11y_74_pi < a11y_74_nn
+      let a11y_74_node = a11y_74_nodes[a11y_74_pi]
+      let a11y_74_kids = []
+      let a11y_74_decl = a11y_74_node.raw_children
+      let a11y_74_ki = 0
+      while a11y_74_ki < length of a11y_74_decl
+        let a11y_74_cidx = id_index(a11y_74_nodes, a11y_74_decl[a11y_74_ki])
+        if a11y_74_cidx >= 0 then
+          if a11y_74_parents[a11y_74_cidx] == a11y_74_pi then
+            if not (list_has(a11y_74_kids, a11y_74_nodes[a11y_74_cidx].id)) then
+              if length of a11y_74_kids < max_ids_value() then
+                append("a11y_74_kids", a11y_74_nodes[a11y_74_cidx].id)
+              end
+            end
+          end
+        end
+        set a11y_74_ki to a11y_74_ki + 1
+      end
+      let a11y_74_ci = 0
+      while a11y_74_ci < a11y_74_nn
+        if a11y_74_parents[a11y_74_ci] == a11y_74_pi then
+          let a11y_74_cid2 = a11y_74_nodes[a11y_74_ci].id
+          if not (list_has(a11y_74_kids, a11y_74_cid2)) then
+            if length of a11y_74_kids < max_ids_value() then
+              append("a11y_74_kids", a11y_74_cid2)
+            else
+              set a11y_74_issues to append_issue(a11y_74_issues, make_issue("too_many_children", "warning", a11y_74_node.id, "children", "Children list was truncated"))
+            end
+          end
+        end
+        set a11y_74_ci to a11y_74_ci + 1
+      end
+      set a11y_74_node.children to a11y_74_kids
+      append("a11y_74_parented", a11y_74_node)
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+    set a11y_74_nodes to a11y_74_parented
+
+    let a11y_74_valid = yes
+    let a11y_74_ii = 0
+    while a11y_74_ii < length of a11y_74_issues
+      if a11y_74_issues[a11y_74_ii].severity == "error" then
+        set a11y_74_valid to no
+      end
+      set a11y_74_ii to a11y_74_ii + 1
+    end
+    let a11y_74_pi = 0
+    while a11y_74_pi < length of a11y_74_nodes
+      if a11y_74_nodes[a11y_74_pi].valid == no then
+        set a11y_74_valid to no
+      end
+      set a11y_74_pi to a11y_74_pi + 1
+    end
+    give {schema: "gui_a11y_tree_v1", nodes: a11y_74_nodes, roots: a11y_74_roots, issues: a11y_74_issues, valid: a11y_74_valid}
+  end
+
+  to ensure_tree(value)
+    if is_valid_tree_record(value) then
+      give value
+    end
+    give build_tree(value)
+  end
+
+  to id_map(tree)
+    let a11y_92_map = collections.defaultdict(nothing)
+    let a11y_92_i = 0
+    while a11y_92_i < length of tree.nodes
+      if is_record(tree.nodes[a11y_92_i]) then
+        set a11y_92_map to collections.put(a11y_92_map, tree.nodes[a11y_92_i].id, a11y_92_i)
+      end
+      set a11y_92_i to a11y_92_i + 1
+    end
+    give a11y_92_map
+  end
+
+  to node_at(tree, map, id)
+    if not (is_text(id)) then
+      give nothing
+    end
+    let a11y_75_idx = collections.get(map, id).value
+    if a11y_75_idx is nothing then
+      give nothing
+    end
+    let a11y_75_node = tree.nodes[a11y_75_idx]
+    if not (is_record(a11y_75_node)) then
+      give nothing
+    end
+    give a11y_75_node
+  end
+
+  to find_node_raw(tree, id)
+    if not (is_text(id)) then
+      give nothing
+    end
+    let a11y_75_nodes = tree.nodes
+    let a11y_75_i = 0
+    while a11y_75_i < length of a11y_75_nodes
+      if is_record(a11y_75_nodes[a11y_75_i]) then
+        if a11y_75_nodes[a11y_75_i].id == id then
+          give a11y_75_nodes[a11y_75_i]
+        end
+      end
+      set a11y_75_i to a11y_75_i + 1
+    end
+    give nothing
+  end
+
+  to find_node(value, id)
+    let a11y_75_tree = ensure_tree(value)
+    give find_node_raw(a11y_75_tree, id)
+  end
+
+  to root_ids(value)
+    give ensure_tree(value).roots
+  end
+
+  to preorder_raw(tree)
+    let a11y_76_tree = tree
+    let a11y_76_map = id_map(tree)
+    let a11y_76_stack = []
+    let a11y_76_roots = a11y_76_tree.roots
+    let a11y_76_ri = (length of a11y_76_roots) - 1
+    while a11y_76_ri >= 0
+      set a11y_76_stack to push(a11y_76_stack, a11y_76_roots[a11y_76_ri])
+      set a11y_76_ri to a11y_76_ri - 1
+    end
+    let a11y_76_out = []
+    while length of a11y_76_stack > 0 and length of a11y_76_out < max_nodes_value()
+      let a11y_76_sn = length of a11y_76_stack
+      let a11y_76_id = a11y_76_stack[a11y_76_sn - 1]
+      set a11y_76_stack to take(a11y_76_stack, a11y_76_sn - 1)
+      if not (list_has(a11y_76_out, a11y_76_id)) then
+        set a11y_76_out to push(a11y_76_out, a11y_76_id)
+        let a11y_76_node = node_at(a11y_76_tree, a11y_76_map, a11y_76_id)
+        if a11y_76_node is not nothing then
+          let a11y_76_kids = a11y_76_node.children
+          let a11y_76_ki = (length of a11y_76_kids) - 1
+          while a11y_76_ki >= 0
+            if not (list_has(a11y_76_out, a11y_76_kids[a11y_76_ki])) then
+              set a11y_76_stack to push(a11y_76_stack, a11y_76_kids[a11y_76_ki])
+            end
+            set a11y_76_ki to a11y_76_ki - 1
+          end
+        end
+      end
+    end
+    give a11y_76_out
+  end
+
+  to preorder(value)
+    let a11y_76_ensured = ensure_tree(value)
+    give preorder_raw(a11y_76_ensured)
+  end
+
+  to child_nodes(value, id)
+    let a11y_77_tree = ensure_tree(value)
+    let a11y_77_map = id_map(a11y_77_tree)
+    let a11y_77_out = []
+    let a11y_77_node = node_at(a11y_77_tree, a11y_77_map, id)
+    if a11y_77_node is nothing then
+      give a11y_77_out
+    end
+    let a11y_77_i = 0
+    while a11y_77_i < length of a11y_77_node.children
+      let a11y_77_child = node_at(a11y_77_tree, a11y_77_map, a11y_77_node.children[a11y_77_i])
+      if a11y_77_child is not nothing then
+        set a11y_77_out to push(a11y_77_out, a11y_77_child)
+      end
+      set a11y_77_i to a11y_77_i + 1
+    end
+    give a11y_77_out
+  end
+
+  to depth_of(value, id)
+    let a11y_78_tree = ensure_tree(value)
+    let a11y_78_node = find_node_raw(a11y_78_tree, id)
+    if a11y_78_node is nothing then
+      give nothing
+    end
+    give a11y_78_node.depth
+  end
+
+  to path_to_raw(tree, id)
+    let a11y_79_tree = tree
+    let a11y_79_map = id_map(tree)
+    let a11y_79_out = []
+    let a11y_79_node = node_at(a11y_79_tree, a11y_79_map, id)
+    if a11y_79_node is nothing then
+      give a11y_79_out
+    end
+    let a11y_79_rev = []
+    let a11y_79_cur = a11y_79_node
+    let a11y_79_steps = 0
+    while a11y_79_cur is not nothing and a11y_79_steps <= max_nodes_value()
+      set a11y_79_rev to push(a11y_79_rev, a11y_79_cur.id)
+      if a11y_79_cur.parent is nothing then
+        set a11y_79_cur to nothing
+      else
+        set a11y_79_cur to node_at(a11y_79_tree, a11y_79_map, a11y_79_cur.parent)
+      end
+      set a11y_79_steps to a11y_79_steps + 1
+    end
+    let a11y_79_i = (length of a11y_79_rev) - 1
+    while a11y_79_i >= 0
+      set a11y_79_out to push(a11y_79_out, a11y_79_rev[a11y_79_i])
+      set a11y_79_i to a11y_79_i - 1
+    end
+    give a11y_79_out
+  end
+
+  to path_to(value, id)
+    let a11y_79_ensured = ensure_tree(value)
+    give path_to_raw(a11y_79_ensured, id)
+  end
+
+  to ancestors_raw(tree, id)
+    let a11y_80_path = path_to_raw(tree, id)
+    let a11y_80_out = []
+    if length of a11y_80_path <= 1 then
+      give a11y_80_out
+    end
+    let a11y_80_i = 0
+    while a11y_80_i < (length of a11y_80_path) - 1
+      set a11y_80_out to push(a11y_80_out, a11y_80_path[a11y_80_i])
+      set a11y_80_i to a11y_80_i + 1
+    end
+    give a11y_80_out
+  end
+
+  to ancestors(value, id)
+    let a11y_80_ensured = ensure_tree(value)
+    give ancestors_raw(a11y_80_ensured, id)
+  end
+
+  to descendants_raw(tree, id)
+    let a11y_81_tree = tree
+    let a11y_81_map = id_map(tree)
+    let a11y_81_out = []
+    let a11y_81_node = node_at(a11y_81_tree, a11y_81_map, id)
+    if a11y_81_node is nothing then
+      give a11y_81_out
+    end
+    let a11y_81_stack = []
+    let a11y_81_kids = a11y_81_node.children
+    let a11y_81_ki = (length of a11y_81_kids) - 1
+    while a11y_81_ki >= 0
+      set a11y_81_stack to push(a11y_81_stack, a11y_81_kids[a11y_81_ki])
+      set a11y_81_ki to a11y_81_ki - 1
+    end
+    while length of a11y_81_stack > 0 and length of a11y_81_out < max_nodes_value()
+      let a11y_81_sn = length of a11y_81_stack
+      let a11y_81_cid = a11y_81_stack[a11y_81_sn - 1]
+      set a11y_81_stack to take(a11y_81_stack, a11y_81_sn - 1)
+      if not (list_has(a11y_81_out, a11y_81_cid)) and a11y_81_cid != id then
+        set a11y_81_out to push(a11y_81_out, a11y_81_cid)
+        let a11y_81_child = node_at(a11y_81_tree, a11y_81_map, a11y_81_cid)
+        if a11y_81_child is not nothing then
+          let a11y_81_kids = a11y_81_child.children
+          let a11y_81_ki = (length of a11y_81_kids) - 1
+          while a11y_81_ki >= 0
+            set a11y_81_stack to push(a11y_81_stack, a11y_81_kids[a11y_81_ki])
+            set a11y_81_ki to a11y_81_ki - 1
+          end
+        end
+      end
+    end
+    give a11y_81_out
+  end
+
+  to descendants(value, id)
+    let a11y_81_ensured = ensure_tree(value)
+    give descendants_raw(a11y_81_ensured, id)
+  end
+
+  to subtree_size(value, id)
+    let a11y_82_tree = ensure_tree(value)
+    if find_node_raw(a11y_82_tree, id) is nothing then
+      give 0
+    end
+    give (length of descendants_raw(a11y_82_tree, id)) + 1
+  end
+
+  to is_visible(value, id)
+    let a11y_83_node = find_node(value, id)
+    if a11y_83_node is nothing then
+      give no
+    end
+    if a11y_83_node.hidden_effective == yes then
+      give no
+    end
+    give yes
+  end
+
+  to is_disabled(value, id)
+    let a11y_84_node = find_node(value, id)
+    if a11y_84_node is nothing then
+      give no
+    end
+    if a11y_84_node.disabled_effective == yes then
+      give yes
+    end
+    give no
+  end
+
+  to accessible_name_frame(tree, map, id, seen, depth)
+    let a11y_88_node = node_at(tree, map, id)
+    if a11y_88_node is nothing then
+      give nothing
+    end
+    if list_has(seen, id) then
+      give nothing
+    end
+    give {id: id, node: a11y_88_node, seen: push(seen, id), depth: depth, stage: 0, lb_i: 0, lb_parts: [], lb_w: 0, ch_i: 0, ch_parts: [], ch_w: 0, waiting: ""}
+  end
+
+  to accessible_name_inner(tree, start_id, seen, depth)
+    give accessible_name_mapped(tree, id_map(tree), start_id, seen, depth)
+  end
+
+  to accessible_name_mapped(tree, map, start_id, seen, depth)
+    if depth > max_depth_value() then
+      give ""
+    end
+    let a11y_88_root = accessible_name_frame(tree, map, start_id, seen, depth)
+    if a11y_88_root is nothing then
+      give ""
+    end
+    let a11y_88_stack = [a11y_88_root]
+    let a11y_88_ret = ""
+    let a11y_88_result = ""
+    let a11y_88_done = no
+    while length of a11y_88_stack > 0 and a11y_88_done == no
+      let a11y_88_fi = (length of a11y_88_stack) - 1
+      let a11y_88_fr = a11y_88_stack[a11y_88_fi]
+      if a11y_88_fr.waiting != "" then
+        if a11y_88_fr.waiting == "lb" then
+          if a11y_88_ret != "" then
+            let a11y_88_add = display_width_text(a11y_88_ret)
+            if length of a11y_88_fr.lb_parts > 0 then
+              set a11y_88_add to a11y_88_add + 1
+            end
+            if a11y_88_fr.lb_w + a11y_88_add <= max_text_width_value() then
+              set a11y_88_fr.lb_parts to push(a11y_88_fr.lb_parts, a11y_88_ret)
+              set a11y_88_fr.lb_w to a11y_88_fr.lb_w + a11y_88_add
+            end
+          end
+          set a11y_88_fr.lb_i to a11y_88_fr.lb_i + 1
+        else
+          if a11y_88_ret != "" then
+            let a11y_88_add = display_width_text(a11y_88_ret)
+            if length of a11y_88_fr.ch_parts > 0 then
+              set a11y_88_add to a11y_88_add + 1
+            end
+            if a11y_88_fr.ch_w + a11y_88_add <= max_text_width_value() then
+              set a11y_88_fr.ch_parts to push(a11y_88_fr.ch_parts, a11y_88_ret)
+              set a11y_88_fr.ch_w to a11y_88_fr.ch_w + a11y_88_add
+            end
+          end
+          set a11y_88_fr.ch_i to a11y_88_fr.ch_i + 1
+        end
+        set a11y_88_fr.waiting to ""
+        set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+      end
+
+      let a11y_88_resolved = no
+      let a11y_88_value = ""
+      let a11y_88_push_child = no
+      let a11y_88_child_id = ""
+      let a11y_88_child_seen = []
+      let a11y_88_child_depth = 0
+      let a11y_88_wait_kind = ""
+
+      if a11y_88_fr.stage == 0 then
+        if a11y_88_fr.node.name != "" then
+          set a11y_88_resolved to yes
+          set a11y_88_value to a11y_88_fr.node.name
+        else
+          set a11y_88_fr.stage to 1
+          set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+        end
+      else
+        if a11y_88_fr.stage == 1 then
+          if a11y_88_fr.lb_i < length of a11y_88_fr.node.labelledby then
+            set a11y_88_child_id to a11y_88_fr.node.labelledby[a11y_88_fr.lb_i]
+            let a11y_88_child = node_at(tree, map, a11y_88_child_id)
+            if a11y_88_child is nothing or list_has(a11y_88_fr.seen, a11y_88_child_id) or a11y_88_fr.depth >= max_depth_value() then
+              set a11y_88_fr.lb_i to a11y_88_fr.lb_i + 1
+              set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+            else
+              set a11y_88_push_child to yes
+              set a11y_88_child_seen to a11y_88_fr.seen
+              set a11y_88_child_depth to a11y_88_fr.depth + 1
+              set a11y_88_wait_kind to "lb"
+              set a11y_88_fr.waiting to "lb"
+              set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+            end
+          else
+            if length of a11y_88_fr.lb_parts > 0 then
+              set a11y_88_resolved to yes
+              set a11y_88_value to join(a11y_88_fr.lb_parts, " ")
+            else
+              if a11y_88_fr.node.text != "" then
+                set a11y_88_resolved to yes
+                set a11y_88_value to a11y_88_fr.node.text
+              else
+                set a11y_88_fr.stage to 2
+                set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+              end
+            end
+          end
+        else
+          if a11y_88_fr.ch_i < length of a11y_88_fr.node.children then
+            set a11y_88_child_id to a11y_88_fr.node.children[a11y_88_fr.ch_i]
+            let a11y_88_child = node_at(tree, map, a11y_88_child_id)
+            if a11y_88_child is nothing or a11y_88_child.hidden_effective == yes or list_has(a11y_88_fr.seen, a11y_88_child_id) or a11y_88_fr.depth >= max_depth_value() then
+              set a11y_88_fr.ch_i to a11y_88_fr.ch_i + 1
+              set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+            else
+              set a11y_88_push_child to yes
+              set a11y_88_child_seen to a11y_88_fr.seen
+              set a11y_88_child_depth to a11y_88_fr.depth + 1
+              set a11y_88_wait_kind to "child"
+              set a11y_88_fr.waiting to "child"
+              set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_fr)
+            end
+          else
+            set a11y_88_resolved to yes
+            if length of a11y_88_fr.ch_parts > 0 then
+              set a11y_88_value to join(a11y_88_fr.ch_parts, " ")
+            else
+              set a11y_88_value to ""
+            end
+          end
+        end
+      end
+
+      if a11y_88_push_child == yes then
+        let a11y_88_new_frame = accessible_name_frame(tree, map, a11y_88_child_id, a11y_88_child_seen, a11y_88_child_depth)
+        if a11y_88_new_frame is nothing then
+          // Should not happen since prechecked; treat as empty return.
+          let a11y_88_top = a11y_88_stack[a11y_88_fi]
+          if a11y_88_wait_kind == "lb" then
+            set a11y_88_top.lb_i to a11y_88_top.lb_i + 1
+          else
+            set a11y_88_top.ch_i to a11y_88_top.ch_i + 1
+          end
+          set a11y_88_top.waiting to ""
+          set a11y_88_stack to list_set(a11y_88_stack, a11y_88_fi, a11y_88_top)
+        else
+          set a11y_88_stack to push(a11y_88_stack, a11y_88_new_frame)
+        end
+      end
+      if a11y_88_resolved == yes then
+        set a11y_88_ret to a11y_88_value
+        set a11y_88_stack to take(a11y_88_stack, (length of a11y_88_stack) - 1)
+        if length of a11y_88_stack == 0 then
+          set a11y_88_result to a11y_88_value
+          set a11y_88_done to yes
+        end
+      end
+    end
+    give a11y_88_result
+  end
+
+  to accessible_name(value, id)
+    let a11y_89_tree = ensure_tree(value)
+    let a11y_89_name = accessible_name_inner(a11y_89_tree, id, [], 0)
+    give trim_text(a11y_89_name)
+  end
+
+  to accessible_description(value, id)
+    let a11y_90_tree = ensure_tree(value)
+    let a11y_90_node = find_node_raw(a11y_90_tree, id)
+    if a11y_90_node is nothing then
+      give ""
+    end
+    if a11y_90_node.description != "" then
+      give a11y_90_node.description
+    end
+    let a11y_90_parts = []
+    let a11y_90_seen = [id]
+    let a11y_90_used = 0
+    let a11y_90_i = 0
+    while a11y_90_i < length of a11y_90_node.describedby
+      let a11y_90_part = accessible_name_inner(a11y_90_tree, a11y_90_node.describedby[a11y_90_i], a11y_90_seen, 0)
+      if a11y_90_part != "" then
+        let a11y_90_add = display_width_text(a11y_90_part)
+        if length of a11y_90_parts > 0 then
+          set a11y_90_add to a11y_90_add + 1
+        end
+        if a11y_90_used + a11y_90_add <= max_text_width_value() then
+          set a11y_90_parts to push(a11y_90_parts, a11y_90_part)
+          set a11y_90_used to a11y_90_used + a11y_90_add
+        end
+      end
+      set a11y_90_i to a11y_90_i + 1
+    end
+    if length of a11y_90_parts > 0 then
+      give trim_text(join(a11y_90_parts, " "))
+    end
+    give ""
+  end
+
+  // ---------------------------------------------------------------------------
+  // Accessibility tree audit
+  // ---------------------------------------------------------------------------
+
+  to required_state_present(node, field)
+    if field == "checked" then
+      if node.checked is not nothing then
+        give yes
+      end
+      give no
+    end
+    if field == "selected" then
+      if node.selected is not nothing then
+        give yes
+      end
+      give no
+    end
+    if field == "expanded" then
+      if node.expanded is not nothing then
+        give yes
+      end
+      give no
+    end
+    if field == "level" then
+      if node.level is not nothing then
+        give yes
+      end
+      give no
+    end
+    if field == "valuenow" then
+      if node.valuenow is not nothing then
+        give yes
+      end
+      give no
+    end
+    give no
+  end
+
+  to audit_tree_raw(tree)
+    let a11y_87_tree = tree
+    let a11y_87_map = id_map(a11y_87_tree)
+    let a11y_87_issues = []
+    let a11y_87_ti = 0
+    while a11y_87_ti < length of a11y_87_tree.issues
+      set a11y_87_issues to append_issue(a11y_87_issues, a11y_87_tree.issues[a11y_87_ti])
+      set a11y_87_ti to a11y_87_ti + 1
+    end
+    let a11y_87_nodes = a11y_87_tree.nodes
+    let a11y_87_n = length of a11y_87_nodes
+    let a11y_87_i = 0
+    while a11y_87_i < a11y_87_n
+      let a11y_87_node = a11y_87_nodes[a11y_87_i]
+      let a11y_87_nid = a11y_87_node.id
+      let a11y_87_ni = 0
+      while a11y_87_ni < length of a11y_87_node.issues
+        set a11y_87_issues to append_issue(a11y_87_issues, a11y_87_node.issues[a11y_87_ni])
+        set a11y_87_ni to a11y_87_ni + 1
+      end
+      let a11y_87_ri = validate_role(a11y_87_node.role)
+      let a11y_87_rj = 0
+      while a11y_87_rj < length of a11y_87_ri.issues
+        set a11y_87_issues to append_issue(a11y_87_issues, stamp_issue(a11y_87_ri.issues[a11y_87_rj], a11y_87_nid))
+        set a11y_87_rj to a11y_87_rj + 1
+      end
+      let a11y_87_visible = a11y_87_node.hidden_effective == no
+      if a11y_87_visible then
+        if role_requires_name(a11y_87_node.role) then
+          if accessible_name_mapped(a11y_87_tree, a11y_87_map, a11y_87_nid, [], 0) == "" then
+            set a11y_87_issues to append_issue(a11y_87_issues, make_issue("missing_name", "error", a11y_87_nid, "name", "Visible role requires an accessible name"))
+          end
+        end
+        if a11y_87_node.role == "heading" then
+          if not (is_number(a11y_87_node.level)) then
+            set a11y_87_issues to append_issue(a11y_87_issues, make_issue("missing_heading_level", "error", a11y_87_nid, "level", "Heading requires a level"))
+          else
+            if a11y_87_node.level < 1 or a11y_87_node.level > 6 then
+              set a11y_87_issues to append_issue(a11y_87_issues, make_issue("invalid_heading_level", "error", a11y_87_nid, "level", "Heading level must be between 1 and 6"))
+            end
+          end
+        end
+        if role_interactive(a11y_87_node.role) then
+          if a11y_87_node.disabled_effective == no and a11y_87_node.focusable == no then
+            set a11y_87_issues to append_issue(a11y_87_issues, make_issue("not_focusable", "error", a11y_87_nid, "focusable", "Interactive role is not focusable"))
+          end
+        end
+      end
+      let a11y_87_req = role_required_states(a11y_87_node.role)
+      let a11y_87_qi = 0
+      while a11y_87_qi < length of a11y_87_req
+        if not (required_state_present(a11y_87_node, a11y_87_req[a11y_87_qi])) then
+          set a11y_87_issues to append_issue(a11y_87_issues, make_issue("missing_required_state", "error", a11y_87_nid, a11y_87_req[a11y_87_qi], "Role is missing a required state"))
+        end
+        set a11y_87_qi to a11y_87_qi + 1
+      end
+      let a11y_87_refs = a11y_87_node.labelledby
+      let a11y_87_xi = 0
+      while a11y_87_xi < length of a11y_87_refs
+        if node_at(a11y_87_tree, a11y_87_map, a11y_87_refs[a11y_87_xi]) is nothing then
+          set a11y_87_issues to append_issue(a11y_87_issues, make_issue("dangling_idref", "error", a11y_87_nid, "labelledby", "labelledby references a missing node"))
+        end
+        set a11y_87_xi to a11y_87_xi + 1
+      end
+      let a11y_87_refs = a11y_87_node.describedby
+      let a11y_87_xi = 0
+      while a11y_87_xi < length of a11y_87_refs
+        if node_at(a11y_87_tree, a11y_87_map, a11y_87_refs[a11y_87_xi]) is nothing then
+          set a11y_87_issues to append_issue(a11y_87_issues, make_issue("dangling_idref", "warning", a11y_87_nid, "describedby", "describedby references a missing node"))
+        end
+        set a11y_87_xi to a11y_87_xi + 1
+      end
+      let a11y_87_refs = a11y_87_node.controls
+      let a11y_87_xi = 0
+      while a11y_87_xi < length of a11y_87_refs
+        if node_at(a11y_87_tree, a11y_87_map, a11y_87_refs[a11y_87_xi]) is nothing then
+          set a11y_87_issues to append_issue(a11y_87_issues, make_issue("dangling_idref", "warning", a11y_87_nid, "controls", "controls references a missing node"))
+        end
+        set a11y_87_xi to a11y_87_xi + 1
+      end
+      let a11y_87_allowed = allowed_child_roles(a11y_87_node.role)
+      if length of a11y_87_allowed > 0 then
+        let a11y_87_ci = 0
+        while a11y_87_ci < length of a11y_87_node.children
+          let a11y_87_child = node_at(a11y_87_tree, a11y_87_map, a11y_87_node.children[a11y_87_ci])
+          if a11y_87_child is not nothing then
+            if a11y_87_child.hidden_effective == no then
+              if not (list_has(a11y_87_allowed, a11y_87_child.role)) then
+                set a11y_87_issues to append_issue(a11y_87_issues, make_issue("invalid_child_role", "warning", a11y_87_child.id, "role", "Child role is not valid inside this composite or list"))
+              end
+            end
+          end
+          set a11y_87_ci to a11y_87_ci + 1
+        end
+      end
+      set a11y_87_i to a11y_87_i + 1
+    end
+
+    // Multiple visible main landmarks.
+    let a11y_87_main_count = 0
+    let a11y_87_i = 0
+    while a11y_87_i < a11y_87_n
+      if a11y_87_nodes[a11y_87_i].role == "main" and a11y_87_nodes[a11y_87_i].hidden_effective == no then
+        set a11y_87_main_count to a11y_87_main_count + 1
+      end
+      set a11y_87_i to a11y_87_i + 1
+    end
+    if a11y_87_main_count > 1 then
+      set a11y_87_issues to append_issue(a11y_87_issues, make_issue("multiple_main", "warning", "", "role", "Document has more than one visible main landmark"))
+    end
+
+    // Heading level jumps in document order.
+    let a11y_87_order = preorder_raw(a11y_87_tree)
+    let a11y_87_prev_level = 0
+    let a11y_87_oi = 0
+    while a11y_87_oi < length of a11y_87_order
+      let a11y_87_h = node_at(a11y_87_tree, a11y_87_map, a11y_87_order[a11y_87_oi])
+      if a11y_87_h is not nothing then
+        if a11y_87_h.role == "heading" and a11y_87_h.hidden_effective == no then
+          if is_number(a11y_87_h.level) then
+            if a11y_87_h.level >= 1 and a11y_87_h.level <= 6 then
+              if a11y_87_prev_level > 0 and a11y_87_h.level > a11y_87_prev_level + 1 then
+                set a11y_87_issues to append_issue(a11y_87_issues, make_issue("heading_skip", "warning", a11y_87_h.id, "level", "Heading level jumps by more than one"))
+              end
+              set a11y_87_prev_level to a11y_87_h.level
+            end
+          end
+        end
+      end
+      set a11y_87_oi to a11y_87_oi + 1
+    end
+
+    let a11y_87_errors = 0
+    let a11y_87_warnings = 0
+    let a11y_87_ii = 0
+    while a11y_87_ii < length of a11y_87_issues
+      if a11y_87_issues[a11y_87_ii].severity == "error" then
+        set a11y_87_errors to a11y_87_errors + 1
+      else
+        if a11y_87_issues[a11y_87_ii].severity == "warning" then
+          set a11y_87_warnings to a11y_87_warnings + 1
+        end
+      end
+      set a11y_87_ii to a11y_87_ii + 1
+    end
+    give {passed: a11y_87_errors == 0, issue_count: length of a11y_87_issues, error_count: a11y_87_errors, warning_count: a11y_87_warnings, issues: a11y_87_issues, node_count: a11y_87_n}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Keyboard-only focus model and audit
+  // ---------------------------------------------------------------------------
+
+  to audit_tree(input)
+    let a11y_87_ensured = ensure_tree(input)
+    give audit_tree_raw(a11y_87_ensured)
+  end
+
+  to is_focusable_node(node)
+    if node is nothing then
+      give no
+    end
+    if node.hidden_effective != no then
+      give no
+    end
+    if node.disabled_effective != no then
+      give no
+    end
+    if node.focusable != yes then
+      give no
+    end
+    give yes
+  end
+
+  to is_tabbable_node(node)
+    if is_focusable_node(node) == no then
+      give no
+    end
+    if is_number(node.tabindex) then
+      if node.tabindex < 0 then
+        give no
+      end
+    end
+    give yes
+  end
+
+  to tab_order_raw(tree)
+    let a11y_89_tree = tree
+    let a11y_89_map = id_map(a11y_89_tree)
+    let a11y_89_ids = preorder_raw(a11y_89_tree)
+    let a11y_89_pos = []
+    let a11y_89_zero = []
+    let a11y_89_i = 0
+    while a11y_89_i < length of a11y_89_ids
+      let a11y_89_node = node_at(a11y_89_tree, a11y_89_map, a11y_89_ids[a11y_89_i])
+      if is_tabbable_node(a11y_89_node) == yes then
+        let a11y_89_is_pos = no
+        if is_number(a11y_89_node.tabindex) then
+          if a11y_89_node.tabindex > 0 then
+            set a11y_89_is_pos to yes
+          end
+        end
+        if a11y_89_is_pos == yes then
+          let a11y_89_entry = {id: a11y_89_node.id, tabindex: a11y_89_node.tabindex, seq: a11y_89_i}
+          // Insertion sort keeps deterministic order by tabindex then document order.
+          let a11y_89_out = []
+          let a11y_89_inserted = no
+          let a11y_89_j = 0
+          while a11y_89_j < length of a11y_89_pos
+            if a11y_89_inserted == no then
+              let a11y_89_cur = a11y_89_pos[a11y_89_j]
+              if a11y_89_entry.tabindex < a11y_89_cur.tabindex or (a11y_89_entry.tabindex == a11y_89_cur.tabindex and a11y_89_entry.seq < a11y_89_cur.seq) then
+                set a11y_89_out to push(a11y_89_out, a11y_89_entry)
+                set a11y_89_inserted to yes
+              end
+            end
+            set a11y_89_out to push(a11y_89_out, a11y_89_pos[a11y_89_j])
+            set a11y_89_j to a11y_89_j + 1
+          end
+          if a11y_89_inserted == no then
+            set a11y_89_out to push(a11y_89_out, a11y_89_entry)
+          end
+          set a11y_89_pos to a11y_89_out
+        else
+          set a11y_89_zero to push(a11y_89_zero, a11y_89_node.id)
+        end
+      end
+      set a11y_89_i to a11y_89_i + 1
+    end
+    let a11y_89_result = []
+    let a11y_89_i = 0
+    while a11y_89_i < length of a11y_89_pos
+      set a11y_89_result to push(a11y_89_result, a11y_89_pos[a11y_89_i].id)
+      set a11y_89_i to a11y_89_i + 1
+    end
+    let a11y_89_i = 0
+    while a11y_89_i < length of a11y_89_zero
+      set a11y_89_result to push(a11y_89_result, a11y_89_zero[a11y_89_i])
+      set a11y_89_i to a11y_89_i + 1
+    end
+    give a11y_89_result
+  end
+
+  to tab_order(value)
+    let a11y_89_ensured = ensure_tree(value)
+    give tab_order_raw(a11y_89_ensured)
+  end
+
+  to tab_next_raw(tree, current_id, backwards)
+    let a11y_90_order = tab_order_raw(tree)
+    let a11y_90_n = length of a11y_90_order
+    if a11y_90_n == 0 then
+      give nothing
+    end
+    let a11y_90_back = no
+    if backwards == yes then
+      set a11y_90_back to yes
+    else
+      if is_text(backwards) then
+        let a11y_90_bk = token_key(backwards, 16)
+        if a11y_90_bk == "true" or a11y_90_bk == "shift" then
+          set a11y_90_back to yes
+        end
+      end
+    end
+    let a11y_90_idx = 0 - 1
+    let a11y_90_i = 0
+    while a11y_90_i < a11y_90_n
+      if a11y_90_order[a11y_90_i] == current_id then
+        set a11y_90_idx to a11y_90_i
+      end
+      set a11y_90_i to a11y_90_i + 1
+    end
+    if a11y_90_idx < 0 then
+      if a11y_90_back then
+        give a11y_90_order[a11y_90_n - 1]
+      end
+      give a11y_90_order[0]
+    end
+    if a11y_90_back then
+      if a11y_90_idx == 0 then
+        give a11y_90_order[a11y_90_n - 1]
+      end
+      give a11y_90_order[a11y_90_idx - 1]
+    end
+    if a11y_90_idx == a11y_90_n - 1 then
+      give a11y_90_order[0]
+    end
+    give a11y_90_order[a11y_90_idx + 1]
+  end
+
+  to tab_next(value, current_id, backwards)
+    let a11y_90_ensured = ensure_tree(value)
+    give tab_next_raw(a11y_90_ensured, current_id, backwards)
+  end
+
+  to order_index(order, id)
+    let a11y_91_n = length of order
+    let a11y_91_i = 0
+    let a11y_91_found = 0 - 1
+    while a11y_91_i < a11y_91_n and a11y_91_found < 0
+      if order[a11y_91_i] == id then
+        set a11y_91_found to a11y_91_i
+      end
+      set a11y_91_i to a11y_91_i + 1
+    end
+    give a11y_91_found
+  end
+
+  to composite_scope_mapped(tree, map, current_id)
+    if not (is_text(current_id)) then
+      give nothing
+    end
+    let a11y_92_idx = collections.get(map, current_id).value
+    if a11y_92_idx is nothing then
+      give nothing
+    end
+    let a11y_92_node = tree.nodes[a11y_92_idx]
+    if list_has(composite_roles_list(), a11y_92_node.role) then
+      give a11y_92_node.id
+    end
+    let a11y_92_cur = a11y_92_node.parent
+    let a11y_92_steps = 0
+    while a11y_92_cur is not nothing and a11y_92_steps <= max_depth_value()
+      let a11y_92_pidx = collections.get(map, a11y_92_cur).value
+      if a11y_92_pidx is nothing then
+        give nothing
+      end
+      let a11y_92_par = tree.nodes[a11y_92_pidx]
+      if list_has(composite_roles_list(), a11y_92_par.role) then
+        give a11y_92_par.id
+      end
+      set a11y_92_cur to a11y_92_par.parent
+      set a11y_92_steps to a11y_92_steps + 1
+    end
+    give nothing
+  end
+
+  to composite_scope(tree, current_id)
+    give composite_scope_mapped(tree, id_map(tree), current_id)
+  end
+
+  to is_managed_item(role)
+    let a11y_93_r = token_key(role, 64)
+    give list_has(["option", "treeitem", "tab", "radio", "menuitem", "menuitemcheckbox", "menuitemradio", "gridcell"], a11y_93_r)
+  end
+
+  to composite_items_raw(tree, composite_id)
+    let a11y_93_tree = tree
+    let a11y_93_out = []
+    if not (is_text(composite_id)) then
+      give a11y_93_out
+    end
+    let a11y_93_comp = find_node_raw(a11y_93_tree, composite_id)
+    if a11y_93_comp is nothing then
+      give a11y_93_out
+    end
+    if not (list_has(composite_roles_list(), a11y_93_comp.role)) then
+      give a11y_93_out
+    end
+    let a11y_93_map = id_map(a11y_93_tree)
+    let a11y_93_ids = descendants_raw(a11y_93_tree, composite_id)
+    let a11y_93_i = 0
+    while a11y_93_i < length of a11y_93_ids
+      let a11y_93_node = node_at(a11y_93_tree, a11y_93_map, a11y_93_ids[a11y_93_i])
+      if a11y_93_node is not nothing then
+        if is_managed_item(a11y_93_node.role) and is_focusable_node(a11y_93_node) == yes then
+          if composite_scope_mapped(a11y_93_tree, a11y_93_map, a11y_93_node.id) == composite_id then
+            set a11y_93_out to push(a11y_93_out, a11y_93_node.id)
+          end
+        end
+      end
+      set a11y_93_i to a11y_93_i + 1
+    end
+    give a11y_93_out
+  end
+
+  to composite_items(value, composite_id)
+    let a11y_93_ensured = ensure_tree(value)
+    give composite_items_raw(a11y_93_ensured, composite_id)
+  end
+
+  to composite_active_raw(tree, composite_id)
+    let a11y_93b_map = id_map(tree)
+    let a11y_93b_items = composite_items_raw(tree, composite_id)
+    let a11y_93b_i = 0
+    while a11y_93b_i < length of a11y_93b_items
+      let a11y_93b_node = node_at(tree, a11y_93b_map, a11y_93b_items[a11y_93b_i])
+      if a11y_93b_node is not nothing then
+        if a11y_93b_node.selected == yes or a11y_93b_node.checked == yes or a11y_93b_node.checked == "true" or a11y_93b_node.pressed == yes or a11y_93b_node.pressed == "true" then
+          give a11y_93b_node.id
+        end
+      end
+      set a11y_93b_i to a11y_93b_i + 1
+    end
+    if length of a11y_93b_items > 0 then
+      give a11y_93b_items[0]
+    end
+    give nothing
+  end
+
+  to composite_active(value, composite_id)
+    give composite_active_raw(ensure_tree(value), composite_id)
+  end
+
+  to handle_key(value, current_id, key)
+    let a11y_94_tree = ensure_tree(value)
+    let a11y_94_raw = safe_text(key)
+    let a11y_94_k = token_key(a11y_94_raw, 32)
+    if a11y_94_raw == " " then
+      set a11y_94_k to "space"
+    end
+    let a11y_94_order = tab_order_raw(a11y_94_tree)
+    let a11y_94_n = length of a11y_94_order
+    let a11y_94_focused = nothing
+    let a11y_94_activated = nothing
+    let a11y_94_action = "none"
+    let a11y_94_handled = no
+    let a11y_94_idx = 0 - 1
+    if is_text(current_id) then
+      set a11y_94_idx to order_index(a11y_94_order, current_id)
+    end
+    let a11y_94_scope = nothing
+    let a11y_94_items = []
+    if is_text(current_id) then
+      set a11y_94_scope to composite_scope(a11y_94_tree, current_id)
+      if a11y_94_scope is not nothing then
+        set a11y_94_items to composite_items_raw(a11y_94_tree, a11y_94_scope)
+      end
+    end
+    let a11y_94_anchor = current_id
+    if a11y_94_scope is not nothing then
+      if a11y_94_scope != current_id then
+        set a11y_94_anchor to a11y_94_scope
+      end
+    end
+
+    if a11y_94_k == "tab" then
+      if a11y_94_n > 0 then
+        set a11y_94_focused to tab_next_raw(a11y_94_tree, a11y_94_anchor, no)
+        set a11y_94_action to "focus"
+        set a11y_94_handled to yes
+      end
+    end
+    if a11y_94_k == "shift+tab" or a11y_94_k == "shift tab" or a11y_94_k == "backtab" then
+      if a11y_94_n > 0 then
+        set a11y_94_focused to tab_next_raw(a11y_94_tree, a11y_94_anchor, yes)
+        set a11y_94_action to "focus"
+        set a11y_94_handled to yes
+      end
+    end
+    let a11y_94_is_nav = a11y_94_k == "home" or a11y_94_k == "end" or a11y_94_k == "arrowdown" or a11y_94_k == "down" or a11y_94_k == "arrowup" or a11y_94_k == "up" or a11y_94_k == "arrowright" or a11y_94_k == "right" or a11y_94_k == "arrowleft" or a11y_94_k == "left"
+    let a11y_94_is_forward = a11y_94_k == "arrowdown" or a11y_94_k == "down" or a11y_94_k == "arrowright" or a11y_94_k == "right"
+    if a11y_94_handled == no and a11y_94_is_nav and a11y_94_scope is not nothing and length of a11y_94_items > 0 then
+      let a11y_94_in = length of a11y_94_items
+      let a11y_94_target = order_index(a11y_94_items, current_id)
+      if a11y_94_k == "home" then
+        set a11y_94_target to 0
+      else
+        if a11y_94_k == "end" then
+          set a11y_94_target to a11y_94_in - 1
+        else
+          if a11y_94_target < 0 then
+            // Entering a composite starts at its active-descendant item.
+            let a11y_94_active = composite_active_raw(a11y_94_tree, a11y_94_scope)
+            let a11y_94_aidx = order_index(a11y_94_items, a11y_94_active)
+            if a11y_94_aidx >= 0 then
+              set a11y_94_target to a11y_94_aidx
+            else
+              if a11y_94_is_forward then
+                set a11y_94_target to 0
+              else
+                set a11y_94_target to a11y_94_in - 1
+              end
+            end
+          else
+            if a11y_94_is_forward then
+              if a11y_94_target < a11y_94_in - 1 then
+                set a11y_94_target to a11y_94_target + 1
+              end
+            else
+              if a11y_94_target > 0 then
+                set a11y_94_target to a11y_94_target - 1
+              end
+            end
+          end
+        end
+      end
+      set a11y_94_focused to a11y_94_items[a11y_94_target]
+      set a11y_94_action to "focus"
+      set a11y_94_handled to yes
+    end
+    if a11y_94_handled == no and a11y_94_n > 0 and a11y_94_is_nav then
+      let a11y_94_target = a11y_94_idx
+      if a11y_94_target < 0 then
+        if a11y_94_is_forward == no and a11y_94_k != "home" and a11y_94_k != "end" then
+          set a11y_94_target to a11y_94_n - 1
+        else
+          set a11y_94_target to 0
+        end
+      else
+        if a11y_94_k == "home" then
+          set a11y_94_target to 0
+        end
+        if a11y_94_k == "end" then
+          set a11y_94_target to a11y_94_n - 1
+        end
+        if a11y_94_is_forward then
+          if a11y_94_target < a11y_94_n - 1 then
+            set a11y_94_target to a11y_94_target + 1
+          end
+        end
+        if a11y_94_k == "arrowup" or a11y_94_k == "up" or a11y_94_k == "arrowleft" or a11y_94_k == "left" then
+          if a11y_94_target > 0 then
+            set a11y_94_target to a11y_94_target - 1
+          end
+        end
+      end
+      set a11y_94_focused to a11y_94_order[a11y_94_target]
+      set a11y_94_action to "focus"
+      set a11y_94_handled to yes
+    end
+    if a11y_94_k == "enter" or a11y_94_k == "return" or a11y_94_k == "space" or a11y_94_k == "spacebar" then
+      let a11y_94_fid = nothing
+      let a11y_94_cn = nothing
+      if is_text(current_id) then
+        set a11y_94_cn to find_node_raw(a11y_94_tree, current_id)
+      end
+      if a11y_94_cn is not nothing then
+        if is_focusable_node(a11y_94_cn) == yes then
+          set a11y_94_fid to current_id
+        else
+          // A non-tabbable composite still activates its active managed item.
+          if a11y_94_scope == current_id and length of a11y_94_items > 0 then
+            set a11y_94_fid to composite_active_raw(a11y_94_tree, a11y_94_scope)
+          end
+        end
+      else
+        if a11y_94_idx >= 0 then
+          set a11y_94_fid to a11y_94_order[a11y_94_idx]
+        else
+          if a11y_94_n > 0 then
+            set a11y_94_fid to a11y_94_order[0]
+          end
+        end
+      end
+      if a11y_94_fid is not nothing and a11y_94_scope == a11y_94_fid and length of a11y_94_items > 0 then
+        set a11y_94_fid to composite_active_raw(a11y_94_tree, a11y_94_scope)
+      end
+      set a11y_94_focused to a11y_94_fid
+      if a11y_94_fid is not nothing then
+        let a11y_94_fnode = find_node_raw(a11y_94_tree, a11y_94_fid)
+        if is_focusable_node(a11y_94_fnode) == yes then
+          if a11y_94_fnode.on_click == yes or role_interactive(a11y_94_fnode.role) then
+            set a11y_94_activated to a11y_94_fid
+            set a11y_94_action to "activate"
+            set a11y_94_handled to yes
+          end
+        end
+      end
+    end
+    if a11y_94_k == "escape" or a11y_94_k == "esc" then
+      set a11y_94_action to "cancel"
+      set a11y_94_handled to yes
+    end
+    give {handled: a11y_94_handled, focused_id: a11y_94_focused, activated_id: a11y_94_activated, action: a11y_94_action, key: a11y_94_k}
+  end
+
+  to has_composite_ancestor(tree, node)
+    if node is nothing then
+      give no
+    end
+    let a11y_94_ids = ancestors_raw(tree, node.id)
+    let a11y_94_i = 0
+    let a11y_94_found = no
+    while a11y_94_i < length of a11y_94_ids and a11y_94_found == no
+      let a11y_94_anc = find_node_raw(tree, a11y_94_ids[a11y_94_i])
+      if a11y_94_anc is not nothing then
+        if list_has(composite_roles_list(), a11y_94_anc.role) then
+          set a11y_94_found to yes
+        end
+        if a11y_94_anc.role == "radiogroup" or a11y_94_anc.role == "menu" or a11y_94_anc.role == "menubar" or a11y_94_anc.role == "listbox" or a11y_94_anc.role == "tablist" or a11y_94_anc.role == "tree" or a11y_94_anc.role == "grid" or a11y_94_anc.role == "treegrid" then
+          set a11y_94_found to yes
+        end
+      end
+      set a11y_94_i to a11y_94_i + 1
+    end
+    give a11y_94_found
+  end
+
+  to managed_reachable_item_mapped(tree, map, node)
+    if is_managed_item(node.role) == no then
+      give no
+    end
+    if is_focusable_node(node) == no then
+      give no
+    end
+    let a11y_94_scope = composite_scope_mapped(tree, map, node.id)
+    if a11y_94_scope is nothing then
+      give no
+    end
+    let a11y_94_cidx = collections.get(map, a11y_94_scope).value
+    if a11y_94_cidx is nothing then
+      give no
+    end
+    if is_tabbable_node(tree.nodes[a11y_94_cidx]) == no then
+      give no
+    end
+    give yes
+  end
+
+  to managed_reachable_item(tree, node)
+    give managed_reachable_item_mapped(tree, id_map(tree), node)
+  end
+
+  to audit_keyboard_raw(tree)
+    let a11y_95_tree = tree
+    let a11y_95_issues = []
+    let a11y_95_map = id_map(a11y_95_tree)
+    let a11y_95_order = tab_order_raw(a11y_95_tree)
+    let a11y_95_nodes = a11y_95_tree.nodes
+    let a11y_95_n = length of a11y_95_nodes
+    let a11y_95_focusable_count = 0
+    let a11y_95_interactive_count = 0
+    let a11y_95_i = 0
+    while a11y_95_i < a11y_95_n
+      let a11y_95_node = a11y_95_nodes[a11y_95_i]
+      let a11y_95_nid = a11y_95_node.id
+      let a11y_95_visible = a11y_95_node.hidden_effective == no
+      if a11y_95_node.disabled_effective == no and a11y_95_node.focusable == yes and a11y_95_visible then
+        set a11y_95_focusable_count to a11y_95_focusable_count + 1
+      end
+      if a11y_95_node.hidden_effective == yes then
+        if a11y_95_node.focusable == yes and a11y_95_node.disabled_effective == no then
+          set a11y_95_issues to append_issue(a11y_95_issues, make_issue("hidden_focusable", "error", a11y_95_nid, "focusable", "Focusable node is inside a hidden subtree"))
+        end
+      end
+      if a11y_95_visible then
+        if is_number(a11y_95_node.tabindex) then
+          if a11y_95_node.tabindex > 0 then
+            set a11y_95_issues to append_issue(a11y_95_issues, make_issue("positive_tabindex", "warning", a11y_95_nid, "tabindex", "Positive tabindex overrides natural focus order"))
+          end
+        end
+        if a11y_95_node.interactive == yes and a11y_95_node.disabled_effective == no then
+          set a11y_95_interactive_count to a11y_95_interactive_count + 1
+          if a11y_95_node.on_click == yes and a11y_95_node.on_key == no then
+            set a11y_95_issues to append_issue(a11y_95_issues, make_issue("click_without_keyboard", "error", a11y_95_nid, "on_key", "Click handler has no keyboard handler"))
+          end
+          if a11y_95_node.on_key == no and a11y_95_node.on_click == no then
+            if role_interactive(a11y_95_node.role) == no then
+              set a11y_95_issues to append_issue(a11y_95_issues, make_issue("click_without_keyboard", "error", a11y_95_nid, "on_key", "Interactive node has no keyboard handler"))
+            end
+          end
+          if is_tabbable_node(a11y_95_node) == no then
+            if managed_reachable_item_mapped(a11y_95_tree, a11y_95_map, a11y_95_node) == no then
+              set a11y_95_issues to append_issue(a11y_95_issues, make_issue("unreachable_interactive", "error", a11y_95_nid, "tabindex", "Interactive node is not reachable by Tab"))
+            end
+          end
+        end
+        if is_focusable_node(a11y_95_node) == yes then
+          if a11y_95_node.focus_visible == no then
+            set a11y_95_issues to append_issue(a11y_95_issues, make_issue("no_focus_indicator", "warning", a11y_95_nid, "focus_visible", "Focusable node hides its focus indicator"))
+          end
+        end
+      end
+      set a11y_95_i to a11y_95_i + 1
+    end
+    if a11y_95_interactive_count > 0 and length of a11y_95_order == 0 then
+      set a11y_95_issues to append_issue(a11y_95_issues, make_issue("no_tabbable_node", "error", "", "tabindex", "Interactive content exists but nothing is reachable by Tab"))
+    end
+    let a11y_95_errors = 0
+    let a11y_95_warnings = 0
+    let a11y_95_ii = 0
+    while a11y_95_ii < length of a11y_95_issues
+      if a11y_95_issues[a11y_95_ii].severity == "error" then
+        set a11y_95_errors to a11y_95_errors + 1
+      else
+        if a11y_95_issues[a11y_95_ii].severity == "warning" then
+          set a11y_95_warnings to a11y_95_warnings + 1
+        end
+      end
+      set a11y_95_ii to a11y_95_ii + 1
+    end
+    give {passed: a11y_95_errors == 0, issue_count: length of a11y_95_issues, error_count: a11y_95_errors, warning_count: a11y_95_warnings, issues: a11y_95_issues, tab_order: a11y_95_order, focusable_count: a11y_95_focusable_count, tabbable_count: length of a11y_95_order}
+  end
+
+  to audit_keyboard(input)
+    let a11y_95_ensured = ensure_tree(input)
+    give audit_keyboard_raw(a11y_95_ensured)
+  end
+
+  to audit_all(input)
+    let a11y_96_tree = ensure_tree(input)
+    let a11y_96_tree_audit = audit_tree_raw(a11y_96_tree)
+    let a11y_96_kb_audit = audit_keyboard_raw(a11y_96_tree)
+    let a11y_96_issues = []
+    let a11y_96_i = 0
+    while a11y_96_i < length of a11y_96_tree_audit.issues
+      set a11y_96_issues to append_issue(a11y_96_issues, a11y_96_tree_audit.issues[a11y_96_i])
+      set a11y_96_i to a11y_96_i + 1
+    end
+    let a11y_96_i = 0
+    while a11y_96_i < length of a11y_96_kb_audit.issues
+      set a11y_96_issues to append_issue(a11y_96_issues, a11y_96_kb_audit.issues[a11y_96_i])
+      set a11y_96_i to a11y_96_i + 1
+    end
+    let a11y_96_errors = 0
+    let a11y_96_warnings = 0
+    let a11y_96_ii = 0
+    while a11y_96_ii < length of a11y_96_issues
+      if a11y_96_issues[a11y_96_ii].severity == "error" then
+        set a11y_96_errors to a11y_96_errors + 1
+      else
+        if a11y_96_issues[a11y_96_ii].severity == "warning" then
+          set a11y_96_warnings to a11y_96_warnings + 1
+        end
+      end
+      set a11y_96_ii to a11y_96_ii + 1
+    end
+    give {passed: a11y_96_errors == 0, issue_count: length of a11y_96_issues, error_count: a11y_96_errors, warning_count: a11y_96_warnings, issues: a11y_96_issues, tree: a11y_96_tree_audit, keyboard: a11y_96_kb_audit}
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI rendering
+  // ---------------------------------------------------------------------------
+
+  to color_or(value, fallback)
+    if not (is_text(value)) then
+      give fallback
+    end
+    if length of value > 16 then
+      give fallback
+    end
+    let a11y_97_raw = value
+    if sanitize_line(a11y_97_raw) != a11y_97_raw then
+      give fallback
+    end
+    let a11y_97_c = trim_text(a11y_97_raw)
+    if length of a11y_97_c > 7 then
+      give fallback
+    end
+    if regex_is_match(a11y_97_c, "^#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])$") then
+      give a11y_97_c
+    end
+    give fallback
+  end
+
+  to parse_layout_optional_bool(value, fallback)
+    let a11y_97_p = parse_bool(value)
+    if a11y_97_p.provided then
+      if a11y_97_p.ok then
+        give a11y_97_p.value
+      end
+    end
+    give fallback
+  end
+
+  to sanitize_layout(layout)
+    let a11y_98_src = layout
+    if not (is_record(a11y_98_src)) then
+      set a11y_98_src to {}
+    end
+    let a11y_98_x = clamp_whole(a11y_98_src.x, 0, 0 - max_coord_value(), max_coord_value())
+    let a11y_98_y = clamp_whole(a11y_98_src.y, 0, 0 - max_coord_value(), max_coord_value())
+    let a11y_98_w = clamp_whole(a11y_98_src.width, 640, 0, max_frame_width_value())
+    let a11y_98_p = clamp_whole(a11y_98_src.padding, 1, 0, max_layout_padding_value())
+    let a11y_98_rh = clamp_whole(a11y_98_src.row_height, 1, 1, max_row_height_value())
+    let a11y_98_mr = clamp_whole(a11y_98_src.max_rows, max_rows_value(), 0, max_rows_value())
+    let a11y_98_h = nothing
+    if a11y_98_src.height is not nothing then
+      let a11y_98_ph = parse_number(a11y_98_src.height)
+      if a11y_98_ph.provided and a11y_98_ph.ok then
+        set a11y_98_h to clamp_whole(a11y_98_ph.value, 0, 0, max_frame_height_value())
+      end
+    end
+    let a11y_98_show = parse_layout_optional_bool(a11y_98_src.show_lines, yes)
+    give {x: a11y_98_x, y: a11y_98_y, width: a11y_98_w, height: a11y_98_h, padding: a11y_98_p, row_height: a11y_98_rh, max_rows: a11y_98_mr, show_lines: a11y_98_show, bg: color_or(a11y_98_src.background, "#101418"), alt_bg: color_or(a11y_98_src.alternate_background, "#161c22"), selected_bg: color_or(a11y_98_src.selected_background, "#2b6cb0"), fg: color_or(a11y_98_src.text_color, "#e6edf3"), focus_fg: color_or(a11y_98_src.focus_color, "#facc15"), hidden_fg: color_or(a11y_98_src.hidden_color, "#6b7280"), rule: color_or(a11y_98_src.line_color, "#334155")}
+  end
+
+  to state_tags(node)
+    let a11y_99_tags = []
+    if node.hidden_effective == yes then
+      set a11y_99_tags to push(a11y_99_tags, "hidden")
+    end
+    if node.disabled_effective == yes then
+      set a11y_99_tags to push(a11y_99_tags, "disabled")
+    end
+    if is_number(node.level) then
+      set a11y_99_tags to push(a11y_99_tags, "level=" + to_text(node.level))
+    end
+    if node.checked is not nothing then
+      set a11y_99_tags to push(a11y_99_tags, "checked=" + safe_text(node.checked))
+    end
+    if node.expanded is not nothing then
+      set a11y_99_tags to push(a11y_99_tags, "expanded=" + to_text(node.expanded))
+    end
+    if node.selected == yes then
+      set a11y_99_tags to push(a11y_99_tags, "selected")
+    end
+    if node.pressed is not nothing then
+      set a11y_99_tags to push(a11y_99_tags, "pressed=" + safe_text(node.pressed))
+    end
+    if node.invalid is not nothing and node.invalid != "false" then
+      set a11y_99_tags to push(a11y_99_tags, "invalid=" + safe_text(node.invalid))
+    end
+    if node.required == yes then
+      set a11y_99_tags to push(a11y_99_tags, "required")
+    end
+    if node.readonly == yes then
+      set a11y_99_tags to push(a11y_99_tags, "readonly")
+    end
+    if is_number(node.tabindex) then
+      set a11y_99_tags to push(a11y_99_tags, "tabindex=" + to_text(node.tabindex))
+    end
+    if not (valid_role(node.role)) then
+      set a11y_99_tags to push(a11y_99_tags, "invalid-role")
+    end
+    give a11y_99_tags
+  end
+
+  to node_line_from_tree(tree, node, width)
+    let a11y_100_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if a11y_100_w == 0 then
+      give ""
+    end
+    if not (is_record(node)) then
+      give ""
+    end
+    if not (is_text(node.id)) then
+      give ""
+    end
+    let a11y_100_depth = node.depth
+    if a11y_100_depth > 16 then
+      set a11y_100_depth to 16
+    end
+    let a11y_100_indent = spaces(a11y_100_depth * 2)
+    let a11y_100_mark = "  "
+    if node.hidden_effective == no and node.focusable == yes and node.disabled_effective == no then
+      set a11y_100_mark to "> "
+    end
+    if node.hidden_effective == yes then
+      set a11y_100_mark to "- "
+    end
+    let a11y_100_role = node.role
+    if a11y_100_role == "" then
+      set a11y_100_role to "?"
+    end
+    let a11y_100_name = trim_text(accessible_name_inner(tree, node.id, [], 0))
+    if a11y_100_name == "" then
+      set a11y_100_name to "(unnamed)"
+    end
+    let a11y_100_tags = state_tags(node)
+    let a11y_100_line = a11y_100_indent + a11y_100_mark + "[" + a11y_100_role + "] " + a11y_100_name
+    if length of a11y_100_tags > 0 then
+      set a11y_100_line to a11y_100_line + " {" + join(a11y_100_tags, " ") + "}"
+    end
+    give fit_text(a11y_100_line, a11y_100_w)
+  end
+
+  to node_line(tree, node, width)
+    if not (is_record(node)) then
+      give ""
+    end
+    if not (is_text(node.id)) then
+      give ""
+    end
+    let a11y_100_tree = ensure_tree(tree)
+    let a11y_100_node = find_node_raw(a11y_100_tree, node.id)
+    if a11y_100_node is nothing then
+      give ""
+    end
+    give node_line_from_tree(a11y_100_tree, a11y_100_node, width)
+  end
+
+  to tui_lines(value, width)
+    let a11y_101_tree = ensure_tree(value)
+    let a11y_101_w = clamp_whole(width, 0, 0, max_text_width_value())
+    let a11y_101_out = []
+    if a11y_101_w <= 0 then
+      give a11y_101_out
+    end
+    let a11y_101_ids = preorder_raw(a11y_101_tree)
+    let a11y_101_i = 0
+    while a11y_101_i < length of a11y_101_ids
+      let a11y_101_node = find_node_raw(a11y_101_tree, a11y_101_ids[a11y_101_i])
+      if a11y_101_node is not nothing then
+        set a11y_101_out to push(a11y_101_out, node_line_from_tree(a11y_101_tree, a11y_101_node, a11y_101_w))
+      end
+      set a11y_101_i to a11y_101_i + 1
+    end
+    give a11y_101_out
+  end
+
+  to render_tui(value, width)
+    let a11y_102_lines = tui_lines(value, width)
+    if length of a11y_102_lines == 0 then
+      give ""
+    end
+    give join(a11y_102_lines, "\n")
+  end
+
+  // ---------------------------------------------------------------------------
+  // Framebuffer / WASM command streams
+  // ---------------------------------------------------------------------------
+
+  to build_frame(target, input, layout)
+    let a11y_103_tree = ensure_tree(input)
+    let a11y_103_lay = sanitize_layout(layout)
+    let a11y_103_ids = preorder_raw(a11y_103_tree)
+    let a11y_103_node_count = length of a11y_103_ids
+    let a11y_103_commands = []
+    let a11y_103_w = a11y_103_lay.width
+    if a11y_103_w <= 0 then
+      give {target: target, width: 0, height: 0, node_count: a11y_103_node_count, visible_count: 0, commands: a11y_103_commands}
+    end
+    let a11y_103_inner_w = a11y_103_w - a11y_103_lay.padding * 2
+    if a11y_103_inner_w < 0 then
+      set a11y_103_inner_w to 0
+    end
+    let a11y_103_capacity = a11y_103_lay.max_rows
+    if a11y_103_node_count < a11y_103_capacity then
+      set a11y_103_capacity to a11y_103_node_count
+    end
+    if a11y_103_inner_w <= 0 then
+      set a11y_103_capacity to 0
+    end
+    let a11y_103_h = a11y_103_lay.height
+    if a11y_103_h is nothing then
+      set a11y_103_h to a11y_103_lay.padding * 2 + a11y_103_capacity * a11y_103_lay.row_height
+    end
+    if a11y_103_h > max_frame_height_value() then
+      set a11y_103_h to max_frame_height_value()
+    end
+    if a11y_103_h < 0 then
+      set a11y_103_h to 0
+    end
+    let a11y_103_avail = a11y_103_h - a11y_103_lay.padding * 2
+    if a11y_103_avail < 0 then
+      set a11y_103_avail to 0
+    end
+    let a11y_103_row_fit = floor(a11y_103_avail / a11y_103_lay.row_height)
+    let a11y_103_rows = a11y_103_capacity
+    if a11y_103_rows > a11y_103_row_fit then
+      set a11y_103_rows to a11y_103_row_fit
+    end
+    if a11y_103_rows < 0 then
+      set a11y_103_rows to 0
+    end
+    if a11y_103_w <= 0 or a11y_103_h <= 0 then
+      give {target: target, width: a11y_103_w, height: a11y_103_h, node_count: a11y_103_node_count, visible_count: 0, commands: a11y_103_commands}
+    end
+
+    set a11y_103_commands to push(a11y_103_commands, {op: "fill_rect", x: a11y_103_lay.x, y: a11y_103_lay.y, width: a11y_103_w, height: a11y_103_h, color: a11y_103_lay.bg})
+    set a11y_103_commands to push(a11y_103_commands, {op: "push_clip", x: a11y_103_lay.x, y: a11y_103_lay.y, width: a11y_103_w, height: a11y_103_h})
+    let a11y_103_i = 0
+    while a11y_103_i < a11y_103_rows
+      let a11y_103_node = find_node_raw(a11y_103_tree, a11y_103_ids[a11y_103_i])
+      if a11y_103_node is not nothing then
+        let a11y_103_py = a11y_103_lay.y + a11y_103_lay.padding + a11y_103_i * a11y_103_lay.row_height
+        let a11y_103_row_bg = a11y_103_lay.bg
+        if a11y_103_i % 2 != 0 then
+          set a11y_103_row_bg to a11y_103_lay.alt_bg
+        end
+        if a11y_103_node.selected == yes then
+          set a11y_103_row_bg to a11y_103_lay.selected_bg
+        end
+        if a11y_103_inner_w > 0 then
+          set a11y_103_commands to push(a11y_103_commands, {op: "fill_rect", x: a11y_103_lay.x + a11y_103_lay.padding, y: a11y_103_py, width: a11y_103_inner_w, height: a11y_103_lay.row_height, color: a11y_103_row_bg})
+        end
+        if a11y_103_inner_w > 0 then
+          let a11y_103_fg = a11y_103_lay.fg
+          if a11y_103_node.hidden_effective == yes then
+            set a11y_103_fg to a11y_103_lay.hidden_fg
+          else
+            if a11y_103_node.focusable == yes and a11y_103_node.disabled_effective == no then
+              set a11y_103_fg to a11y_103_lay.focus_fg
+            end
+          end
+          let a11y_103_line = node_line_from_tree(a11y_103_tree, a11y_103_node, a11y_103_inner_w)
+          set a11y_103_commands to push(a11y_103_commands, {op: "draw_text", x: a11y_103_lay.x + a11y_103_lay.padding, y: a11y_103_py, width: a11y_103_inner_w, height: a11y_103_lay.row_height, text: a11y_103_line, color: a11y_103_fg})
+        end
+      end
+      set a11y_103_i to a11y_103_i + 1
+    end
+    set a11y_103_commands to push(a11y_103_commands, {op: "pop_clip"})
+    give {target: target, width: a11y_103_w, height: a11y_103_h, node_count: a11y_103_node_count, visible_count: a11y_103_rows, commands: a11y_103_commands}
+  end
+
+  to render_rbos_fb(nodes, layout)
+    give build_frame("rbos-fb", nodes, layout)
+  end
+
+  to render_wasm(nodes, layout)
+    give build_frame("wasm", nodes, layout)
+  end
+
+  to fb_frame(nodes, layout)
+    give render_rbos_fb(nodes, layout)
+  end
+
+  to wasm_frame(nodes, layout)
+    give render_wasm(nodes, layout)
+  end
+end
