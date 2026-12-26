@@ -1,0 +1,2145 @@
+test "constructors and normalized default state"
+  import gui_widget_button as wb
+  let b = wb.new_button("Save")
+  expect b.kind to be "button"
+  expect b.label to be "Save"
+  expect b.checked to be no
+  expect (b.selected is nothing) to be yes
+  expect b.options to be []
+  expect b.pressed to be no
+  expect b.focused to be no
+  expect b.hovered to be no
+  expect b.disabled to be no
+  let t = wb.new_toggle("Dark", yes)
+  expect t.kind to be "toggle"
+  expect t.checked to be yes
+  let c = wb.new_checkbox("Agree", no)
+  expect c.kind to be "checkbox"
+  expect c.checked to be no
+  let s = wb.new_switch("Sync", yes)
+  expect s.kind to be "switch"
+  expect s.checked to be yes
+  let r = wb.new_radio("Accept")
+  expect r.kind to be "radio"
+  expect r.label to be "Accept"
+  expect r.options to be ["Accept"]
+  expect r.selected to be 0
+  expect r.checked to be yes
+  let g = wb.new_radio_group(["One", "Two", "Three"], 1)
+  expect g.kind to be "radio"
+  expect g.label to be ""
+  expect g.options to be ["One", "Two", "Three"]
+  expect g.selected to be 1
+  expect g.checked to be yes
+  let none = wb.new_radio_group(["A", "B"], "bad")
+  expect (none.selected is nothing) to be yes
+  expect none.checked to be no
+  let empty = wb.new_radio_group([], 0)
+  expect empty.options to be []
+  expect (empty.selected is nothing) to be yes
+  expect empty.checked to be no
+  let weird = wb.new_toggle("X", "yes")
+  expect weird.checked to be no
+end
+
+test "button press release click focus hover transitions"
+  import gui_widget_button as wb
+  let base = wb.new_button("Go")
+  let pressed = wb.press(base)
+  expect pressed.pressed to be yes
+  expect wb.is_pressed(pressed) to be yes
+  expect base.pressed to be no
+  let released = wb.release(pressed)
+  expect released.pressed to be no
+  let clicked = wb.click(released)
+  expect clicked.checked to be no
+  expect clicked.pressed to be no
+  expect wb.activate(clicked).kind to be "button"
+  let focused = wb.focus(base)
+  expect focused.focused to be yes
+  expect wb.is_focused(focused) to be yes
+  expect wb.blur(focused).focused to be no
+  let hovered = wb.hover(base)
+  expect hovered.hovered to be yes
+  expect wb.unhover(hovered).hovered to be no
+  expect wb.is_checked(base) to be no
+  expect wb.is_disabled(base) to be no
+  expect wb.toggle(base).kind to be "button"
+  expect wb.set_checked(base, yes).checked to be no
+end
+
+test "toggle checkbox switch click and set_checked"
+  import gui_widget_button as wb
+  let t = wb.new_toggle("Dark", no)
+  let t1 = wb.click(t)
+  expect t1.checked to be yes
+  expect t.checked to be no
+  let t2 = wb.click(t1)
+  expect t2.checked to be no
+  expect wb.toggle(t).checked to be yes
+  expect wb.set_checked(t, yes).checked to be yes
+  expect wb.set_checked(t, no).checked to be no
+  expect wb.set_checked(t, "yes").checked to be no
+  expect wb.set_checked(t, nothing).checked to be no
+  let c = wb.new_checkbox("Agree", no)
+  expect wb.click(c).checked to be yes
+  expect wb.activate(wb.click(c)).checked to be no
+  let sw = wb.new_switch("Wifi", no)
+  expect wb.click(sw).checked to be yes
+  expect wb.set_checked(sw, yes).checked to be yes
+  let pressed_toggle = wb.press(sw)
+  let clicked_while_pressed = wb.click(pressed_toggle)
+  expect clicked_while_pressed.checked to be yes
+  expect clicked_while_pressed.pressed to be no
+end
+
+test "disabled controls ignore all interactions"
+  import gui_widget_button as wb
+  let base = wb.new_checkbox("Agree", yes)
+  let active = wb.focus(wb.hover(wb.press(base)))
+  let off = wb.disable(active)
+  expect off.disabled to be yes
+  expect off.pressed to be no
+  expect off.focused to be no
+  expect wb.is_disabled(off) to be yes
+  expect wb.press(off).pressed to be no
+  expect wb.click(off).checked to be yes
+  expect wb.set_checked(off, no).checked to be yes
+  expect wb.focus(off).focused to be no
+  expect wb.hover(off).hovered to be no
+  expect wb.select_option(off, 0).kind to be "checkbox"
+  expect wb.handle_key(off, "space").checked to be yes
+  let on = wb.enable(off)
+  expect on.disabled to be no
+  expect on.checked to be yes
+  expect wb.click(on).checked to be no
+  let flagged = wb.set_disabled(base, no)
+  expect flagged.disabled to be no
+  expect wb.set_disabled(base, yes).disabled to be yes
+  let r = wb.new_radio_group(["A", "B"], 1)
+  let rd = wb.disable(r)
+  expect wb.select_option(rd, 0).selected to be 1
+  expect wb.next_option(rd).selected to be 1
+  expect wb.prev_option(rd).selected to be 1
+end
+
+test "radio selection navigation and helpers"
+  import gui_widget_button as wb
+  let g = wb.new_radio_group(["Alpha", "Beta", "Gamma"], 0)
+  expect wb.selected_option(g) to be "Alpha"
+  let g1 = wb.click(g)
+  expect g1.selected to be 0
+  let g2 = wb.select_option(g, 2)
+  expect g2.selected to be 2
+  expect wb.selected_option(g2) to be "Gamma"
+  expect wb.select_option(g, -5).selected to be 0
+  expect wb.select_option(g, 1e308).selected to be 2
+  expect wb.select_option(g, 1.9).selected to be 1
+  expect wb.select_option(g, "x").selected to be 0
+  expect wb.select_option(g, nothing).selected to be 0
+  expect wb.next_option(g2).selected to be 0
+  expect wb.next_option(g).selected to be 1
+  expect wb.prev_option(g).selected to be 2
+  expect wb.prev_option(wb.select_option(g, 1)).selected to be 0
+  let unselected = wb.set_checked(g, no)
+  expect (unselected.selected is nothing) to be yes
+  expect unselected.checked to be no
+  expect wb.click(unselected).selected to be 0
+  expect wb.set_checked(g, yes).selected to be 0
+  let o0 = wb.option_at(g, 0)
+  expect o0.found to be yes
+  expect o0.value to be "Alpha"
+  expect wb.option_at(g, 2.9).value to be "Gamma"
+  expect wb.option_at(g, 3).found to be no
+  expect wb.option_at(g, -1).found to be no
+  expect wb.option_at(g, "0").found to be no
+  expect wb.option_at(g, nothing).found to be no
+  expect (wb.selected_option(wb.new_button("x")) is nothing) to be yes
+  expect (wb.selected_option(wb.new_radio_group([], 0)) is nothing) to be yes
+  let empty_radio = wb.new_radio_group([], 0)
+  expect wb.click(empty_radio).checked to be no
+  expect wb.set_checked(empty_radio, yes).checked to be no
+  expect wb.next_option(empty_radio).kind to be "radio"
+  expect wb.prev_option(empty_radio).kind to be "radio"
+end
+
+test "keyboard handling for activation navigation and blur"
+  import gui_widget_button as wb
+  let cb = wb.focus(wb.new_checkbox("Agree", no))
+  expect wb.handle_key(cb, "space").checked to be yes
+  expect wb.handle_key(cb, " ").checked to be yes
+  expect wb.handle_key(cb, "enter").checked to be yes
+  expect wb.handle_key(cb, "Enter").checked to be yes
+  expect wb.handle_key(cb, "return").checked to be yes
+  expect wb.handle_key(cb, "tab").checked to be no
+  expect wb.handle_key(cb, "escape").focused to be no
+  expect wb.handle_key(cb, nothing).checked to be no
+  expect wb.handle_key(cb, 42).checked to be no
+  let radio = wb.new_radio_group(["A", "B", "C"], 0)
+  expect wb.handle_key(radio, "right").selected to be 1
+  expect wb.handle_key(radio, "down").selected to be 1
+  expect wb.handle_key(radio, "ArrowRight").selected to be 1
+  expect wb.handle_key(radio, "ArrowDown").selected to be 1
+  expect wb.handle_key(radio, "left").selected to be 2
+  expect wb.handle_key(radio, "up").selected to be 2
+  expect wb.handle_key(radio, "ArrowLeft").selected to be 2
+  expect wb.handle_key(radio, "ArrowUp").selected to be 2
+  expect wb.handle_key(radio, "space").selected to be 0
+  expect wb.next_option(wb.new_button("b")).kind to be "button"
+  expect wb.prev_option(wb.new_button("b")).kind to be "button"
+end
+
+test "malformed state normalization and scalar bounds"
+  import gui_widget_button as wb
+  let a = wb.clamp_state(nothing)
+  expect a.kind to be "button"
+  expect a.label to be ""
+  expect a.checked to be no
+  expect (a.selected is nothing) to be yes
+  expect a.options to be []
+  expect a.pressed to be no
+  expect a.focused to be no
+  expect a.hovered to be no
+  expect a.disabled to be no
+  let b = wb.clamp_state("bad")
+  expect b.kind to be "button"
+  let c = wb.clamp_state({kind: "unknown", label: "  a\nb\tc\rd  ", checked: "x", disabled: "no", pressed: 1, focused: [], hovered: {}, options: "none", selected: 4})
+  expect c.kind to be "button"
+  expect c.label to be "  a b c d  "
+  expect c.checked to be no
+  expect c.disabled to be no
+  expect c.pressed to be no
+  expect c.focused to be no
+  expect c.hovered to be no
+  expect c.options to be []
+  expect (c.selected is nothing) to be yes
+  let d = wb.clamp_state({kind: "radio", label: 123, options: ["a", "b", "c"], selected: 1e308, checked: no, disabled: yes, pressed: yes, focused: yes, hovered: yes})
+  expect d.kind to be "radio"
+  expect d.label to be "123"
+  expect d.options to be ["a", "b", "c"]
+  expect d.selected to be 2
+  expect d.checked to be yes
+  expect d.disabled to be yes
+  expect d.pressed to be no
+  expect d.focused to be no
+  expect d.hovered to be no
+  let e = wb.clamp_state({kind: "radio", options: ["a", "b"], selected: -10})
+  expect e.selected to be 0
+  expect e.checked to be yes
+  let f = wb.clamp_state({kind: "radio", options: ["a", "b"], selected: "0"})
+  expect (f.selected is nothing) to be yes
+  expect f.checked to be no
+  let frac = wb.clamp_state({kind: "radio", options: ["a", "b", "c"], selected: 2.9})
+  expect frac.selected to be 2
+  let g = wb.clamp_state({kind: "checkbox", checked: yes, selected: 3})
+  expect g.kind to be "checkbox"
+  expect g.checked to be yes
+  expect (g.selected is nothing) to be yes
+  let huge = wb.clamp_state({kind: "radio", options: ["a"], selected: 1e308})
+  expect huge.selected to be 0
+  expect wb.clamp_whole("x", 7, 0, 10) to be 7
+  expect wb.clamp_whole(nothing, 7, 0, 10) to be 7
+  expect wb.clamp_whole(1e308, 7, 0, 10) to be 10
+  expect wb.clamp_whole(0 - 1e308, 7, 0, 10) to be 0
+  expect wb.clamp_whole(4.9, 7, 0, 10) to be 4
+  expect wb.clamp_whole("x", 4.9, 0, 10) to be 4
+  expect wb.clamp_whole("x", 1e308, 0, 10) to be 10
+  expect wb.clamp_whole("x", 0 - 5, 0, 10) to be 0
+  expect wb.clamp_whole("x", "bad", 0, 10) to be 0
+  expect wb.clamp_whole("x", "bad", 2, 10) to be 2
+  expect wb.clamp_whole(7, 0, 10, 0) to be 7
+  expect wb.clamp_whole(15, 0, 10, 0) to be 10
+  expect wb.clamp_whole(0 - 1, 0, 10, 0) to be 0
+  expect wb.clamp_whole(5, 2.9, 3, 3) to be 3
+  // Invalid/out-of-range/fractional fallback is clamped/normalized, never leaked.
+  expect wb.clamp_whole("x", 9.7, 1, 5) to be 5
+  expect wb.clamp_whole("x", -9.7, 1, 5) to be 1
+  expect wb.clamp_whole("x", 3.2, 5, 1) to be 3
+  expect wb.clamp_whole("x", 4.9, 0, 3) to be 3
+  expect wb.clamp_whole("x", "bad", -2, -1) to be -2
+  // Fractional/out-of-range fallback must not leak; reversed/invalid bounds normalized.
+  expect wb.clamp_whole("x", 99.9, 0, 10) to be 10
+  expect wb.clamp_whole("x", -99.9, 0, 10) to be 0
+  expect wb.clamp_whole("x", 5.5, 10, 0) to be 5
+  expect wb.clamp_whole("x", 1e308, 10, 0) to be 10
+  expect wb.clamp_whole("x", 0 - 1e308, 10, 0) to be 0
+  expect wb.clamp_whole(3, 0, "bad", 5) to be 3
+  expect wb.clamp_whole(3, 0, 5, "bad") to be 5
+  expect wb.clamp_whole("x", 2.9, 1.9, 5.9) to be 2
+  // inf/fractional/out-of-range fallback and invalid bounds are normalized.
+  expect wb.clamp_whole("x", 1e308, 1, 5) to be 5
+  expect wb.clamp_whole("x", 0 - 1e308, 1, 5) to be 1
+  expect wb.clamp_whole("x", 2.7, 10, 1) to be 2
+  expect wb.clamp_whole(7.9, "bad", 10, 1) to be 7
+  expect wb.clamp_whole("x", "bad", 10, 1) to be 1
+  expect wb.clamp_whole("x", 9.1, 1, 5) to be 5
+  expect wb.clamp_whole("x", -9.1, 1, 5) to be 1
+  // Invalid fallback must not leak; result stays within validated bounds.
+  expect wb.clamp_whole("x", 1e308, -5, 5) to be 5
+  expect wb.clamp_whole("x", 0 - 1e308, -5, 5) to be -5
+  expect wb.clamp_whole("x", 99, 0, 10) to be 10
+  expect wb.clamp_whole("x", -9, 0, 10) to be 0
+  expect wb.clamp_whole("x", 2.2, 0, 10) to be 2
+  // inf/fractional/out-of-range fallbacks and bounds are normalized.
+  expect wb.clamp_whole(1e308, 2, 1, 3) to be 3
+  expect wb.clamp_whole(0 - 1e308, 2, 1, 3) to be 1
+  expect wb.clamp_whole("x", 1e308, -2, -1) to be -1
+  expect wb.clamp_whole("x", 0 - 1e308, -2, -1) to be -2
+  expect wb.clamp_whole("x", 9.9, 1.2, 5.8) to be 5
+  expect wb.clamp_whole("x", -9.9, 1.2, 5.8) to be 1
+  expect wb.clamp_whole("x", 3.7, 5.9, 1.1) to be 3
+  expect wb.clamp_whole(5, 0, 1e308, 0 - 1e308) to be 0
+  expect wb.clamp_whole("x", 1e308, 0, 10) to be 10
+  expect wb.clamp_whole("x", 0 - 1e308, 0, 10) to be 0
+  expect wb.clamp_whole("x", 2.4, 0, 10) to be 2
+  expect wb.clamp_whole("x", 9.9, 0, 10) to be 9
+  expect wb.clamp_whole(5.7, "bad", 2.9, 9.1) to be 5
+  expect wb.bool_or(yes, no) to be yes
+  expect wb.bool_or(no, yes) to be no
+  expect wb.bool_or("yes", yes) to be yes
+end
+
+test "UTF-8 grapheme text helpers and marker fitting"
+  import gui_widget_button as wb
+  let s = "héllo"
+  expect wb.text_width(s) to be 5
+  expect wb.truncate_text(s, 4) to be "héll"
+  expect wb.fit_text(s, 4) to be "héll"
+  // Width-aware truncation: CJK/emoji consume terminal columns, not grapheme count.
+  expect wb.truncate_text("aé中🙂z", 3) to be "aé"
+  expect wb.fit_text("aé中🙂z", 3) to be "aé "
+  expect wb.fit_text("中", 4) to be "中  "
+  expect wb.fit_text("🙂🙂", 1) to be " "
+  expect wb.fit_text("🙂🙂🙂", 2) to be "🙂"
+  expect wb.text_width(wb.fit_text("🙂🙂🙂", 2)) to be 2
+  expect wb.truncate_text("héllo", 0) to be ""
+  expect wb.fit_text("héllo", 0) to be ""
+  expect wb.fit_text("héllo", -3) to be ""
+  expect wb.fit_text("héllo", 1e308) to be "héllo" + wb.spaces(4091)
+  expect wb.text_width(wb.fit_text("🙂", 1e308)) to be 4096
+  expect wb.safe_text(nothing) to be ""
+  expect wb.safe_text(yes) to be "yes"
+  expect wb.safe_text(no) to be "no"
+  expect wb.safe_text(42) to be "42"
+  expect wb.safe_text("x") to be "x"
+  expect wb.safe_text([1, 2]) to be "[1, 2]"
+  expect wb.safe_text({a: 1}) to be "{a: 1}"
+  let fn = to(x)
+    give x
+  end
+  expect wb.safe_text(fn) to be ""
+  expect wb.sanitize_line("a\nb\tc\rd") to be "a b c d"
+  expect wb.text_width("a\nb\tc\rd") to be 7
+  expect wb.spaces(3) to be "   "
+  expect wb.spaces(0) to be ""
+  expect wb.spaces(-5) to be ""
+  expect wb.spaces(1e308) to be wb.spaces(4096)
+  expect wb.marker_text("> ") to be "> "
+  expect wb.marker_text("") to be "> "
+  expect wb.marker_text(nothing) to be "> "
+  expect wb.marker_text("abcdefghij") to be "abcdefgh"
+  expect wb.marker_text("🙂🙂🙂🙂🙂🙂🙂🙂🙂") to be "🙂🙂🙂🙂"
+  expect wb.text_width(wb.marker_text("🙂🙂🙂🙂🙂🙂🙂🙂🙂")) to be 8
+end
+
+test "terminal display-cell width for wide combining and emoji clusters"
+  import gui_widget_button as wb
+  expect wb.text_width("abc") to be 3
+  expect wb.text_width("中") to be 2
+  expect wb.text_width("中中") to be 4
+  expect wb.text_width("é") to be 1
+  expect wb.text_width("e\u0301") to be 1
+  expect wb.text_width("中\u0301") to be 2
+  expect wb.text_width("🙂") to be 2
+  expect wb.text_width("🙂🙂") to be 4
+  expect wb.text_width("👨\u200d👩\u200d👧\u200d👦") to be 2
+  expect wb.text_width("❤\ufe0f") to be 2
+  expect wb.text_width("❤") to be 1
+  expect wb.text_width("1\ufe0f\u20e3") to be 2
+  expect wb.text_width("🇺🇸") to be 2
+  expect wb.truncate_text("中中中", 4) to be "中中"
+  expect wb.truncate_text("🙂 a", 2) to be "🙂"
+  expect wb.truncate_text("éé", 1) to be "é"
+  expect wb.fit_text("中a", 4) to be "中a "
+  expect wb.text_width(wb.fit_text("中a", 4)) to be 4
+  // explicit combining/ZWJ/wide/emoji cases
+  expect wb.text_width("á̧") to be 1
+  expect wb.truncate_text("á̧b", 1) to be "á̧"
+  expect wb.text_width("👩‍💻") to be 2
+  expect wb.truncate_text("👩‍💻x", 2) to be "👩‍💻"
+  expect wb.fit_text("👩‍💻x", 3) to be "👩‍💻x"
+  expect wb.text_width("漢字") to be 4
+  expect wb.truncate_text("漢字", 3) to be "漢"
+  expect wb.fit_text("漢字", 3) to be "漢 "
+  // mixed wide+combining+emoji+ZWJ do not overrun display width
+  let mix = "A中é🙂👩‍💻Z"
+  expect wb.text_width(mix) to be 9
+  expect wb.text_width(wb.truncate_text(mix, 6)) to be 6
+  expect wb.text_width(wb.fit_text(mix, 6)) to be 6
+  expect wb.fit_text(mix, 6) to be "A中é🙂"
+end
+
+test "TUI widget text for all control kinds"
+  import gui_widget_button as wb
+  expect wb.widget_text(wb.new_button("Go")) to be "[Go]"
+  expect wb.widget_text(wb.new_toggle("Dark", yes)) to be "(ON) Dark"
+  expect wb.widget_text(wb.new_toggle("Dark", no)) to be "(OFF) Dark"
+  expect wb.widget_text(wb.new_checkbox("Agree", yes)) to be "[x] Agree"
+  expect wb.widget_text(wb.new_checkbox("Agree", no)) to be "[ ] Agree"
+  expect wb.widget_text(wb.new_radio("Accept")) to be "(*) Accept"
+  expect wb.widget_text(wb.set_checked(wb.new_radio("Accept"), no)) to be "( ) Accept"
+  expect wb.widget_text(wb.new_switch("Sync", yes)) to be "<ON> Sync"
+  expect wb.widget_text(wb.new_switch("Sync", no)) to be "<OFF> Sync"
+  let group = wb.new_radio_group(["One", "Two"], 1)
+  expect wb.widget_text(group) to be "(*) Two"
+  expect wb.entry_text(group, 0) to be "( ) One"
+  expect wb.entry_text(group, 1) to be "(*) Two"
+  expect wb.entry_text(group, 99) to be "( ) "
+  expect wb.entry_text(group, "x") to be "( ) "
+  let label_with_break = wb.new_checkbox("Line1\nLine2\tX", no)
+  expect wb.widget_text(label_with_break) to be "[ ] Line1 Line2 X"
+end
+
+test "TUI lines and rendering with Unicode and bounds"
+  import gui_widget_button as wb
+  let t = wb.new_toggle("中", yes)
+  expect wb.render_tui(t, 8) to be "(ON) 中 "
+  expect wb.text_width(wb.render_tui(t, 8)) to be 8
+  // CJK/emoji must not overflow requested display columns.
+  expect wb.text_width(wb.render_tui(wb.new_toggle("中中", yes), 8)) to be 8
+  expect wb.render_tui(wb.new_toggle("中中", yes), 8) to be "(ON) 中 "
+  expect wb.text_width(wb.render_tui(wb.new_button("🙂"), 6)) to be 6
+  expect wb.render_tui(wb.new_button("🙂"), 6) to be "[🙂]  "
+  let group = wb.new_radio_group(["Alpha", "Beta", "Gamma"], 1)
+  expect wb.tui_lines(group, 8) to be ["( ) Alph", "(*) Beta", "( ) Gamm"]
+  expect wb.render_tui(group, 10) to be "( ) Alpha \n(*) Beta  \n( ) Gamma "
+  expect wb.tui_lines(group, 0) to be ["", "", ""]
+  expect wb.tui_lines(group, -5) to be ["", "", ""]
+  let cb = wb.new_checkbox("é🙂", no)
+  expect wb.tui_lines(cb, 4) to be ["[ ] "]
+  expect wb.tui_lines(cb, 10) to be ["[ ] é🙂   "]
+  expect wb.text_width(wb.tui_lines(cb, 10)[0]) to be 10
+  let single = wb.new_radio("Only")
+  expect wb.tui_lines(single, 12) to be ["(*) Only    "]
+  expect wb.tui_lines(wb.new_button("x"), 1e308)[0] to be "[x]" + wb.spaces(4093)
+  // Combining + ZWJ + wide labels in TUI never exceed requested width.
+  let combo = wb.new_button("é👩‍💻中")
+  expect wb.text_width(wb.render_tui(combo, 8)) to be 8
+  expect wb.render_tui(combo, 8) to be "[é👩‍💻中] "
+  expect wb.text_width(wb.render_tui(combo, 7)) to be 7
+  expect wb.render_tui(combo, 7) to be "[é👩‍💻中]"
+  expect wb.text_width(wb.render_tui(combo, 6)) to be 6
+  expect wb.render_tui(combo, 6) to be "[é👩‍💻中"
+  let many = wb.tui_many([wb.new_button("A"), wb.new_toggle("B", yes), group], 6)
+  expect (length of many) to be 5
+  expect many[0] to be "[A]   "
+  expect many[1] to be "(ON) B"
+  expect many[2] to be "( ) Al"
+  expect wb.render_tui_many([wb.new_button("A"), wb.new_button("B")], 4) to be "[A] \n[B] "
+  expect wb.tui_many("bad", 4) to be []
+  expect wb.render_tui_many([], 4) to be ""
+  expect wb.render_tui_many(nothing, 4) to be ""
+end
+
+test "TUI many caps widget count"
+  import gui_widget_button as wb
+  let states = []
+  let i = 0
+  while i < 600
+    set states to push(states, wb.new_button("x"))
+    set i to i + 1
+  end
+  let lines = wb.tui_many(states, 4)
+  expect (length of lines) to be 512
+end
+
+test "options and labels are bounded and copied"
+  import gui_widget_button as wb
+  let opts = []
+  let i = 0
+  while i < 600
+    set opts to push(opts, "o" + to_text(i))
+    set i to i + 1
+  end
+  let snapshot = ["o0", "o1", "o2", "o3"]
+  let group = wb.new_radio_group(opts, 3)
+  expect (length of group.options) to be 512
+  expect group.selected to be 3
+  // Mutate source after construction; group must remain isolated.
+  append("opts", "later")
+  expect (length of opts) to be 601
+  expect group.options[0] to be snapshot[0]
+  expect group.options[1] to be snapshot[1]
+  expect group.options[2] to be snapshot[2]
+  expect group.options[3] to be snapshot[3]
+  expect (length of group.options) to be 512
+  // Mutate a copied reference; original group must not see it.
+  let group_options_ref = group.options
+  append("group_options_ref", "LOCAL")
+  expect (length of group_options_ref) to be 513
+  expect (length of group.options) to be 512
+  expect group.options[511] to be "o511"
+  expect group.options[0] to be snapshot[0]
+  expect wb.selected_option(group) to be "o3"
+  let lines_after_mut = wb.tui_lines(group, 10)
+  expect (length of lines_after_mut) to be 512
+  expect lines_after_mut[0] to be "( ) o0    "
+  // Mutating original input list elements/shape does not alias normalized state.
+  let opts2 = ["A", "B", "C"]
+  let g2 = wb.new_radio_group(opts2, 0)
+  append("opts2", "D")
+  expect (length of opts2) to be 4
+  expect g2.options to be ["A", "B", "C"]
+  let g2opts = g2.options
+  append("g2opts", "X")
+  expect g2.options to be ["A", "B", "C"]
+  let long = ""
+  let j = 0
+  while j < 4200
+    set long to long + "a"
+    set j to j + 1
+  end
+  let cb = wb.new_checkbox(long, no)
+  expect wb.text_width(cb.label) to be 4096
+  expect (length of cb.label) to be 4096
+  expect (length of wb.tui_lines(cb, 1e308)[0]) to be 4096
+  let wide_label = ""
+  let k = 0
+  while k < 1200
+    set wide_label to wide_label + "中"
+    set k to k + 1
+  end
+  let wide_cb = wb.new_checkbox(wide_label, no)
+  expect (length of wide_cb.label) to be 1200
+  expect wb.text_width(wide_cb.label) to be 2400
+  let safe_wide = wb.tui_lines(wide_cb, 11)[0]
+  expect wb.text_width(safe_wide) to be 11
+  expect (length of safe_wide) to be 8
+  expect safe_wide to be "[ ] 中中中 "
+end
+
+test "adversarial inputs are bounded before serialization and copying"
+  import gui_widget_button as wb
+  let huge = []
+  let i = 0
+  while i < 2000
+    set huge to push(huge, "item" + to_text(i))
+    set i to i + 1
+  end
+  expect wb.safe_text(huge) to be "[...]"
+  let deep = "leaf"
+  let d = 0
+  while d < 120
+    set deep to [deep]
+    set d to d + 1
+  end
+  expect wb.safe_text(deep) to be "[...]"
+  expect wb.new_checkbox(deep, no).label to be "[...]"
+  let bad_list = ["ok", huge]
+  expect wb.safe_text(bad_list) to be "[...]"
+  let bad_rec = {a: huge}
+  expect wb.safe_text(bad_rec) to be "{...}"
+  let long_text = ""
+  let j = 0
+  while j < 5000
+    set long_text to long_text + "a"
+    set j to j + 1
+  end
+  expect (length of wb.sanitize_line(long_text)) to be 4096
+  let controls = wb.sanitize_line("a\u001b[31mb\u0007c\u007fd\u0000e")
+  expect controls to be "a [31mb c d e"
+  let crlf = wb.sanitize_line("a\r\nb")
+  expect crlf to be "a  b"
+  let many_controls = ""
+  let m = 0
+  while m < 5000
+    set many_controls to many_controls + "\u001b"
+    set m to m + 1
+  end
+  let clean_controls = wb.sanitize_line(many_controls)
+  expect (length of clean_controls) to be 4096
+  let rendered = wb.render_tui_many([wb.new_checkbox(long_text, no)], 1e308)
+  expect wb.text_width(rendered) to be 4096
+  expect (length of rendered) to be 4096
+
+  // Deep/complex option labels are bounded before full serialization/copy.
+  let deep_opt = "x"
+  let dd = 0
+  while dd < 80
+    set deep_opt to [deep_opt]
+    set dd to dd + 1
+  end
+  let opts2 = [deep_opt, "ok", huge]
+  let g2 = wb.new_radio_group(opts2, 1)
+  expect g2.options[0] to be "[...]"
+  expect g2.options[1] to be "ok"
+  expect g2.options[2] to be "[...]"
+  let deep_label = "x"
+  let dl = 0
+  while dl < 80
+    set deep_label to [deep_label]
+    set dl to dl + 1
+  end
+  let deep_btn = wb.new_button(deep_label)
+  expect deep_btn.label to be "[...]"
+  // Control chars inside color-like label inputs are sanitized.
+  let evil_label = "A]2;evilB\nC"
+  expect wb.new_button(evil_label).label to be "A ]2;evil B C"
+  // Oversized/deep options mixed with huge strings: no full stringify/copy blowup.
+  let big_str = ""
+  let bs = 0
+  while bs < 6000
+    set big_str to big_str + "z"
+    set bs to bs + 1
+  end
+  let deep2 = "leaf"
+  let d2 = 0
+  while d2 < 200
+    set deep2 to [deep2]
+    set d2 to d2 + 1
+  end
+  let opts3 = [big_str, deep2, "tail"]
+  let g3 = wb.new_radio_group(opts3, 2)
+  expect (length of g3.options[0]) to be 4096
+  expect g3.options[1] to be "[...]"
+  expect g3.options[2] to be "tail"
+  // sanitize_line handles very long strings without scanning past cap.
+  let big_clean = wb.sanitize_line(big_str)
+  expect (length of big_clean) to be 4096
+
+  // Oversized/deep option lists are rejected before per-item serialization/copy.
+  let many_opts = []
+  let mo = 0
+  while mo < 2000
+    set many_opts to push(many_opts, "opt" + to_text(mo))
+    set mo to mo + 1
+  end
+  let g_many = wb.new_radio_group(many_opts, 1)
+  expect (length of g_many.options) to be 512
+  expect g_many.options[0] to be "opt0"
+  expect g_many.options[511] to be "opt511"
+
+  let deep_opts = []
+  let dop = 0
+  while dop < 10
+    let deep_item = "x"
+    let di = 0
+    while di < 120
+      set deep_item to [deep_item]
+      set di to di + 1
+    end
+    set deep_opts to push(deep_opts, deep_item)
+    set dop to dop + 1
+  end
+  let g_deep_opts = wb.new_radio_group(deep_opts, 0)
+  expect (length of g_deep_opts.options) to be 10
+  expect g_deep_opts.options[0] to be "[...]"
+  expect g_deep_opts.options[9] to be "[...]"
+
+  // Huge text in options is bounded (no full-string replace/copy beyond cap).
+  let huge_opt = ""
+  let ho = 0
+  while ho < 8000
+    set huge_opt to huge_opt + "q"
+    set ho to ho + 1
+  end
+  let g_huge = wb.new_radio_group([huge_opt, "ok"], 0)
+  expect (length of g_huge.options[0]) to be 4096
+  expect g_huge.options[1] to be "ok"
+end
+
+test "color validation rejects malformed oversized and injection payloads"
+  import gui_widget_button as wb
+  // valid hex colors accepted
+  expect wb.color_or("#abc", "#000000") to be "#abc"
+  expect wb.color_or("#abcd", "#000000") to be "#abcd"
+  expect wb.color_or("#aabbcc", "#000000") to be "#aabbcc"
+  expect wb.color_or("#aabbccdd", "#000000") to be "#aabbccdd"
+  expect wb.color_or("#AABBCC", "#000000") to be "#AABBCC"
+  // invalid grammar falls back
+  expect wb.color_or("red", "#112233") to be "#112233"
+  expect wb.color_or("#12", "#112233") to be "#112233"
+  expect wb.color_or("#12345", "#112233") to be "#112233"
+  expect wb.color_or("#1234567", "#112233") to be "#112233"
+  expect wb.color_or("#gggggg", "#112233") to be "#112233"
+  expect wb.color_or("##112233", "#112233") to be "#112233"
+  expect wb.color_or("", "#112233") to be "#112233"
+  expect wb.color_or("   ", "#112233") to be "#112233"
+  expect wb.color_or(nothing, "#112233") to be "#112233"
+  expect wb.color_or(123, "#112233") to be "#112233"
+  // control/escape injection rejected
+  expect wb.color_or("#112233\n", "#010203") to be "#010203"
+  expect wb.color_or("#112233\r", "#010203") to be "#010203"
+  expect wb.color_or("#112233\u001b", "#010203") to be "#010203"
+  expect wb.color_or("\u001b]2;evil\u0007", "#010203") to be "#010203"
+  expect wb.color_or("#000000;drop", "#010203") to be "#010203"
+  // oversized payloads rejected without accepting prefix
+  let huge = "#"
+  let i = 0
+  while i < 5000
+    set huge to huge + "a"
+    set i to i + 1
+  end
+  expect wb.color_or(huge, "#010203") to be "#010203"
+  let big_valid_prefix = "#aabbcc"
+  let j = 0
+  while j < 2000
+    set big_valid_prefix to big_valid_prefix + "0"
+    set j to j + 1
+  end
+  expect wb.color_or(big_valid_prefix, "#010203") to be "#010203"
+  // invalid fallback also normalized to safe default
+  expect wb.color_or("#112233", "not-a-color") to be "#112233"
+  expect wb.color_or("bad", "also-bad") to be "#000000"
+
+  let b = wb.new_button("Ok")
+  let layout = {background: "#112233\u001b[31m", foreground: "rgb(0,0,0)", focus_color: huge, checked_background: "#123456", checked_foreground: "#eeeeee", disabled_background: "#010101", disabled_foreground: "nope", hover_background: "\u001b]0;bad\u0007", pressed_background: "#222222"}
+  let frame = wb.render_rbos_fb(b, layout)
+  // all colors in commands must be sanitized fallbacks (no control chars / no invalid grammar)
+  let cmds = frame.commands
+  expect cmds[0].color to be "#1b1f24"
+  expect cmds[2].color to be "#1b1f24"
+  expect cmds[3].color to be "#e6edf3"
+  // focus uses focus_color; disabled/hover/pressed not active here
+  let focused = wb.render_rbos_fb(wb.focus(b), layout)
+  let fcmds = focused.commands
+  expect fcmds[5].color to be "#f6ad55"
+end
+
+test "rbos framebuffer frame for button states"
+  import gui_widget_button as wb
+  let b = wb.new_button("Save")
+  let layout = {x: 10, y: 20, width: 80, height: 24, padding: 4, line_height: 20, background: "#000000", foreground: "#ffffff", focus_color: "#ffaa00", checked_background: "#123456", checked_foreground: "#eeeeee", disabled_background: "#010101", disabled_foreground: "#777777", hover_background: "#111111", pressed_background: "#222222"}
+  let frame = wb.render_rbos_fb(b, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.kind to be "button"
+  expect frame.width to be 80
+  expect frame.height to be 24
+  expect frame.checked to be no
+  expect (frame.selected is nothing) to be yes
+  expect frame.disabled to be no
+  expect frame.label to be "Save"
+  let cmds = frame.commands
+  expect (length of cmds) to be 5
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 10
+  expect cmds[0].y to be 20
+  expect cmds[0].width to be 80
+  expect cmds[0].height to be 24
+  expect cmds[0].color to be "#000000"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[1].x to be 10
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[2].y to be 20
+  expect cmds[2].height to be 20
+  expect cmds[2].color to be "#000000"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].x to be 14
+  expect cmds[3].y to be 20
+  expect cmds[3].width to be 72
+  expect cmds[3].height to be 20
+  expect cmds[3].text to be wb.fit_text("[Save]", 72)
+  expect cmds[3].color to be "#ffffff"
+  expect cmds[4].op to be "pop_clip"
+  let focused = wb.focus(b)
+  let ff = wb.render_rbos_fb(focused, layout)
+  expect (length of ff.commands) to be 6
+  expect ff.commands[5].op to be "fill_rect"
+  expect ff.commands[5].x to be 10
+  expect ff.commands[5].y to be 43
+  expect ff.commands[5].width to be 80
+  expect ff.commands[5].height to be 1
+  expect ff.commands[5].color to be "#ffaa00"
+  let hovered = wb.hover(b)
+  let hf = wb.render_rbos_fb(hovered, layout)
+  expect hf.commands[2].color to be "#111111"
+  let pressed = wb.press(b)
+  let pf = wb.render_rbos_fb(pressed, layout)
+  expect pf.commands[2].color to be "#222222"
+  let checked = wb.click(wb.new_checkbox("Agree", no))
+  let cf = wb.render_rbos_fb(checked, layout)
+  expect cf.commands[2].color to be "#123456"
+  expect cf.commands[3].color to be "#eeeeee"
+  expect cf.commands[3].text to be wb.fit_text("[x] Agree", 72)
+  let disabled = wb.disable(wb.focus(wb.press(b)))
+  let df = wb.render_rbos_fb(disabled, layout)
+  expect (length of df.commands) to be 5
+  expect df.commands[0].color to be "#010101"
+  expect df.commands[2].color to be "#010101"
+  expect df.commands[3].color to be "#777777"
+end
+
+test "rbos framebuffer radio group clipping and overflow"
+  import gui_widget_button as wb
+  let group = wb.new_radio_group(["One", "Two", "Three", "Four"], 2)
+  let layout = {x: 0, y: 0, width: 40, height: 30, padding: 2, line_height: 20, checked_background: "#abcdef"}
+  let frame = wb.render_rbos_fb(group, layout)
+  expect frame.kind to be "radio"
+  expect frame.selected to be 2
+  expect frame.checked to be yes
+  expect (length of frame.commands) to be 7
+  expect frame.commands[0].op to be "fill_rect"
+  expect frame.commands[1].op to be "push_clip"
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].y to be 0
+  expect frame.commands[2].height to be 20
+  expect frame.commands[2].color to be "#1b1f24"
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].text to be wb.fit_text("( ) One", 36)
+  expect frame.commands[4].op to be "fill_rect"
+  expect frame.commands[4].y to be 20
+  expect frame.commands[4].height to be 10
+  expect frame.commands[4].color to be "#1b1f24"
+  expect frame.commands[5].op to be "draw_text"
+  expect frame.commands[5].text to be wb.fit_text("( ) Two", 36)
+  expect frame.commands[6].op to be "pop_clip"
+  let tall = wb.render_rbos_fb(group, {width: 40, height: 50, padding: 0, line_height: 20, checked_background: "#abcdef"})
+  expect (length of tall.commands) to be 9
+  expect tall.commands[6].op to be "fill_rect"
+  expect tall.commands[6].y to be 40
+  expect tall.commands[6].color to be "#abcdef"
+  expect tall.commands[7].op to be "draw_text"
+  expect tall.commands[7].text to be wb.fit_text("(*) Three", 40)
+  let clipped = wb.render_rbos_fb(group, {width: 40, height: 20, line_height: 20})
+  expect (length of clipped.commands) to be 5
+  let tiny = wb.render_rbos_fb(group, {width: 40, height: 5, line_height: 20, padding: 0})
+  expect (length of tiny.commands) to be 5
+  expect tiny.commands[2].height to be 5
+  let huge_group = wb.new_radio_group(["a", "b"], 0)
+  let hf = wb.render_rbos_fb(huge_group, {width: 40, height: 1e308, line_height: 1})
+  expect hf.height to be 4096
+  expect (length of hf.commands) to be 7
+end
+
+test "rbos and WASM layout sanitization defaults and edge rectangles"
+  import gui_widget_button as wb
+  let b = wb.new_button("X")
+  let lay = wb.sanitize_layout(nothing)
+  expect lay.x to be 0
+  expect lay.y to be 0
+  expect lay.width to be 160
+  expect lay.height to be 24
+  expect lay.padding to be 6
+  expect lay.gap to be 4
+  expect lay.line_height to be 20
+  expect lay.bg to be "#1b1f24"
+  expect lay.fg to be "#e6edf3"
+  expect lay.checked_bg to be "#2b6cb0"
+  expect lay.checked_fg to be "#ffffff"
+  expect lay.disabled_bg to be "#111317"
+  expect lay.disabled_fg to be "#6b7280"
+  expect lay.hover_bg to be "#242a31"
+  expect lay.pressed_bg to be "#1f4f80"
+  expect lay.focus_color to be "#f6ad55"
+  let over = wb.sanitize_layout({x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308, padding: 999, gap: -2, line_height: 1e308, background: "", foreground: 5, checked_background: "  "})
+  expect over.x to be 1000000
+  expect over.y to be -1000000
+  expect over.width to be 4096
+  expect over.height to be 4096
+  expect over.padding to be 64
+  expect over.gap to be 0
+  expect over.line_height to be 256
+  expect over.bg to be "#1b1f24"
+  expect over.fg to be "#e6edf3"
+  expect over.checked_bg to be "#2b6cb0"
+  expect wb.color_or("#abc", "#000000") to be "#abc"
+  expect wb.color_or("#abcd", "#000000") to be "#abcd"
+  expect wb.color_or("#aAbBcC", "#000000") to be "#aAbBcC"
+  expect wb.color_or("#aabbccdd", "#000000") to be "#aabbccdd"
+  expect wb.color_or("red", "#000000") to be "#000000"
+  expect wb.color_or("#12", "#000000") to be "#000000"
+  expect wb.color_or("#12345", "#000000") to be "#000000"
+  expect wb.color_or("#gggggg", "#000000") to be "#000000"
+  expect wb.color_or(" #fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff ", "#000000") to be "#000000"
+  expect wb.color_or("#fff\n", "#000000") to be "#000000"
+  expect wb.color_or("\u001b[31m#fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff\u001b[0m", "#000000") to be "#000000"
+  expect wb.color_or(42, "#000000") to be "#000000"
+  expect wb.color_or(nothing, "#000000") to be "#000000"
+  expect wb.color_or(["#fff"], "#000000") to be "#000000"
+  let huge_color = ""
+  let hc = 0
+  while hc < 5000
+    set huge_color to huge_color + "a"
+    set hc to hc + 1
+  end
+  expect wb.color_or(huge_color, "#000000") to be "#000000"
+  expect wb.color_or("#fff", "\u001b[31mbad") to be "#fff"
+  expect wb.color_or("bad", "\u001b[31mbad") to be "#000000"
+  expect wb.color_or("#fff", 42) to be "#fff"
+  expect wb.color_or("bad", 42) to be "#000000"
+  let evil_layout = wb.sanitize_layout({background: "\u001b[31m#ffffff", foreground: huge_color, focus_color: "#zzz", checked_background: "#12", checked_foreground: "#fff\u0007", disabled_background: "red", disabled_foreground: "#000", hover_background: "#0000000000", pressed_background: "#0a0b0c"})
+  expect evil_layout.bg to be "#1b1f24"
+  expect evil_layout.fg to be "#e6edf3"
+  expect evil_layout.focus_color to be "#f6ad55"
+  expect evil_layout.checked_bg to be "#2b6cb0"
+  expect evil_layout.checked_fg to be "#ffffff"
+  expect evil_layout.disabled_bg to be "#111317"
+  expect evil_layout.disabled_fg to be "#000"
+  expect evil_layout.hover_bg to be "#242a31"
+  expect evil_layout.pressed_bg to be "#0a0b0c"
+  let evil_frame = wb.render_wasm(wb.new_button("X"), {width: 20, background: "[31m#fff", foreground: 99})
+  expect evil_frame.commands[0].color to be "#1b1f24"
+  expect evil_frame.commands[3].color to be "#e6edf3"
+  // Oversized/malicious colors never leak into emitted commands.
+  let long_color = "#"
+  let lc = 0
+  while lc < 5000
+    set long_color to long_color + "f"
+    set lc to lc + 1
+  end
+  let injected = wb.render_rbos_fb(wb.new_button("X"), {width: 20, background: long_color, foreground: "rgb(0,0,0)", focus_color: "#00ff00;drop", checked_background: "#112233", checked_foreground: "#fff\n"})
+  expect injected.commands[0].color to be "#1b1f24"
+  expect injected.commands[3].color to be "#e6edf3"
+  let frac = wb.sanitize_layout({x: 2.9, y: -2.9, width: 80.8, height: 24.8, padding: 1.9, gap: 0, line_height: 10.9})
+  expect frac.x to be 2
+  expect frac.y to be -3
+  expect frac.width to be 80
+  expect frac.height to be 24
+  expect frac.padding to be 1
+  expect frac.gap to be 0
+  expect frac.line_height to be 10
+  let zero_w = wb.render_rbos_fb(b, {width: 0})
+  expect zero_w.width to be 0
+  expect (length of zero_w.commands) to be 0
+  let neg_w = wb.render_rbos_fb(b, {width: -20})
+  expect neg_w.width to be 0
+  expect (length of neg_w.commands) to be 0
+  let zero_h = wb.render_wasm(b, {width: 20, height: 0})
+  expect zero_h.height to be 0
+  expect (length of zero_h.commands) to be 0
+  let neg_h = wb.render_wasm(b, {width: 20, height: -5})
+  expect neg_h.height to be 0
+  expect (length of neg_h.commands) to be 0
+  let bad_w = wb.render_wasm(b, {width: "wide"})
+  expect bad_w.width to be 160
+  expect (length of bad_w.commands > 0) to be yes
+  let zero_pad = wb.render_wasm(b, {width: 4, padding: 0, height: 20})
+  expect zero_pad.commands[3].text to be "[X] "
+  let huge_pad = wb.render_wasm(b, {width: 10, padding: 64, height: 20})
+  expect (length of huge_pad.commands) to be 4
+  expect huge_pad.commands[3].op to be "pop_clip"
+  let frame = wb.fb_frame(b, {width: 20})
+  expect frame.target to be "rbos-fb"
+  let wasm = wb.wasm_frame(b, {width: 20})
+  expect wasm.target to be "wasm"
+  expect wasm.commands to be frame.commands
+end
+
+test "framebuffer and WASM parity with Unicode and flaky state"
+  import gui_widget_button as wb
+  let t = wb.new_toggle("中🙂", yes)
+  let lay = {x: 4, y: 4, width: 16, height: 24, padding: 2, line_height: 20, checked_background: "#0a0b0c"}
+  let fb = wb.render_rbos_fb(t, lay)
+  let wasm = wb.render_wasm(t, lay)
+  expect wasm.commands to be fb.commands
+  expect fb.commands[3].text to be wb.fit_text("(ON) 中🙂", 12)
+  expect wb.text_width(fb.commands[3].text) to be 12
+  expect (length of fb.commands[3].text) to be 10
+  let malformed = wb.render_wasm(nothing, {width: 20, height: 20})
+  expect malformed.kind to be "button"
+  expect malformed.commands[3].text to be wb.fit_text("[]", 8)
+  let bad_layout = wb.render_wasm(wb.new_button("Ok"), "bad")
+  expect bad_layout.width to be 160
+  expect bad_layout.height to be 24
+end
+
+test "aliasing and mutation isolation"
+  import gui_widget_button as wb
+  let original = wb.new_checkbox("Snap", no)
+  let focused = wb.focus(original)
+  let pressed = wb.press(focused)
+  let clicked = wb.click(pressed)
+  let disabled = wb.disable(clicked)
+  expect original.focused to be no
+  expect original.pressed to be no
+  expect original.checked to be no
+  expect focused.checked to be no
+  expect pressed.pressed to be yes
+  expect clicked.checked to be yes
+  expect clicked.pressed to be no
+  expect disabled.disabled to be yes
+  expect disabled.checked to be yes
+  let opts = ["A", "B", "C"]
+  let snapshot = ["A", "B", "C"]
+  let group = wb.new_radio_group(opts, 1)
+  let g2 = wb.select_option(group, 2)
+  let g3 = wb.next_option(g2)
+  let f1 = wb.render_rbos_fb(g2, {width: 30})
+  let l1 = wb.tui_lines(g3, 12)
+  let g4 = wb.disable(g3)
+  append("opts", "mutated")
+  set group.options to push(group.options, "local")
+  expect opts to be ["A", "B", "C", "mutated"]
+  expect group.selected to be 1
+  expect group.options to be ["A", "B", "C", "local"]
+  expect g2.selected to be 2
+  expect g2.options to be snapshot
+  expect g3.selected to be 0
+  expect g4.selected to be 0
+  expect (length of f1.commands) to be 7
+  expect (length of l1) to be 3
+  let layout = {x: 1, y: 2, width: 30, height: 24}
+  let layout_snapshot = {x: 1, y: 2, width: 30, height: 24}
+  let frames = wb.render_rbos_fb(original, layout)
+  let tui = wb.render_tui(original, 12)
+  set layout.width to 99
+  set layout.x to 99
+  expect layout.width to be 99
+  expect frames.width to be 30
+  expect frames.commands[0].x to be 1
+  expect (length of frames.commands) to be 5
+  expect tui to be "[ ] Snap    "
+  let handed = wb.clamp_state({kind: "radio", options: ["Z"], selected: 0, label: "R"})
+  let first = wb.click(handed)
+  let second = wb.select_option(handed, 0)
+  set handed.label to "MUTATED"
+  set handed.options to ["Q"]
+  expect first.label to be "R"
+  expect first.options to be ["Z"]
+  expect second.label to be "R"
+  expect second.options to be ["Z"]
+end
+
+test "integration mixed controls TUI and logs"
+  import gui_widget_button as wb
+  let b = wb.focus(wb.new_button("Run"))
+  let c = wb.new_checkbox("Verbose", yes)
+  let t = wb.new_toggle("Theme", no)
+  let s = wb.new_switch("Network", yes)
+  let r = wb.new_radio_group(["Low", "Medium", "High"], 2)
+  let d = wb.disable(wb.new_button("Delete"))
+  let flow_tui = wb.render_tui_many([b, c, t, s, r, d], 12)
+  expect flow_tui to be "[Run]       \n[x] Verbose \n(OFF) Theme \n<ON> Network\n( ) Low     \n( ) Medium  \n(*) High    \n[Delete]    "
+  expect wb.tui_lines(d, 12) to be ["[Delete]    "]
+  let updated = wb.handle_key(wb.select_option(wb.handle_key(r, "left"), 0), "left")
+  expect updated.selected to be 2
+  expect wb.text_width(wb.tui_lines(r, 12)[0]) to be 12
+  let frames = []
+  let layout = {x: 0, y: 0, width: 24, height: 20}
+  let states = [b, c, t, s, r, d]
+  let i = 0
+  while i < length of states
+    set frames to push(frames, wb.render_wasm(states[i], layout))
+    set i to i + 1
+  end
+  expect (length of frames) to be 6
+  expect frames[0].target to be "wasm"
+  expect frames[0].commands[5].color to be "#f6ad55"
+  expect frames[1].commands[2].color to be "#2b6cb0"
+  expect frames[2].checked to be no
+  expect frames[3].checked to be yes
+  expect frames[4].selected to be 2
+  expect frames[5].disabled to be yes
+end
+
+test "adversarial serialization limits and option output budget"
+  import gui_widget_button as wb
+  let huge_text = ""
+  let i = 0
+  while i < 6000
+    set huge_text to huge_text + "x"
+    set i to i + 1
+  end
+  expect (length of wb.safe_text(huge_text)) to be 4096
+  expect wb.safe_text([1, 2, 3, 4, 5, 6, 7, 8, 9]) to be "[...]"
+  expect wb.safe_text({a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9}) to be "{...}"
+  expect wb.safe_text([huge_text]) to be "[...]"
+  expect wb.safe_text({a: huge_text}) to be "{...}"
+  let long_label = huge_text
+  let raw_options = []
+  let j = 0
+  while j < 512
+    set raw_options to push(raw_options, long_label)
+    set j to j + 1
+  end
+  let group = wb.new_radio_group(raw_options, 0)
+  expect (length of group.options) to be 512
+  expect (length of group.options[0]) to be 4096
+  expect (length of group.options[511]) to be 0
+  let total = 0
+  let k = 0
+  while k < 512
+    set total to total + (length of group.options[k])
+    set k to k + 1
+  end
+  expect (total <= wb.max_options_text_value()) to be yes
+  expect total to be wb.max_options_text_value()
+  let short_options = []
+  let s = 0
+  while s < 512
+    set short_options to push(short_options, "x")
+    set s to s + 1
+  end
+  let amp_group = wb.new_radio_group(short_options, 0)
+  let states = []
+  let w = 0
+  while w < 512
+    set states to push(states, amp_group)
+    set w to w + 1
+  end
+  let lines = wb.tui_many(states, 4096)
+  expect (length of lines <= wb.max_tui_lines_value()) to be yes
+  expect ((length of lines) > 0) to be yes
+  let rendered_chars = 0
+  let li = 0
+  while li < length of lines
+    set rendered_chars to rendered_chars + (length of lines[li])
+    set li to li + 1
+  end
+  expect (rendered_chars <= wb.max_tui_graphemes_value()) to be yes
+  let rendered = wb.render_tui_many(states, 4096)
+  expect (wb.text_width(rendered) <= wb.max_tui_graphemes_value() + wb.max_tui_lines_value()) to be yes
+end
+
+test "control and format sanitization covers all C0 C1 and bidi controls"
+  import gui_widget_button as wb
+  expect wb.sanitize_line("a\u000bb\u000cc\u0085d\u2028e\u2029f") to be "a b c d e f"
+  expect wb.sanitize_line("a\u202eb\u2066c\u200ed\u200be\ufefff\u2060g\ufff9h") to be "a b c d e f g h"
+  expect wb.sanitize_line("x\u001b[31my\u0000z\u007f!") to be "x [31my z !"
+  expect wb.marker_text("\u001b[31mx") to be " [31mx"
+  expect wb.widget_text(wb.new_button("a\u001b[31mb")) to be "[a [31mb]"
+  expect wb.widget_text(wb.new_button("a\u202eb")) to be "[a b]"
+end
+
+test "display-cell width edge cases for truncation and emoji clusters"
+  import gui_widget_button as wb
+  let t = wb.new_toggle("中", yes)
+  expect wb.render_tui(t, 8) to be "(ON) 中 "
+  expect wb.text_width(wb.render_tui(t, 8)) to be 8
+  expect wb.render_tui(wb.new_toggle("e\u0301", yes), 8) to be "(ON) e\u0301  "
+  expect wb.text_width(wb.render_tui(wb.new_toggle("e\u0301", yes), 8)) to be 8
+  expect wb.fit_text("中", 1) to be " "
+  expect wb.truncate_text("中", 1) to be ""
+  expect wb.fit_text("a中", 2) to be "a "
+  expect wb.truncate_text("a中", 2) to be "a"
+  expect wb.truncate_text("👨\u200d👩\u200d👧\u200d👦x", 2) to be "👨\u200d👩\u200d👧\u200d👦"
+  expect wb.fit_text("👨\u200d👩\u200d👧\u200d👦", 1) to be " "
+  expect wb.text_width("👨\u200d👩\u200d👧\u200d👦") to be 2
+  expect wb.truncate_text("🇺🇸x", 2) to be "🇺🇸"
+  expect wb.fit_text("❤\ufe0f", 1) to be " "
+  expect wb.text_width(wb.fit_text("❤\ufe0f", 4)) to be 4
+end
+
+test "clamp_whole validates fallback bounds and reversed ranges"
+  import gui_widget_button as wb
+  expect wb.clamp_whole("x", 4.9, 10, 0) to be 4
+  expect wb.clamp_whole("x", 100, 5, 0 - 5) to be 5
+  expect wb.clamp_whole("x", 0 - 100, 5, 0 - 5) to be 0 - 5
+  expect wb.clamp_whole("x", "bad", 10, 0) to be 0
+  expect wb.clamp_whole(1e308, 7, 10, 0) to be 10
+  expect wb.clamp_whole(0 - 1e308, 7, 10, 0) to be 0
+  expect wb.clamp_whole("x", 7, 3.9, 3.1) to be 3
+  expect wb.clamp_whole("x", 2, 10, 1) to be 2
+  expect wb.clamp_whole("x", 2, "bad", 10) to be 2
+  expect wb.clamp_whole("x", 2, 1, "bad") to be 1
+end
+
+test "deliberate input mutation does not alias into normalized state"
+  import gui_widget_button as wb
+  let shared = ["A", "B", "C"]
+  let group = wb.new_radio_group(shared, 1)
+  append("shared", "MUT")
+  expect (length of shared) to be 4
+  expect (length of group.options) to be 3
+  expect group.options to be ["A", "B", "C"]
+  let handed_opts = ["Z"]
+  let handed = wb.clamp_state({kind: "radio", label: "R", options: handed_opts, selected: 0})
+  append("handed_opts", "Q")
+  expect (length of handed.options) to be 1
+  expect handed.options to be ["Z"]
+  let source = wb.new_checkbox("Snap", no)
+  let clicked = wb.click(source)
+  set source.label to "MUTATED"
+  set source.checked to yes
+  expect clicked.label to be "Snap"
+  expect clicked.checked to be yes
+  let layout = {width: 24, background: "#123456"}
+  let frame = wb.render_rbos_fb(source, layout)
+  set layout.width to 99
+  set layout.background to "#ffffff"
+  expect frame.width to be 24
+  expect frame.commands[0].color to be "#123456"
+end
+
+test "color validation rejects control and oversized uppercase variants"
+  import gui_widget_button as wb
+  expect wb.color_or("#ABCDEF", "#000000") to be "#ABCDEF"
+  expect wb.color_or("#ABCDEFFF", "#000000") to be "#ABCDEFFF"
+  expect wb.color_or("#fff\u0000", "#000000") to be "#000000"
+  expect wb.color_or("#fff", "#123456789") to be "#fff"
+  expect wb.color_or("#fff", "#1234567\u001b") to be "#fff"
+  let lay = wb.sanitize_layout({background: "#fff\u0007", foreground: "#FFFFFF00", disabled_foreground: "#abc"})
+  expect lay.bg to be "#1b1f24"
+  expect lay.fg to be "#FFFFFF00"
+  expect lay.disabled_fg to be "#abc"
+end
+
+test "oversized and deep labels/options are bounded before serialization"
+  import gui_widget_button as wb
+  let deep = "x"
+  let i = 0
+  while i < 200
+    set deep to [deep]
+    set i to i + 1
+  end
+  let b = wb.new_button(deep)
+  expect b.label to be "[...]"
+  let t = wb.new_toggle(deep, yes)
+  expect t.label to be "[...]"
+  let big = ""
+  let j = 0
+  while j < 10000
+    set big to big + "A"
+    set j to j + 1
+  end
+  let b2 = wb.new_button(big)
+  expect (length of b2.label) to be 4096
+  let opts = []
+  let k = 0
+  while k < 600
+    set opts to push(opts, big)
+    set k to k + 1
+  end
+  let g = wb.new_radio_group(opts, 0)
+  expect (length of g.options) to be 512
+  expect (length of g.options[0]) to be 4096
+  let total = 0
+  let m = 0
+  while m < length of g.options
+    set total to total + (length of g.options[m])
+    set m to m + 1
+  end
+  expect (total <= wb.max_options_text_value()) to be yes
+  let deep_opts = []
+  let n = 0
+  while n < 20
+    let d2 = "v"
+    let d = 0
+    while d < 120
+      set d2 to [d2]
+      set d to d + 1
+    end
+    set deep_opts to push(deep_opts, d2)
+    set n to n + 1
+  end
+  let g2 = wb.new_radio_group(deep_opts, 0)
+  expect (length of g2.options) to be 20
+  expect g2.options[0] to be "[...]"
+end
+
+test "bidi override and isolate controls are sanitized while currency glyphs survive"
+  import gui_widget_button as wb
+  expect wb.sanitize_line("a\u202db") to be "a b"
+  expect wb.sanitize_line("a\u202ab\u202cc\u202dd\u202ee") to be "a b c d e"
+  expect wb.sanitize_line("a\u2068b\u2069c\u2066d\u2067e") to be "a b c d e"
+  expect wb.sanitize_line("₨50 ₮20 ₩10") to be "₨50 ₮20 ₩10"
+  expect wb.widget_text(wb.new_button("₨\u202dX")) to be "[₨ X]"
+  expect wb.marker_text("₨\u202dX") to be "₨ X"
+end
+
+test "marker_text enforces display-cell budget across Unicode clusters"
+  import gui_widget_button as wb
+  expect wb.marker_text("中中中中中") to be "中中中中"
+  expect wb.text_width(wb.marker_text("中中中中中")) to be 8
+  expect wb.marker_text("中a中a中") to be "中a中a中"
+  expect wb.text_width(wb.marker_text("中a中a中")) to be 8
+  expect wb.marker_text("中a中a中a") to be "中a中a中"
+  expect wb.text_width(wb.marker_text("中a中a中a")) to be 8
+  let combining = "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301"
+  expect wb.marker_text(combining) to be "e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301e\u0301"
+  expect wb.text_width(wb.marker_text(combining)) to be 8
+  let family = "👨\u200d👩\u200d👧\u200d👦"
+  expect wb.marker_text(family + family + family + family + family) to be family + family + family + family
+  expect wb.text_width(wb.marker_text(family + family + family + family + family)) to be 8
+  expect wb.fit_text("e\u0301中", 3) to be "e\u0301中"
+  expect wb.truncate_text("中e\u0301🙂", 3) to be "中e\u0301"
+  expect wb.render_tui(wb.new_toggle("中", yes), 7) to be "(ON) 中"
+  expect wb.text_width(wb.render_tui(wb.new_toggle("中", yes), 7)) to be 7
+  expect wb.render_tui(wb.new_toggle("中", yes), 6) to be "(ON)  "
+  expect wb.text_width(wb.render_tui(wb.new_toggle("中", yes), 6)) to be 6
+end
+
+test "framebuffer and WASM command streams obey per-call output budgets"
+  import gui_widget_button as wb
+  let wide_opt = ""
+  let k = 0
+  while k < 128
+    set wide_opt to wide_opt + "中"
+    set k to k + 1
+  end
+  let wide_opts = []
+  let j = 0
+  while j < 256
+    set wide_opts to push(wide_opts, wide_opt)
+    set j to j + 1
+  end
+  let amp = wb.focus(wb.new_radio_group(wide_opts, 0))
+  let frame = wb.render_wasm(amp, {width: 4096, height: 4096, padding: 0, line_height: 1, background: "\u001b[31m#fff", focus_color: "#123456789"})
+  expect (length of frame.commands <= wb.max_frame_commands_value()) to be yes
+  expect frame.commands[(length of frame.commands) - 1].op to be "pop_clip"
+  expect frame.commands[0].color to be "#1b1f24"
+  let text_chars = 0
+  let draw_count = 0
+  let ci = 0
+  while ci < length of frame.commands
+    if frame.commands[ci].op == "draw_text" then
+      set draw_count to draw_count + 1
+      set text_chars to text_chars + (length of frame.commands[ci].text)
+    end
+    set ci to ci + 1
+  end
+  expect (text_chars > 0) to be yes
+  expect (text_chars <= wb.max_frame_text_value()) to be yes
+  expect (draw_count < 256) to be yes
+end
+
+test "deep nested and oversized values stay bounded before serialization"
+  import gui_widget_button as wb
+  let deep = "leaf"
+  let d = 0
+  while d < 200
+    set deep to [deep]
+    set d to d + 1
+  end
+  expect wb.safe_text(deep) to be "[...]"
+  expect wb.new_button(deep).label to be "[...]"
+  expect wb.clamp_state({kind: "radio", options: [deep, deep], selected: 0}).options to be ["[...]", "[...]"]
+  expect wb.handle_key(wb.new_button("Go"), deep).label to be "Go"
+  let huge = ""
+  let h = 0
+  while h < 9000
+    set huge to huge + "中"
+    set h to h + 1
+  end
+  expect (length of wb.sanitize_line(huge)) to be 4096
+  expect wb.color_or(huge, "#000000") to be "#000000"
+  expect wb.color_or("#fff", huge) to be "#fff"
+  expect wb.color_or("#fff\u202d", "#000000") to be "#000000"
+  expect wb.color_or("#fffff", "#000000") to be "#000000"
+  expect wb.color_or("bad", "#gggggg") to be "#000000"
+  let bad_lay = wb.sanitize_layout({background: "\u202d#ffffff", foreground: "#fff\u0007", focus_color: huge})
+  expect bad_lay.bg to be "#1b1f24"
+  expect bad_lay.fg to be "#e6edf3"
+  expect bad_lay.focus_color to be "#f6ad55"
+end
+
+
+test "unicode tag controls and narrow no-break space are sanitized consistently"
+  import gui_widget_button as wb
+  let tag_open = "a󠀁b"
+  let tag_end = "a󠁿b"
+  expect wb.sanitize_line(tag_open) to be "a b"
+  expect wb.sanitize_line(tag_end) to be "a b"
+  expect wb.sanitize_line("a\u202fb") to be "a b"
+  expect wb.sanitize_line("a\u200bb\u200cc\u200ed\u200fe") to be "a b c d e"
+  expect wb.widget_text(wb.new_button("x󠀁y")) to be "[x y]"
+  expect wb.marker_text("x\u202fy") to be "x y"
+  expect wb.text_width(wb.sanitize_line("中\u202f󠀁中")) to be 6
+  let many_tags = ""
+  let t = 0
+  while t < 6000
+    set many_tags to many_tags + "󠀁"
+    set t to t + 1
+  end
+  let clean_tags = wb.sanitize_line(many_tags)
+  expect (length of clean_tags) to be 4096
+  expect wb.text_width(clean_tags) to be 4096
+  expect wb.color_or("a\u202f#fff", "#000000") to be "#000000"
+  expect wb.color_or("a󠀁#fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff󠀁", "#000000") to be "#000000"
+  expect wb.color_or("#fff\u009f", "#000000") to be "#000000"
+  let tag_layout = wb.sanitize_layout({background: "#fff󠀁", foreground: "a\u202f#fff"})
+  expect tag_layout.bg to be "#1b1f24"
+  expect tag_layout.fg to be "#e6edf3"
+end
+
+test "oversized records and wide amplification stay within per-call budgets"
+  import gui_widget_button as wb
+  let big_rec = {k0: "value0", k1: "value1", k2: "value2", k3: "value3", k4: "value4", k5: "value5", k6: "value6", k7: "value7", k8: "value8", k9: "value9", k10: "value10", k11: "value11", k12: "value12", k13: "value13", k14: "value14", k15: "value15", k16: "value16", k17: "value17", k18: "value18", k19: "value19", k20: "value20", k21: "value21", k22: "value22", k23: "value23", k24: "value24", k25: "value25", k26: "value26", k27: "value27", k28: "value28", k29: "value29", k30: "value30", k31: "value31", k32: "value32", k33: "value33", k34: "value34", k35: "value35", k36: "value36", k37: "value37", k38: "value38", k39: "value39", k40: "value40", k41: "value41", k42: "value42", k43: "value43", k44: "value44", k45: "value45", k46: "value46", k47: "value47", k48: "value48", k49: "value49", k50: "value50", k51: "value51", k52: "value52", k53: "value53", k54: "value54", k55: "value55", k56: "value56", k57: "value57", k58: "value58", k59: "value59", k60: "value60", k61: "value61", k62: "value62", k63: "value63", k64: "value64", k65: "value65", k66: "value66", k67: "value67", k68: "value68", k69: "value69", k70: "value70", k71: "value71", k72: "value72", k73: "value73", k74: "value74", k75: "value75", k76: "value76", k77: "value77", k78: "value78", k79: "value79", k80: "value80", k81: "value81", k82: "value82", k83: "value83", k84: "value84", k85: "value85", k86: "value86", k87: "value87", k88: "value88", k89: "value89", k90: "value90", k91: "value91", k92: "value92", k93: "value93", k94: "value94", k95: "value95", k96: "value96", k97: "value97", k98: "value98", k99: "value99", k100: "value100", k101: "value101", k102: "value102", k103: "value103", k104: "value104", k105: "value105", k106: "value106", k107: "value107", k108: "value108", k109: "value109", k110: "value110", k111: "value111", k112: "value112", k113: "value113", k114: "value114", k115: "value115", k116: "value116", k117: "value117", k118: "value118", k119: "value119", k120: "value120", k121: "value121", k122: "value122", k123: "value123", k124: "value124", k125: "value125", k126: "value126", k127: "value127", k128: "value128", k129: "value129", k130: "value130", k131: "value131", k132: "value132", k133: "value133", k134: "value134", k135: "value135", k136: "value136", k137: "value137", k138: "value138", k139: "value139", k140: "value140", k141: "value141", k142: "value142", k143: "value143", k144: "value144", k145: "value145", k146: "value146", k147: "value147", k148: "value148", k149: "value149", k150: "value150", k151: "value151", k152: "value152", k153: "value153", k154: "value154", k155: "value155", k156: "value156", k157: "value157", k158: "value158", k159: "value159", k160: "value160", k161: "value161", k162: "value162", k163: "value163", k164: "value164", k165: "value165", k166: "value166", k167: "value167", k168: "value168", k169: "value169", k170: "value170", k171: "value171", k172: "value172", k173: "value173", k174: "value174", k175: "value175", k176: "value176", k177: "value177", k178: "value178", k179: "value179", k180: "value180", k181: "value181", k182: "value182", k183: "value183", k184: "value184", k185: "value185", k186: "value186", k187: "value187", k188: "value188", k189: "value189", k190: "value190", k191: "value191", k192: "value192", k193: "value193", k194: "value194", k195: "value195", k196: "value196", k197: "value197", k198: "value198", k199: "value199", k200: "value200", k201: "value201", k202: "value202", k203: "value203", k204: "value204", k205: "value205", k206: "value206", k207: "value207", k208: "value208", k209: "value209", k210: "value210", k211: "value211", k212: "value212", k213: "value213", k214: "value214", k215: "value215", k216: "value216", k217: "value217", k218: "value218", k219: "value219", k220: "value220", k221: "value221", k222: "value222", k223: "value223", k224: "value224", k225: "value225", k226: "value226", k227: "value227", k228: "value228", k229: "value229", k230: "value230", k231: "value231", k232: "value232", k233: "value233", k234: "value234", k235: "value235", k236: "value236", k237: "value237", k238: "value238", k239: "value239", k240: "value240", k241: "value241", k242: "value242", k243: "value243", k244: "value244", k245: "value245", k246: "value246", k247: "value247", k248: "value248", k249: "value249", k250: "value250", k251: "value251", k252: "value252", k253: "value253", k254: "value254", k255: "value255", k256: "value256", k257: "value257", k258: "value258", k259: "value259", k260: "value260", k261: "value261", k262: "value262", k263: "value263", k264: "value264", k265: "value265", k266: "value266", k267: "value267", k268: "value268", k269: "value269", k270: "value270", k271: "value271", k272: "value272", k273: "value273", k274: "value274", k275: "value275", k276: "value276", k277: "value277", k278: "value278", k279: "value279", k280: "value280", k281: "value281", k282: "value282", k283: "value283", k284: "value284", k285: "value285", k286: "value286", k287: "value287", k288: "value288", k289: "value289", k290: "value290", k291: "value291", k292: "value292", k293: "value293", k294: "value294", k295: "value295", k296: "value296", k297: "value297", k298: "value298", k299: "value299", k300: "value300", k301: "value301", k302: "value302", k303: "value303", k304: "value304", k305: "value305", k306: "value306", k307: "value307", k308: "value308", k309: "value309", k310: "value310", k311: "value311", k312: "value312", k313: "value313", k314: "value314", k315: "value315", k316: "value316", k317: "value317", k318: "value318", k319: "value319", k320: "value320", k321: "value321", k322: "value322", k323: "value323", k324: "value324", k325: "value325", k326: "value326", k327: "value327", k328: "value328", k329: "value329", k330: "value330", k331: "value331", k332: "value332", k333: "value333", k334: "value334", k335: "value335", k336: "value336", k337: "value337", k338: "value338", k339: "value339", k340: "value340", k341: "value341", k342: "value342", k343: "value343", k344: "value344", k345: "value345", k346: "value346", k347: "value347", k348: "value348", k349: "value349", k350: "value350", k351: "value351", k352: "value352", k353: "value353", k354: "value354", k355: "value355", k356: "value356", k357: "value357", k358: "value358", k359: "value359", k360: "value360", k361: "value361", k362: "value362", k363: "value363", k364: "value364", k365: "value365", k366: "value366", k367: "value367", k368: "value368", k369: "value369", k370: "value370", k371: "value371", k372: "value372", k373: "value373", k374: "value374", k375: "value375", k376: "value376", k377: "value377", k378: "value378", k379: "value379", k380: "value380", k381: "value381", k382: "value382", k383: "value383", k384: "value384", k385: "value385", k386: "value386", k387: "value387", k388: "value388", k389: "value389", k390: "value390", k391: "value391", k392: "value392", k393: "value393", k394: "value394", k395: "value395", k396: "value396", k397: "value397", k398: "value398", k399: "value399", k400: "value400", k401: "value401", k402: "value402", k403: "value403", k404: "value404", k405: "value405", k406: "value406", k407: "value407", k408: "value408", k409: "value409", k410: "value410", k411: "value411", k412: "value412", k413: "value413", k414: "value414", k415: "value415", k416: "value416", k417: "value417", k418: "value418", k419: "value419", k420: "value420", k421: "value421", k422: "value422", k423: "value423", k424: "value424", k425: "value425", k426: "value426", k427: "value427", k428: "value428", k429: "value429", k430: "value430", k431: "value431", k432: "value432", k433: "value433", k434: "value434", k435: "value435", k436: "value436", k437: "value437", k438: "value438", k439: "value439", k440: "value440", k441: "value441", k442: "value442", k443: "value443", k444: "value444", k445: "value445", k446: "value446", k447: "value447", k448: "value448", k449: "value449", k450: "value450", k451: "value451", k452: "value452", k453: "value453", k454: "value454", k455: "value455", k456: "value456", k457: "value457", k458: "value458", k459: "value459", k460: "value460", k461: "value461", k462: "value462", k463: "value463", k464: "value464", k465: "value465", k466: "value466", k467: "value467", k468: "value468", k469: "value469", k470: "value470", k471: "value471", k472: "value472", k473: "value473", k474: "value474", k475: "value475", k476: "value476", k477: "value477", k478: "value478", k479: "value479", k480: "value480", k481: "value481", k482: "value482", k483: "value483", k484: "value484", k485: "value485", k486: "value486", k487: "value487", k488: "value488", k489: "value489", k490: "value490", k491: "value491", k492: "value492", k493: "value493", k494: "value494", k495: "value495", k496: "value496", k497: "value497", k498: "value498", k499: "value499", k500: "value500", k501: "value501", k502: "value502", k503: "value503", k504: "value504", k505: "value505", k506: "value506", k507: "value507", k508: "value508", k509: "value509", k510: "value510", k511: "value511", k512: "value512", k513: "value513", k514: "value514", k515: "value515", k516: "value516", k517: "value517", k518: "value518", k519: "value519", k520: "value520", k521: "value521", k522: "value522", k523: "value523", k524: "value524", k525: "value525", k526: "value526", k527: "value527", k528: "value528", k529: "value529", k530: "value530", k531: "value531", k532: "value532", k533: "value533", k534: "value534", k535: "value535", k536: "value536", k537: "value537", k538: "value538", k539: "value539", k540: "value540", k541: "value541", k542: "value542", k543: "value543", k544: "value544", k545: "value545", k546: "value546", k547: "value547", k548: "value548", k549: "value549", k550: "value550", k551: "value551", k552: "value552", k553: "value553", k554: "value554", k555: "value555", k556: "value556", k557: "value557", k558: "value558", k559: "value559", k560: "value560", k561: "value561", k562: "value562", k563: "value563", k564: "value564", k565: "value565", k566: "value566", k567: "value567", k568: "value568", k569: "value569", k570: "value570", k571: "value571", k572: "value572", k573: "value573", k574: "value574", k575: "value575", k576: "value576", k577: "value577", k578: "value578", k579: "value579", k580: "value580", k581: "value581", k582: "value582", k583: "value583", k584: "value584", k585: "value585", k586: "value586", k587: "value587", k588: "value588", k589: "value589", k590: "value590", k591: "value591", k592: "value592", k593: "value593", k594: "value594", k595: "value595", k596: "value596", k597: "value597", k598: "value598", k599: "value599", k600: "value600", k601: "value601", k602: "value602", k603: "value603", k604: "value604", k605: "value605", k606: "value606", k607: "value607", k608: "value608", k609: "value609", k610: "value610", k611: "value611", k612: "value612", k613: "value613", k614: "value614", k615: "value615", k616: "value616", k617: "value617", k618: "value618", k619: "value619", k620: "value620", k621: "value621", k622: "value622", k623: "value623", k624: "value624", k625: "value625", k626: "value626", k627: "value627", k628: "value628", k629: "value629", k630: "value630", k631: "value631", k632: "value632", k633: "value633", k634: "value634", k635: "value635", k636: "value636", k637: "value637", k638: "value638", k639: "value639", k640: "value640", k641: "value641", k642: "value642", k643: "value643", k644: "value644", k645: "value645", k646: "value646", k647: "value647", k648: "value648", k649: "value649", k650: "value650", k651: "value651", k652: "value652", k653: "value653", k654: "value654", k655: "value655", k656: "value656", k657: "value657", k658: "value658", k659: "value659", k660: "value660", k661: "value661", k662: "value662", k663: "value663", k664: "value664", k665: "value665", k666: "value666", k667: "value667", k668: "value668", k669: "value669", k670: "value670", k671: "value671", k672: "value672", k673: "value673", k674: "value674", k675: "value675", k676: "value676", k677: "value677", k678: "value678", k679: "value679", k680: "value680", k681: "value681", k682: "value682", k683: "value683", k684: "value684", k685: "value685", k686: "value686", k687: "value687", k688: "value688", k689: "value689", k690: "value690", k691: "value691", k692: "value692", k693: "value693", k694: "value694", k695: "value695", k696: "value696", k697: "value697", k698: "value698", k699: "value699", k700: "value700", k701: "value701", k702: "value702", k703: "value703", k704: "value704", k705: "value705", k706: "value706", k707: "value707", k708: "value708", k709: "value709", k710: "value710", k711: "value711", k712: "value712", k713: "value713", k714: "value714", k715: "value715", k716: "value716", k717: "value717", k718: "value718", k719: "value719", k720: "value720", k721: "value721", k722: "value722", k723: "value723", k724: "value724", k725: "value725", k726: "value726", k727: "value727", k728: "value728", k729: "value729", k730: "value730", k731: "value731", k732: "value732", k733: "value733", k734: "value734", k735: "value735", k736: "value736", k737: "value737", k738: "value738", k739: "value739", k740: "value740", k741: "value741", k742: "value742", k743: "value743", k744: "value744", k745: "value745", k746: "value746", k747: "value747", k748: "value748", k749: "value749", k750: "value750", k751: "value751", k752: "value752", k753: "value753", k754: "value754", k755: "value755", k756: "value756", k757: "value757", k758: "value758", k759: "value759", k760: "value760", k761: "value761", k762: "value762", k763: "value763", k764: "value764", k765: "value765", k766: "value766", k767: "value767", k768: "value768", k769: "value769", k770: "value770", k771: "value771", k772: "value772", k773: "value773", k774: "value774", k775: "value775", k776: "value776", k777: "value777", k778: "value778", k779: "value779", k780: "value780", k781: "value781", k782: "value782", k783: "value783", k784: "value784", k785: "value785", k786: "value786", k787: "value787", k788: "value788", k789: "value789", k790: "value790", k791: "value791", k792: "value792", k793: "value793", k794: "value794", k795: "value795", k796: "value796", k797: "value797", k798: "value798", k799: "value799", k800: "value800", k801: "value801", k802: "value802", k803: "value803", k804: "value804", k805: "value805", k806: "value806", k807: "value807", k808: "value808", k809: "value809", k810: "value810", k811: "value811", k812: "value812", k813: "value813", k814: "value814", k815: "value815", k816: "value816", k817: "value817", k818: "value818", k819: "value819", k820: "value820", k821: "value821", k822: "value822", k823: "value823", k824: "value824", k825: "value825", k826: "value826", k827: "value827", k828: "value828", k829: "value829", k830: "value830", k831: "value831", k832: "value832", k833: "value833", k834: "value834", k835: "value835", k836: "value836", k837: "value837", k838: "value838", k839: "value839", k840: "value840", k841: "value841", k842: "value842", k843: "value843", k844: "value844", k845: "value845", k846: "value846", k847: "value847", k848: "value848", k849: "value849", k850: "value850", k851: "value851", k852: "value852", k853: "value853", k854: "value854", k855: "value855", k856: "value856", k857: "value857", k858: "value858", k859: "value859", k860: "value860", k861: "value861", k862: "value862", k863: "value863", k864: "value864", k865: "value865", k866: "value866", k867: "value867", k868: "value868", k869: "value869", k870: "value870", k871: "value871", k872: "value872", k873: "value873", k874: "value874", k875: "value875", k876: "value876", k877: "value877", k878: "value878", k879: "value879", k880: "value880", k881: "value881", k882: "value882", k883: "value883", k884: "value884", k885: "value885", k886: "value886", k887: "value887", k888: "value888", k889: "value889", k890: "value890", k891: "value891", k892: "value892", k893: "value893", k894: "value894", k895: "value895", k896: "value896", k897: "value897", k898: "value898", k899: "value899", k900: "value900", k901: "value901", k902: "value902", k903: "value903", k904: "value904", k905: "value905", k906: "value906", k907: "value907", k908: "value908", k909: "value909", k910: "value910", k911: "value911", k912: "value912", k913: "value913", k914: "value914", k915: "value915", k916: "value916", k917: "value917", k918: "value918", k919: "value919", k920: "value920", k921: "value921", k922: "value922", k923: "value923", k924: "value924", k925: "value925", k926: "value926", k927: "value927", k928: "value928", k929: "value929", k930: "value930", k931: "value931", k932: "value932", k933: "value933", k934: "value934", k935: "value935", k936: "value936", k937: "value937", k938: "value938", k939: "value939", k940: "value940", k941: "value941", k942: "value942", k943: "value943", k944: "value944", k945: "value945", k946: "value946", k947: "value947", k948: "value948", k949: "value949", k950: "value950", k951: "value951", k952: "value952", k953: "value953", k954: "value954", k955: "value955", k956: "value956", k957: "value957", k958: "value958", k959: "value959", k960: "value960", k961: "value961", k962: "value962", k963: "value963", k964: "value964", k965: "value965", k966: "value966", k967: "value967", k968: "value968", k969: "value969", k970: "value970", k971: "value971", k972: "value972", k973: "value973", k974: "value974", k975: "value975", k976: "value976", k977: "value977", k978: "value978", k979: "value979", k980: "value980", k981: "value981", k982: "value982", k983: "value983", k984: "value984", k985: "value985", k986: "value986", k987: "value987", k988: "value988", k989: "value989", k990: "value990", k991: "value991", k992: "value992", k993: "value993", k994: "value994", k995: "value995", k996: "value996", k997: "value997", k998: "value998", k999: "value999", k1000: "value1000", k1001: "value1001", k1002: "value1002", k1003: "value1003", k1004: "value1004", k1005: "value1005", k1006: "value1006", k1007: "value1007", k1008: "value1008", k1009: "value1009", k1010: "value1010", k1011: "value1011", k1012: "value1012", k1013: "value1013", k1014: "value1014", k1015: "value1015", k1016: "value1016", k1017: "value1017", k1018: "value1018", k1019: "value1019", k1020: "value1020", k1021: "value1021", k1022: "value1022", k1023: "value1023", k1024: "value1024", k1025: "value1025", k1026: "value1026", k1027: "value1027", k1028: "value1028", k1029: "value1029", k1030: "value1030", k1031: "value1031", k1032: "value1032", k1033: "value1033", k1034: "value1034", k1035: "value1035", k1036: "value1036", k1037: "value1037", k1038: "value1038", k1039: "value1039", k1040: "value1040", k1041: "value1041", k1042: "value1042", k1043: "value1043", k1044: "value1044", k1045: "value1045", k1046: "value1046", k1047: "value1047", k1048: "value1048", k1049: "value1049", k1050: "value1050", k1051: "value1051", k1052: "value1052", k1053: "value1053", k1054: "value1054", k1055: "value1055", k1056: "value1056", k1057: "value1057", k1058: "value1058", k1059: "value1059", k1060: "value1060", k1061: "value1061", k1062: "value1062", k1063: "value1063", k1064: "value1064", k1065: "value1065", k1066: "value1066", k1067: "value1067", k1068: "value1068", k1069: "value1069", k1070: "value1070", k1071: "value1071", k1072: "value1072", k1073: "value1073", k1074: "value1074", k1075: "value1075", k1076: "value1076", k1077: "value1077", k1078: "value1078", k1079: "value1079", k1080: "value1080", k1081: "value1081", k1082: "value1082", k1083: "value1083", k1084: "value1084", k1085: "value1085", k1086: "value1086", k1087: "value1087", k1088: "value1088", k1089: "value1089", k1090: "value1090", k1091: "value1091", k1092: "value1092", k1093: "value1093", k1094: "value1094", k1095: "value1095", k1096: "value1096", k1097: "value1097", k1098: "value1098", k1099: "value1099", k1100: "value1100", k1101: "value1101", k1102: "value1102", k1103: "value1103", k1104: "value1104", k1105: "value1105", k1106: "value1106", k1107: "value1107", k1108: "value1108", k1109: "value1109", k1110: "value1110", k1111: "value1111", k1112: "value1112", k1113: "value1113", k1114: "value1114", k1115: "value1115", k1116: "value1116", k1117: "value1117", k1118: "value1118", k1119: "value1119", k1120: "value1120", k1121: "value1121", k1122: "value1122", k1123: "value1123", k1124: "value1124", k1125: "value1125", k1126: "value1126", k1127: "value1127", k1128: "value1128", k1129: "value1129", k1130: "value1130", k1131: "value1131", k1132: "value1132", k1133: "value1133", k1134: "value1134", k1135: "value1135", k1136: "value1136", k1137: "value1137", k1138: "value1138", k1139: "value1139", k1140: "value1140", k1141: "value1141", k1142: "value1142", k1143: "value1143", k1144: "value1144", k1145: "value1145", k1146: "value1146", k1147: "value1147", k1148: "value1148", k1149: "value1149", k1150: "value1150", k1151: "value1151", k1152: "value1152", k1153: "value1153", k1154: "value1154", k1155: "value1155", k1156: "value1156", k1157: "value1157", k1158: "value1158", k1159: "value1159", k1160: "value1160", k1161: "value1161", k1162: "value1162", k1163: "value1163", k1164: "value1164", k1165: "value1165", k1166: "value1166", k1167: "value1167", k1168: "value1168", k1169: "value1169", k1170: "value1170", k1171: "value1171", k1172: "value1172", k1173: "value1173", k1174: "value1174", k1175: "value1175", k1176: "value1176", k1177: "value1177", k1178: "value1178", k1179: "value1179", k1180: "value1180", k1181: "value1181", k1182: "value1182", k1183: "value1183", k1184: "value1184", k1185: "value1185", k1186: "value1186", k1187: "value1187", k1188: "value1188", k1189: "value1189", k1190: "value1190", k1191: "value1191", k1192: "value1192", k1193: "value1193", k1194: "value1194", k1195: "value1195", k1196: "value1196", k1197: "value1197", k1198: "value1198", k1199: "value1199", k1200: "value1200", k1201: "value1201", k1202: "value1202", k1203: "value1203", k1204: "value1204", k1205: "value1205", k1206: "value1206", k1207: "value1207", k1208: "value1208", k1209: "value1209", k1210: "value1210", k1211: "value1211", k1212: "value1212", k1213: "value1213", k1214: "value1214", k1215: "value1215", k1216: "value1216", k1217: "value1217", k1218: "value1218", k1219: "value1219", k1220: "value1220", k1221: "value1221", k1222: "value1222", k1223: "value1223", k1224: "value1224", k1225: "value1225", k1226: "value1226", k1227: "value1227", k1228: "value1228", k1229: "value1229", k1230: "value1230", k1231: "value1231", k1232: "value1232", k1233: "value1233", k1234: "value1234", k1235: "value1235", k1236: "value1236", k1237: "value1237", k1238: "value1238", k1239: "value1239", k1240: "value1240", k1241: "value1241", k1242: "value1242", k1243: "value1243", k1244: "value1244", k1245: "value1245", k1246: "value1246", k1247: "value1247", k1248: "value1248", k1249: "value1249", k1250: "value1250", k1251: "value1251", k1252: "value1252", k1253: "value1253", k1254: "value1254", k1255: "value1255", k1256: "value1256", k1257: "value1257", k1258: "value1258", k1259: "value1259", k1260: "value1260", k1261: "value1261", k1262: "value1262", k1263: "value1263", k1264: "value1264", k1265: "value1265", k1266: "value1266", k1267: "value1267", k1268: "value1268", k1269: "value1269", k1270: "value1270", k1271: "value1271", k1272: "value1272", k1273: "value1273", k1274: "value1274", k1275: "value1275", k1276: "value1276", k1277: "value1277", k1278: "value1278", k1279: "value1279", k1280: "value1280", k1281: "value1281", k1282: "value1282", k1283: "value1283", k1284: "value1284", k1285: "value1285", k1286: "value1286", k1287: "value1287", k1288: "value1288", k1289: "value1289", k1290: "value1290", k1291: "value1291", k1292: "value1292", k1293: "value1293", k1294: "value1294", k1295: "value1295", k1296: "value1296", k1297: "value1297", k1298: "value1298", k1299: "value1299", k1300: "value1300", k1301: "value1301", k1302: "value1302", k1303: "value1303", k1304: "value1304", k1305: "value1305", k1306: "value1306", k1307: "value1307", k1308: "value1308", k1309: "value1309", k1310: "value1310", k1311: "value1311", k1312: "value1312", k1313: "value1313", k1314: "value1314", k1315: "value1315", k1316: "value1316", k1317: "value1317", k1318: "value1318", k1319: "value1319", k1320: "value1320", k1321: "value1321", k1322: "value1322", k1323: "value1323", k1324: "value1324", k1325: "value1325", k1326: "value1326", k1327: "value1327", k1328: "value1328", k1329: "value1329", k1330: "value1330", k1331: "value1331", k1332: "value1332", k1333: "value1333", k1334: "value1334", k1335: "value1335", k1336: "value1336", k1337: "value1337", k1338: "value1338", k1339: "value1339", k1340: "value1340", k1341: "value1341", k1342: "value1342", k1343: "value1343", k1344: "value1344", k1345: "value1345", k1346: "value1346", k1347: "value1347", k1348: "value1348", k1349: "value1349", k1350: "value1350", k1351: "value1351", k1352: "value1352", k1353: "value1353", k1354: "value1354", k1355: "value1355", k1356: "value1356", k1357: "value1357", k1358: "value1358", k1359: "value1359", k1360: "value1360", k1361: "value1361", k1362: "value1362", k1363: "value1363", k1364: "value1364", k1365: "value1365", k1366: "value1366", k1367: "value1367", k1368: "value1368", k1369: "value1369", k1370: "value1370", k1371: "value1371", k1372: "value1372", k1373: "value1373", k1374: "value1374", k1375: "value1375", k1376: "value1376", k1377: "value1377", k1378: "value1378", k1379: "value1379", k1380: "value1380", k1381: "value1381", k1382: "value1382", k1383: "value1383", k1384: "value1384", k1385: "value1385", k1386: "value1386", k1387: "value1387", k1388: "value1388", k1389: "value1389", k1390: "value1390", k1391: "value1391", k1392: "value1392", k1393: "value1393", k1394: "value1394", k1395: "value1395", k1396: "value1396", k1397: "value1397", k1398: "value1398", k1399: "value1399", k1400: "value1400", k1401: "value1401", k1402: "value1402", k1403: "value1403", k1404: "value1404", k1405: "value1405", k1406: "value1406", k1407: "value1407", k1408: "value1408", k1409: "value1409", k1410: "value1410", k1411: "value1411", k1412: "value1412", k1413: "value1413", k1414: "value1414", k1415: "value1415", k1416: "value1416", k1417: "value1417", k1418: "value1418", k1419: "value1419", k1420: "value1420", k1421: "value1421", k1422: "value1422", k1423: "value1423", k1424: "value1424", k1425: "value1425", k1426: "value1426", k1427: "value1427", k1428: "value1428", k1429: "value1429", k1430: "value1430", k1431: "value1431", k1432: "value1432", k1433: "value1433", k1434: "value1434", k1435: "value1435", k1436: "value1436", k1437: "value1437", k1438: "value1438", k1439: "value1439", k1440: "value1440", k1441: "value1441", k1442: "value1442", k1443: "value1443", k1444: "value1444", k1445: "value1445", k1446: "value1446", k1447: "value1447", k1448: "value1448", k1449: "value1449", k1450: "value1450", k1451: "value1451", k1452: "value1452", k1453: "value1453", k1454: "value1454", k1455: "value1455", k1456: "value1456", k1457: "value1457", k1458: "value1458", k1459: "value1459", k1460: "value1460", k1461: "value1461", k1462: "value1462", k1463: "value1463", k1464: "value1464", k1465: "value1465", k1466: "value1466", k1467: "value1467", k1468: "value1468", k1469: "value1469", k1470: "value1470", k1471: "value1471", k1472: "value1472", k1473: "value1473", k1474: "value1474", k1475: "value1475", k1476: "value1476", k1477: "value1477", k1478: "value1478", k1479: "value1479", k1480: "value1480", k1481: "value1481", k1482: "value1482", k1483: "value1483", k1484: "value1484", k1485: "value1485", k1486: "value1486", k1487: "value1487", k1488: "value1488", k1489: "value1489", k1490: "value1490", k1491: "value1491", k1492: "value1492", k1493: "value1493", k1494: "value1494", k1495: "value1495", k1496: "value1496", k1497: "value1497", k1498: "value1498", k1499: "value1499", k1500: "value1500", k1501: "value1501", k1502: "value1502", k1503: "value1503", k1504: "value1504", k1505: "value1505", k1506: "value1506", k1507: "value1507", k1508: "value1508", k1509: "value1509", k1510: "value1510", k1511: "value1511", k1512: "value1512", k1513: "value1513", k1514: "value1514", k1515: "value1515", k1516: "value1516", k1517: "value1517", k1518: "value1518", k1519: "value1519", k1520: "value1520", k1521: "value1521", k1522: "value1522", k1523: "value1523", k1524: "value1524", k1525: "value1525", k1526: "value1526", k1527: "value1527", k1528: "value1528", k1529: "value1529", k1530: "value1530", k1531: "value1531", k1532: "value1532", k1533: "value1533", k1534: "value1534", k1535: "value1535", k1536: "value1536", k1537: "value1537", k1538: "value1538", k1539: "value1539", k1540: "value1540", k1541: "value1541", k1542: "value1542", k1543: "value1543", k1544: "value1544", k1545: "value1545", k1546: "value1546", k1547: "value1547", k1548: "value1548", k1549: "value1549", k1550: "value1550", k1551: "value1551", k1552: "value1552", k1553: "value1553", k1554: "value1554", k1555: "value1555", k1556: "value1556", k1557: "value1557", k1558: "value1558", k1559: "value1559", k1560: "value1560", k1561: "value1561", k1562: "value1562", k1563: "value1563", k1564: "value1564", k1565: "value1565", k1566: "value1566", k1567: "value1567", k1568: "value1568", k1569: "value1569", k1570: "value1570", k1571: "value1571", k1572: "value1572", k1573: "value1573", k1574: "value1574", k1575: "value1575", k1576: "value1576", k1577: "value1577", k1578: "value1578", k1579: "value1579", k1580: "value1580", k1581: "value1581", k1582: "value1582", k1583: "value1583", k1584: "value1584", k1585: "value1585", k1586: "value1586", k1587: "value1587", k1588: "value1588", k1589: "value1589", k1590: "value1590", k1591: "value1591", k1592: "value1592", k1593: "value1593", k1594: "value1594", k1595: "value1595", k1596: "value1596", k1597: "value1597", k1598: "value1598", k1599: "value1599", k1600: "value1600", k1601: "value1601", k1602: "value1602", k1603: "value1603", k1604: "value1604", k1605: "value1605", k1606: "value1606", k1607: "value1607", k1608: "value1608", k1609: "value1609", k1610: "value1610", k1611: "value1611", k1612: "value1612", k1613: "value1613", k1614: "value1614", k1615: "value1615", k1616: "value1616", k1617: "value1617", k1618: "value1618", k1619: "value1619", k1620: "value1620", k1621: "value1621", k1622: "value1622", k1623: "value1623", k1624: "value1624", k1625: "value1625", k1626: "value1626", k1627: "value1627", k1628: "value1628", k1629: "value1629", k1630: "value1630", k1631: "value1631", k1632: "value1632", k1633: "value1633", k1634: "value1634", k1635: "value1635", k1636: "value1636", k1637: "value1637", k1638: "value1638", k1639: "value1639", k1640: "value1640", k1641: "value1641", k1642: "value1642", k1643: "value1643", k1644: "value1644", k1645: "value1645", k1646: "value1646", k1647: "value1647", k1648: "value1648", k1649: "value1649", k1650: "value1650", k1651: "value1651", k1652: "value1652", k1653: "value1653", k1654: "value1654", k1655: "value1655", k1656: "value1656", k1657: "value1657", k1658: "value1658", k1659: "value1659", k1660: "value1660", k1661: "value1661", k1662: "value1662", k1663: "value1663", k1664: "value1664", k1665: "value1665", k1666: "value1666", k1667: "value1667", k1668: "value1668", k1669: "value1669", k1670: "value1670", k1671: "value1671", k1672: "value1672", k1673: "value1673", k1674: "value1674", k1675: "value1675", k1676: "value1676", k1677: "value1677", k1678: "value1678", k1679: "value1679", k1680: "value1680", k1681: "value1681", k1682: "value1682", k1683: "value1683", k1684: "value1684", k1685: "value1685", k1686: "value1686", k1687: "value1687", k1688: "value1688", k1689: "value1689", k1690: "value1690", k1691: "value1691", k1692: "value1692", k1693: "value1693", k1694: "value1694", k1695: "value1695", k1696: "value1696", k1697: "value1697", k1698: "value1698", k1699: "value1699", k1700: "value1700", k1701: "value1701", k1702: "value1702", k1703: "value1703", k1704: "value1704", k1705: "value1705", k1706: "value1706", k1707: "value1707", k1708: "value1708", k1709: "value1709", k1710: "value1710", k1711: "value1711", k1712: "value1712", k1713: "value1713", k1714: "value1714", k1715: "value1715", k1716: "value1716", k1717: "value1717", k1718: "value1718", k1719: "value1719", k1720: "value1720", k1721: "value1721", k1722: "value1722", k1723: "value1723", k1724: "value1724", k1725: "value1725", k1726: "value1726", k1727: "value1727", k1728: "value1728", k1729: "value1729", k1730: "value1730", k1731: "value1731", k1732: "value1732", k1733: "value1733", k1734: "value1734", k1735: "value1735", k1736: "value1736", k1737: "value1737", k1738: "value1738", k1739: "value1739", k1740: "value1740", k1741: "value1741", k1742: "value1742", k1743: "value1743", k1744: "value1744", k1745: "value1745", k1746: "value1746", k1747: "value1747", k1748: "value1748", k1749: "value1749", k1750: "value1750", k1751: "value1751", k1752: "value1752", k1753: "value1753", k1754: "value1754", k1755: "value1755", k1756: "value1756", k1757: "value1757", k1758: "value1758", k1759: "value1759", k1760: "value1760", k1761: "value1761", k1762: "value1762", k1763: "value1763", k1764: "value1764", k1765: "value1765", k1766: "value1766", k1767: "value1767", k1768: "value1768", k1769: "value1769", k1770: "value1770", k1771: "value1771", k1772: "value1772", k1773: "value1773", k1774: "value1774", k1775: "value1775", k1776: "value1776", k1777: "value1777", k1778: "value1778", k1779: "value1779", k1780: "value1780", k1781: "value1781", k1782: "value1782", k1783: "value1783", k1784: "value1784", k1785: "value1785", k1786: "value1786", k1787: "value1787", k1788: "value1788", k1789: "value1789", k1790: "value1790", k1791: "value1791", k1792: "value1792", k1793: "value1793", k1794: "value1794", k1795: "value1795", k1796: "value1796", k1797: "value1797", k1798: "value1798", k1799: "value1799", k1800: "value1800", k1801: "value1801", k1802: "value1802", k1803: "value1803", k1804: "value1804", k1805: "value1805", k1806: "value1806", k1807: "value1807", k1808: "value1808", k1809: "value1809", k1810: "value1810", k1811: "value1811", k1812: "value1812", k1813: "value1813", k1814: "value1814", k1815: "value1815", k1816: "value1816", k1817: "value1817", k1818: "value1818", k1819: "value1819", k1820: "value1820", k1821: "value1821", k1822: "value1822", k1823: "value1823", k1824: "value1824", k1825: "value1825", k1826: "value1826", k1827: "value1827", k1828: "value1828", k1829: "value1829", k1830: "value1830", k1831: "value1831", k1832: "value1832", k1833: "value1833", k1834: "value1834", k1835: "value1835", k1836: "value1836", k1837: "value1837", k1838: "value1838", k1839: "value1839", k1840: "value1840", k1841: "value1841", k1842: "value1842", k1843: "value1843", k1844: "value1844", k1845: "value1845", k1846: "value1846", k1847: "value1847", k1848: "value1848", k1849: "value1849", k1850: "value1850", k1851: "value1851", k1852: "value1852", k1853: "value1853", k1854: "value1854", k1855: "value1855", k1856: "value1856", k1857: "value1857", k1858: "value1858", k1859: "value1859", k1860: "value1860", k1861: "value1861", k1862: "value1862", k1863: "value1863", k1864: "value1864", k1865: "value1865", k1866: "value1866", k1867: "value1867", k1868: "value1868", k1869: "value1869", k1870: "value1870", k1871: "value1871", k1872: "value1872", k1873: "value1873", k1874: "value1874", k1875: "value1875", k1876: "value1876", k1877: "value1877", k1878: "value1878", k1879: "value1879", k1880: "value1880", k1881: "value1881", k1882: "value1882", k1883: "value1883", k1884: "value1884", k1885: "value1885", k1886: "value1886", k1887: "value1887", k1888: "value1888", k1889: "value1889", k1890: "value1890", k1891: "value1891", k1892: "value1892", k1893: "value1893", k1894: "value1894", k1895: "value1895", k1896: "value1896", k1897: "value1897", k1898: "value1898", k1899: "value1899", k1900: "value1900", k1901: "value1901", k1902: "value1902", k1903: "value1903", k1904: "value1904", k1905: "value1905", k1906: "value1906", k1907: "value1907", k1908: "value1908", k1909: "value1909", k1910: "value1910", k1911: "value1911", k1912: "value1912", k1913: "value1913", k1914: "value1914", k1915: "value1915", k1916: "value1916", k1917: "value1917", k1918: "value1918", k1919: "value1919", k1920: "value1920", k1921: "value1921", k1922: "value1922", k1923: "value1923", k1924: "value1924", k1925: "value1925", k1926: "value1926", k1927: "value1927", k1928: "value1928", k1929: "value1929", k1930: "value1930", k1931: "value1931", k1932: "value1932", k1933: "value1933", k1934: "value1934", k1935: "value1935", k1936: "value1936", k1937: "value1937", k1938: "value1938", k1939: "value1939", k1940: "value1940", k1941: "value1941", k1942: "value1942", k1943: "value1943", k1944: "value1944", k1945: "value1945", k1946: "value1946", k1947: "value1947", k1948: "value1948", k1949: "value1949", k1950: "value1950", k1951: "value1951", k1952: "value1952", k1953: "value1953", k1954: "value1954", k1955: "value1955", k1956: "value1956", k1957: "value1957", k1958: "value1958", k1959: "value1959", k1960: "value1960", k1961: "value1961", k1962: "value1962", k1963: "value1963", k1964: "value1964", k1965: "value1965", k1966: "value1966", k1967: "value1967", k1968: "value1968", k1969: "value1969", k1970: "value1970", k1971: "value1971", k1972: "value1972", k1973: "value1973", k1974: "value1974", k1975: "value1975", k1976: "value1976", k1977: "value1977", k1978: "value1978", k1979: "value1979", k1980: "value1980", k1981: "value1981", k1982: "value1982", k1983: "value1983", k1984: "value1984", k1985: "value1985", k1986: "value1986", k1987: "value1987", k1988: "value1988", k1989: "value1989", k1990: "value1990", k1991: "value1991", k1992: "value1992", k1993: "value1993", k1994: "value1994", k1995: "value1995", k1996: "value1996", k1997: "value1997", k1998: "value1998", k1999: "value1999"}
+  expect wb.safe_text(big_rec) to be "{...}"
+  expect wb.clamp_state({kind: "radio", options: [big_rec], selected: 0}).options to be ["{...}"]
+  let wide = ""
+  let w = 0
+  while w < 64
+    set wide to wide + "中"
+    set w to w + 1
+  end
+  let wide_opts = []
+  let o = 0
+  while o < wb.max_options_value()
+    set wide_opts to push(wide_opts, wide)
+    set o to o + 1
+  end
+  let amp = wb.new_radio_group(wide_opts, 0)
+  let states = []
+  let s = 0
+  while s < wb.max_widgets_value()
+    set states to push(states, amp)
+    set s to s + 1
+  end
+  let lines = wb.tui_many(states, 4096)
+  expect (length of lines <= wb.max_tui_lines_value()) to be yes
+  let total_cells = 0
+  let total_chars = 0
+  let li = 0
+  while li < length of lines
+    set total_cells to total_cells + wb.text_width(lines[li])
+    set total_chars to total_chars + (length of lines[li])
+    set li to li + 1
+  end
+  expect total_cells <= wb.max_tui_graphemes_value() to be yes
+  expect total_chars <= wb.max_tui_graphemes_value() to be yes
+  expect total_cells to be 65536
+  let joined = wb.render_tui_many(states, 4096)
+  expect wb.text_width(joined) <= wb.max_tui_graphemes_value() + wb.max_tui_lines_value() to be yes
+end
+
+test "pre-truncation controls nested values and color fallback hardening"
+  import gui_widget_button as wb
+  let almost = ""
+  let i = 0
+  while i < 4095
+    set almost to almost + "a"
+    set i to i + 1
+  end
+  let clipped_control = wb.sanitize_line(almost + "\u001b" + "tail")
+  expect (length of clipped_control) to be 4096
+  expect clipped_control to be almost + " "
+  let huge_with_control = almost + "\u001b" + almost
+  let clean_huge = wb.sanitize_line(huge_with_control)
+  expect (length of clean_huge) to be 4096
+  expect clean_huge to be almost + " "
+  let deep_rec = "leaf"
+  let d = 0
+  while d < 100
+    set deep_rec to {k: deep_rec}
+    set d to d + 1
+  end
+  expect wb.safe_text(deep_rec) to be "{...}"
+  expect wb.new_checkbox(deep_rec, no).label to be "{...}"
+  let nested_opts = [
+    deep_rec,
+    [deep_rec, deep_rec],
+    almost + "\u202e",
+    "ok"
+  ]
+  let group = wb.new_radio_group(nested_opts, 2)
+  expect (length of group.options) to be 4
+  expect group.options[0] to be "{...}"
+  expect group.options[1] to be "[...]"
+  expect (length of group.options[2]) to be 4096
+  expect group.options[3] to be "ok"
+  expect wb.color_or("#FFF", "#000") to be "#FFF"
+  expect wb.color_or("#abcd", "#000") to be "#abcd"
+  expect wb.color_or("#1234567", "#000") to be "#000"
+  expect wb.color_or("#123456789", "#000") to be "#000"
+  expect wb.color_or("bad", "#abc") to be "#abc"
+  expect wb.color_or("bad", "#1234567") to be "#000000"
+  expect wb.color_or("#fff\u202e", "#000000") to be "#000000"
+  expect wb.color_or("\u200b#fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff\u0000", "#000000") to be "#000000"
+  let hardened = wb.sanitize_layout({background: "#fff\u202e", foreground: "#1234567", checked_background: "#aBcD", checked_foreground: "bad", disabled_background: "bad", disabled_foreground: "\u001b[31m#fff", hover_background: huge_with_control, pressed_background: "#0a0b0c", focus_color: "#FFAA00", gap: 1e308})
+  expect hardened.bg to be "#1b1f24"
+  expect hardened.fg to be "#e6edf3"
+  expect hardened.checked_bg to be "#aBcD"
+  expect hardened.checked_fg to be "#ffffff"
+  expect hardened.disabled_bg to be "#111317"
+  expect hardened.disabled_fg to be "#6b7280"
+  expect hardened.hover_bg to be "#242a31"
+  expect hardened.pressed_bg to be "#0a0b0c"
+  expect hardened.focus_color to be "#FFAA00"
+  expect hardened.gap to be 64
+end
+
+test "clamp_whole validates non-numeric bounds and fallback ranges"
+  import gui_widget_button as wb
+  expect wb.clamp_whole("x", 2.9, 0.9, 10.9) to be 2
+  expect wb.clamp_whole("x", 0 - 2.9, 0.9, 10.9) to be 0
+  expect wb.clamp_whole(yes, "bad", -5.9, -1.9) to be 0 - 6
+  expect wb.clamp_whole("x", "bad", "lo", "hi") to be 0
+  expect wb.clamp_whole(5, 7, "lo", "hi") to be 0
+  expect wb.clamp_whole(5, 7, 10, 0) to be 5
+  expect wb.clamp_whole(5, 7, 3.9, 3.1) to be 3
+  expect wb.clamp_whole("x", 1e308, 0, 10) to be 10
+  expect wb.clamp_whole("x", 0 - 1e308, 0, 10) to be 0
+end
+
+test "wide combining ZWJ rendering at exact terminal cell boundaries"
+  import gui_widget_button as wb
+  expect wb.render_tui(wb.new_toggle("🙂", yes), 7) to be "(ON) 🙂"
+  expect wb.text_width(wb.render_tui(wb.new_toggle("🙂", yes), 7)) to be 7
+  expect wb.render_tui(wb.new_toggle("🙂", yes), 8) to be "(ON) 🙂 "
+  expect wb.text_width(wb.render_tui(wb.new_toggle("🙂", yes), 8)) to be 8
+  expect wb.render_tui(wb.new_toggle("🙂", yes), 6) to be "(ON)  "
+  expect wb.text_width(wb.render_tui(wb.new_toggle("🙂", yes), 6)) to be 6
+  expect wb.render_tui(wb.new_toggle("e\u0301", yes), 7) to be "(ON) e\u0301 "
+  expect wb.text_width(wb.render_tui(wb.new_toggle("e\u0301", yes), 7)) to be 7
+  let family = "👨\u200d👩\u200d👧\u200d👦"
+  expect wb.render_tui(wb.new_toggle(family, yes), 7) to be "(ON) " + family
+  expect wb.text_width(wb.render_tui(wb.new_toggle(family, yes), 7)) to be 7
+  expect wb.render_tui(wb.new_toggle(family, yes), 6) to be "(ON)  "
+  expect wb.fit_text("🇺🇸🇺🇸", 4) to be "🇺🇸🇺🇸"
+  expect wb.fit_text("🇺🇸🇺🇸", 3) to be "🇺🇸 "
+  expect wb.truncate_text("🇺🇸🇺🇸", 3) to be "🇺🇸"
+  expect wb.fit_text("中\u0301中", 3) to be "中\u0301 "
+  expect wb.text_width(wb.fit_text("中\u0301中", 3)) to be 3
+end
+
+test "TUI mutation snapshots and independent state transitions"
+  import gui_widget_button as wb
+  let first = wb.new_button("A")
+  let states = [first, wb.new_toggle("B", no)]
+  let lines = wb.tui_lines(first, 4)
+  let many = wb.tui_many(states, 4)
+  append("states", wb.new_button("C"))
+  set first.label to "MUT"
+  expect (length of states) to be 3
+  expect lines to be ["[A] "]
+  expect many to be ["[A] ", "(OFF"]
+  expect wb.widget_text(first) to be "[MUT]"
+  expect lines[0] to be "[A] "
+end
+
+test "Arabic letter mark and plane-14 controls are sanitized consistently"
+  import gui_widget_button as wb
+  expect wb.sanitize_line("a\u061cb") to be "a b"
+  expect wb.text_width("a\u061cb") to be 3
+  expect wb.widget_text(wb.new_button("a\u061cX")) to be "[a X]"
+  expect wb.marker_text("a\u061cX") to be "a X"
+  expect wb.color_or("a\u061c#fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff\u061c", "#000000") to be "#000000"
+  expect wb.sanitize_line("a󠂀b") to be "a b"
+  expect wb.sanitize_line("a󠀁b") to be "a b"
+  expect wb.sanitize_line("a󠄀b") to be "a b"
+  expect wb.text_width("a󠂀b") to be 3
+  expect wb.color_or("#fff󠂀", "#000000") to be "#000000"
+  let lay = wb.sanitize_layout({background: "#fff\u061c", foreground: "#abc󠂀"})
+  expect lay.bg to be "#1b1f24"
+  expect lay.fg to be "#e6edf3"
+  let many_alm = ""
+  let i = 0
+  while i < 5000
+    set many_alm to many_alm + "\u061c"
+    set i to i + 1
+  end
+  let clean_alm = wb.sanitize_line(many_alm)
+  expect (length of clean_alm) to be 4096
+  expect wb.text_width(clean_alm) to be 4096
+  expect wb.color_or(many_alm, "#000000") to be "#000000"
+end
+
+test "pre-serialization depth limits and option budgets under adversarial nesting"
+  import gui_widget_button as wb
+  let depth2 = ["a", ["b", "c"]]
+  expect wb.safe_text(depth2) to be "[a, [b, c]]"
+  let depth3 = [[["a"]]]
+  expect wb.safe_text(depth3) to be "[...]"
+  let deep_rec = {a: {b: {c: "x"}}}
+  expect wb.safe_text(deep_rec) to be "{...}"
+  expect wb.safe_text({a: "x", b: "x", c: "x", d: "x", e: "x", f: "x", g: "x", h: "x", i: "x"}) to be "{...}"
+  expect wb.new_checkbox([depth3, deep_rec], no).label to be "[...]"
+  let wide_opt = ""
+  let w = 0
+  while w < 128
+    set wide_opt to wide_opt + "中"
+    set w to w + 1
+  end
+  let wide_opts = []
+  let o = 0
+  while o < wb.max_options_value()
+    set wide_opts to push(wide_opts, wide_opt)
+    set o to o + 1
+  end
+  let group = wb.new_radio_group(wide_opts, 0)
+  let chars = 0
+  let j = 0
+  while j < length of group.options
+    set chars to chars + (length of group.options[j])
+    set j to j + 1
+  end
+  expect chars to be wb.max_options_text_value()
+  let states = []
+  let s = 0
+  while s < wb.max_widgets_value()
+    set states to push(states, group)
+    set s to s + 1
+  end
+  let lines = wb.tui_many(states, 4096)
+  let out_chars = 0
+  let out_cells = 0
+  let li = 0
+  while li < length of lines
+    set out_chars to out_chars + (length of lines[li])
+    set out_cells to out_cells + wb.text_width(lines[li])
+    set li to li + 1
+  end
+  expect out_chars <= wb.max_tui_graphemes_value() to be yes
+  expect out_cells <= wb.max_tui_graphemes_value() to be yes
+  expect (length of lines) <= wb.max_tui_lines_value() to be yes
+end
+
+test "strict color grammar in emitted framebuffer and WASM commands"
+  import gui_widget_button as wb
+  let bad_colors = [
+    "\u001b[31m#ffffff",
+    "#ffffff\u001b[0m",
+    "#fff\u0000",
+    "#fff\u061c",
+    "#fff󠂀",
+    "#1234567",
+    "#123456789",
+    "#ggg",
+    "red",
+    " #fff",
+    "#fff ",
+    "#fff\n"
+  ]
+  let ci = 0
+  while ci < length of bad_colors
+    let bad = bad_colors[ci]
+    let lay = {
+      background: bad,
+      foreground: bad,
+      checked_background: bad,
+      checked_foreground: bad,
+      disabled_background: bad,
+      disabled_foreground: bad,
+      hover_background: bad,
+      pressed_background: bad,
+      focus_color: bad
+    }
+    let frame = wb.render_wasm(wb.focus(wb.click(wb.new_checkbox("中", no))), lay)
+    let k = 0
+    while k < length of frame.commands
+      let cmd = frame.commands[k]
+      if cmd.op == "fill_rect" or cmd.op == "draw_text" then
+        expect wb.color_or(cmd.color, "#000000") to be cmd.color
+      end
+      set k to k + 1
+    end
+    expect frame.commands[0].color to be "#1b1f24"
+    expect frame.commands[3].color to be "#ffffff"
+    expect wb.color_or(bad, "#abcdef") to be "#abcdef"
+    set ci to ci + 1
+  end
+  expect wb.color_or("#1234567", "#1234567") to be "#000000"
+  expect wb.color_or("#fff\u061c", "#1234567") to be "#000000"
+end
+
+test "display-cell-aware fitting across widths for Unicode clusters"
+  import gui_widget_button as wb
+  let labels = ["中", "🙂", "e\u0301", "👨\u200d👩\u200d👧\u200d👦", "🇺🇸", "❤\ufe0f", "中\u0301a"]
+  let li = 0
+  while li < length of labels
+    let widget = wb.new_toggle(labels[li], yes)
+    let w = 0
+    while w <= 12
+      let rendered = wb.render_tui(widget, w)
+      expect wb.text_width(rendered) to be w
+      let frame = wb.render_rbos_fb(widget, {width: w + 12, height: 20, padding: 0, line_height: 20})
+      let k = 0
+      while k < length of frame.commands
+        if frame.commands[k].op == "draw_text" then
+          expect wb.text_width(frame.commands[k].text) <= w + 12 to be yes
+        end
+        set k to k + 1
+      end
+      set w to w + 1
+    end
+    set li to li + 1
+  end
+end
+
+test "frame text budget bounds grapheme characters as well as display cells"
+  import gui_widget_button as wb
+  let cluster = "e\u0301"
+  let label = ""
+  let i = 0
+  while i < 2048
+    set label to label + cluster
+    set i to i + 1
+  end
+  expect (length of label) to be 4096
+  expect wb.text_width(label) to be 2048
+  let options = []
+  let j = 0
+  while j < 16
+    set options to push(options, label)
+    set j to j + 1
+  end
+  let group = wb.new_radio_group(options, 0)
+  expect (length of group.options) to be 16
+  expect (length of group.options[0]) to be 4096
+  let frame = wb.render_wasm(group, {width: 4096, height: 4096, padding: 0, line_height: 1})
+  let chars = 0
+  let cells = 0
+  let draws = 0
+  let k = 0
+  while k < length of frame.commands
+    if frame.commands[k].op == "draw_text" then
+      set draws to draws + 1
+      set chars to chars + (length of frame.commands[k].text)
+      set cells to cells + wb.text_width(frame.commands[k].text)
+    end
+    set k to k + 1
+  end
+  expect (draws > 0) to be yes
+  expect (draws < 16) to be yes
+  expect (chars <= wb.max_frame_text_value()) to be yes
+  expect (cells <= wb.max_frame_text_value()) to be yes
+  expect frame.commands[(length of frame.commands) - 1].op to be "pop_clip"
+end
+
+test "deliberate mutation of layout colors and shared options stays isolated"
+  import gui_widget_button as wb
+  let shared_opts = ["中", "🙂"]
+  let group = wb.new_radio_group(shared_opts, 0)
+  append("shared_opts", "evil")
+  expect group.options to be ["中", "🙂"]
+  let layout = {width: 24, background: "#123456", foreground: "#abcdef"}
+  let frame = wb.render_wasm(wb.new_button("X"), layout)
+  set layout.width to 99
+  set layout.background to "\u001b[31m#fff"
+  set layout.foreground to "#fff\u061c"
+  expect frame.width to be 24
+  expect frame.commands[0].color to be "#123456"
+  expect frame.commands[3].color to be "#abcdef"
+end
+
+test "pre-serialization character budget rejects wide shallow structures before to_text"
+  import gui_widget_button as wb
+  let chunk = ""
+  let i = 0
+  while i < 64
+    set chunk to chunk + "x"
+    set i to i + 1
+  end
+  let inner = []
+  let j = 0
+  while j < 8
+    set inner to push(inner, chunk)
+    set j to j + 1
+  end
+  let wide_list = []
+  let k = 0
+  while k < 8
+    set wide_list to push(wide_list, inner)
+    set k to k + 1
+  end
+  expect wb.safe_text(wide_list) to be "[...]"
+  expect wb.new_checkbox(wide_list, no).label to be "[...]"
+  expect wb.new_radio_group([wide_list, "ok"], 0).options to be ["[...]", "ok"]
+  expect wb.handle_key(wb.new_button("Go"), wide_list).kind to be "button"
+  let small = [chunk, 42, yes, nothing, {a: "b"}]
+  expect (length of wb.safe_text(small)) > 64 to be yes
+  expect (length of wb.safe_text(small)) <= wb.max_text_width_value() to be yes
+  let deep_list = [wide_list]
+  let d = 0
+  while d < 300
+    set deep_list to [deep_list]
+    set d to d + 1
+  end
+  expect wb.safe_text(deep_list) to be "[...]"
+  expect wb.clamp_state({kind: "radio", options: [deep_list, wide_list, "ok"], selected: 2}).options to be ["[...]", "[...]", "ok"]
+end
+
+test "strict hex color grammar and control rejection across every layout color"
+  import gui_widget_button as wb
+  expect wb.max_color_length_value() to be 9
+  let n = 0
+  while n <= 12
+    let candidate = "#"
+    let h = 0
+    while h < n
+      set candidate to candidate + "f"
+      set h to h + 1
+    end
+    let wanted = "#000000"
+    if n == 3 or n == 4 or n == 6 or n == 8 then
+      set wanted to candidate
+    end
+    expect wb.color_or(candidate, "#000000") to be wanted
+    set n to n + 1
+  end
+  let controls = ["\u001b", "\u0000", "\u0007", "\u007f", "\u0085", "\u202e", "\u202f", "\u200b", "\ufeff", "󠀁", "\u061c"]
+  let ci = 0
+  while ci < length of controls
+    let ctl = controls[ci]
+    let bad = "#fff" + ctl
+    let prefix_bad = ctl + "#fff"
+    let mid_bad = "#f" + ctl + "ff"
+    expect wb.color_or(bad, "#123456") to be "#123456"
+    expect wb.color_or(prefix_bad, "#123456") to be "#123456"
+    expect wb.color_or(mid_bad, "#123456") to be "#123456"
+    let lay = wb.sanitize_layout({
+      background: bad,
+      foreground: prefix_bad,
+      checked_background: mid_bad,
+      checked_foreground: bad,
+      disabled_background: bad,
+      disabled_foreground: bad,
+      hover_background: bad,
+      pressed_background: bad,
+      focus_color: bad
+    })
+    expect lay.bg to be "#1b1f24"
+    expect lay.fg to be "#e6edf3"
+    expect lay.checked_bg to be "#2b6cb0"
+    expect lay.checked_fg to be "#ffffff"
+    expect lay.disabled_bg to be "#111317"
+    expect lay.disabled_fg to be "#6b7280"
+    expect lay.hover_bg to be "#242a31"
+    expect lay.pressed_bg to be "#1f4f80"
+    expect lay.focus_color to be "#f6ad55"
+    set ci to ci + 1
+  end
+  let huge_color = "#"
+  let z = 0
+  while z < 9000
+    set huge_color to huge_color + "a"
+    set z to z + 1
+  end
+  expect wb.color_or(huge_color, "#abcdef") to be "#abcdef"
+  expect wb.color_or("#abcdef", huge_color) to be "#abcdef"
+  let state = wb.focus(wb.hover(wb.press(wb.click(wb.new_checkbox("中", no)))))
+  let frame = wb.render_wasm(state, {
+    width: 40,
+    background: huge_color,
+    foreground: "\u001b[31m#fff",
+    checked_background: "#A1B2C3",
+    checked_foreground: "#f0f",
+    focus_color: "#12345678"
+  })
+  let k = 0
+  while k < length of frame.commands
+    let cmd = frame.commands[k]
+    if cmd.op == "fill_rect" or cmd.op == "draw_text" then
+      expect wb.color_or(cmd.color, "#000000") to be cmd.color
+    end
+    set k to k + 1
+  end
+end
+
+test "display-cell exactness for combining ZWJ regional indicators keycaps and emoji"
+  import gui_widget_button as wb
+  let labels = ["e\u0301", "中\u0301", "🇺", "🇺🇸", "👨\u200d👩\u200d👧\u200d👦", "👩🏽\u200d💻", "1\ufe0f\u20e3", "❤\ufe0f", "a\u202fb", "󠀁中"]
+  let li = 0
+  while li < length of labels
+    let widget = wb.new_toggle(labels[li], yes)
+    let w = 0
+    while w <= 10
+      let rendered = wb.render_tui(widget, w)
+      expect wb.text_width(rendered) to be w
+      expect wb.sanitize_line(rendered) to be rendered
+      set w to w + 1
+    end
+    let frame = wb.render_rbos_fb(widget, {width: 20, height: 20, padding: 0, line_height: 20})
+    let k = 0
+    while k < length of frame.commands
+      if frame.commands[k].op == "draw_text" then
+        expect wb.text_width(frame.commands[k].text) <= 20 to be yes
+        expect wb.sanitize_line(frame.commands[k].text) to be frame.commands[k].text
+      end
+      set k to k + 1
+    end
+    set li to li + 1
+  end
+  expect wb.text_width("👩🏽\u200d💻") to be 2
+  expect wb.text_width("1\ufe0f\u20e3") to be 2
+  expect wb.text_width("🇺") to be 2
+  expect wb.truncate_text("🇺🇸", 1) to be ""
+  expect wb.truncate_text("e\u0301中", 2) to be "e\u0301"
+  expect wb.text_width(wb.marker_text("🇺🇸🇺🇸🇺🇸🇺🇸🇺🇸")) to be 8
+end
+
+test "maximal radio amplification stays within per-call TUI and frame budgets"
+  import gui_widget_button as wb
+  let wide = "中"
+  let c = 0
+  while c < 4
+    set wide to wide + wide
+    set c to c + 1
+  end
+  let opts = []
+  let o = 0
+  while o < wb.max_options_value()
+    set opts to push(opts, wide)
+    set o to o + 1
+  end
+  let group = wb.new_radio_group(opts, 0)
+  let total_opt_chars = 0
+  let j = 0
+  while j < length of group.options
+    set total_opt_chars to total_opt_chars + (length of group.options[j])
+    set j to j + 1
+  end
+  expect total_opt_chars <= wb.max_options_text_value() to be yes
+  expect total_opt_chars to be 8192
+  let states = [group, group]
+  let lines = wb.tui_many(states, wb.max_text_width_value())
+  let chars = 0
+  let cells = 0
+  let li = 0
+  while li < length of lines
+    set chars to chars + (length of lines[li])
+    set cells to cells + wb.text_width(lines[li])
+    set li to li + 1
+  end
+  expect chars <= wb.max_tui_graphemes_value() to be yes
+  expect cells <= wb.max_tui_graphemes_value() to be yes
+  expect (length of lines) <= wb.max_tui_lines_value() to be yes
+  expect (length of lines) > 0 to be yes
+  let joined = wb.render_tui_many([group], wb.max_text_width_value())
+  expect (length of joined) <= wb.max_tui_graphemes_value() + wb.max_tui_lines_value() to be yes
+  let frame = wb.render_wasm(group, {
+    width: wb.max_frame_width_value(),
+    height: 40,
+    padding: 0,
+    line_height: 1
+  })
+  expect (length of frame.commands) <= wb.max_frame_commands_value() to be yes
+  expect frame.commands[(length of frame.commands) - 1].op to be "pop_clip"
+  let fchars = 0
+  let fcells = 0
+  let k = 0
+  while k < length of frame.commands
+    if frame.commands[k].op == "draw_text" then
+      set fchars to fchars + (length of frame.commands[k].text)
+      set fcells to fcells + wb.text_width(frame.commands[k].text)
+    end
+    set k to k + 1
+  end
+  expect fchars <= wb.max_frame_text_value() to be yes
+  expect fcells <= wb.max_frame_text_value() to be yes
+end
+
+test "adversarial control and color injection never reaches rendered output"
+  import gui_widget_button as wb
+  let evil = "A\u001b[31mB\u0000C\u0007D\u007fE\u0085F\u2028G\u2029H\u202aI\u202dJ\u202eK\u2066L\u2069M\ufeffN\u061cO󠀁P\u202fQ"
+  let marker = wb.marker_text(evil)
+  expect wb.sanitize_line(marker) to be marker
+  expect wb.text_width(marker) <= 8 to be yes
+  let widget = wb.new_checkbox(evil, yes)
+  expect wb.sanitize_line(widget.label) to be widget.label
+  let rendered = wb.render_tui(widget, 40)
+  expect wb.sanitize_line(rendered) to be rendered
+  expect wb.text_width(rendered) to be 40
+  let lines = wb.tui_many([widget, wb.new_toggle(evil, no)], 40)
+  let li = 0
+  while li < length of lines
+    expect wb.sanitize_line(lines[li]) to be lines[li]
+    expect wb.text_width(lines[li]) to be 40
+    set li to li + 1
+  end
+  let layout = {
+    width: 60,
+    height: 40,
+    background: "\u001b[31m#fff",
+    foreground: "#fff\u0007",
+    checked_background: "#abcdef",
+    focus_color: "#fff\u202e",
+    line_height: 20,
+    padding: 2
+  }
+  let frame = wb.render_wasm(wb.focus(widget), layout)
+  let k = 0
+  while k < length of frame.commands
+    let cmd = frame.commands[k]
+    if cmd.op == "draw_text" then
+      expect wb.sanitize_line(cmd.text) to be cmd.text
+      expect wb.text_width(cmd.text) <= 56 to be yes
+    end
+    if cmd.op == "fill_rect" then
+      expect wb.color_or(cmd.color, "#000000") to be cmd.color
+    end
+    set k to k + 1
+  end
+end
+
+test "clamp_whole fallback validation and reversed bounds matrix"
+  import gui_widget_button as wb
+  expect wb.clamp_whole("x", 4.9, 3.9, 3.1) to be 3
+  expect wb.clamp_whole(nothing, 0 - 4.9, 3.9, 3.1) to be 3
+  expect wb.clamp_whole(5, "bad", "lo", 10.9) to be 5
+  expect wb.clamp_whole(5, 7, 10.9, "hi") to be 10
+  expect wb.clamp_whole(5, 7, "lo", "hi") to be 0
+  expect wb.clamp_whole(1e308, "bad", -5.9, -1.9) to be 0 - 2
+  expect wb.clamp_whole(0 - 1e308, 100, 2.9, 9.9) to be 2
+  expect wb.clamp_whole("x", 100, 10.9, 0.9) to be 10
+end
+
+test "deliberate mutation of shared inputs after every rendering path stays isolated"
+  import gui_widget_button as wb
+  let opts = ["中", "🙂", "e\u0301"]
+  let snapshot = ["中", "🙂", "e\u0301"]
+  let group = wb.new_radio_group(opts, 1)
+  let lines = wb.tui_lines(group, 12)
+  let many = wb.tui_many([group], 12)
+  let text = wb.widget_text(group)
+  let entry = wb.entry_text(group, 0)
+  let frame = wb.render_rbos_fb(group, {width: 24, background: "#123456"})
+  append("opts", "MUT")
+  set group.label to "MUT"
+  set group.selected to 0
+  expect opts to be ["中", "🙂", "e\u0301", "MUT"]
+  expect group.options to be snapshot
+  expect group.selected to be 0
+  expect lines to be [wb.fit_text("( ) 中", 12), wb.fit_text("(*) 🙂", 12), wb.fit_text("( ) e\u0301", 12)]
+  expect many to be lines
+  expect text to be "(*) 🙂"
+  expect entry to be "( ) 中"
+  expect frame.selected to be 1
+  expect frame.commands[0].color to be "#123456"
+end
+
+test "extended format controls sanitize consistently while ZWJ emoji survives"
+  import gui_widget_button as wb
+  expect wb.sanitize_line("a\u00adb") to be "a b"
+  expect wb.sanitize_line("a\u180eb") to be "a b"
+  expect wb.sanitize_line("a\u0600b\u0605c\u06ddd\u070fe\u08e2f") to be "a b c d e f"
+  expect wb.sanitize_line("e\u0301\u180eX") to be "e\u0301 X"
+  expect wb.text_width("e\u0301\u180eX") to be 3
+  expect wb.sanitize_line("a\u1800b") to be "a\u1800b"
+  let family = "👨\u200d👩\u200d👧\u200d👦"
+  expect wb.sanitize_line(family) to be family
+  expect wb.text_width(family) to be 2
+  expect wb.color_or("a\u180e#fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff\u00ad", "#000000") to be "#000000"
+  expect wb.color_or("#fff\u0600", "#000000") to be "#000000"
+  expect wb.widget_text(wb.new_button("x\u180ey")) to be "[x y]"
+  expect wb.marker_text("x\u180ey") to be "x y"
+  let many = ""
+  let i = 0
+  while i < 5000
+    set many to many + "\u180e"
+    set i to i + 1
+  end
+  let clean = wb.sanitize_line(many)
+  expect (length of clean) to be 4096
+  expect wb.text_width(clean) to be 4096
+  expect wb.color_or(many, "#000000") to be "#000000"
+end
+
+test "display cells for fullwidth Hangul CJK extension and modifier emoji"
+  import gui_widget_button as wb
+  expect wb.text_width("Ａ") to be 2
+  expect wb.text_width("ＡＢ") to be 4
+  expect wb.text_width("가") to be 2
+  expect wb.text_width("가나") to be 4
+  expect wb.text_width("𠀀") to be 2
+  expect wb.text_width("𠀀𠀁") to be 4
+  expect wb.text_width("👩🏽\u200d💻") to be 2
+  expect wb.truncate_text("Ａ中🙂", 4) to be "Ａ中"
+  expect wb.fit_text("Ａ中🙂", 5) to be "Ａ中 "
+  expect wb.text_width(wb.fit_text("Ａ中🙂", 5)) to be 5
+  expect wb.truncate_text("𠀀a𠀁", 3) to be "𠀀a"
+  expect wb.fit_text("👩🏽\u200d💻x", 3) to be "👩🏽\u200d💻x"
+  expect wb.fit_text("👩🏽\u200d💻x", 2) to be "👩🏽\u200d💻"
+  let labels = ["Ａ", "가", "𠀀", "👩🏽\u200d💻"]
+  let li = 0
+  while li < length of labels
+    let widget = wb.new_toggle(labels[li], yes)
+    let w = 0
+    while w <= 10
+      let rendered = wb.render_tui(widget, w)
+      expect wb.text_width(rendered) to be w
+      expect wb.sanitize_line(rendered) to be rendered
+      set w to w + 1
+    end
+    set li to li + 1
+  end
+  expect wb.marker_text("ＡＡＡＡＡ") to be "ＡＡＡＡ"
+  expect wb.text_width(wb.marker_text("ＡＡＡＡＡ")) to be 8
+  // Oversized fallback must be rejected as a whole, not truncated into a
+  // valid 8-digit hex prefix, and controls/spaces in fallback remain invalid.
+  expect wb.color_or("#fff", "#123456789") to be "#fff"
+  expect wb.color_or("bad", "#123456789") to be "#000000"
+  expect wb.color_or("bad", "#ffffff00") to be "#ffffff00"
+  expect wb.color_or("bad", "#fff\u001b[0m") to be "#000000"
+  expect wb.color_or("bad", "#fff\u202e") to be "#000000"
+  expect wb.color_or("bad", "#fff #000") to be "#000000"
+  expect wb.color_or("bad", 42) to be "#000000"
+end
+
+test "mixed nested preflight and oversized format input stay bounded"
+  import gui_widget_button as wb
+  expect wb.safe_text([["a", "b"]]) to be "[[a, b]]"
+  expect wb.safe_text([[["a"]]]) to be "[...]"
+  expect wb.safe_text({a: ["x", "y"]}) to be "{a: [x, y]}"
+  expect wb.safe_text({a: {b: "x"}}) to be "{a: {b: x}}"
+  expect wb.safe_text({a: {b: {c: "x"}}}) to be "{...}"
+  let deep = "leaf"
+  let d = 0
+  while d < 500
+    set deep to [deep]
+    set d to d + 1
+  end
+  let opts = []
+  let i = 0
+  while i < 600
+    set opts to push(opts, deep)
+    set i to i + 1
+  end
+  let group = wb.new_radio_group(opts, 1)
+  expect (length of group.options) to be 512
+  expect group.options[0] to be "[...]"
+  expect group.options[511] to be "[...]"
+  expect (length of wb.tui_lines(group, 8)) to be 512
+  expect wb.text_width(wb.render_tui(group, 8)) <= wb.max_tui_graphemes_value() + 512 to be yes
+end
+
+test "record value preflight caps mixed nesting and isolation under mutation"
+  import gui_widget_button as wb
+  // Mixed record/list nesting beyond the preflight depth is rejected before
+  // to_text can walk or copy it.
+  let mixed_depth = {a: [{b: [{c: "deep"}]}]}
+  expect wb.safe_text(mixed_depth) to be "{...}"
+  let mixed_wide = {a: ["x", "y"], b: {c: "z"}}
+  expect wb.safe_text(mixed_wide) to be "{a: [x, y], b: {c: z}}"
+  expect wb.safe_text({k0: "x", k1: "x", k2: "x", k3: "x", k4: "x", k5: "x", k6: "x", k7: "x", k8: "x"}) to be "{...}"
+  // Returning a fresh options list: mutating it must not alias the state.
+  let opts = ["one", "two"]
+  let state = wb.new_radio_group(opts, 0)
+  let copied = state.options
+  append("copied", "three")
+  append("opts", "four")
+  expect state.options to be ["one", "two"]
+  expect state.selected to be 0
+  let layout = {width: 24, background: "#123456"}
+  let frame = wb.render_rbos_fb(state, layout)
+  set layout.background to "#ffffff"
+  expect frame.commands[0].color to be "#123456"
+  // Malicious fallback colors are rejected as a whole.
+  expect wb.color_or("bad", "#123456\u001b[31m") to be "#000000"
+  expect wb.color_or("#abcdef", "red") to be "#abcdef"
+end
+
+test "default emoji presentation and kana combining marks use terminal cells"
+  import gui_widget_button as wb
+  expect wb.text_width("⌚") to be 2
+  expect wb.text_width("✅") to be 2
+  expect wb.text_width("⭐") to be 2
+  expect wb.truncate_text("⌚a", 2) to be "⌚"
+  expect wb.fit_text("⌚", 3) to be "⌚ "
+  expect wb.text_width(wb.render_tui(wb.new_button("⌚"), 5)) to be 5
+  expect wb.render_tui(wb.new_button("⌚"), 5) to be "[⌚] "
+  expect wb.text_width("か\u3099") to be 2
+  expect wb.truncate_text("か\u3099a", 2) to be "か\u3099"
+  expect wb.text_width("\u3099") to be 0
+end
+
+test "remaining format control ranges and variation-selector supplement sanitize"
+  import gui_widget_button as wb
+  expect wb.sanitize_line("a\u0890b\u0891c\u08e2d") to be "a b c d"
+  expect wb.sanitize_line("a𑂽b𑃍c𓐰d𛲠e𝅳f") to be "a b c d e f"
+  expect wb.sanitize_line("a󠄀b") to be "a b"
+  expect wb.color_or("#fff\u0890", "#000000") to be "#000000"
+  expect wb.color_or("𑂽#fff", "#000000") to be "#000000"
+  expect wb.color_or("#fff󠄀", "#000000") to be "#000000"
+  let lay = wb.sanitize_layout({background: "#fff\u0891", foreground: "#abc󠄀", focus_color: "𑂽#fff"})
+  expect lay.bg to be "#1b1f24"
+  expect lay.fg to be "#e6edf3"
+  expect lay.focus_color to be "#f6ad55"
+end

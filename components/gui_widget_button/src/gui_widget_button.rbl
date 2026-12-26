@@ -1,0 +1,1796 @@
+import text
+
+module gui_widget_button
+  export max_text_width_value
+  export max_options_value
+  export max_widgets_value
+  export max_coord_value
+  export max_frame_width_value
+  export max_frame_height_value
+  export max_line_height_value
+  export max_padding_value
+  export max_tui_lines_value
+  export max_tui_graphemes_value
+  export max_options_text_value
+  export max_frame_commands_value
+  export max_frame_text_value
+  export max_color_length_value
+  export clamp_whole
+  export bool_or
+  export pack_state
+  export clamp_state
+  export new_button
+  export new_toggle
+  export new_checkbox
+  export new_radio
+  export new_radio_group
+  export new_switch
+  export is_checked
+  export is_disabled
+  export is_focused
+  export is_pressed
+  export press
+  export release
+  export click
+  export activate
+  export toggle
+  export set_checked
+  export set_disabled
+  export enable
+  export disable
+  export focus
+  export blur
+  export hover
+  export unhover
+  export select_option
+  export next_option
+  export prev_option
+  export selected_option
+  export option_at
+  export handle_key
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export marker_text
+  export widget_text
+  export entry_text
+  export tui_lines
+  export tui_many
+  export render_tui
+  export render_tui_many
+  export color_or
+  export sanitize_layout
+  export render_rbos_fb
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and scalar normalization
+  // ---------------------------------------------------------------------------
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_options_value()
+    give 512
+  end
+
+  to max_widgets_value()
+    give 512
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_frame_width_value()
+    give 4096
+  end
+
+  to max_frame_height_value()
+    give 4096
+  end
+
+  to max_line_height_value()
+    give 256
+  end
+
+  to max_padding_value()
+    give 64
+  end
+
+  to max_tui_lines_value()
+    give 4096
+  end
+
+  to max_tui_graphemes_value()
+    give 65536
+  end
+
+  to max_options_text_value()
+    give 65536
+  end
+
+  to max_frame_commands_value()
+    give 8192
+  end
+
+  to max_frame_text_value()
+    give 65536
+  end
+
+  to max_color_length_value()
+    give 9
+  end
+
+  to is_hex_digit_char(ch)
+    if ch == "0" or ch == "1" or ch == "2" or ch == "3" or ch == "4" then
+      give yes
+    end
+    if ch == "5" or ch == "6" or ch == "7" or ch == "8" or ch == "9" then
+      give yes
+    end
+    if ch == "a" or ch == "b" or ch == "c" or ch == "d" or ch == "e" or ch == "f" then
+      give yes
+    end
+    if ch == "A" or ch == "B" or ch == "C" or ch == "D" or ch == "E" or ch == "F" then
+      give yes
+    end
+    give no
+  end
+
+  to is_valid_hex_color(value)
+    if not (is_text(value)) then
+      give no
+    end
+    let gwb_vc_len = length of value
+    if gwb_vc_len != 4 and gwb_vc_len != 5 and gwb_vc_len != 7 and gwb_vc_len != 9 then
+      give no
+    end
+    if text.slice(value, 0, 1) != "#" then
+      give no
+    end
+    let gwb_vc_i = 1
+    while gwb_vc_i < gwb_vc_len
+      let gwb_vc_ch = text.slice(value, gwb_vc_i, 1)
+      if not (is_hex_digit_char(gwb_vc_ch)) then
+        give no
+      end
+      set gwb_vc_i to gwb_vc_i + 1
+    end
+    give yes
+  end
+
+  to clamp_whole(value, fallback, least, most)
+    // Invalid/non-finite bounds are treated as unset (default 0) rather than
+    // leaking infinities into range comparisons.
+    let gwb_clamp_whole_lo = 0
+    if is_number(least) then
+      if least == least then
+        if least > 0 - 1e308 and least < 1e308 then
+          set gwb_clamp_whole_lo to floor(least)
+        end
+      end
+    end
+    let gwb_clamp_whole_hi = gwb_clamp_whole_lo
+    if is_number(most) then
+      if most == most then
+        if most > 0 - 1e308 and most < 1e308 then
+          set gwb_clamp_whole_hi to floor(most)
+        end
+      end
+    end
+    if gwb_clamp_whole_lo > gwb_clamp_whole_hi then
+      let gwb_clamp_whole_tmp = gwb_clamp_whole_lo
+      set gwb_clamp_whole_lo to gwb_clamp_whole_hi
+      set gwb_clamp_whole_hi to gwb_clamp_whole_tmp
+    end
+    let gwb_clamp_whole_safe = gwb_clamp_whole_lo
+    if is_number(fallback) then
+      if fallback == fallback then
+        if fallback > 0 - 1e308 and fallback < 1e308 then
+          set gwb_clamp_whole_safe to floor(fallback)
+        else
+          if fallback >= 1e308 then
+            set gwb_clamp_whole_safe to gwb_clamp_whole_hi
+          else
+            if fallback <= 0 - 1e308 then
+              set gwb_clamp_whole_safe to gwb_clamp_whole_lo
+            end
+          end
+        end
+      end
+    end
+    if gwb_clamp_whole_safe < gwb_clamp_whole_lo then
+      set gwb_clamp_whole_safe to gwb_clamp_whole_lo
+    end
+    if gwb_clamp_whole_safe > gwb_clamp_whole_hi then
+      set gwb_clamp_whole_safe to gwb_clamp_whole_hi
+    end
+    if not (is_number(value)) then
+      give gwb_clamp_whole_safe
+    end
+    if value != value then
+      give gwb_clamp_whole_safe
+    end
+    if value >= 1e308 then
+      give gwb_clamp_whole_hi
+    end
+    if value <= 0 - 1e308 then
+      give gwb_clamp_whole_lo
+    end
+    let gwb_clamp_whole_out = floor(value)
+    if gwb_clamp_whole_out < gwb_clamp_whole_lo then
+      give gwb_clamp_whole_lo
+    end
+    if gwb_clamp_whole_out > gwb_clamp_whole_hi then
+      give gwb_clamp_whole_hi
+    end
+    give gwb_clamp_whole_out
+  end
+
+  to bool_or(value, fallback)
+    if value == yes then
+      give yes
+    end
+    if value == no then
+      give no
+    end
+    give fallback
+  end
+
+  // ---------------------------------------------------------------------------
+  // UTF-8-safe text helpers (grapheme based, never byte slicing)
+  // ---------------------------------------------------------------------------
+
+  to in_range(value, low, high)
+    if value >= low and value <= high then
+      give yes
+    end
+    give no
+  end
+
+  // Pre-flight input checks run before any reflective to_text serialization.
+  // A conservative character budget is consumed while walking the value so
+  // wide-but-shallow structures are rejected before to_text can copy them.
+  to safe_serial_budget(value, depth, remaining)
+    if remaining < 0 then
+      give -1
+    end
+    if is_text(value) then
+      let gwb_ssb_len = length of value
+      if gwb_ssb_len > 64 then
+        give -1
+      end
+      give remaining - gwb_ssb_len - 2
+    end
+    if is_number(value) then
+      give remaining - 24
+    end
+    if value is nothing then
+      give remaining - 5
+    end
+    if type_of(value) == "yes/no" then
+      give remaining - 5
+    end
+    if depth <= 0 then
+      give -1
+    end
+    if is_list(value) then
+      let gwb_ssb_n = length of value
+      if gwb_ssb_n > 8 then
+        give -1
+      end
+      let gwb_ssb_left = remaining - 2
+      let gwb_ssb_i = 0
+      while gwb_ssb_i < gwb_ssb_n
+        if gwb_ssb_i > 0 then
+          set gwb_ssb_left to gwb_ssb_left - 2
+        end
+        set gwb_ssb_left to safe_serial_budget(value[gwb_ssb_i], depth - 1, gwb_ssb_left)
+        if gwb_ssb_left < 0 then
+          give -1
+        end
+        set gwb_ssb_i to gwb_ssb_i + 1
+      end
+      give gwb_ssb_left
+    end
+    if is_record(value) then
+      let gwb_ssb_keys = keys(value)
+      let gwb_ssb_k_n = length of gwb_ssb_keys
+      if gwb_ssb_k_n > 8 then
+        give -1
+      end
+      let gwb_ssb_left = remaining - 2
+      let gwb_ssb_k = 0
+      while gwb_ssb_k < gwb_ssb_k_n
+        if not (is_text(gwb_ssb_keys[gwb_ssb_k])) then
+          give -1
+        end
+        let gwb_ssb_klen = length of gwb_ssb_keys[gwb_ssb_k]
+        if gwb_ssb_klen > 64 then
+          give -1
+        end
+        set gwb_ssb_left to gwb_ssb_left - gwb_ssb_klen - 4
+        if gwb_ssb_left < 0 then
+          give -1
+        end
+        set gwb_ssb_k to gwb_ssb_k + 1
+      end
+      let gwb_ssb_values = values(value)
+      let gwb_ssb_v_n = length of gwb_ssb_values
+      if gwb_ssb_v_n > 8 then
+        give -1
+      end
+      let gwb_ssb_j = 0
+      while gwb_ssb_j < gwb_ssb_v_n
+        if gwb_ssb_j > 0 then
+          set gwb_ssb_left to gwb_ssb_left - 2
+        end
+        set gwb_ssb_left to safe_serial_budget(gwb_ssb_values[gwb_ssb_j], depth - 1, gwb_ssb_left)
+        if gwb_ssb_left < 0 then
+          give -1
+        end
+        set gwb_ssb_j to gwb_ssb_j + 1
+      end
+      give gwb_ssb_left
+    end
+    give -1
+  end
+
+  to is_safe_serializable(value, depth)
+    if safe_serial_budget(value, depth, max_text_width_value()) >= 0 then
+      give yes
+    end
+    give no
+  end
+
+  to bounded_chars(value, cap)
+    if cap <= 0 then
+      give ""
+    end
+    if length of value <= cap then
+      give value
+    end
+    let gwb_bounded_result = ""
+    let gwb_bounded_ok = no
+    try
+      set gwb_bounded_result to text.slice(value, 0, cap)
+      set gwb_bounded_ok to yes
+    catch e
+      set gwb_bounded_ok to no
+    end
+    if gwb_bounded_ok then
+      give gwb_bounded_result
+    end
+    let gwb_bounded_lo = 0
+    let gwb_bounded_hi = cap - 1
+    let gwb_bounded_best = 0
+    while gwb_bounded_lo <= gwb_bounded_hi
+      let gwb_bounded_mid = floor((gwb_bounded_lo + gwb_bounded_hi) / 2)
+      let gwb_bounded_good = no
+      try
+        set gwb_bounded_result to text.slice(value, 0, gwb_bounded_mid)
+        set gwb_bounded_good to yes
+      catch e
+        set gwb_bounded_good to no
+      end
+      if gwb_bounded_good then
+        set gwb_bounded_best to gwb_bounded_mid
+        set gwb_bounded_lo to gwb_bounded_mid + 1
+      else
+        set gwb_bounded_hi to gwb_bounded_mid - 1
+      end
+    end
+    if gwb_bounded_best == 0 then
+      give ""
+    end
+    give text.slice(value, 0, gwb_bounded_best)
+  end
+
+  to safe_text(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give bounded_chars(value, max_text_width_value())
+    end
+    if is_number(value) then
+      give bounded_chars(to_text(value), 64)
+    end
+    let gwb_safe_text_kind = type_of(value)
+    if gwb_safe_text_kind == "yes/no" then
+      give to_text(value)
+    end
+    // Never fully serialize arbitrary/complex values; only small bounded
+    // list/record shapes are eligible and are still capped before copy.
+    if is_list(value) then
+      if not (is_safe_serializable(value, 2)) then
+        give "[...]"
+      end
+      let gwb_safe_text_list = bounded_chars(to_text(value), max_text_width_value() + 1)
+      if length of gwb_safe_text_list > max_text_width_value() then
+        give "[...]"
+      end
+      give gwb_safe_text_list
+    end
+    if is_record(value) then
+      if not (is_safe_serializable(value, 2)) then
+        give "{...}"
+      end
+      let gwb_safe_text_rec = bounded_chars(to_text(value), max_text_width_value() + 1)
+      if length of gwb_safe_text_rec > max_text_width_value() then
+        give "{...}"
+      end
+      give gwb_safe_text_rec
+    end
+    give ""
+  end
+
+  // Limit by characters before any replace/grapheme scan so huge inputs are
+  // never copied repeatedly. Slice operates on Unicode scalar boundaries.
+  to grapheme_codepoints(g)
+    let gwb_gcp_bytes = bytes_from_text(g)
+    let gwb_gcp_n = length of gwb_gcp_bytes
+    let gwb_gcp_out = []
+    let gwb_gcp_i = 0
+    while gwb_gcp_i < gwb_gcp_n
+      let gwb_gcp_b0 = gwb_gcp_bytes[gwb_gcp_i]
+      let gwb_gcp_cp = gwb_gcp_b0
+      let gwb_gcp_step = 1
+      if gwb_gcp_b0 >= 240 and gwb_gcp_i + 3 < gwb_gcp_n then
+        set gwb_gcp_cp to ((gwb_gcp_b0 - 240) * 64 + (gwb_gcp_bytes[gwb_gcp_i + 1] - 128))
+        set gwb_gcp_cp to gwb_gcp_cp * 64 + (gwb_gcp_bytes[gwb_gcp_i + 2] - 128)
+        set gwb_gcp_cp to gwb_gcp_cp * 64 + (gwb_gcp_bytes[gwb_gcp_i + 3] - 128)
+        set gwb_gcp_step to 4
+      else
+        if gwb_gcp_b0 >= 224 and gwb_gcp_i + 2 < gwb_gcp_n then
+          set gwb_gcp_cp to ((gwb_gcp_b0 - 224) * 64 + (gwb_gcp_bytes[gwb_gcp_i + 1] - 128))
+          set gwb_gcp_cp to gwb_gcp_cp * 64 + (gwb_gcp_bytes[gwb_gcp_i + 2] - 128)
+          set gwb_gcp_step to 3
+        else
+          if gwb_gcp_b0 >= 192 and gwb_gcp_i + 1 < gwb_gcp_n then
+            set gwb_gcp_cp to ((gwb_gcp_b0 - 192) * 64 + (gwb_gcp_bytes[gwb_gcp_i + 1] - 128))
+            set gwb_gcp_step to 2
+          end
+        end
+      end
+      set gwb_gcp_out to push(gwb_gcp_out, gwb_gcp_cp)
+      set gwb_gcp_i to gwb_gcp_i + gwb_gcp_step
+    end
+    give gwb_gcp_out
+  end
+
+  to is_control_codepoint(cp)
+    if cp < 32 then
+      give yes
+    end
+    if cp == 173 then
+      give yes
+    end
+    if in_range(cp, 127, 159) then
+      give yes
+    end
+    if in_range(cp, 1536, 1541) then
+      give yes
+    end
+    if cp == 1757 or cp == 1807 then
+      give yes
+    end
+    if in_range(cp, 2192, 2193) or cp == 2274 then
+      give yes
+    end
+    if cp == 6158 then
+      give yes
+    end
+    if cp == 8232 or cp == 8233 then
+      give yes
+    end
+    if in_range(cp, 8234, 8239) then
+      give yes
+    end
+    if in_range(cp, 8203, 8204) then
+      give yes
+    end
+    if in_range(cp, 8206, 8207) then
+      give yes
+    end
+    if in_range(cp, 8288, 8292) then
+      give yes
+    end
+    if in_range(cp, 8294, 8303) then
+      give yes
+    end
+    if cp == 1564 then
+      give yes
+    end
+    if in_range(cp, 65529, 65531) then
+      give yes
+    end
+    if cp == 65279 then
+      give yes
+    end
+    if cp == 69821 or cp == 69837 then
+      give yes
+    end
+    if in_range(cp, 78896, 78911) then
+      give yes
+    end
+    // Plane 14 tag characters and variation selectors (U+E0000..U+E01FF).
+    if in_range(cp, 917504, 917999) then
+      give yes
+    end
+    // U+1BCA0..U+1BCA3 shorthand format controls.
+    if in_range(cp, 113824, 113827) then
+      give yes
+    end
+    if in_range(cp, 119155, 119162) then
+      give yes
+    end
+    give no
+  end
+
+  to is_combining_codepoint(cp)
+    if in_range(cp, 768, 879) then
+      give yes
+    end
+    if in_range(cp, 1155, 1161) then
+      give yes
+    end
+    if in_range(cp, 1425, 1469) then
+      give yes
+    end
+    if in_range(cp, 1552, 1562) then
+      give yes
+    end
+    if in_range(cp, 1611, 1631) then
+      give yes
+    end
+    if cp == 1648 then
+      give yes
+    end
+    if in_range(cp, 3633, 3662) then
+      give yes
+    end
+    if in_range(cp, 6832, 6911) then
+      give yes
+    end
+    if in_range(cp, 7616, 7679) then
+      give yes
+    end
+    if in_range(cp, 12441, 12442) then
+      give yes
+    end
+    if in_range(cp, 8400, 8447) then
+      give yes
+    end
+    if in_range(cp, 65024, 65039) then
+      give yes
+    end
+    if in_range(cp, 65056, 65071) then
+      give yes
+    end
+    give no
+  end
+
+  to is_wide_codepoint(cp)
+    if in_range(cp, 4352, 4447) then
+      give yes
+    end
+    if in_range(cp, 8986, 8987) then
+      give yes
+    end
+    if in_range(cp, 9001, 9002) then
+      give yes
+    end
+    if in_range(cp, 9193, 9196) or cp == 9200 or cp == 9203 then
+      give yes
+    end
+    if in_range(cp, 9725, 9726) then
+      give yes
+    end
+    if cp == 9748 or cp == 9749 then
+      give yes
+    end
+    if in_range(cp, 9800, 9811) or cp == 9855 or cp == 9875 or cp == 9889 then
+      give yes
+    end
+    if in_range(cp, 9898, 9899) or in_range(cp, 9917, 9918) then
+      give yes
+    end
+    if in_range(cp, 9924, 9925) or cp == 9934 or cp == 9940 or cp == 9962 then
+      give yes
+    end
+    if in_range(cp, 9970, 9971) or cp == 9973 or cp == 9978 or cp == 9981 then
+      give yes
+    end
+    if cp == 9989 or in_range(cp, 9994, 9995) or cp == 10024 then
+      give yes
+    end
+    if cp == 10060 or cp == 10062 or in_range(cp, 10067, 10069) or cp == 10071 then
+      give yes
+    end
+    if in_range(cp, 10133, 10135) or cp == 10160 or cp == 10175 then
+      give yes
+    end
+    if in_range(cp, 11035, 11036) or cp == 11088 or cp == 11093 then
+      give yes
+    end
+    if in_range(cp, 11904, 42191) then
+      give yes
+    end
+    if in_range(cp, 43360, 43391) then
+      give yes
+    end
+    if in_range(cp, 44032, 55203) then
+      give yes
+    end
+    if in_range(cp, 63744, 64255) then
+      give yes
+    end
+    if in_range(cp, 65040, 65049) then
+      give yes
+    end
+    if in_range(cp, 65072, 65135) then
+      give yes
+    end
+    if in_range(cp, 65280, 65376) then
+      give yes
+    end
+    if in_range(cp, 65504, 65510) then
+      give yes
+    end
+    if in_range(cp, 127462, 127487) then
+      give yes
+    end
+    if in_range(cp, 127744, 129791) then
+      give yes
+    end
+    if in_range(cp, 131072, 262141) then
+      give yes
+    end
+    give no
+  end
+
+  to grapheme_display_width(g)
+    let gwb_gdw_bytes = bytes_from_text(g)
+    if length of gwb_gdw_bytes == 1 then
+      let gwb_gdw_ascii = gwb_gdw_bytes[0]
+      if gwb_gdw_ascii >= 32 and gwb_gdw_ascii <= 126 then
+        give 1
+      end
+      give 0
+    end
+    let gwb_gdw_cps = grapheme_codepoints(g)
+    let gwb_gdw_n = length of gwb_gdw_cps
+    if gwb_gdw_n == 0 then
+      give 0
+    end
+    let gwb_gdw_first = gwb_gdw_cps[0]
+    if gwb_gdw_first == 8205 then
+      give 0
+    end
+    if is_combining_codepoint(gwb_gdw_first) then
+      give 0
+    end
+    let gwb_gdw_w = 1
+    if is_wide_codepoint(gwb_gdw_first) then
+      set gwb_gdw_w to 2
+    end
+    let gwb_gdw_emoji = no
+    let gwb_gdw_i = 0
+    while gwb_gdw_i < gwb_gdw_n
+      let gwb_gdw_cp = gwb_gdw_cps[gwb_gdw_i]
+      if gwb_gdw_cp == 65039 or gwb_gdw_cp == 8419 then
+        set gwb_gdw_emoji to yes
+      end
+      if in_range(gwb_gdw_cp, 126976, 129791) then
+        set gwb_gdw_emoji to yes
+      end
+      set gwb_gdw_i to gwb_gdw_i + 1
+    end
+    if gwb_gdw_emoji and gwb_gdw_w < 2 then
+      set gwb_gdw_w to 2
+    end
+    give gwb_gdw_w
+  end
+
+  to has_control_text(value)
+    // Byte-level fast path: detect every control/format sequence recognized
+    // by is_control_codepoint without allocating a full code point list for
+    // ordinary ASCII/CJK labels. ZWJ (U+200D) is intentionally preserved.
+    let gwb_hct_bytes = bytes_from_text(value)
+    let gwb_hct_n = length of gwb_hct_bytes
+    let gwb_hct_i = 0
+    while gwb_hct_i < gwb_hct_n
+      let gwb_hct_b = gwb_hct_bytes[gwb_hct_i]
+      if gwb_hct_b < 32 or gwb_hct_b == 127 then
+        give yes
+      end
+      if gwb_hct_b >= 128 then
+        // C1 controls and U+00AD soft hyphen.
+        if gwb_hct_b == 194 and gwb_hct_i + 1 < gwb_hct_n then
+          let gwb_hct_b1 = gwb_hct_bytes[gwb_hct_i + 1]
+          if gwb_hct_b1 >= 128 and gwb_hct_b1 <= 159 then
+            give yes
+          end
+          if gwb_hct_b1 == 173 then
+            give yes
+          end
+        end
+        // U+0600..U+0605, U+061C, U+06DD, U+070F format controls.
+        if gwb_hct_b == 216 and gwb_hct_i + 1 < gwb_hct_n then
+          let gwb_hct_b1 = gwb_hct_bytes[gwb_hct_i + 1]
+          if gwb_hct_b1 >= 128 and gwb_hct_b1 <= 133 then
+            give yes
+          end
+          if gwb_hct_b1 == 156 then
+            give yes
+          end
+        end
+        if gwb_hct_b == 219 and gwb_hct_i + 1 < gwb_hct_n then
+          if gwb_hct_bytes[gwb_hct_i + 1] == 157 then
+            give yes
+          end
+        end
+        if gwb_hct_b == 220 and gwb_hct_i + 1 < gwb_hct_n then
+          if gwb_hct_bytes[gwb_hct_i + 1] == 143 then
+            give yes
+          end
+        end
+        // U+0890..U+0891 and U+08E2.
+        if gwb_hct_b == 224 and gwb_hct_i + 2 < gwb_hct_n then
+          let gwb_hct_b1 = gwb_hct_bytes[gwb_hct_i + 1]
+          if gwb_hct_b1 == 162 then
+            if gwb_hct_bytes[gwb_hct_i + 2] >= 144 and gwb_hct_bytes[gwb_hct_i + 2] <= 145 then
+              give yes
+            end
+          end
+          if gwb_hct_b1 == 163 then
+            if gwb_hct_bytes[gwb_hct_i + 2] == 162 then
+              give yes
+            end
+          end
+        end
+        // U+180E Mongolian vowel separator.
+        if gwb_hct_b == 225 and gwb_hct_i + 2 < gwb_hct_n then
+          if gwb_hct_bytes[gwb_hct_i + 1] == 160 and gwb_hct_bytes[gwb_hct_i + 2] == 142 then
+            give yes
+          end
+        end
+        // U+200B..U+200F format controls (ZWJ U+200D preserved), bidi
+        // controls U+202A..U+202F, and U+2060..U+206F.
+        if gwb_hct_b == 226 and gwb_hct_i + 2 < gwb_hct_n then
+          if gwb_hct_bytes[gwb_hct_i + 1] == 128 and gwb_hct_bytes[gwb_hct_i + 2] >= 139 and gwb_hct_bytes[gwb_hct_i + 2] <= 143 then
+            if gwb_hct_bytes[gwb_hct_i + 2] != 141 then
+              give yes
+            end
+          end
+          if gwb_hct_bytes[gwb_hct_i + 1] == 128 and gwb_hct_bytes[gwb_hct_i + 2] >= 168 and gwb_hct_bytes[gwb_hct_i + 2] <= 175 then
+            give yes
+          end
+          if gwb_hct_bytes[gwb_hct_i + 1] == 129 and gwb_hct_bytes[gwb_hct_i + 2] >= 160 and gwb_hct_bytes[gwb_hct_i + 2] <= 164 then
+            give yes
+          end
+          if gwb_hct_bytes[gwb_hct_i + 1] == 129 and gwb_hct_bytes[gwb_hct_i + 2] >= 166 and gwb_hct_bytes[gwb_hct_i + 2] <= 175 then
+            give yes
+          end
+        end
+        // U+FEFF BOM and U+FFF9..U+FFFB interlinear annotation controls.
+        if gwb_hct_b == 239 and gwb_hct_i + 2 < gwb_hct_n then
+          if gwb_hct_bytes[gwb_hct_i + 1] == 187 and gwb_hct_bytes[gwb_hct_i + 2] == 191 then
+            give yes
+          end
+          if gwb_hct_bytes[gwb_hct_i + 1] == 191 and gwb_hct_bytes[gwb_hct_i + 2] >= 185 and gwb_hct_bytes[gwb_hct_i + 2] <= 187 then
+            give yes
+          end
+        end
+        // Plane-1 format controls: U+110BD, U+110CD, U+13430..U+1343F,
+        // U+1BCA0..U+1BCA3, and U+1D173..U+1D17A.
+        if gwb_hct_b == 240 and gwb_hct_i + 3 < gwb_hct_n then
+          let gwb_hct_b1 = gwb_hct_bytes[gwb_hct_i + 1]
+          let gwb_hct_b2 = gwb_hct_bytes[gwb_hct_i + 2]
+          let gwb_hct_b3 = gwb_hct_bytes[gwb_hct_i + 3]
+          if gwb_hct_b1 == 145 and gwb_hct_b2 == 130 and gwb_hct_b3 == 189 then
+            give yes
+          end
+          if gwb_hct_b1 == 145 and gwb_hct_b2 == 131 and gwb_hct_b3 == 141 then
+            give yes
+          end
+          if gwb_hct_b1 == 147 and gwb_hct_b2 == 144 then
+            if gwb_hct_b3 >= 176 and gwb_hct_b3 <= 191 then
+              give yes
+            end
+          end
+          if gwb_hct_b1 == 155 and gwb_hct_b2 == 178 then
+            if gwb_hct_b3 >= 160 and gwb_hct_b3 <= 163 then
+              give yes
+            end
+          end
+          if gwb_hct_b1 == 157 and gwb_hct_b2 == 133 then
+            if gwb_hct_b3 >= 179 and gwb_hct_b3 <= 186 then
+              give yes
+            end
+          end
+        end
+        // Plane-14 tag controls and variation selectors (U+E0000..U+E01FF).
+        if gwb_hct_b == 243 and gwb_hct_i + 3 < gwb_hct_n then
+          if gwb_hct_bytes[gwb_hct_i + 1] == 160 then
+            let gwb_hct_b2 = gwb_hct_bytes[gwb_hct_i + 2]
+            if in_range(gwb_hct_b2, 128, 135) then
+              if gwb_hct_bytes[gwb_hct_i + 3] >= 128 and gwb_hct_bytes[gwb_hct_i + 3] <= 191 then
+                give yes
+              end
+            end
+          end
+        end
+      end
+      set gwb_hct_i to gwb_hct_i + 1
+    end
+    give no
+  end
+
+  to is_ascii_text(value)
+    let gwb_iat_bytes = bytes_from_text(value)
+    let gwb_iat_n = length of gwb_iat_bytes
+    let gwb_iat_i = 0
+    while gwb_iat_i < gwb_iat_n
+      if gwb_iat_bytes[gwb_iat_i] >= 128 then
+        give no
+      end
+      set gwb_iat_i to gwb_iat_i + 1
+    end
+    give yes
+  end
+
+  to display_width_of_text(value)
+    if is_ascii_text(value) then
+      give length of value
+    end
+    let gwb_dwt_clusters = text.graphemes(value)
+    let gwb_dwt_n = length of gwb_dwt_clusters
+    let gwb_dwt_total = 0
+    let gwb_dwt_i = 0
+    while gwb_dwt_i < gwb_dwt_n
+      set gwb_dwt_total to gwb_dwt_total + grapheme_display_width(gwb_dwt_clusters[gwb_dwt_i])
+      set gwb_dwt_i to gwb_dwt_i + 1
+    end
+    give gwb_dwt_total
+  end
+
+  to sanitize_line_cap(value, cap)
+    let gwb_sanitize_line_cap_n = clamp_whole(cap, max_text_width_value(), 0, max_text_width_value())
+    if gwb_sanitize_line_cap_n <= 0 then
+      give ""
+    end
+    let gwb_sanitize_line_s = ""
+    if is_text(value) then
+      set gwb_sanitize_line_s to bounded_chars(value, gwb_sanitize_line_cap_n)
+    else
+      set gwb_sanitize_line_s to bounded_chars(safe_text(value), gwb_sanitize_line_cap_n)
+    end
+    if not (has_control_text(gwb_sanitize_line_s)) then
+      give gwb_sanitize_line_s
+    end
+    // Replace control scalars individually: Unicode can attach tag/format
+    // controls to a preceding grapheme cluster, so checking only the first
+    // codepoint of a cluster would let embedded controls pass through.
+    let gwb_sanitize_line_out = ""
+    let gwb_sanitize_line_i = 0
+    let gwb_sanitize_line_n = length of gwb_sanitize_line_s
+    while gwb_sanitize_line_i < gwb_sanitize_line_n
+      let gwb_sanitize_line_c = text.slice(gwb_sanitize_line_s, gwb_sanitize_line_i, 1)
+      let gwb_sanitize_line_cps = grapheme_codepoints(gwb_sanitize_line_c)
+      let gwb_sanitize_line_bad = no
+      let gwb_sanitize_line_ci = 0
+      let gwb_sanitize_line_cn = length of gwb_sanitize_line_cps
+      while gwb_sanitize_line_ci < gwb_sanitize_line_cn and not gwb_sanitize_line_bad
+        if is_control_codepoint(gwb_sanitize_line_cps[gwb_sanitize_line_ci]) then
+          set gwb_sanitize_line_bad to yes
+        end
+        set gwb_sanitize_line_ci to gwb_sanitize_line_ci + 1
+      end
+      if gwb_sanitize_line_bad then
+        set gwb_sanitize_line_out to gwb_sanitize_line_out + " "
+      else
+        set gwb_sanitize_line_out to gwb_sanitize_line_out + gwb_sanitize_line_c
+      end
+      set gwb_sanitize_line_i to gwb_sanitize_line_i + 1
+    end
+    give gwb_sanitize_line_out
+  end
+
+  to sanitize_line(value)
+    give sanitize_line_cap(value, max_text_width_value())
+  end
+
+  to spaces(count)
+    let gwb_spaces_n = clamp_whole(count, 0, 0, max_text_width_value())
+    let gwb_spaces_out = ""
+    let gwb_spaces_i = 0
+    while gwb_spaces_i < gwb_spaces_n
+      set gwb_spaces_out to gwb_spaces_out + " "
+      set gwb_spaces_i to gwb_spaces_i + 1
+    end
+    give gwb_spaces_out
+  end
+
+  to text_width(value)
+    give display_width_of_text(sanitize_line(value))
+  end
+
+  to truncate_text(value, width)
+    let gwb_truncate_text_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if gwb_truncate_text_w == 0 then
+      give ""
+    end
+    let gwb_truncate_text_s = sanitize_line(value)
+    if is_ascii_text(gwb_truncate_text_s) then
+      if length of gwb_truncate_text_s <= gwb_truncate_text_w then
+        give gwb_truncate_text_s
+      end
+      give text.slice(gwb_truncate_text_s, 0, gwb_truncate_text_w)
+    end
+    let gwb_truncate_text_clusters = text.graphemes(gwb_truncate_text_s)
+    let gwb_truncate_text_n = length of gwb_truncate_text_clusters
+    let gwb_truncate_text_out = []
+    let gwb_truncate_text_used = 0
+    let gwb_truncate_text_i = 0
+    let gwb_truncate_text_full = no
+    while gwb_truncate_text_i < gwb_truncate_text_n and not gwb_truncate_text_full
+      let gwb_truncate_text_g = gwb_truncate_text_clusters[gwb_truncate_text_i]
+      let gwb_truncate_text_gw = grapheme_display_width(gwb_truncate_text_g)
+      if gwb_truncate_text_used + gwb_truncate_text_gw > gwb_truncate_text_w then
+        set gwb_truncate_text_full to yes
+      else
+        set gwb_truncate_text_out to push(gwb_truncate_text_out, gwb_truncate_text_g)
+        set gwb_truncate_text_used to gwb_truncate_text_used + gwb_truncate_text_gw
+        set gwb_truncate_text_i to gwb_truncate_text_i + 1
+      end
+    end
+    give join(gwb_truncate_text_out, "")
+  end
+
+  to fit_text(value, width)
+    let gwb_fit_text_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if gwb_fit_text_w == 0 then
+      give ""
+    end
+    let gwb_fit_text_body = truncate_text(value, gwb_fit_text_w)
+    let gwb_fit_text_used = display_width_of_text(gwb_fit_text_body)
+    let gwb_fit_text_pad = gwb_fit_text_w - gwb_fit_text_used
+    if gwb_fit_text_pad > 0 then
+      give gwb_fit_text_body + spaces(gwb_fit_text_pad)
+    end
+    give gwb_fit_text_body
+  end
+
+  to marker_text(marker)
+    if not (is_text(marker)) then
+      give "> "
+    end
+    let gwb_marker_text_clean = sanitize_line(marker)
+    let gwb_marker_text_fit = truncate_text(gwb_marker_text_clean, 8)
+    if display_width_of_text(gwb_marker_text_fit) == 0 then
+      give "> "
+    end
+    give gwb_marker_text_fit
+  end
+
+  // ---------------------------------------------------------------------------
+  // State normalization and constructors
+  // ---------------------------------------------------------------------------
+
+  to normalize_kind(value)
+    if not (is_text(value)) then
+      give "button"
+    end
+    if value == "button" then
+      give "button"
+    end
+    if value == "toggle" then
+      give "toggle"
+    end
+    if value == "checkbox" then
+      give "checkbox"
+    end
+    if value == "radio" then
+      give "radio"
+    end
+    if value == "switch" then
+      give "switch"
+    end
+    give "button"
+  end
+
+  to normalize_label(value)
+    give sanitize_line(value)
+  end
+
+  to normalize_options(raw)
+    let gwb_normalize_options_out = []
+    if not (is_list(raw)) then
+      give gwb_normalize_options_out
+    end
+    let gwb_normalize_options_n = length of raw
+    if gwb_normalize_options_n > max_options_value() then
+      set gwb_normalize_options_n to max_options_value()
+    end
+    let gwb_normalize_options_remaining = max_options_text_value()
+    let gwb_normalize_options_i = 0
+    while gwb_normalize_options_i < gwb_normalize_options_n
+      let gwb_normalize_options_label = ""
+      if gwb_normalize_options_remaining > 0 then
+        let gwb_normalize_options_cap = gwb_normalize_options_remaining
+        if gwb_normalize_options_cap > max_text_width_value() then
+          set gwb_normalize_options_cap to max_text_width_value()
+        end
+        set gwb_normalize_options_label to sanitize_line_cap(raw[gwb_normalize_options_i], gwb_normalize_options_cap)
+        set gwb_normalize_options_remaining to gwb_normalize_options_remaining - length of gwb_normalize_options_label
+      end
+      set gwb_normalize_options_out to push(gwb_normalize_options_out, gwb_normalize_options_label)
+      set gwb_normalize_options_i to gwb_normalize_options_i + 1
+    end
+    give gwb_normalize_options_out
+  end
+
+  to normalize_selected(raw, option_count)
+    if option_count <= 0 then
+      give nothing
+    end
+    if not (is_number(raw)) then
+      give nothing
+    end
+    if raw != raw then
+      give nothing
+    end
+    give clamp_whole(raw, 0, 0, option_count - 1)
+  end
+
+  to pack_state(kind, label, checked, selected, options, pressed, focused, hovered, disabled)
+    give {kind: kind, label: label, checked: checked, selected: selected, options: options, pressed: pressed, focused: focused, hovered: hovered, disabled: disabled}
+  end
+
+  to clamp_state(state)
+    if not (is_record(state)) then
+      give pack_state("button", "", no, nothing, [], no, no, no, no)
+    end
+    let gwb_clamp_state_kind = normalize_kind(state.kind)
+    let gwb_clamp_state_label = normalize_label(state.label)
+    let gwb_clamp_state_options = normalize_options(state.options)
+    let gwb_clamp_state_disabled = bool_or(state.disabled, no)
+    let gwb_clamp_state_pressed = bool_or(state.pressed, no)
+    let gwb_clamp_state_focused = bool_or(state.focused, no)
+    let gwb_clamp_state_hovered = bool_or(state.hovered, no)
+    if gwb_clamp_state_disabled then
+      set gwb_clamp_state_pressed to no
+      set gwb_clamp_state_focused to no
+      set gwb_clamp_state_hovered to no
+    end
+    let gwb_clamp_state_checked = bool_or(state.checked, no)
+    let gwb_clamp_state_selected = nothing
+    if gwb_clamp_state_kind == "radio" then
+      let gwb_clamp_state_option_count = length of gwb_clamp_state_options
+      set gwb_clamp_state_selected to normalize_selected(state.selected, gwb_clamp_state_option_count)
+      if gwb_clamp_state_selected is nothing then
+        set gwb_clamp_state_checked to no
+      else
+        set gwb_clamp_state_checked to yes
+      end
+    else
+      set gwb_clamp_state_selected to nothing
+    end
+    give pack_state(gwb_clamp_state_kind, gwb_clamp_state_label, gwb_clamp_state_checked, gwb_clamp_state_selected, gwb_clamp_state_options, gwb_clamp_state_pressed, gwb_clamp_state_focused, gwb_clamp_state_hovered, gwb_clamp_state_disabled)
+  end
+
+  to new_button(label)
+    give clamp_state({kind: "button", label: label})
+  end
+
+  to new_toggle(label, initial)
+    let gwb_new_toggle_checked = bool_or(initial, no)
+    give clamp_state({kind: "toggle", label: label, checked: gwb_new_toggle_checked})
+  end
+
+  to new_checkbox(label, initial)
+    let gwb_new_checkbox_checked = bool_or(initial, no)
+    give clamp_state({kind: "checkbox", label: label, checked: gwb_new_checkbox_checked})
+  end
+
+  to new_switch(label, initial)
+    let gwb_new_switch_checked = bool_or(initial, no)
+    give clamp_state({kind: "switch", label: label, checked: gwb_new_switch_checked})
+  end
+
+  to new_radio(label)
+    let gwb_new_radio_clean = normalize_label(label)
+    give clamp_state({kind: "radio", label: gwb_new_radio_clean, options: [gwb_new_radio_clean], selected: 0, checked: yes})
+  end
+
+  to new_radio_group(options, selected)
+    let gwb_new_radio_group_opts = normalize_options(options)
+    let gwb_new_radio_group_sel = normalize_selected(selected, length of gwb_new_radio_group_opts)
+    let gwb_new_radio_group_has_selection = no
+    if not (gwb_new_radio_group_sel is nothing) then
+      set gwb_new_radio_group_has_selection to yes
+    end
+    give clamp_state({kind: "radio", label: "", options: gwb_new_radio_group_opts, selected: gwb_new_radio_group_sel, checked: gwb_new_radio_group_has_selection})
+  end
+
+  // ---------------------------------------------------------------------------
+  // Status queries and immutable interaction transitions
+  // ---------------------------------------------------------------------------
+
+  to is_checked(state)
+    let gwb_is_checked_s = clamp_state(state)
+    give gwb_is_checked_s.checked
+  end
+
+  to is_disabled(state)
+    let gwb_is_disabled_s = clamp_state(state)
+    give gwb_is_disabled_s.disabled
+  end
+
+  to is_focused(state)
+    let gwb_is_focused_s = clamp_state(state)
+    give gwb_is_focused_s.focused
+  end
+
+  to is_pressed(state)
+    let gwb_is_pressed_s = clamp_state(state)
+    give gwb_is_pressed_s.pressed
+  end
+
+  to press(state)
+    let gwb_press_s = clamp_state(state)
+    if gwb_press_s.disabled then
+      give gwb_press_s
+    end
+    give pack_state(gwb_press_s.kind, gwb_press_s.label, gwb_press_s.checked, gwb_press_s.selected, gwb_press_s.options, yes, gwb_press_s.focused, gwb_press_s.hovered, gwb_press_s.disabled)
+  end
+
+  to release(state)
+    let gwb_release_s = clamp_state(state)
+    give pack_state(gwb_release_s.kind, gwb_release_s.label, gwb_release_s.checked, gwb_release_s.selected, gwb_release_s.options, no, gwb_release_s.focused, gwb_release_s.hovered, gwb_release_s.disabled)
+  end
+
+  to click(state)
+    let gwb_click_s = clamp_state(state)
+    if gwb_click_s.disabled then
+      give gwb_click_s
+    end
+    let gwb_click_checked = gwb_click_s.checked
+    let gwb_click_selected = gwb_click_s.selected
+    if gwb_click_s.kind == "toggle" or gwb_click_s.kind == "checkbox" or gwb_click_s.kind == "switch" then
+      if gwb_click_checked then
+        set gwb_click_checked to no
+      else
+        set gwb_click_checked to yes
+      end
+    end
+    if gwb_click_s.kind == "radio" then
+      let gwb_click_option_count = length of gwb_click_s.options
+      if gwb_click_option_count > 0 then
+        if gwb_click_selected is nothing then
+          set gwb_click_selected to 0
+        end
+        set gwb_click_checked to yes
+      end
+    end
+    give pack_state(gwb_click_s.kind, gwb_click_s.label, gwb_click_checked, gwb_click_selected, gwb_click_s.options, no, gwb_click_s.focused, gwb_click_s.hovered, gwb_click_s.disabled)
+  end
+
+  to activate(state)
+    give click(state)
+  end
+
+  to toggle(state)
+    give click(state)
+  end
+
+  to set_checked(state, value)
+    let gwb_set_checked_s = clamp_state(state)
+    if gwb_set_checked_s.disabled then
+      give gwb_set_checked_s
+    end
+    if gwb_set_checked_s.kind == "button" then
+      give gwb_set_checked_s
+    end
+    let gwb_set_checked_next = bool_or(value, no)
+    if gwb_set_checked_s.kind == "radio" then
+      if gwb_set_checked_next then
+        let gwb_set_checked_option_count = length of gwb_set_checked_s.options
+        if gwb_set_checked_option_count == 0 then
+          give gwb_set_checked_s
+        end
+        let gwb_set_checked_selected = gwb_set_checked_s.selected
+        if gwb_set_checked_selected is nothing then
+          set gwb_set_checked_selected to 0
+        end
+        give pack_state(gwb_set_checked_s.kind, gwb_set_checked_s.label, yes, gwb_set_checked_selected, gwb_set_checked_s.options, gwb_set_checked_s.pressed, gwb_set_checked_s.focused, gwb_set_checked_s.hovered, gwb_set_checked_s.disabled)
+      end
+      give pack_state(gwb_set_checked_s.kind, gwb_set_checked_s.label, no, nothing, gwb_set_checked_s.options, gwb_set_checked_s.pressed, gwb_set_checked_s.focused, gwb_set_checked_s.hovered, gwb_set_checked_s.disabled)
+    end
+    give pack_state(gwb_set_checked_s.kind, gwb_set_checked_s.label, gwb_set_checked_next, gwb_set_checked_s.selected, gwb_set_checked_s.options, gwb_set_checked_s.pressed, gwb_set_checked_s.focused, gwb_set_checked_s.hovered, gwb_set_checked_s.disabled)
+  end
+
+  to set_disabled(state, value)
+    let gwb_set_disabled_s = clamp_state(state)
+    let gwb_set_disabled_next = bool_or(value, no)
+    let gwb_set_disabled_pressed = gwb_set_disabled_s.pressed
+    let gwb_set_disabled_focused = gwb_set_disabled_s.focused
+    let gwb_set_disabled_hovered = gwb_set_disabled_s.hovered
+    if gwb_set_disabled_next then
+      set gwb_set_disabled_pressed to no
+      set gwb_set_disabled_focused to no
+      set gwb_set_disabled_hovered to no
+    end
+    give pack_state(gwb_set_disabled_s.kind, gwb_set_disabled_s.label, gwb_set_disabled_s.checked, gwb_set_disabled_s.selected, gwb_set_disabled_s.options, gwb_set_disabled_pressed, gwb_set_disabled_focused, gwb_set_disabled_hovered, gwb_set_disabled_next)
+  end
+
+  to enable(state)
+    give set_disabled(state, no)
+  end
+
+  to disable(state)
+    give set_disabled(state, yes)
+  end
+
+  to focus(state)
+    let gwb_focus_s = clamp_state(state)
+    if gwb_focus_s.disabled then
+      give gwb_focus_s
+    end
+    give pack_state(gwb_focus_s.kind, gwb_focus_s.label, gwb_focus_s.checked, gwb_focus_s.selected, gwb_focus_s.options, gwb_focus_s.pressed, yes, gwb_focus_s.hovered, gwb_focus_s.disabled)
+  end
+
+  to blur(state)
+    let gwb_blur_s = clamp_state(state)
+    give pack_state(gwb_blur_s.kind, gwb_blur_s.label, gwb_blur_s.checked, gwb_blur_s.selected, gwb_blur_s.options, gwb_blur_s.pressed, no, gwb_blur_s.hovered, gwb_blur_s.disabled)
+  end
+
+  to hover(state)
+    let gwb_hover_s = clamp_state(state)
+    if gwb_hover_s.disabled then
+      give gwb_hover_s
+    end
+    give pack_state(gwb_hover_s.kind, gwb_hover_s.label, gwb_hover_s.checked, gwb_hover_s.selected, gwb_hover_s.options, gwb_hover_s.pressed, gwb_hover_s.focused, yes, gwb_hover_s.disabled)
+  end
+
+  to unhover(state)
+    let gwb_unhover_s = clamp_state(state)
+    give pack_state(gwb_unhover_s.kind, gwb_unhover_s.label, gwb_unhover_s.checked, gwb_unhover_s.selected, gwb_unhover_s.options, gwb_unhover_s.pressed, gwb_unhover_s.focused, no, gwb_unhover_s.disabled)
+  end
+
+  to select_option(state, index)
+    let gwb_select_option_s = clamp_state(state)
+    if gwb_select_option_s.kind != "radio" then
+      give gwb_select_option_s
+    end
+    if gwb_select_option_s.disabled then
+      give gwb_select_option_s
+    end
+    let gwb_select_option_option_count = length of gwb_select_option_s.options
+    if gwb_select_option_option_count == 0 then
+      give gwb_select_option_s
+    end
+    if not (is_number(index)) then
+      give gwb_select_option_s
+    end
+    if index != index then
+      give gwb_select_option_s
+    end
+    let gwb_select_option_idx = clamp_whole(index, 0, 0, gwb_select_option_option_count - 1)
+    give pack_state(gwb_select_option_s.kind, gwb_select_option_s.label, yes, gwb_select_option_idx, gwb_select_option_s.options, no, gwb_select_option_s.focused, gwb_select_option_s.hovered, gwb_select_option_s.disabled)
+  end
+
+  to next_option(state)
+    let gwb_next_option_s = clamp_state(state)
+    if gwb_next_option_s.kind != "radio" then
+      give gwb_next_option_s
+    end
+    if gwb_next_option_s.disabled then
+      give gwb_next_option_s
+    end
+    let gwb_next_option_option_count = length of gwb_next_option_s.options
+    if gwb_next_option_option_count == 0 then
+      give gwb_next_option_s
+    end
+    let gwb_next_option_idx = 0
+    if is_number(gwb_next_option_s.selected) then
+      set gwb_next_option_idx to gwb_next_option_s.selected + 1
+      if gwb_next_option_idx >= gwb_next_option_option_count then
+        set gwb_next_option_idx to 0
+      end
+    end
+    give select_option(gwb_next_option_s, gwb_next_option_idx)
+  end
+
+  to prev_option(state)
+    let gwb_prev_option_s = clamp_state(state)
+    if gwb_prev_option_s.kind != "radio" then
+      give gwb_prev_option_s
+    end
+    if gwb_prev_option_s.disabled then
+      give gwb_prev_option_s
+    end
+    let gwb_prev_option_option_count = length of gwb_prev_option_s.options
+    if gwb_prev_option_option_count == 0 then
+      give gwb_prev_option_s
+    end
+    let gwb_prev_option_idx = gwb_prev_option_option_count - 1
+    if is_number(gwb_prev_option_s.selected) then
+      if gwb_prev_option_s.selected > 0 then
+        set gwb_prev_option_idx to gwb_prev_option_s.selected - 1
+      end
+    end
+    give select_option(gwb_prev_option_s, gwb_prev_option_idx)
+  end
+
+  to option_at(state, index)
+    let gwb_option_at_s = clamp_state(state)
+    if not (is_number(index)) then
+      give {found: no, value: nothing}
+    end
+    if index != index then
+      give {found: no, value: nothing}
+    end
+    if index < 0 then
+      give {found: no, value: nothing}
+    end
+    let gwb_option_at_count = length of gwb_option_at_s.options
+    let gwb_option_at_idx = floor(index)
+    if gwb_option_at_idx < 0 or gwb_option_at_idx >= gwb_option_at_count then
+      give {found: no, value: nothing}
+    end
+    give {found: yes, value: gwb_option_at_s.options[gwb_option_at_idx]}
+  end
+
+  to selected_option(state)
+    let gwb_selected_option_s = clamp_state(state)
+    if gwb_selected_option_s.kind != "radio" then
+      give nothing
+    end
+    if not (is_number(gwb_selected_option_s.selected)) then
+      give nothing
+    end
+    let gwb_selected_option_count = length of gwb_selected_option_s.options
+    if gwb_selected_option_s.selected < 0 or gwb_selected_option_s.selected >= gwb_selected_option_count then
+      give nothing
+    end
+    give gwb_selected_option_s.options[gwb_selected_option_s.selected]
+  end
+
+  to handle_key(state, key)
+    let gwb_handle_key_s = clamp_state(state)
+    if gwb_handle_key_s.disabled then
+      give gwb_handle_key_s
+    end
+    let gwb_handle_key_k = safe_text(key)
+    if gwb_handle_key_k == " " or gwb_handle_key_k == "space" or gwb_handle_key_k == "Space" or gwb_handle_key_k == "enter" or gwb_handle_key_k == "Enter" or gwb_handle_key_k == "return" then
+      give click(gwb_handle_key_s)
+    end
+    if gwb_handle_key_k == "escape" or gwb_handle_key_k == "Escape" then
+      give blur(gwb_handle_key_s)
+    end
+    if gwb_handle_key_s.kind == "radio" then
+      if gwb_handle_key_k == "right" or gwb_handle_key_k == "down" or gwb_handle_key_k == "ArrowRight" or gwb_handle_key_k == "ArrowDown" then
+        give next_option(gwb_handle_key_s)
+      end
+      if gwb_handle_key_k == "left" or gwb_handle_key_k == "up" or gwb_handle_key_k == "ArrowLeft" or gwb_handle_key_k == "ArrowUp" then
+        give prev_option(gwb_handle_key_s)
+      end
+    end
+    give gwb_handle_key_s
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI rendering
+  // ---------------------------------------------------------------------------
+
+  to primary_label(s)
+    if s.kind == "radio" then
+      let gwb_primary_label_count = length of s.options
+      if gwb_primary_label_count > 0 then
+        if is_number(s.selected) then
+          if s.selected >= 0 and s.selected < gwb_primary_label_count then
+            give s.options[s.selected]
+          end
+        end
+        give s.options[0]
+      end
+    end
+    give s.label
+  end
+
+  to widget_text(state)
+    let gwb_widget_text_s = clamp_state(state)
+    let gwb_widget_text_label = primary_label(gwb_widget_text_s)
+    if gwb_widget_text_s.kind == "toggle" then
+      if gwb_widget_text_s.checked then
+        give "(ON) " + gwb_widget_text_label
+      end
+      give "(OFF) " + gwb_widget_text_label
+    end
+    if gwb_widget_text_s.kind == "checkbox" then
+      if gwb_widget_text_s.checked then
+        give "[x] " + gwb_widget_text_label
+      end
+      give "[ ] " + gwb_widget_text_label
+    end
+    if gwb_widget_text_s.kind == "radio" then
+      if gwb_widget_text_s.checked then
+        give "(*) " + gwb_widget_text_label
+      end
+      give "( ) " + gwb_widget_text_label
+    end
+    if gwb_widget_text_s.kind == "switch" then
+      if gwb_widget_text_s.checked then
+        give "<ON> " + gwb_widget_text_label
+      end
+      give "<OFF> " + gwb_widget_text_label
+    end
+    give "[" + gwb_widget_text_label + "]"
+  end
+
+  to entry_text_normalized(s, index)
+    let gwb_entry_text_label = ""
+    if is_number(index) then
+      if index == index then
+        let gwb_entry_text_idx = floor(index)
+        let gwb_entry_text_count = length of s.options
+        if gwb_entry_text_idx >= 0 and gwb_entry_text_idx < gwb_entry_text_count then
+          set gwb_entry_text_label to s.options[gwb_entry_text_idx]
+        end
+      end
+    end
+    let gwb_entry_text_selected = no
+    if is_number(s.selected) then
+      if is_number(index) then
+        if index == index then
+          if s.selected == floor(index) then
+            set gwb_entry_text_selected to yes
+          end
+        end
+      end
+    end
+    if gwb_entry_text_selected then
+      give "(*) " + gwb_entry_text_label
+    end
+    give "( ) " + gwb_entry_text_label
+  end
+
+  to entry_text(state, index)
+    give entry_text_normalized(clamp_state(state), index)
+  end
+
+  to tui_lines(state, width)
+    let gwb_tui_lines_s = clamp_state(state)
+    let gwb_tui_lines_w = clamp_whole(width, 0, 0, max_text_width_value())
+    let gwb_tui_lines_out = []
+    let gwb_tui_lines_used = 0
+    let gwb_tui_lines_cells = 0
+    if gwb_tui_lines_s.kind == "radio" then
+      let gwb_tui_lines_count = length of gwb_tui_lines_s.options
+      if gwb_tui_lines_count > 1 then
+        let gwb_tui_lines_i = 0
+        let gwb_tui_lines_full = no
+        while gwb_tui_lines_i < gwb_tui_lines_count and not gwb_tui_lines_full
+          let gwb_tui_lines_line = fit_text(entry_text_normalized(gwb_tui_lines_s, gwb_tui_lines_i), gwb_tui_lines_w)
+          let gwb_tui_lines_len = length of gwb_tui_lines_line
+          let gwb_tui_lines_line_cells = display_width_of_text(gwb_tui_lines_line)
+          if gwb_tui_lines_used + gwb_tui_lines_len > max_tui_graphemes_value() or gwb_tui_lines_cells + gwb_tui_lines_line_cells > max_tui_graphemes_value() then
+            set gwb_tui_lines_full to yes
+          else
+            set gwb_tui_lines_out to push(gwb_tui_lines_out, gwb_tui_lines_line)
+            set gwb_tui_lines_used to gwb_tui_lines_used + gwb_tui_lines_len
+            set gwb_tui_lines_cells to gwb_tui_lines_cells + gwb_tui_lines_line_cells
+            set gwb_tui_lines_i to gwb_tui_lines_i + 1
+          end
+        end
+        give gwb_tui_lines_out
+      end
+    end
+    let gwb_tui_lines_single = fit_text(widget_text(gwb_tui_lines_s), gwb_tui_lines_w)
+    let gwb_tui_lines_single_len = length of gwb_tui_lines_single
+    let gwb_tui_lines_single_cells = display_width_of_text(gwb_tui_lines_single)
+    if gwb_tui_lines_single_len <= max_tui_graphemes_value() and gwb_tui_lines_single_cells <= max_tui_graphemes_value() then
+      set gwb_tui_lines_out to push(gwb_tui_lines_out, gwb_tui_lines_single)
+    end
+    give gwb_tui_lines_out
+  end
+
+  to tui_many(states, width)
+    let gwb_tui_many_out = []
+    if not (is_list(states)) then
+      give gwb_tui_many_out
+    end
+    let gwb_tui_many_count = length of states
+    if gwb_tui_many_count > max_widgets_value() then
+      set gwb_tui_many_count to max_widgets_value()
+    end
+    let gwb_tui_many_i = 0
+    let gwb_tui_many_used = 0
+    let gwb_tui_many_cells = 0
+    let gwb_tui_many_full = no
+    while gwb_tui_many_i < gwb_tui_many_count and not gwb_tui_many_full and length of gwb_tui_many_out < max_tui_lines_value()
+      let gwb_tui_many_lines = tui_lines(states[gwb_tui_many_i], width)
+      let gwb_tui_many_j = 0
+      let gwb_tui_many_line_count = length of gwb_tui_many_lines
+      while gwb_tui_many_j < gwb_tui_many_line_count and not gwb_tui_many_full and length of gwb_tui_many_out < max_tui_lines_value()
+        let gwb_tui_many_line = gwb_tui_many_lines[gwb_tui_many_j]
+        let gwb_tui_many_line_len = length of gwb_tui_many_line
+        let gwb_tui_many_line_cells = display_width_of_text(gwb_tui_many_line)
+        if gwb_tui_many_used + gwb_tui_many_line_len > max_tui_graphemes_value() or gwb_tui_many_cells + gwb_tui_many_line_cells > max_tui_graphemes_value() then
+          set gwb_tui_many_full to yes
+        else
+          set gwb_tui_many_out to push(gwb_tui_many_out, gwb_tui_many_line)
+          set gwb_tui_many_used to gwb_tui_many_used + gwb_tui_many_line_len
+          set gwb_tui_many_cells to gwb_tui_many_cells + gwb_tui_many_line_cells
+          set gwb_tui_many_j to gwb_tui_many_j + 1
+        end
+      end
+      set gwb_tui_many_i to gwb_tui_many_i + 1
+    end
+    give gwb_tui_many_out
+  end
+
+  to render_tui(state, width)
+    let gwb_render_tui_lines = tui_lines(state, width)
+    if length of gwb_render_tui_lines == 0 then
+      give ""
+    end
+    give join(gwb_render_tui_lines, "\n")
+  end
+
+  to render_tui_many(states, width)
+    let gwb_render_tui_many_lines = tui_many(states, width)
+    if length of gwb_render_tui_many_lines == 0 then
+      give ""
+    end
+    give join(gwb_render_tui_many_lines, "\n")
+  end
+
+  // ---------------------------------------------------------------------------
+  // Framebuffer / WASM command stream
+  // ---------------------------------------------------------------------------
+
+  to is_hex_digit(byte)
+    if byte >= 48 and byte <= 57 then
+      give yes
+    end
+    if byte >= 65 and byte <= 70 then
+      give yes
+    end
+    if byte >= 97 and byte <= 102 then
+      give yes
+    end
+    give no
+  end
+
+  to is_hex_color(value)
+    if not (is_text(value)) then
+      give no
+    end
+    if length of value > max_color_length_value() then
+      give no
+    end
+    let gwb_hex_bytes = bytes_from_text(value)
+    let gwb_hex_n = length of gwb_hex_bytes
+    if gwb_hex_n != 4 and gwb_hex_n != 5 and gwb_hex_n != 7 and gwb_hex_n != 9 then
+      give no
+    end
+    if gwb_hex_bytes[0] != 35 then
+      give no
+    end
+    let gwb_hex_i = 1
+    while gwb_hex_i < gwb_hex_n
+      if not (is_hex_digit(gwb_hex_bytes[gwb_hex_i])) then
+        give no
+      end
+      set gwb_hex_i to gwb_hex_i + 1
+    end
+    give yes
+  end
+
+  to color_or(value, fallback)
+    let gwb_color_or_fallback = "#000000"
+    if is_text(fallback) then
+      // Validate fallback as a whole; never accept oversized/prefix-only matches.
+      if length of fallback <= max_color_length_value() then
+        if is_valid_hex_color(fallback) and not (has_control_text(fallback)) then
+          set gwb_color_or_fallback to fallback
+        end
+      end
+    end
+    if not (is_text(value)) then
+      give gwb_color_or_fallback
+    end
+    // Bound before scan/copy to prevent huge-input amplification.
+    let gwb_color_or_bounded = bounded_chars(value, max_color_length_value() + 1)
+    if length of gwb_color_or_bounded > max_color_length_value() then
+      give gwb_color_or_fallback
+    end
+    if not (is_valid_hex_color(gwb_color_or_bounded)) then
+      give gwb_color_or_fallback
+    end
+    if has_control_text(gwb_color_or_bounded) then
+      give gwb_color_or_fallback
+    end
+    give gwb_color_or_bounded
+  end
+
+  to sanitize_layout(layout)
+    let gwb_sanitize_layout_src = layout
+    if not (is_record(gwb_sanitize_layout_src)) then
+      set gwb_sanitize_layout_src to {}
+    end
+    let gwb_sanitize_layout_x = clamp_whole(gwb_sanitize_layout_src.x, 0, 0 - max_coord_value(), max_coord_value())
+    let gwb_sanitize_layout_y = clamp_whole(gwb_sanitize_layout_src.y, 0, 0 - max_coord_value(), max_coord_value())
+    let gwb_sanitize_layout_width = clamp_whole(gwb_sanitize_layout_src.width, 160, 0, max_frame_width_value())
+    let gwb_sanitize_layout_height = 24
+    if not (gwb_sanitize_layout_src.height is nothing) then
+      set gwb_sanitize_layout_height to clamp_whole(gwb_sanitize_layout_src.height, 24, 0, max_frame_height_value())
+    end
+    let gwb_sanitize_layout_padding = clamp_whole(gwb_sanitize_layout_src.padding, 6, 0, max_padding_value())
+    let gwb_sanitize_layout_gap = clamp_whole(gwb_sanitize_layout_src.gap, 4, 0, max_padding_value())
+    let gwb_sanitize_layout_line_height = clamp_whole(gwb_sanitize_layout_src.line_height, 20, 1, max_line_height_value())
+    let gwb_sanitize_layout_bg = color_or(gwb_sanitize_layout_src.background, "#1b1f24")
+    let gwb_sanitize_layout_fg = color_or(gwb_sanitize_layout_src.foreground, "#e6edf3")
+    let gwb_sanitize_layout_checked_bg = color_or(gwb_sanitize_layout_src.checked_background, "#2b6cb0")
+    let gwb_sanitize_layout_checked_fg = color_or(gwb_sanitize_layout_src.checked_foreground, "#ffffff")
+    let gwb_sanitize_layout_disabled_bg = color_or(gwb_sanitize_layout_src.disabled_background, "#111317")
+    let gwb_sanitize_layout_disabled_fg = color_or(gwb_sanitize_layout_src.disabled_foreground, "#6b7280")
+    let gwb_sanitize_layout_hover_bg = color_or(gwb_sanitize_layout_src.hover_background, "#242a31")
+    let gwb_sanitize_layout_pressed_bg = color_or(gwb_sanitize_layout_src.pressed_background, "#1f4f80")
+    let gwb_sanitize_layout_focus_color = color_or(gwb_sanitize_layout_src.focus_color, "#f6ad55")
+    give {x: gwb_sanitize_layout_x, y: gwb_sanitize_layout_y, width: gwb_sanitize_layout_width, height: gwb_sanitize_layout_height, padding: gwb_sanitize_layout_padding, gap: gwb_sanitize_layout_gap, line_height: gwb_sanitize_layout_line_height, bg: gwb_sanitize_layout_bg, fg: gwb_sanitize_layout_fg, checked_bg: gwb_sanitize_layout_checked_bg, checked_fg: gwb_sanitize_layout_checked_fg, disabled_bg: gwb_sanitize_layout_disabled_bg, disabled_fg: gwb_sanitize_layout_disabled_fg, hover_bg: gwb_sanitize_layout_hover_bg, pressed_bg: gwb_sanitize_layout_pressed_bg, focus_color: gwb_sanitize_layout_focus_color}
+  end
+
+  to frame_entries(s)
+    let gwb_frame_entries_entries = []
+    if s.kind == "radio" then
+      let gwb_frame_entries_count = length of s.options
+      if gwb_frame_entries_count > 1 then
+        let gwb_frame_entries_i = 0
+        while gwb_frame_entries_i < gwb_frame_entries_count
+          let gwb_frame_entries_selected = no
+          if is_number(s.selected) then
+            if s.selected == gwb_frame_entries_i then
+              set gwb_frame_entries_selected to yes
+            end
+          end
+          set gwb_frame_entries_entries to push(gwb_frame_entries_entries, {text: entry_text_normalized(s, gwb_frame_entries_i), checked: gwb_frame_entries_selected})
+          set gwb_frame_entries_i to gwb_frame_entries_i + 1
+        end
+        give gwb_frame_entries_entries
+      end
+    end
+    set gwb_frame_entries_entries to push(gwb_frame_entries_entries, {text: widget_text(s), checked: s.checked})
+    give gwb_frame_entries_entries
+  end
+
+  to build_frame(target, state, layout)
+    let gwb_build_frame_s = clamp_state(state)
+    let gwb_build_frame_lay = sanitize_layout(layout)
+    let gwb_build_frame_commands = []
+    let gwb_build_frame_frame_w = gwb_build_frame_lay.width
+    let gwb_build_frame_frame_h = gwb_build_frame_lay.height
+    if gwb_build_frame_frame_w <= 0 or gwb_build_frame_frame_h <= 0 then
+      give {target: target, kind: gwb_build_frame_s.kind, width: gwb_build_frame_frame_w, height: gwb_build_frame_frame_h, checked: gwb_build_frame_s.checked, selected: gwb_build_frame_s.selected, disabled: gwb_build_frame_s.disabled, label: gwb_build_frame_s.label, commands: gwb_build_frame_commands}
+    end
+    let gwb_build_frame_bg_color = gwb_build_frame_lay.bg
+    let gwb_build_frame_fg_color = gwb_build_frame_lay.fg
+    if gwb_build_frame_s.disabled then
+      set gwb_build_frame_bg_color to gwb_build_frame_lay.disabled_bg
+      set gwb_build_frame_fg_color to gwb_build_frame_lay.disabled_fg
+    end
+    set gwb_build_frame_commands to push(gwb_build_frame_commands, {op: "fill_rect", x: gwb_build_frame_lay.x, y: gwb_build_frame_lay.y, width: gwb_build_frame_frame_w, height: gwb_build_frame_frame_h, color: gwb_build_frame_bg_color})
+    set gwb_build_frame_commands to push(gwb_build_frame_commands, {op: "push_clip", x: gwb_build_frame_lay.x, y: gwb_build_frame_lay.y, width: gwb_build_frame_frame_w, height: gwb_build_frame_frame_h})
+    let gwb_build_frame_inner_w = gwb_build_frame_frame_w - gwb_build_frame_lay.padding * 2
+    if gwb_build_frame_inner_w < 0 then
+      set gwb_build_frame_inner_w to 0
+    end
+    let gwb_build_frame_line_h = gwb_build_frame_lay.line_height
+    if gwb_build_frame_line_h <= 0 then
+      set gwb_build_frame_line_h to 1
+    end
+    let gwb_build_frame_max_rows = floor(gwb_build_frame_frame_h / gwb_build_frame_line_h)
+    if gwb_build_frame_frame_h % gwb_build_frame_line_h != 0 then
+      set gwb_build_frame_max_rows to gwb_build_frame_max_rows + 1
+    end
+    let gwb_build_frame_entries = frame_entries(gwb_build_frame_s)
+    let gwb_build_frame_entry_count = length of gwb_build_frame_entries
+    let gwb_build_frame_commands_used = 2
+    // Reserve one command slot for the final pop_clip so the total emitted
+    // command count can never exceed max_frame_commands_value().
+    let gwb_build_frame_commands_budget = max_frame_commands_value() - 1
+    let gwb_build_frame_text_used = 0
+    let gwb_build_frame_text_chars = 0
+    let gwb_build_frame_full = no
+    let gwb_build_frame_row_index = 0
+    while gwb_build_frame_row_index < gwb_build_frame_entry_count and gwb_build_frame_row_index < gwb_build_frame_max_rows and not gwb_build_frame_full
+      let gwb_build_frame_entry = gwb_build_frame_entries[gwb_build_frame_row_index]
+      let gwb_build_frame_row_y = gwb_build_frame_lay.y + gwb_build_frame_row_index * gwb_build_frame_line_h
+      let gwb_build_frame_remaining = gwb_build_frame_lay.y + gwb_build_frame_frame_h - gwb_build_frame_row_y
+      if gwb_build_frame_remaining > gwb_build_frame_line_h then
+        set gwb_build_frame_remaining to gwb_build_frame_line_h
+      end
+      if gwb_build_frame_remaining > 0 then
+        if gwb_build_frame_commands_used + 2 > gwb_build_frame_commands_budget then
+          set gwb_build_frame_full to yes
+        else
+          let gwb_build_frame_row_color = gwb_build_frame_bg_color
+          if not gwb_build_frame_s.disabled then
+            if gwb_build_frame_s.hovered then
+              set gwb_build_frame_row_color to gwb_build_frame_lay.hover_bg
+            end
+            if gwb_build_frame_s.pressed then
+              set gwb_build_frame_row_color to gwb_build_frame_lay.pressed_bg
+            end
+            if gwb_build_frame_entry.checked then
+              set gwb_build_frame_row_color to gwb_build_frame_lay.checked_bg
+            end
+          end
+          set gwb_build_frame_commands to push(gwb_build_frame_commands, {op: "fill_rect", x: gwb_build_frame_lay.x, y: gwb_build_frame_row_y, width: gwb_build_frame_frame_w, height: gwb_build_frame_remaining, color: gwb_build_frame_row_color})
+          set gwb_build_frame_commands_used to gwb_build_frame_commands_used + 1
+          if gwb_build_frame_inner_w > 0 and gwb_build_frame_commands_used + 2 <= gwb_build_frame_commands_budget then
+            let gwb_build_frame_text_color = gwb_build_frame_fg_color
+            if not gwb_build_frame_s.disabled then
+              if gwb_build_frame_entry.checked then
+                set gwb_build_frame_text_color to gwb_build_frame_lay.checked_fg
+              end
+            end
+            let gwb_build_frame_line_text = fit_text(gwb_build_frame_entry.text, gwb_build_frame_inner_w)
+            let gwb_build_frame_text_cells = display_width_of_text(gwb_build_frame_line_text)
+            let gwb_build_frame_line_chars = length of gwb_build_frame_line_text
+            if gwb_build_frame_text_cells > 0 then
+              if gwb_build_frame_text_used + gwb_build_frame_text_cells <= max_frame_text_value() and gwb_build_frame_text_chars + gwb_build_frame_line_chars <= max_frame_text_value() then
+                set gwb_build_frame_commands to push(gwb_build_frame_commands, {op: "draw_text", x: gwb_build_frame_lay.x + gwb_build_frame_lay.padding, y: gwb_build_frame_row_y, width: gwb_build_frame_inner_w, height: gwb_build_frame_remaining, text: gwb_build_frame_line_text, color: gwb_build_frame_text_color})
+                set gwb_build_frame_commands_used to gwb_build_frame_commands_used + 1
+                set gwb_build_frame_text_used to gwb_build_frame_text_used + gwb_build_frame_text_cells
+                set gwb_build_frame_text_chars to gwb_build_frame_text_chars + gwb_build_frame_line_chars
+              else
+                set gwb_build_frame_full to yes
+              end
+            end
+          end
+        end
+      end
+      set gwb_build_frame_row_index to gwb_build_frame_row_index + 1
+    end
+    set gwb_build_frame_commands to push(gwb_build_frame_commands, {op: "pop_clip"})
+    if gwb_build_frame_s.focused and not gwb_build_frame_s.disabled and not gwb_build_frame_full and gwb_build_frame_commands_used + 2 <= max_frame_commands_value() then
+      set gwb_build_frame_commands to push(gwb_build_frame_commands, {op: "fill_rect", x: gwb_build_frame_lay.x, y: gwb_build_frame_lay.y + gwb_build_frame_frame_h - 1, width: gwb_build_frame_frame_w, height: 1, color: gwb_build_frame_lay.focus_color})
+    end
+    give {target: target, kind: gwb_build_frame_s.kind, width: gwb_build_frame_frame_w, height: gwb_build_frame_frame_h, checked: gwb_build_frame_s.checked, selected: gwb_build_frame_s.selected, disabled: gwb_build_frame_s.disabled, label: gwb_build_frame_s.label, commands: gwb_build_frame_commands}
+  end
+
+  to render_rbos_fb(state, layout)
+    give build_frame("rbos-fb", state, layout)
+  end
+
+  to render_wasm(state, layout)
+    give build_frame("wasm", state, layout)
+  end
+
+  to fb_frame(state, layout)
+    give render_rbos_fb(state, layout)
+  end
+
+  to wasm_frame(state, layout)
+    give render_wasm(state, layout)
+  end
+end
+
+test "gui_widget_button module smoke"
+  import gui_widget_button as wb
+  let b = wb.new_button("OK")
+  expect b.kind to be "button"
+  expect wb.render_tui(b, 10) to be "[OK]      "
+end
