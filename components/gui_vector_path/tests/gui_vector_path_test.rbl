@@ -1,0 +1,2589 @@
+// Unit, edge-case, and integration tests for gui_vector_path.
+// Each `test` block runs in its own scope in Redblue, so the component module
+// is imported explicitly inside every block.
+
+test "parse absolute M L Q C Z into canonical commands"
+  import gui_vector_path as vp
+  set r to vp.parse_path("M10 20 L30 40 Q50 60 70 80 C1 2 3 4 5 6 Z")
+  expect r.ok to be yes
+  expect r.error to be ""
+  expect length(r.commands) to be 5
+  expect r.commands[0].op to be "M"
+  expect r.commands[0].x to be 10
+  expect r.commands[0].y to be 20
+  expect r.commands[1].op to be "L"
+  expect r.commands[1].x to be 30
+  expect r.commands[1].y to be 40
+  expect r.commands[2].op to be "Q"
+  expect r.commands[2].cx to be 50
+  expect r.commands[2].cy to be 60
+  expect r.commands[2].x to be 70
+  expect r.commands[2].y to be 80
+  expect r.commands[3].op to be "C"
+  expect r.commands[3].c1x to be 1
+  expect r.commands[3].c1y to be 2
+  expect r.commands[3].c2x to be 3
+  expect r.commands[3].c2y to be 4
+  expect r.commands[3].x to be 5
+  expect r.commands[3].y to be 6
+  expect r.commands[4].op to be "Z"
+end
+
+test "parse relative commands against current point"
+  import gui_vector_path as vp
+  set r to vp.parse_path("m10 20 l5 -5 q10 0 20 0 c1 1 2 2 3 3 z")
+  expect r.ok to be yes
+  expect length(r.commands) to be 5
+  expect r.commands[0].op to be "M"
+  expect r.commands[0].x to be 10
+  expect r.commands[0].y to be 20
+  expect r.commands[1].op to be "L"
+  expect r.commands[1].x to be 15
+  expect r.commands[1].y to be 15
+  expect r.commands[2].op to be "Q"
+  expect r.commands[2].cx to be 25
+  expect r.commands[2].cy to be 15
+  expect r.commands[2].x to be 35
+  expect r.commands[2].y to be 15
+  expect r.commands[3].op to be "C"
+  expect r.commands[3].c1x to be 36
+  expect r.commands[3].c1y to be 16
+  expect r.commands[3].c2x to be 37
+  expect r.commands[3].c2y to be 17
+  expect r.commands[3].x to be 38
+  expect r.commands[3].y to be 18
+  expect r.commands[4].op to be "Z"
+end
+
+test "parse implicit repeated coordinate groups"
+  import gui_vector_path as vp
+  set a to vp.parse_path("M0 0 10 0 10 10")
+  expect a.ok to be yes
+  expect length(a.commands) to be 3
+  expect a.commands[0].op to be "M"
+  expect a.commands[1].op to be "L"
+  expect a.commands[1].x to be 10
+  expect a.commands[2].op to be "L"
+  expect a.commands[2].y to be 10
+  set b to vp.parse_path("m1 1 2 0 0 2")
+  expect b.ok to be yes
+  expect length(b.commands) to be 3
+  expect b.commands[0].x to be 1
+  expect b.commands[1].x to be 3
+  expect b.commands[1].y to be 1
+  expect b.commands[2].x to be 3
+  expect b.commands[2].y to be 3
+  set q to vp.parse_path("M0 0 Q1 1 2 0 3 1 4 0")
+  expect q.ok to be yes
+  expect length(q.commands) to be 3
+  expect q.commands[2].cx to be 3
+  set c to vp.parse_path("M0 0 C1 1 2 1 3 0 4 1 5 1 6 0")
+  expect c.ok to be yes
+  expect length(c.commands) to be 3
+  expect c.commands[2].x to be 6
+  set l to vp.parse_path("M0 0 L1 0 2 0 3 0")
+  expect l.ok to be yes
+  expect length(l.commands) to be 4
+end
+
+test "parse number and separator forms"
+  import gui_vector_path as vp
+  set r to vp.parse_path("  M.5,-.5  L1e2 1.5e-1\tL+3 -4  ")
+  expect r.ok to be yes
+  expect length(r.commands) to be 3
+  expect r.commands[0].x to be 0.5
+  expect r.commands[0].y to be -0.5
+  expect r.commands[1].x to be 100
+  expect r.commands[2].x to be 3
+  expect r.commands[2].y to be -4
+  set neg to vp.parse_path("M10-20L30-40")
+  expect neg.ok to be yes
+  expect neg.commands[0].y to be -20
+  expect neg.commands[1].x to be 30
+  expect neg.commands[1].y to be -40
+  set exp to vp.parse_path("M1e12 -1e12")
+  expect exp.ok to be yes
+  expect exp.commands[0].x to be 1000000000000
+end
+
+test "parse empty and whitespace-only paths"
+  import gui_vector_path as vp
+  set a to vp.parse_path("")
+  expect a.ok to be yes
+  expect length(a.commands) to be 0
+  set b to vp.parse_path("   \t\n  ")
+  expect b.ok to be yes
+  expect length(b.commands) to be 0
+  set c to vp.parse_path(" , , ")
+  expect c.ok to be no
+  expect length(c.commands) to be 0
+end
+
+test "parse strict comma and whitespace grammar"
+  import gui_vector_path as vp
+  expect vp.parse_path(",M0 0").ok to be no
+  expect vp.parse_path("M,0 0").ok to be no
+  expect vp.parse_path("M0,,0").ok to be no
+  expect vp.parse_path("M,,0,,0,,").ok to be no
+  expect vp.parse_path("M0 0,").ok to be no
+  expect vp.parse_path("M0 0 L1 1,").ok to be no
+  expect vp.parse_path("M0 0,L1 1").ok to be no
+  expect vp.parse_path("M0 0 L,1 1").ok to be no
+  expect vp.parse_path("M0 0 Z,").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , , 2 2").ok to be no
+  set ok1 to vp.parse_path("M0,0 L1,1 2,2 Z")
+  expect ok1.ok to be yes
+  expect length(ok1.commands) to be 4
+  set ok2 to vp.parse_path("M0 0,10 10")
+  expect ok2.ok to be yes
+  expect ok2.commands[1].op to be "L"
+  expect ok2.commands[1].x to be 10
+  set ok3 to vp.parse_path("M0 0 L1,1,2,2")
+  expect ok3.ok to be yes
+  expect length(ok3.commands) to be 3
+end
+
+test "parse rejects malformed, nil, and non-finite path data"
+  import gui_vector_path as vp
+  expect vp.parse_path(nothing).ok to be no
+  expect vp.parse_path("M0").ok to be no
+  expect vp.parse_path("M0 0 L").ok to be no
+  expect vp.parse_path("M0 0 Q1 1 2").ok to be no
+  expect vp.parse_path("M0 0 C1 1 2 2 3 3 4").ok to be no
+  expect vp.parse_path("M0 0 X1 1").ok to be no
+  expect vp.parse_path("L1 2").ok to be no
+  expect vp.parse_path("Z").ok to be no
+  expect vp.parse_path("M nan 0").ok to be no
+  expect vp.parse_path("M inf 0").ok to be no
+  expect vp.parse_path("M1e 0").ok to be no
+  expect vp.parse_path("M1e999 0").ok to be no
+  expect vp.parse_path("M1000000000001 0").ok to be no
+  expect vp.parse_path("M. 0").ok to be no
+  expect vp.parse_path("M- 0").ok to be no
+  expect vp.parse_path("M0 0 Z 5 5").ok to be no
+  expect vp.parse_path("M0 0 L1 1 é").ok to be no
+  expect vp.parse_path("M0 0 L1 1 garbage").ok to be no
+  expect vp.parse_path("M1 2 3").ok to be no
+end
+
+test "parse repeated and trailing close semantics"
+  import gui_vector_path as vp
+  set r to vp.parse_path("M0 0 L10 0 Z Z L2 2 Z")
+  expect r.ok to be yes
+  expect length(r.commands) to be 6
+  expect r.commands[2].op to be "Z"
+  expect r.commands[3].op to be "Z"
+  expect r.commands[4].op to be "L"
+end
+
+test "flatten straight lines and close path"
+  import gui_vector_path as vp
+  set r to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z", 0.5)
+  expect r.ok to be yes
+  expect length(r.subpaths) to be 1
+  expect length(r.subpaths[0]) to be 5
+  expect r.subpaths[0][0].x to be 0
+  expect r.subpaths[0][1].x to be 10
+  expect r.subpaths[0][4].x to be 0
+  expect r.subpaths[0][4].y to be 0
+  set already to vp.flatten_path("M0 0 L10 0 L10 10 L0 0 Z", 0.5)
+  expect already.ok to be yes
+  expect length(already.subpaths[0]) to be 4
+  set open to vp.flatten_path("M0 0 L4 0 L4 3", 0.5)
+  expect open.ok to be yes
+  expect length(open.subpaths[0]) to be 3
+end
+
+test "flatten quadratic curve respects tolerance and endpoints"
+  import gui_vector_path as vp
+  set fine to vp.flatten_path("M0 0 Q5 10 10 0", 0.1)
+  set coarse to vp.flatten_path("M0 0 Q5 10 10 0", 2.0)
+  expect fine.ok to be yes
+  expect coarse.ok to be yes
+  set pts to fine.subpaths[0]
+  expect pts[0].x to be 0
+  expect pts[0].y to be 0
+  expect pts[length(pts) - 1].x to be 10
+  expect pts[length(pts) - 1].y to be 0
+  expect length(pts) > 2 to be yes
+  expect length(pts) >= length(coarse.subpaths[0]) to be yes
+  expect length(pts) < 200 to be yes
+  for each p in pts
+    expect p.y <= 5.0001 to be yes
+    expect p.y >= -0.0001 to be yes
+  end
+  set flat to vp.flatten_path("M0 0 Q5 0 10 0", 0.25)
+  expect length(flat.subpaths[0]) to be 2
+  set degenerate to vp.flatten_path("M3 4 Q3 4 3 4", 0.25)
+  expect degenerate.ok to be yes
+  expect length(degenerate.subpaths[0]) to be 2
+end
+
+test "flatten cubic curve respects tolerance and endpoints"
+  import gui_vector_path as vp
+  set fine to vp.flatten_path("M0 0 C0 10 10 10 10 0", 0.1)
+  set coarse to vp.flatten_path("M0 0 C0 10 10 10 10 0", 2.0)
+  expect fine.ok to be yes
+  expect coarse.ok to be yes
+  set pts to fine.subpaths[0]
+  expect pts[0].x to be 0
+  expect pts[length(pts) - 1].x to be 10
+  expect pts[length(pts) - 1].y to be 0
+  expect length(pts) > 2 to be yes
+  expect length(pts) >= length(coarse.subpaths[0]) to be yes
+  expect length(pts) <= 4096 to be yes
+  for each p in pts
+    expect p.y <= 7.5001 to be yes
+    expect p.y >= -0.0001 to be yes
+  end
+  set straight to vp.flatten_path("M0 0 C3 0 7 0 10 0", 0.25)
+  expect length(straight.subpaths[0]) to be 2
+end
+
+test "flatten relative curves and multiple subpaths"
+  import gui_vector_path as vp
+  set r to vp.flatten_path("M0 0 q5 10 10 0 z m20 0 l5 0 l0 5 z", 0.25)
+  expect r.ok to be yes
+  expect length(r.subpaths) to be 2
+  expect length(r.subpaths[0]) >= 3 to be yes
+  expect r.subpaths[0][length(r.subpaths[0]) - 1].x to be 0
+  expect r.subpaths[1][0].x to be 20
+  expect r.subpaths[1][1].x to be 25
+  expect r.subpaths[1][2].y to be 5
+end
+
+test "flatten tolerance sanitization and limits"
+  import gui_vector_path as vp
+  set d to vp.flatten_path("M0 0 Q5 10 10 0", nothing)
+  expect d.ok to be yes
+  expect length(d.subpaths[0]) > 2 to be yes
+  set z to vp.flatten_path("M0 0 Q5 10 10 0", 0)
+  expect z.ok to be yes
+  expect length(z.subpaths[0]) > 2 to be yes
+  set neg to vp.flatten_path("M0 0 Q5 10 10 0", -5)
+  expect neg.ok to be yes
+  set huge to vp.flatten_path("M0 0 C1000000000000 1000000000000 -1000000000000 1000000000000 1 1", 0.001)
+  expect huge.ok to be yes
+  expect length(huge.subpaths[0]) <= 4096 to be yes
+  expect length(huge.subpaths[0]) > 1 to be yes
+end
+
+test "flatten invalid inputs and command aliasing safety"
+  import gui_vector_path as vp
+  expect vp.flatten_path("M0 0 X", 1).ok to be no
+  expect vp.flatten_path(nothing, 1).ok to be no
+  expect vp.flatten_commands(nothing, 1).ok to be no
+  set empty to vp.flatten_commands([], 1)
+  expect empty.ok to be yes
+  expect length(empty.subpaths) to be 0
+  set bad_op to vp.flatten_commands([{op: "X"}], 1)
+  expect bad_op.ok to be no
+  set bad_line to vp.flatten_commands([{op: "L", x: 1, y: 2}], 1)
+  expect bad_line.ok to be no
+  set parsed to vp.parse_path("M0 0 L10 0 L10 10 Z")
+  set original_len to length(parsed.commands)
+  set flat to vp.flatten_commands(parsed.commands, 0.25)
+  expect flat.ok to be yes
+  expect length(parsed.commands) to be original_len
+  expect parsed.commands[0].op to be "M"
+  expect parsed.commands[1].x to be 10
+  expect length(flat.subpaths[0]) to be 4
+  set alias to vp.flatten("M0 0 L2 2", 1)
+  expect alias.ok to be yes
+  expect length(alias.subpaths[0]) to be 2
+end
+
+test "bounds for subpaths and whole paths"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z", 0.5)
+  set b to vp.subpath_bounds(f.subpaths[0])
+  expect b.ok to be yes
+  expect b.min_x to be 0
+  expect b.min_y to be 0
+  expect b.max_x to be 10
+  expect b.max_y to be 10
+  set two to vp.flatten_path("M0 0 L2 2 M-5 3 L-2 7", 0.5)
+  set all to vp.path_bounds(two.subpaths)
+  expect all.ok to be yes
+  expect all.min_x to be -5
+  expect all.min_y to be 0
+  expect all.max_x to be 2
+  expect all.max_y to be 7
+  expect vp.subpath_bounds([]).ok to be no
+  expect vp.subpath_bounds(nothing).ok to be no
+  expect vp.path_bounds([]).ok to be no
+  expect vp.path_bounds(nothing).ok to be no
+  set nilpt to vp.subpath_bounds([nothing])
+  expect nilpt.ok to be no
+end
+
+test "scanline rectangle spans and clipping"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z", 0.5)
+  set spans to vp.scanline_spans(f.subpaths, 20, 20)
+  expect length(spans) to be 10
+  expect spans[0].y to be 0
+  expect spans[0].x0 to be 0
+  expect spans[0].x1 to be 10
+  expect spans[9].y to be 9
+  expect spans[9].x1 to be 10
+  set clipped to vp.flatten_path("M-5 -5 L5 -5 L5 5 L-5 5 Z", 0.5)
+  set cs to vp.scanline_spans(clipped.subpaths, 20, 20)
+  expect length(cs) to be 5
+  expect cs[0].y to be 0
+  expect cs[0].x0 to be 0
+  expect cs[0].x1 to be 5
+  expect cs[4].y to be 4
+  set outside to vp.flatten_path("M50 50 L60 50 L60 60 L50 60 Z", 0.5)
+  expect length(vp.scanline_spans(outside.subpaths, 20, 20)) to be 0
+end
+
+test "scanline zero, negative, nil, and degenerate geometry"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z", 0.5)
+  expect length(vp.scanline_spans(f.subpaths, 0, 10)) to be 0
+  expect length(vp.scanline_spans(f.subpaths, 10, 0)) to be 0
+  expect length(vp.scanline_spans(f.subpaths, -5, 10)) to be 0
+  expect length(vp.scanline_spans(f.subpaths, 10, -2)) to be 0
+  expect length(vp.scanline_spans(f.subpaths, nothing, 10)) to be 0
+  expect length(vp.scanline_spans(f.subpaths, 10, nothing)) to be 0
+  expect length(vp.scanline_spans(nothing, 10, 10)) to be 0
+  expect length(vp.scanline_spans([], 10, 10)) to be 0
+  expect length(vp.scanline_spans([nothing], 10, 10)) to be 0
+  set line to vp.flatten_path("M0 0 L10 0", 0.5)
+  expect length(vp.scanline_spans(line.subpaths, 20, 20)) to be 0
+  set point to vp.flatten_path("M3 3", 0.5)
+  expect length(vp.scanline_spans(point.subpaths, 20, 20)) to be 0
+end
+
+test "scanline nonzero union and even-odd hole"
+  import gui_vector_path as vp
+  set same to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z M5 0 L15 0 L15 10 L5 10 Z", 0.5)
+  set nz to vp.scanline_spans(same.subpaths, 20, 20)
+  expect length(nz) to be 10
+  expect nz[0].x0 to be 0
+  expect nz[0].x1 to be 15
+  set eo to vp.scanline_spans_evenodd(same.subpaths, 20, 20)
+  expect length(eo) to be 20
+  expect eo[0].x0 to be 0
+  expect eo[0].x1 to be 5
+  expect eo[1].x0 to be 10
+  expect eo[1].x1 to be 15
+  set rule to vp.scanline_spans_rule(same.subpaths, 20, 20, "evenodd")
+  expect length(rule) to be 20
+end
+
+test "scanline opposite winding cancels under nonzero"
+  import gui_vector_path as vp
+  set path to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z M5 0 L5 10 L15 10 L15 0 Z", 0.5)
+  set nz to vp.scanline_spans(path.subpaths, 20, 20)
+  expect length(nz) to be 20
+  expect nz[0].x0 to be 0
+  expect nz[0].x1 to be 5
+  expect nz[1].x0 to be 10
+  expect nz[1].x1 to be 15
+end
+
+test "scanline triangle pixel-centre coverage"
+  import gui_vector_path as vp
+  set tri to vp.flatten_path("M0 0 L10 0 L0 10 Z", 0.5)
+  set spans to vp.scanline_spans(tri.subpaths, 12, 12)
+  expect length(spans) to be 9
+  expect spans[0].y to be 0
+  expect spans[0].x0 to be 0
+  expect spans[0].x1 to be 9
+  expect spans[8].y to be 8
+  expect spans[8].x1 to be 1
+end
+
+test "scanline self-intersecting bowtie stays bounded"
+  import gui_vector_path as vp
+  set bow to vp.flatten_path("M0 0 L10 10 L10 0 L0 10 Z", 0.5)
+  set spans to vp.scanline_spans(bow.subpaths, 12, 12)
+  expect length(spans) > 0 to be yes
+  for each s in spans
+    expect s.x0 >= 0 to be yes
+    expect s.x1 <= 12 to be yes
+    expect s.x1 > s.x0 to be yes
+  end
+end
+
+test "scanline input immutability and aliases"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z", 0.5)
+  set before_len to length(f.subpaths[0])
+  set before_x to f.subpaths[0][2].x
+  set spans to vp.scanline_fill(f.subpaths, 20, 20)
+  expect length(spans) to be 10
+  expect length(f.subpaths[0]) to be before_len
+  expect f.subpaths[0][2].x to be before_x
+end
+
+test "fill_path and rasterize integration plus error propagation"
+  import gui_vector_path as vp
+  set r to vp.fill_path("M0 0 L4 0 L4 3 L0 3 Z", 0.5, 10, 10)
+  expect r.ok to be yes
+  expect r.error to be ""
+  expect r.width to be 10
+  expect r.height to be 10
+  expect length(r.spans) to be 3
+  expect r.spans[0].x1 to be 4
+  set alias to vp.rasterize_path("M0 0 L4 0 L4 3 L0 3 Z", 0.5, 10, 10)
+  expect alias.ok to be yes
+  expect length(alias.spans) to be 3
+  set bad to vp.fill_path("M0 0 X", 0.5, 10, 10)
+  expect bad.ok to be no
+  expect length(bad.spans) to be 0
+  expect bad.error != "" to be yes
+  set nilr to vp.fill_path(nothing, 0.5, 10, 10)
+  expect nilr.ok to be no
+  set parsed to vp.parse_path("M0 0 L4 0 L4 3 Z")
+  set fc to vp.fill_commands(parsed.commands, 0.5, 10, 10)
+  expect fc.ok to be yes
+  expect length(fc.spans) to be 3
+  set empty to vp.fill_path("", 0.5, 10, 10)
+  expect empty.ok to be yes
+  expect length(empty.spans) to be 0
+end
+
+test "spans_to_mask and zero/nil mask behavior"
+  import gui_vector_path as vp
+  set r to vp.fill_path("M0 0 L4 0 L4 3 L0 3 Z", 0.5, 4, 3)
+  set mask to vp.spans_to_mask(r.spans, 4, 3)
+  expect length(mask) to be 3
+  expect length(mask[0]) to be 4
+  set total to 0
+  for each row in mask
+    for each cell in row
+      set total to total + cell
+    end
+  end
+  expect total to be 12
+  expect mask[0][0] to be 1
+  expect mask[2][3] to be 1
+  expect length(vp.spans_to_mask(r.spans, 0, 3)) to be 0
+  expect length(vp.spans_to_mask(r.spans, 4, -1)) to be 0
+  set zeros to vp.spans_to_mask(nothing, 2, 2)
+  expect length(zeros) to be 2
+  expect zeros[0][0] to be 0
+end
+
+test "TUI ASCII rendering"
+  import gui_vector_path as vp
+  set r to vp.fill_path("M0 0 L4 0 L4 3 L0 3 Z", 0.5, 4, 3)
+  set lines to vp.render_ascii(r.spans, 4, 3)
+  expect length(lines) to be 3
+  expect lines[0] to be "####"
+  expect lines[2] to be "####"
+  set custom to vp.render_ascii_chars(r.spans, 4, 2, "o", " ")
+  expect custom[0] to be "oooo"
+  set tui to vp.render_tui("M0 0 L4 0 L4 2 L0 2 Z", 0.5, 4, 2)
+  expect tui.ok to be yes
+  expect length(tui.lines) to be 2
+  expect tui.lines[1] to be "####"
+  set badtui to vp.render_tui("M0 0 X", 0.5, 4, 2)
+  expect badtui.ok to be no
+  expect length(badtui.lines) to be 0
+  expect length(vp.render_ascii(r.spans, 0, 3)) to be 0
+end
+
+test "framebuffer rects and WASM command stream"
+  import gui_vector_path as vp
+  set r to vp.fill_path("M0 0 L6 0 L6 2 L0 2 Z", 0.5, 10, 10)
+  set rects to vp.framebuffer_rects(r.spans)
+  expect length(rects) to be 2
+  expect rects[0].x to be 0
+  expect rects[0].y to be 0
+  expect rects[0].width to be 6
+  expect rects[0].height to be 1
+  expect rects[1].y to be 1
+  set cmds to vp.command_stream(r.spans)
+  expect length(cmds) to be 2
+  expect cmds[0].op to be "fill_span"
+  expect cmds[0].x0 to be 0
+  expect cmds[0].x1 to be 6
+  set wasm to vp.wasm_command_stream(r.spans)
+  expect length(wasm) to be 2
+  expect wasm[1].y to be 1
+  expect length(vp.framebuffer_rects(nothing)) to be 0
+  expect length(vp.command_stream(nothing)) to be 0
+end
+
+// ---------------------------------------------------------------------------
+// Hardening: overflow, malformed/nil inputs, UTF-8 indexing, limits, aliasing
+// ---------------------------------------------------------------------------
+
+test "parse bounds oversized text and command counts without unbounded loops"
+  import gui_vector_path as vp
+  set parts to []
+  set i to 0
+  while i < 14000
+    set parts to push(parts, "L9 9")
+    set i to i + 1
+  end
+  set huge_text to "M0 0 " + join(parts, " ")
+  expect length(huge_text) > 65536 to be yes
+  set big to vp.parse_path(huge_text)
+  expect big.ok to be no
+  expect contains(big.error, "too long") to be yes
+  set cmds to []
+  set j to 0
+  while j < 2100
+    set cmds to push(cmds, "L1 1")
+    set j to j + 1
+  end
+  set many to vp.parse_path("M0 0 " + join(cmds, " "))
+  expect many.ok to be no
+  expect contains(many.error, "too many commands") to be yes
+end
+
+test "parse overflow exponents and invalid input types"
+  import gui_vector_path as vp
+  expect vp.parse_path("M1e308 0").ok to be no
+  expect vp.parse_path("M-1e308 0").ok to be no
+  expect vp.parse_path("M1e12 1e-400").ok to be yes
+  expect vp.parse_path(5).ok to be no
+  expect vp.parse_path([1, 2]).ok to be no
+  set a to vp.parse_path("M0 0 X")
+  expect a.ok to be no
+  set b to vp.parse_path("M0 0 L2 2 Z")
+  expect b.ok to be yes
+  expect length(b.commands) to be 3
+  expect b.commands[1].x to be 2
+end
+
+test "UTF-8 character indexing in errors and separators"
+  import gui_vector_path as vp
+  set bad to vp.parse_path("M0 0 L1 1 é")
+  expect bad.ok to be no
+  expect contains(bad.error, "position 10") to be yes
+  expect vp.parse_path("M0 0 L1é 1").ok to be no
+  expect vp.parse_path("éM0 0").ok to be no
+  set ok to vp.parse_path("M0 0 L1 1")
+  expect ok.ok to be yes
+  expect ok.commands[1].x to be 1
+end
+
+test "flatten truncation and subpath limits stay bounded"
+  import gui_vector_path as vp
+  set curves to []
+  set i to 0
+  while i < 200
+    set curves to push(curves, "Q" + to_text(i * 10 + 5) + " 10 " + to_text(i * 10 + 10) + " 0")
+    set i to i + 1
+  end
+  set huge to vp.flatten_path("M0 0 " + join(curves, " "), 0.001)
+  expect huge.ok to be no
+  expect huge.truncated to be yes
+  expect contains(huge.error, "limit") to be yes
+  expect length(huge.subpaths) <= 1024 to be yes
+  set cmds to []
+  set j to 0
+  while j < 1030
+    set cmds to push(cmds, {op: "M", x: j, y: 0})
+    set j to j + 1
+  end
+  set many to vp.flatten_commands(cmds, 0.25)
+  expect many.ok to be no
+  expect contains(many.error, "subpaths") to be yes
+end
+
+test "flatten nil and invalid command entries and tolerance sanitization"
+  import gui_vector_path as vp
+  expect vp.flatten_commands([nothing], 0.25).ok to be no
+  expect vp.flatten_commands(5, 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Q", cx: 1, cy: 1, x: 2, y: 2}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Z"}], 0.25).ok to be no
+  set r to vp.flatten_path("M0 0 Q5 10 10 0", 0.0000001)
+  expect r.ok to be yes
+  expect length(r.subpaths[0]) > 2 to be yes
+  set wide to vp.flatten_path("M0 0 Q5 10 10 0", 999999)
+  expect wide.ok to be yes
+  expect length(wide.subpaths[0]) to be 2
+end
+
+test "bounds with nil entries and multiple subpaths"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M0 0 L4 0 M8 3 L12 7", 0.5)
+  set b to vp.path_bounds(f.subpaths)
+  expect b.ok to be yes
+  expect b.min_x to be 0
+  expect b.min_y to be 0
+  expect b.max_x to be 12
+  expect b.max_y to be 7
+  expect vp.path_bounds([nothing, []]).ok to be no
+  expect vp.subpath_bounds([{x: 1, y: 2}, nothing]).ok to be no
+  set nil_then_good to vp.path_bounds([nothing, f.subpaths[0], f.subpaths[1]])
+  expect nil_then_good.ok to be yes
+  expect nil_then_good.max_x to be 12
+end
+
+test "scanline clipping, nil entries, and dimension clamping"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M-100 -100 L100 -100 L100 100 L-100 100 Z", 0.5)
+  set spans to vp.scanline_spans(f.subpaths, 8, 8)
+  expect length(spans) to be 8
+  expect spans[0].x0 to be 0
+  expect spans[0].x1 to be 8
+  expect spans[7].y to be 7
+  set mixed to vp.scanline_spans([nothing, f.subpaths[0]], 8, 8)
+  expect length(mixed) to be 8
+  expect length(vp.scanline_spans(f.subpaths, 3.9, 3.9)) to be 3
+  expect length(vp.scanline_spans(f.subpaths, 99999, 2)) to be 2
+  expect vp.scanline_spans(f.subpaths, 99999, 2)[0].x1 to be 100
+  expect vp.clamp_dim(99999) to be 2048
+  expect vp.clamp_dim(3.9) to be 3
+  expect vp.clamp_dim(-2) to be 0
+  expect vp.clamp_dim(nothing) to be 0
+  expect length(vp.scanline_spans_evenodd([nothing], 8, 8)) to be 0
+end
+
+test "output adapters handle nil chars, nil spans, and oversized masks"
+  import gui_vector_path as vp
+  expect length(vp.spans_to_mask([nothing], 2, 2)) to be 2
+  expect length(vp.spans_to_mask([nothing], 2, 2)[0]) to be 2
+  expect length(vp.spans_to_mask([], 300, 300)) to be 0
+  set r to vp.fill_path("M0 0 L2 0 L2 2 L0 2 Z", 0.5, 3, 2)
+  set lines to vp.render_ascii_chars(r.spans, 3, 2, nothing, nothing)
+  expect lines[0] to be "##."
+  expect length(vp.framebuffer_rects([nothing, r.spans[0]])) to be 1
+  expect length(vp.command_stream([nothing, r.spans[0]])) to be 1
+end
+
+test "end-to-end curved path across TUI, framebuffer, and WASM adapters"
+  import gui_vector_path as vp
+  set src to "M0 0 Q5 10 10 0 C10 5 5 10 0 0 Z"
+  set r to vp.fill_path(src, 0.25, 12, 12)
+  expect r.ok to be yes
+  expect length(r.spans) > 0 to be yes
+  set mask to vp.spans_to_mask(r.spans, 12, 12)
+  set tui to vp.render_tui(src, 0.25, 12, 12)
+  expect tui.ok to be yes
+  expect length(tui.lines) to be 12
+  set rects to vp.framebuffer_rects(r.spans)
+  set cmds to vp.wasm_command_stream(r.spans)
+  expect length(rects) to be length(r.spans)
+  expect length(cmds) to be length(r.spans)
+  set pixels to 0
+  set rect_pixels to 0
+  for each sp in r.spans
+    set pixels to pixels + (sp.x1 - sp.x0)
+  end
+  for each rc in rects
+    set rect_pixels to rect_pixels + rc.width
+  end
+  expect rect_pixels to be pixels
+  for each row in mask
+    for each cell in row
+      expect cell == 0 or cell == 1 to be yes
+    end
+  end
+end
+
+test "repeated calls and parsing remain isolated"
+  import gui_vector_path as vp
+  set parsed to vp.parse_path("M0 0 L10 0 L10 10 Z")
+  set before to to_text(parsed.commands)
+  set a to vp.fill_commands(parsed.commands, 0.25, 12, 12)
+  expect a.ok to be yes
+  set bad to vp.fill_commands([{op: "L", x: 1, y: 1}], 0.25, 12, 12)
+  expect bad.ok to be no
+  set b to vp.fill_commands(parsed.commands, 0.25, 12, 12)
+  expect b.ok to be yes
+  expect to_text(a.spans) to be to_text(b.spans)
+  expect to_text(parsed.commands) to be before
+end
+
+test "parse relative coordinate overflow is rejected"
+  import gui_vector_path as vp
+  expect vp.parse_path("M1000000000000 0 l1 0").ok to be no
+  expect vp.parse_path("M-1000000000000 0 l-1 0").ok to be no
+  expect vp.parse_path("M1000000000000 0 q0 0 1 0").ok to be no
+  expect vp.parse_path("M1000000000000 0 c0 0 0 0 1 0").ok to be no
+  expect vp.parse_path("M0 0 m1000000000000 0 m1 0").ok to be no
+  set edge to vp.parse_path("M999999999999 0 l1 0")
+  expect edge.ok to be yes
+  expect edge.commands[1].x to be 1000000000000
+end
+
+test "flatten_commands validates record schema and finite coordinates"
+  import gui_vector_path as vp
+  expect vp.flatten_commands([{op: "M", x: "bad", y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 1000000000001, y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Q", cx: 0, cy: 0, x: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([5], 0.25).ok to be no
+  expect vp.flatten_commands([["M"]], 0.25).ok to be no
+  expect vp.flatten_commands([{op: ["M"], x: 0, y: 0}], 0.25).ok to be no
+  set good_then_bad to vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "L", x: "x", y: 1}], 0.25)
+  expect good_then_bad.ok to be no
+  set str_tol to vp.flatten_path("M0 0 Q5 10 10 0", "bad")
+  expect str_tol.ok to be yes
+end
+
+test "bounds reject malformed records and non-finite coordinates"
+  import gui_vector_path as vp
+  expect vp.subpath_bounds(5).ok to be no
+  expect vp.subpath_bounds([{x: "a", y: 0}]).ok to be no
+  expect vp.subpath_bounds([{x: 0, y: 0}, {x: 1}]).ok to be no
+  expect vp.subpath_bounds([{x: 0, y: 0}, {x: 1000000000001, y: 1}]).ok to be no
+  expect vp.path_bounds(5).ok to be no
+  expect vp.path_bounds([[{x: "a", y: 0}]]).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}], 5]).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}], [{x: 1, y: "b"}]]).ok to be no
+  set ok to vp.path_bounds([nothing, [{x: 0, y: 0}, {x: 2, y: 3}]])
+  expect ok.ok to be yes
+  expect ok.max_x to be 2
+end
+
+test "scanline rejects malformed geometry and propagates span overflow"
+  import gui_vector_path as vp
+  expect vp.scanline_spans_result(5, 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: "a", y: 0}, {x: 1, y: 1}]], 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: 0} , {x: 1, y: 1}]], 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: 1000000000001, y: 1}]], 4, 4).ok to be no
+  expect vp.scanline_spans_result([5], 4, 4).ok to be no
+  expect length(vp.scanline_spans([[{x: "a", y: 0}, {x: 1, y: 1}]], 4, 4)) to be 0
+  set cmds to []
+  set ri to 0
+  while ri < 20
+    set x to ri * 4
+    set cmds to push(cmds, {op: "M", x: x, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 200})
+    set cmds to push(cmds, {op: "L", x: x, y: 200})
+    set ri to ri + 1
+  end
+  set overflow to vp.fill_commands(cmds, 0.5, 2048, 200)
+  expect overflow.ok to be no
+  expect contains(overflow.error, "spans") to be yes
+  expect length(overflow.spans) to be 0
+end
+
+test "scanline truncates crossings with overflow error"
+  import gui_vector_path as vp
+  set subs to []
+  set si to 0
+  while si < 3
+    set pts to []
+    set pi to 0
+    while pi < 1000
+      set py to -1
+      if pi mod 2 == 1 then
+        set py to 1
+      end
+      set pts to push(pts, {x: pi mod 100, y: py})
+      set pi to pi + 1
+    end
+    set subs to push(subs, pts)
+    set si to si + 1
+  end
+  set r to vp.scanline_spans_result(subs, 10, 2)
+  expect r.ok to be no
+  expect contains(r.error, "crossings") to be yes
+end
+
+test "adapters enforce budgets and validate span records"
+  import gui_vector_path as vp
+  expect vp.spans_to_mask_checked([{y: "a", x0: 0, x1: 1}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([{y: 0, x0: 0}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([5], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([{y: 0, x0: 2, x1: 1}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([], 300, 300).ok to be no
+  expect contains(vp.spans_to_mask_checked([], 300, 300).error, "pixel") to be yes
+  expect length(vp.spans_to_mask([{y: 0, x0: "bad", x1: 2}], 4, 4)) to be 0
+  expect vp.render_ascii_checked([{y: 0, x0: 0, x1: "2"}], 4, 4).ok to be no
+  expect vp.render_ascii_checked([], 300, 300).ok to be no
+  expect length(vp.render_ascii([], 300, 300)) to be 0
+  set huge to vp.render_tui("", 0.5, 2048, 2048)
+  expect huge.ok to be no
+  expect contains(huge.error, "pixel") to be yes
+  set badchars to vp.render_ascii_chars_checked([], 2, 2, 5, ".")
+  expect badchars.ok to be no
+  expect vp.framebuffer_rects_checked([{y: 0, x0: 0, x1: 2}]).ok to be yes
+  expect vp.framebuffer_rects_checked([{y: -1, x0: 0, x1: 2}]).ok to be no
+  expect vp.command_stream_checked([{y: 0, x0: 0, x1: -1}]).ok to be no
+  expect length(vp.framebuffer_rects([{y: 0, x0: 0, x1: "bad"}])) to be 0
+  expect length(vp.command_stream([{y: 0, x0: 0, x1: "bad"}])) to be 0
+  set many to []
+  set mi to 0
+  while mi < 2049
+    set many to push(many, {y: 0, x0: 0, x1: 1})
+    set mi to mi + 1
+  end
+  expect vp.spans_to_mask_checked(many, 1, 1).ok to be no
+  expect length(vp.spans_to_mask(many, 1, 1)) to be 0
+end
+
+test "adversarial crossing sort and scan remain bounded"
+  import gui_vector_path as vp
+  set subs to []
+  set si to 0
+  while si < 2
+    set pts to []
+    set pi to 0
+    while pi < 1000
+      set py to -1
+      if pi mod 2 == 1 then
+        set py to 1
+      end
+      set pts to push(pts, {x: pi, y: py})
+      set pi to pi + 1
+    end
+    set subs to push(subs, pts)
+    set si to si + 1
+  end
+  set r to vp.scanline_spans_result(subs, 2048, 2)
+  expect r.ok to be yes
+  expect length(r.spans) > 0 to be yes
+  expect length(r.spans) <= 4096 to be yes
+end
+
+test "comma grammar rejects all invalid separator positions"
+  import gui_vector_path as vp
+  // leading / trailing / repeated commas and commas around commands are invalid
+  expect vp.parse_path(",").ok to be no
+  expect vp.parse_path(" , , ").ok to be no
+  expect vp.parse_path(",M0 0").ok to be no
+  expect vp.parse_path("M,0 0").ok to be no
+  expect vp.parse_path("M0,,0").ok to be no
+  expect vp.parse_path("M0, ,0").ok to be no
+  expect vp.parse_path("M,,0,,0,,").ok to be no
+  expect vp.parse_path("M0 0,").ok to be no
+  expect vp.parse_path("M0 0 ,").ok to be no
+  expect vp.parse_path("M0 0,L1 1").ok to be no
+  expect vp.parse_path("M0 0, L1 1").ok to be no
+  expect vp.parse_path("M0 0 L,1 1").ok to be no
+  expect vp.parse_path("M0 0 L1,1,").ok to be no
+  expect vp.parse_path("M0 0 Z,").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , , 2 2").ok to be no
+  expect vp.parse_path("M0 0,,L1 1").ok to be no
+  // commas are allowed only between numeric arguments
+  set ok to vp.parse_path("M0,0 L1,1 2,2 3,3 Z")
+  expect ok.ok to be yes
+  expect length(ok.commands) to be 5
+  expect ok.commands[2].x to be 2
+  expect ok.commands[3].y to be 3
+end
+
+test "public APIs reject malformed non-finite records and propagate overflow/errors"
+  import gui_vector_path as vp
+  // flatten_commands record validation
+  expect vp.flatten_commands([{op: "M", x: 0, y: 1000000000001}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "L", x: 0, y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Q", cx: "x", cy: 0, x: 1, y: 1}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: "x", y: 0}], 0.25).ok to be no
+  // bounds / scanline malformed records
+  expect vp.subpath_bounds([{x: 0, y: 0}, {x: 1, y: 1000000000001}]).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, {y: 1}]]).ok to be no
+  set bad_scan to vp.scanline_spans_result([[{x: 0, y: 0}, {x: "bad", y: 1}, {x: 1, y: 1}]], 10, 10)
+  expect bad_scan.ok to be no
+  expect contains(bad_scan.error, "invalid") to be yes
+  // fill_path propagates parse/flatten errors
+  set bad_fill to vp.fill_path("M0 0 X", 0.25, 10, 10)
+  expect bad_fill.ok to be no
+  expect bad_fill.error != "" to be yes
+  // render/mask adapters enforce pixel budgets on valid spans
+  set ok_fill to vp.fill_path("M0 0 L2 0 L2 2 L0 2 Z", 0.25, 10, 10)
+  expect ok_fill.ok to be yes
+  expect vp.spans_to_mask_checked(ok_fill.spans, 300, 300).ok to be no
+  expect contains(vp.spans_to_mask_checked(ok_fill.spans, 300, 300).error, "pixel") to be yes
+  expect vp.render_ascii_checked(ok_fill.spans, 300, 300).ok to be no
+  // span overflow propagates through fill_commands result
+  set cmds to []
+  set ri to 0
+  while ri < 30
+    set x to ri * 4
+    set cmds to push(cmds, {op: "M", x: x, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 300})
+    set cmds to push(cmds, {op: "L", x: x, y: 300})
+    set ri to ri + 1
+  end
+  set overflow to vp.fill_commands(cmds, 0.5, 2048, 300)
+  expect overflow.ok to be no
+  expect length(overflow.spans) to be 0
+  expect overflow.error != "" to be yes
+end
+
+test "render/mask budgets and malformed adapter inputs fail closed"
+  import gui_vector_path as vp
+  // oversized mask/render budgets
+  expect vp.spans_to_mask_checked([], 300, 300).ok to be no
+  expect vp.render_ascii_checked([], 300, 300).ok to be no
+  set big_tui to vp.render_tui("M0 0 L10 0 L10 10 Z", 0.5, 2048, 2048)
+  expect big_tui.ok to be no
+  expect contains(big_tui.error, "pixel") to be yes
+  expect length(big_tui.lines) to be 0
+  // malformed span records
+  expect vp.spans_to_mask_checked([{y: 0, x0: -1, x1: 1}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([{y: 0, x0: 0, x1: 1000000000001}], 4, 4).ok to be no
+  expect vp.render_ascii_chars_checked([{y: 0, x0: 0, x1: 1}], 4, 4, "##", 5).ok to be no
+  expect vp.render_ascii_chars_checked([{y: 0, x0: 0, x1: 1}], 4, 4, "toolongcharvalue!", ".").ok to be no
+  expect vp.framebuffer_rects_checked([{x0: 0, x1: 1}]).ok to be no
+  expect vp.command_stream_checked("bad").ok to be no
+end
+
+test "relative coordinate overflow and finite-range post-addition are rejected"
+  import gui_vector_path as vp
+  expect vp.parse_path("M1000000000000 0 l1 0").ok to be no
+  expect vp.parse_path("m1000000000000 0 1 0").ok to be no
+  expect vp.parse_path("M0 1000000000000 l0 1").ok to be no
+  expect vp.parse_path("M1000000000000 0 q0 0 1 0").ok to be no
+  expect vp.parse_path("M1000000000000 0 c0 0 0 0 1 0").ok to be no
+  // boundary accepted when result stays in range
+  set ok to vp.parse_path("M999999999999 0 l1 0")
+  expect ok.ok to be yes
+  expect ok.commands[1].x to be 1000000000000
+end
+
+test "flatten point limits are inclusive caps not off-by-one"
+  import gui_vector_path as vp
+  set pts to vp.flatten_path("M0 0 Q5 10 10 0", 0.0001)
+  expect pts.ok to be yes
+  expect length(pts.subpaths[0]) <= 4096 to be yes
+  expect length(pts.subpaths[0]) != 4097 to be yes
+  set cmds to [{op: "M", x: 0, y: 0}]
+  set i to 0
+  while i < 2050
+    set cmds to push(cmds, {op: "L", x: i, y: 0})
+    set i to i + 1
+  end
+  set many to vp.flatten_commands(cmds, 0.25)
+  expect many.ok to be no
+  expect contains(many.error, "too many commands") to be yes
+end
+
+test "review regressions: comma grammar, overflow propagation, malformed records, budgets"
+  import gui_vector_path as vp
+  // leading/trailing/repeated commas and comma-before-command are invalid
+  expect vp.parse_path(" , , ").ok to be no
+  expect vp.parse_path(",M0 0").ok to be no
+  expect vp.parse_path("M,,0,,0,,").ok to be no
+  expect vp.parse_path("M0 0,").ok to be no
+  expect vp.parse_path("M0 0,L1 1").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , , 2 2").ok to be no
+  // but commas between numeric args are allowed
+  set ok to vp.parse_path("M0,0 L1,1 2,2 Z")
+  expect ok.ok to be yes
+  expect length(ok.commands) to be 4
+
+  // relative overflow rejected
+  expect vp.parse_path("M1000000000000 0 l1 0").ok to be no
+  expect vp.parse_path("M0 0 c0 0 0 0 1000000000001 0").ok to be no
+
+  // malformed/non-finite records rejected by public APIs
+  expect vp.flatten_commands([{op: "M", x: 0, y: "nan"}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 1, y: 1000000000001}], 0.25).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: 1, y: "x"}]], 4, 4).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, {x: 1, y: 1000000000001}]]).ok to be no
+  expect vp.render_ascii_checked([{y: 0, x0: -1, x1: 1}], 2, 2).ok to be no
+  expect vp.framebuffer_rects_checked([{y: 0, x0: 0, x1: 1.5}]).ok to be no
+  expect vp.command_stream_checked("bad").ok to be no
+
+  // span overflow / crossing overflow propagate as errors
+  set many_spans to []
+  set mi to 0
+  while mi < 2049
+    set many_spans to push(many_spans, {y: 0, x0: 0, x1: 1})
+    set mi to mi + 1
+  end
+  expect vp.spans_to_mask_checked(many_spans, 1, 1).ok to be no
+  expect vp.render_ascii_checked(many_spans, 1, 1).ok to be no
+
+  // render/mask budgets enforced
+  expect vp.spans_to_mask_checked([], 300, 300).ok to be no
+  expect vp.render_tui("M0 0 L1 1", 0.5, 2048, 2048).ok to be no
+  set ok_render to vp.render_tui("M0 0 L3 0 L3 3 Z", 0.5, 4, 4)
+  expect ok_render.ok to be yes
+end
+
+test "hardening regressions: grammar rejection matrix and finite coordinate checks"
+  import gui_vector_path as vp
+  // leading/trailing/repeated commas and comma-before-command (SVG comma-wsp only between args)
+  expect vp.parse_path(",M0 0").ok to be no
+  expect vp.parse_path("M0 0,").ok to be no
+  expect vp.parse_path("M,,0 0").ok to be no
+  expect vp.parse_path("M0,,0").ok to be no
+  expect vp.parse_path("M0 0,,L1 1").ok to be no
+  expect vp.parse_path("M0 0,L1 1").ok to be no
+  expect vp.parse_path("M0 0 , L1 1").ok to be no
+  expect vp.parse_path(" , , ").ok to be no
+  expect vp.parse_path("M0 0 Z,").ok to be no
+  expect vp.parse_path("M0 0 L,1 1").ok to be no
+  // valid comma-wsp between numbers remains accepted
+  set a to vp.parse_path("M0, 0 L1 ,2 3, 4")
+  expect a.ok to be yes
+  expect a.commands[2].x to be 3
+  expect a.commands[2].y to be 4
+
+  // relative-coordinate overflow must be rejected (post-addition range)
+  expect vp.parse_path("M1000000000000 0 l1 0").ok to be no
+  expect vp.parse_path("M-1000000000000 0 l-1 0").ok to be no
+  expect vp.parse_path("M0 0 m1000000000000 0 1 0").ok to be no
+  expect vp.parse_path("M1000000000000 0 q0 0 1 0").ok to be no
+  expect vp.parse_path("M1000000000000 0 c0 0 0 0 1 0").ok to be no
+  expect vp.parse_path("M0 0 l1000000000001 0").ok to be no
+
+  // malformed/non-finite direct records rejected by public APIs
+  expect vp.flatten_commands(nothing, 0.25).ok to be no
+  expect vp.flatten_commands("bad", 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "L", x: 1, y: nothing}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Q", cx: 0, cy: 0, x: "x", y: 1}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 1, y: 1000000000001}], 0.25).ok to be no
+  expect vp.scanline_spans_result(nothing, 4, 4).ok to be yes
+  expect vp.scanline_spans_result("bad", 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: 1, y: nothing}]], 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: 1000000000001, y: 1}]], 4, 4).ok to be no
+  expect vp.path_bounds(nothing).ok to be no
+  expect vp.path_bounds("bad").ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, {x: "x", y: 1}]]).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, {x: 1, y: 1000000000001}]]).ok to be no
+  expect vp.framebuffer_rects_checked(nothing).ok to be yes
+  expect vp.framebuffer_rects_checked("bad").ok to be no
+  expect vp.framebuffer_rects_checked([{y: 0, x0: 0, x1: "1"}]).ok to be no
+  expect vp.command_stream_checked([{y: -1, x0: 0, x1: 1}]).ok to be no
+  expect vp.spans_to_mask_checked("bad", 2, 2).ok to be no
+  expect vp.render_ascii_chars_checked("bad", 2, 2, "#", ".").ok to be no
+end
+
+test "hardening regressions: overflow/cap propagation and render budgets"
+  import gui_vector_path as vp
+  // MAX_SPANS overflow propagates as ok:no (not silent truncation)
+  set many_spans to []
+  set mi to 0
+  while mi < 2049
+    set many_spans to push(many_spans, {y: 0, x0: 0, x1: 1})
+    set mi to mi + 1
+  end
+  set m1 to vp.spans_to_mask_checked(many_spans, 1, 1)
+  expect m1.ok to be no
+  expect contains(m1.error, "too many spans") to be yes
+  set m2 to vp.render_ascii_checked(many_spans, 1, 1)
+  expect m2.ok to be no
+  expect contains(m2.error, "too many spans") to be yes
+  set m3 to vp.framebuffer_rects_checked(many_spans)
+  expect m3.ok to be no
+  set m4 to vp.command_stream_checked(many_spans)
+  expect m4.ok to be no
+
+  // scanline crossing overflow propagates as error (MAX_CROSSINGS cap)
+  // 1024 subpaths * 2 crossings each = 2048 >= MAX_CROSSINGS triggers overflow.
+  set subs to []
+  set j to 0
+  while j < 1024
+    set sx to j * 3
+    set subs to push(subs, [{x: sx, y: 0}, {x: sx + 2, y: 0}, {x: sx + 2, y: 2}, {x: sx, y: 2}])
+    set j to j + 1
+  end
+  set cross to vp.scanline_spans_result(subs, 4000, 2)
+  expect cross.ok to be no
+  expect cross.error != "" to be yes
+
+  // render/mask output budgets enforced (including render_tui pre-check)
+  expect vp.spans_to_mask_checked([], 300, 300).ok to be no
+  expect vp.render_ascii_checked([], 300, 300).ok to be no
+  set tui_big to vp.render_tui("M0 0 L10 0 L10 10 Z", 0.5, 300, 300)
+  expect tui_big.ok to be no
+  expect contains(tui_big.error, "pixel") to be yes
+  // boundary: exactly at cap is allowed
+  set ok_mask to vp.spans_to_mask_checked([], 256, 256)
+  expect ok_mask.ok to be yes
+  expect length(ok_mask.mask) to be 256
+  set ok_render to vp.render_ascii_checked([], 256, 256)
+  expect ok_render.ok to be yes
+
+  // flatten point cap inclusive (no 4097th point)
+  set pts to vp.flatten_path("M0 0 Q5 10 10 0", 0.0001)
+  expect pts.ok to be yes
+  expect length(pts.subpaths[0]) <= 4096 to be yes
+  expect length(pts.subpaths[0]) != 4097 to be yes
+end
+
+test "hardening regressions: adversarial sort/scan bounded and deterministic"
+  import gui_vector_path as vp
+  // adversarial crossing order: many edges with same y crossing but reversed x insertion
+  set subs to []
+  set i to 200
+  while i >= 0
+    set x to i * 2
+    set subs to push(subs, [{x: x, y: 0}, {x: x + 1, y: 0}, {x: x + 1, y: 10}, {x: x, y: 10}])
+    set i to i - 1
+  end
+  set a to vp.scanline_spans_result(subs, 500, 10)
+  set b to vp.scanline_spans_result(subs, 500, 10)
+  expect a.ok to be yes
+  expect b.ok to be yes
+  expect length(a.spans) to be length(b.spans)
+  // spans should be valid and within bounds
+  for each sp in a.spans
+    expect sp.x0 >= 0 to be yes
+    expect sp.x1 <= 500 to be yes
+    expect sp.x1 > sp.x0 to be yes
+    expect sp.y >= 0 to be yes
+    expect sp.y < 10 to be yes
+  end
+  // deterministic: same first/last span
+  if length(a.spans) > 0 then
+    expect a.spans[0].x0 to be b.spans[0].x0
+    expect a.spans[0].x1 to be b.spans[0].x1
+    expect a.spans[length(a.spans) - 1].x0 to be b.spans[length(b.spans) - 1].x0
+  end
+end
+
+// ---------------------------------------------------------------------------
+// Strict grammar, exact caps, budget boundaries, and adversarial geometry
+// ---------------------------------------------------------------------------
+
+test "strict comma grammar rejects stray separators in all positions"
+  import gui_vector_path as vp
+  expect vp.parse_path(",").ok to be no
+  expect vp.parse_path(" , ").ok to be no
+  expect vp.parse_path("M0 0 L1 1 ,").ok to be no
+  expect vp.parse_path("M0 0 L1 1\t,\t").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , \n").ok to be no
+  expect vp.parse_path("M0 0 L1 1,,2 2").ok to be no
+  expect vp.parse_path("M0 0 Z , M1 1").ok to be no
+  expect vp.parse_path("M0,0 L1,1 2,2 ").ok to be yes
+  expect vp.parse_path("M0 0 L1 1 , 2 2").ok to be yes
+  expect vp.parse_path("M0 , 0 L 1 , 1").ok to be yes
+  expect vp.parse_path("M0 0 Q1,1 2,2,3,1 4,0").ok to be yes
+end
+
+test "parse enforces exact character and command caps"
+  import gui_vector_path as vp
+  set pad to "                                                                "
+  set i to 0
+  while i < 10
+    set pad to pad + pad
+    set i to i + 1
+  end
+  expect length(pad) to be 65536
+  expect vp.parse_path(pad).ok to be yes
+  expect vp.parse_path(pad + " ").ok to be no
+  set cmds to []
+  set j to 0
+  while j < 2047
+    set cmds to push(cmds, "L1 1")
+    set j to j + 1
+  end
+  set exact to vp.parse_path("M0 0 " + join(cmds, " "))
+  expect exact.ok to be yes
+  expect length(exact.commands) to be 2048
+  set over to vp.parse_path("M0 0 " + join(cmds, " ") + " L1 1")
+  expect over.ok to be no
+  expect contains(over.error, "too many commands") to be yes
+end
+
+test "relative coordinate accumulation is bounded over long command runs"
+  import gui_vector_path as vp
+  set parts to []
+  set i to 0
+  while i < 2047
+    set parts to push(parts, "l1 0")
+    set i to i + 1
+  end
+  set walk to vp.parse_path("M1000000000000 0 " + join(parts, " "))
+  expect walk.ok to be no
+  expect contains(walk.error, "coordinate out of range") to be yes
+  expect vp.parse_path("M0 0 q0 0 0 0 1000000000001 0 1 0").ok to be no
+  expect vp.parse_path("M999999999999 0 q0 0 1000000000000 0 1 0").ok to be no
+  expect vp.parse_path("M999999999999 0 c0 0 0 0 0 0 1000000000000 0 1 0").ok to be no
+end
+
+test "bounds reject oversized subpaths at exact cap"
+  import gui_vector_path as vp
+  set exact to []
+  set i to 0
+  while i < 4096
+    set exact to push(exact, {x: i, y: 0})
+    set i to i + 1
+  end
+  set b to vp.subpath_bounds(exact)
+  expect b.ok to be yes
+  expect b.max_x to be 4095
+  expect vp.path_bounds([exact]).ok to be yes
+  set over to push(exact, {x: 4096, y: 0})
+  expect vp.subpath_bounds(over).ok to be no
+  expect contains(vp.subpath_bounds(over).error, "subpath too large") to be yes
+  expect vp.path_bounds([over]).ok to be no
+  expect vp.scanline_spans_result([over], 4, 4).ok to be no
+end
+
+test "scan work budget rejects excessive edge-row products"
+  import gui_vector_path as vp
+  set pts to []
+  set i to 0
+  while i < 3000
+    set py to 0
+    if i mod 2 == 1 then
+      set py to 2000
+    end
+    set pts to push(pts, {x: i mod 100, y: py})
+    set i to i + 1
+  end
+  set r to vp.scanline_spans_result([pts], 100, 2000)
+  expect r.ok to be no
+  expect contains(r.error, "scan work") to be yes
+  expect length(r.spans) to be 0
+  expect vp.scanline_spans_evenodd_result([pts], 100, 2000).ok to be no
+end
+
+test "crossing and span caps are inclusive and report structured errors"
+  import gui_vector_path as vp
+  set zig to []
+  set i to 0
+  while i < 2049
+    set py to -1
+    if i mod 2 == 1 then
+      set py to 1
+    end
+    set zig to push(zig, {x: i * 4, y: py})
+    set i to i + 1
+  end
+  set at_cap to vp.scanline_spans_evenodd_result([zig], 2048, 1)
+  expect at_cap.ok to be yes
+  expect length(at_cap.spans) > 0 to be yes
+  set over_zig to push(zig, {x: 2049 * 4, y: 1})
+  set crossing_err to vp.scanline_spans_evenodd_result([over_zig], 2048, 1)
+  expect crossing_err.ok to be no
+  expect contains(crossing_err.error, "crossings") to be yes
+  set rects to []
+  set j to 0
+  while j < 1024
+    set rx to j * 2
+    set rects to push(rects, [
+      {x: rx, y: 0}, {x: rx + 1.2, y: 0},
+      {x: rx + 1.2, y: 3}, {x: rx, y: 3}
+    ])
+    set j to j + 1
+  end
+  set spans_at_cap to vp.scanline_spans_result(rects, 2048, 2)
+  expect spans_at_cap.ok to be yes
+  expect length(spans_at_cap.spans) to be 2048
+  set spans_over to vp.scanline_spans_result(rects, 2048, 3)
+  expect spans_over.ok to be no
+  expect contains(spans_over.error, "spans") to be yes
+  expect length(spans_over.spans) to be 0
+end
+
+test "degenerate subpaths with many points skip scanline work"
+  import gui_vector_path as vp
+  set subs to []
+  set i to 0
+  while i < 1024
+    set subs to push(subs, [{x: i, y: i}])
+    set i to i + 1
+  end
+  set r to vp.scanline_spans_result(subs, 2048, 2048)
+  expect r.ok to be yes
+  expect length(r.spans) to be 0
+end
+
+test "adapter pixel and span caps are inclusive"
+  import gui_vector_path as vp
+  expect vp.spans_to_mask_checked([], 256, 256).ok to be yes
+  expect length(vp.spans_to_mask([], 256, 256)) to be 256
+  expect length(vp.spans_to_mask([], 256, 256)[0]) to be 256
+  expect vp.spans_to_mask_checked([], 257, 256).ok to be no
+  expect contains(vp.spans_to_mask_checked([], 257, 256).error, "pixel") to be yes
+  expect vp.render_ascii_checked([], 256, 256).ok to be yes
+  expect vp.render_ascii_checked([], 257, 256).ok to be no
+  set too_big to vp.render_tui("", 0.5, 100000, 100000)
+  expect too_big.ok to be no
+  expect contains(too_big.error, "pixel") to be yes
+  expect vp.render_ascii_chars_checked([], 2, 2, [1, 2], ".").ok to be no
+  expect vp.render_ascii_chars_checked([], 2, 2, "#", 5).ok to be no
+  set many to []
+  set i to 0
+  while i < 2048
+    set many to push(many, {y: 0, x0: 0, x1: 1})
+    set i to i + 1
+  end
+  expect vp.framebuffer_rects_checked(many).ok to be yes
+  expect length(vp.framebuffer_rects_checked(many).rects) to be 2048
+  expect vp.command_stream_checked(many).ok to be yes
+  expect length(vp.spans_to_mask(many, 1, 1)[0]) to be 1
+  set over_many to push(many, {y: 0, x0: 0, x1: 1})
+  expect vp.framebuffer_rects_checked(over_many).ok to be no
+  expect vp.command_stream_checked(over_many).ok to be no
+end
+
+test "shared vertical edge crossings stay deterministic under nonzero rule"
+  import gui_vector_path as vp
+  set path to vp.flatten_path("M0 0 L10 0 L10 10 L0 10 Z M10 0 L20 0 L20 10 L10 10 Z", 0.5)
+  expect path.ok to be yes
+  set spans to vp.scanline_spans(path.subpaths, 20, 1)
+  set mask to vp.spans_to_mask(spans, 20, 1)
+  expect length(mask) to be 1
+  expect length(mask[0]) to be 20
+  for each cell in mask[0]
+    expect cell to be 1
+  end
+end
+
+test "strict comma grammar rejects additional stray separator positions"
+  import gui_vector_path as vp
+  expect vp.parse_path("M,,0 0").ok to be no
+  expect vp.parse_path("M0 0 L1,,1").ok to be no
+  expect vp.parse_path("M0 0 Q1 1 2 2,,3 3 4 4").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , ,2 2").ok to be no
+  expect vp.parse_path("M0 0 L1 1, L2 2").ok to be no
+  expect vp.parse_path("M0 0 Z,").ok to be no
+  expect vp.parse_path("M0 0 L1 1,\t").ok to be no
+  expect vp.parse_path("M0 0 L1 1 ,\n2 2").ok to be yes
+  set implicit to vp.parse_path("M0,0,10,10")
+  expect implicit.ok to be yes
+  expect length(implicit.commands) to be 2
+  expect implicit.commands[1].x to be 10
+end
+
+test "direct API records reject malformed and out-of-range fields"
+  import gui_vector_path as vp
+  expect vp.flatten_commands([{op: "M", x: yes, y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: {}, y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: [1], y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: -1000000000001, y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Q", cx: 0, cy: 0, x: yes, y: 0}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 0, y: {}}], 0.25).ok to be no
+  expect vp.flatten_commands([{x: 0, y: 0}], 0.25).ok to be no
+  expect vp.subpath_bounds([{x: yes, y: 0}]).ok to be no
+  expect vp.subpath_bounds([{x: {}, y: 0}]).ok to be no
+  expect vp.subpath_bounds([{x: -1000000000001, y: 0}]).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, {x: yes, y: 1}]]).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: 5, y: 0}, nothing, {x: 0, y: 5}]], 4, 4).ok to be no
+  expect contains(vp.scanline_spans_result([[{x: 0, y: 0}, nothing]], 4, 4).error, "point") to be yes
+  expect vp.scanline_spans_result([[{x: yes, y: 0}, {x: 1, y: 1}, {x: 0, y: 1}]], 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: [0], y: 0}, {x: 1, y: 1}, {x: 0, y: 1}]], 4, 4).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: -1000000000001, y: 1}, {x: 0, y: 1}]], 4, 4).ok to be no
+  expect length(vp.subpath_intersections([{x: 0, y: 0}, nothing], 0.5, [])) to be 0
+  expect length(vp.subpath_intersections([{x: "a", y: 0}, {x: 1, y: 1}], 0.5, [])) to be 0
+end
+
+test "adapters reject malformed span records and honor pixel budgets"
+  import gui_vector_path as vp
+  expect vp.spans_to_mask_checked([{y: yes, x0: 0, x1: 1}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([{y: 0, x0: 0, x1: 1000000000001}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([{y: 0, x0: 0.5, x1: 1}], 4, 4).ok to be no
+  expect vp.spans_to_mask_checked([{y: 0, x0: {}, x1: 1}], 4, 4).ok to be no
+  expect vp.render_ascii_checked([nothing, {y: 0, x0: -1, x1: 1}], 4, 4).ok to be no
+  expect vp.framebuffer_rects_checked([{y: 0, x0: 0, x1: 1000000000001}]).ok to be no
+  expect vp.command_stream_checked([{y: yes, x0: 0, x1: 1}]).ok to be no
+  expect vp.render_tui("M0 0 L4 0 L4 2 L0 2 Z", 0.5, 512, 512).ok to be no
+  expect contains(vp.render_tui("", 0.5, 512, 512).error, "pixel") to be yes
+  set ok to vp.render_tui("M0 0 L4 0 L4 2 L0 2 Z", 0.5, 4, 2)
+  expect ok.ok to be yes
+  expect length(ok.lines) to be 2
+end
+
+test "scanline cumulative crossing and total point budgets reject work blowups"
+  import gui_vector_path as vp
+  set rect to [{x: 0, y: 0}, {x: 10, y: 0}, {x: 10, y: 100}, {x: 0, y: 100}]
+  set subs to []
+  set i to 0
+  while i < 1024
+    set subs to push(subs, rect)
+    set i to i + 1
+  end
+  set work to vp.scanline_spans_result(subs, 20, 17)
+  expect work.ok to be no
+  expect contains(work.error, "crossing work") to be yes
+  expect length(work.spans) to be 0
+  set chunk to []
+  set j to 0
+  while j < 3641
+    set chunk to push(chunk, {x: j, y: 0})
+    set j to j + 1
+  end
+  set too_many to []
+  set k to 0
+  while k < 9
+    set too_many to push(too_many, chunk)
+    set k to k + 1
+  end
+  set over_points to vp.scanline_spans_result(too_many, 4, 4)
+  expect over_points.ok to be no
+  expect contains(over_points.error, "too many points") to be yes
+  expect vp.path_bounds(too_many).ok to be no
+end
+
+// ---------------------------------------------------------------------------
+// Adversarial separator, relative control point, crossing, and helper budgets
+// ---------------------------------------------------------------------------
+
+test "strict comma grammar rejects additional adversarial separator patterns"
+  import gui_vector_path as vp
+  expect vp.parse_path("M0 0 L1 1 , ,").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , \t , 2 2").ok to be no
+  expect vp.parse_path("M0 0 ,L1 1").ok to be no
+  expect vp.parse_path("M0 0 Z,,M1 1").ok to be no
+  expect vp.parse_path("M0,0,L1,1").ok to be no
+  expect vp.parse_path("M0 0 L1 1,2 2,").ok to be no
+  expect vp.parse_path("M0 0 q1,1 2,2,,3 3").ok to be no
+  expect vp.parse_path("M0 0 C1,1 2,2 3,3,4,4 5,5 6,6").ok to be yes
+end
+
+test "relative control point overflow is rejected for quad and cubic"
+  import gui_vector_path as vp
+  expect vp.parse_path("M999999999999 0 q2 0 0 0").ok to be no
+  expect vp.parse_path("M999999999999 0 q0 0 2 0").ok to be no
+  expect vp.parse_path("M999999999999 0 c2 0 0 0 0 0 0 0").ok to be no
+  expect vp.parse_path("M999999999999 0 c0 0 2 0 0 0 0 0").ok to be no
+  expect vp.parse_path("M999999999999 0 c0 0 0 0 2 0 0 0").ok to be no
+  set ok to vp.parse_path("M999999999999 0 q1 0 0 0 c0 0 1 0 0 0")
+  expect ok.ok to be yes
+end
+
+test "crossing records validate inputs and clamp extreme abscissae"
+  import gui_vector_path as vp
+  set tri to [{x: 0, y: 0}, {x: 10, y: 10}, {x: 0, y: 10}]
+  expect length(vp.subpath_intersections(tri, 5, [5])) to be 0
+  expect length(vp.subpath_intersections(tri, 5, [nothing])) to be 0
+  expect length(vp.subpath_intersections(tri, 5, [{x: 1, dir: 2}])) to be 0
+  expect length(vp.subpath_intersections(tri, 5, [{x: "a", dir: 1}])) to be 0
+  expect length(vp.subpath_intersections(tri, 1000000000001, [])) to be 0
+  expect length(vp.sort_intersections([5, nothing])) to be 0
+  set sorted to vp.sort_intersections([{x: 2, dir: 1}, {x: 1, dir: -1}])
+  expect length(sorted) to be 2
+  expect sorted[0].x to be 1
+  set tiny to [
+    {x: -1000000000000, y: 0},
+    {x: 1000000000000, y: 0.000000000000000000001},
+    {x: 1000000000000, y: 10},
+    {x: -1000000000000, y: 10}
+  ]
+  set crossings to vp.subpath_intersections(tiny, 5, [])
+  expect length(crossings) to be 2
+  for each c in crossings
+    expect c.x >= -1000000000000 to be yes
+    expect c.x <= 1000000000000 to be yes
+  end
+  set filled to vp.scanline_spans_result([tiny], 20, 20)
+  expect filled.ok to be yes
+  expect length(filled.spans) > 0 to be yes
+  for each sp in filled.spans
+    expect sp.x0 >= 0 to be yes
+    expect sp.x1 <= 20 to be yes
+  end
+end
+
+test "direct span helpers clamp height and reject malformed input"
+  import gui_vector_path as vp
+  expect length(vp.spans_to_row_buckets([{y: 0, x0: 0, x1: 1}], 999999)) to be 2048
+  expect length(vp.spans_to_row_buckets([{y: 0, x0: "a", x1: 1}], 4)) to be 0
+  expect length(vp.spans_to_row_buckets(5, 4)) to be 0
+  set merged to vp.merge_row_spans([{y: 0, x0: 0, x1: 2}, {y: 0, x0: 1, x1: 4}], 3)
+  expect length(merged) to be 1
+  expect merged[0].x0 to be 0
+  expect merged[0].x1 to be 3
+  expect length(vp.merge_row_spans([{y: 0, x0: 0, x1: "a"}], 4)) to be 0
+  expect length(vp.merge_row_spans(5, 4)) to be 0
+  set many to []
+  set i to 0
+  while i < 2049
+    set many to push(many, {y: 0, x0: 0, x1: 1})
+    set i to i + 1
+  end
+  expect length(vp.merge_row_spans(many, 4)) to be 0
+end
+
+test "render characters honor output length budget"
+  import gui_vector_path as vp
+  set long to "#################"
+  expect vp.render_ascii_chars_checked([], 2, 2, long, ".").ok to be no
+  expect contains(vp.render_ascii_chars_checked([], 2, 2, long, ".").error, "characters") to be yes
+  expect length(vp.render_ascii_chars([], 2, 2, long, ".")) to be 0
+  expect length(vp.render_ascii_chars_checked([], 2, 2, "################", ".").lines) to be 2
+end
+
+test "non-list containers are rejected without runtime errors"
+  import gui_vector_path as vp
+  expect vp.parse_path(yes).ok to be no
+  expect vp.parse_path({text: "M0 0"}).ok to be no
+  expect vp.flatten_commands("M0 0", 0.25).ok to be no
+  expect vp.flatten_commands({op: "M"}, 0.25).ok to be no
+  expect vp.subpath_bounds("abc").ok to be no
+  expect vp.subpath_bounds({x: 0, y: 0}).ok to be no
+  expect vp.path_bounds("abc").ok to be no
+  expect vp.path_bounds({x: 0, y: 0}).ok to be no
+  expect vp.path_bounds([["bad"]]).ok to be no
+  expect vp.path_bounds(["bad"]).ok to be no
+  expect vp.scanline_spans_result("M0 0", 4, 4).ok to be no
+  expect vp.scanline_spans_result({x: 0}, 4, 4).ok to be no
+  expect vp.scanline_spans_result([["bad"]], 4, 4).ok to be no
+  expect vp.scanline_spans_result(["bad"], 4, 4).ok to be no
+  expect length(vp.scanline_spans("M0 0", 4, 4)) to be 0
+  expect length(vp.subpath_intersections("abc", 1, [])) to be 0
+  expect length(vp.subpath_intersections({x: 0}, 1, [])) to be 0
+  expect length(vp.sort_intersections("abc")) to be 0
+  expect vp.spans_to_mask_checked("abc", 2, 2).ok to be no
+  expect vp.spans_to_mask_checked({y: 0}, 2, 2).ok to be no
+  expect length(vp.spans_to_mask("abc", 2, 2)) to be 0
+  expect vp.framebuffer_rects_checked("abc").ok to be no
+  expect vp.command_stream_checked("abc").ok to be no
+  expect vp.render_ascii_checked("abc", 2, 2).ok to be no
+  expect length(vp.merge_row_spans("abc", 2)) to be 0
+  expect length(vp.spans_to_row_buckets("abc", 2)) to be 0
+end
+
+test "strict comma grammar rejects every malformed separator placement"
+  import gui_vector_path as vp
+  expect vp.parse_path(" , , ").ok to be no
+  expect vp.parse_path(",M0 0").ok to be no
+  expect vp.parse_path("M,,0,,0,,").ok to be no
+  expect vp.parse_path("M0 0,L1 1").ok to be no
+  expect vp.parse_path("M0,,,0").ok to be no
+  expect vp.parse_path("M0 0,,L1 1").ok to be no
+  expect vp.parse_path("M0 0 , , L1 1").ok to be no
+  expect vp.parse_path("M0 0 L1 1,,").ok to be no
+  expect vp.parse_path("M0 0 Q,1 1 2 2").ok to be no
+  expect vp.parse_path("M0 0 C1 1 2 2 3 3 4 4,").ok to be no
+  expect vp.parse_path("M0 0 , 10 10").ok to be yes
+  expect vp.parse_path("M0 0 L1 1 , 2 2").ok to be yes
+end
+
+test "render character arguments require text or nil"
+  import gui_vector_path as vp
+  expect vp.render_ascii_chars_checked([], 2, 2, yes, ".").ok to be no
+  expect vp.render_ascii_chars_checked([], 2, 2, no, ".").ok to be no
+  expect vp.render_ascii_chars_checked([], 2, 2, {}, ".").ok to be no
+  expect vp.render_ascii_chars_checked([], 2, 2, "#", []).ok to be no
+  expect vp.render_ascii_chars_checked([], 2, 2, nothing, nothing).ok to be yes
+  expect length(vp.render_ascii_chars([], 2, 2, 5, ".")) to be 0
+end
+
+// ---------------------------------------------------------------------------
+// Adversarial comma diagnostics, boundary caps, malformed-record fuzzing
+// ---------------------------------------------------------------------------
+
+test "comma grammar errors identify every stray separator position"
+  import gui_vector_path as vp
+  set cases to [
+    " , , ", ",M0 0", "M,0 0", "M,0,,0", "M0 0,", "M0 0,L1 1",
+    "M0 0 L1 1,", "M0 0 L1 1 , ,", "M0 0 L1 1,,2 2", "M0 0 Z,",
+    "M0 0 Q1 1 2 2,", "M0 0 C1 1 2 2 3 3,", "M0 0 L1 1, L2 2"
+  ]
+  for each c in cases
+    set r to vp.parse_path(c)
+    expect r.ok to be no
+    expect contains(r.error, "comma") to be yes
+  end
+  set valid to [
+    "M0,0 L1,1 2,2", "M0 0, 10 10", "M0 0 L1 1 , 2 2", "M0,0,10,10",
+    "M0 0 Q1,1 2,2,3,3 4,4", "M0 0 C1,1 2,2 3,3,4,4 5,5 6,6"
+  ]
+  for each c in valid
+    expect vp.parse_path(c).ok to be yes
+  end
+end
+
+test "relative post-addition overflow is rejected for implicit groups and negatives"
+  import gui_vector_path as vp
+  expect vp.parse_path("M-1000000000000 0 l-1 0").ok to be no
+  expect vp.parse_path("M0 -1000000000000 l0 -1").ok to be no
+  expect vp.parse_path("M999999999999 0 l1 0 l1 0").ok to be no
+  expect vp.parse_path("M999999999999 0 m1 0 m1 0").ok to be no
+  expect vp.parse_path("M0 0 m1000000000000 0 m1 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 q-2 0 -2 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 q0 0 0 0 -2 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 c-2 0 0 0 0 0 0 0 0 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 c0 0 -2 0 0 0 0 0 0 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 c0 0 0 0 -2 0 0 0 0 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 c0 0 0 0 0 0 0 0 -2 0").ok to be no
+  set edge to vp.parse_path("M-999999999999 0 l-1 0 q0 0 0 0 c0 0 0 0 0 0")
+  expect edge.ok to be yes
+  expect edge.commands[1].x to be -1000000000000
+end
+
+test "crossing cap and descending adversarial crossing order stay bounded"
+  import gui_vector_path as vp
+  set desc to []
+  set i to 0
+  while i < 2048
+    set desc to push(desc, {x: 2047 - i, dir: 1})
+    set i to i + 1
+  end
+  set sorted to vp.sort_intersections(desc)
+  expect length(sorted) to be 2048
+  expect sorted[0].x to be 0
+  expect sorted[2047].x to be 2047
+  set over to push(desc, {x: 2048, dir: -1})
+  expect length(vp.sort_intersections(over)) to be 0
+  set at_cap to []
+  set j to 0
+  while j < 2049
+    set py to -1
+    if j mod 2 == 1 then
+      set py to 1
+    end
+    set at_cap to push(at_cap, {x: j * 4, y: py})
+    set j to j + 1
+  end
+  expect vp.scanline_spans_evenodd_result([at_cap], 2048, 1).ok to be yes
+  set zig to push(at_cap, {x: 8196, y: 1})
+  set r to vp.scanline_spans_evenodd_result([zig], 2048, 1)
+  expect r.ok to be no
+  expect contains(r.error, "crossings") to be yes
+end
+
+test "exact cap boundaries for subpaths points and render pixels"
+  import gui_vector_path as vp
+  set sps to []
+  set i to 0
+  while i < 1024
+    set sps to push(sps, [{x: 0, y: 0}, {x: 2, y: 2}])
+    set i to i + 1
+  end
+  expect vp.scanline_spans_result(sps, 4, 4).ok to be yes
+  expect vp.path_bounds(sps).ok to be yes
+  set over_sps to push(sps, [{x: 0, y: 0}, {x: 1, y: 1}])
+  expect vp.scanline_spans_result(over_sps, 4, 4).ok to be no
+  expect vp.path_bounds(over_sps).ok to be no
+  set chunk to []
+  set j to 0
+  while j < 4096
+    set chunk to push(chunk, {x: j, y: 0})
+    set j to j + 1
+  end
+  set pts_ok to []
+  set k to 0
+  while k < 8
+    set pts_ok to push(pts_ok, chunk)
+    set k to k + 1
+  end
+  expect vp.path_bounds(pts_ok).ok to be yes
+  set pts_over to push(pts_ok, chunk)
+  expect vp.path_bounds(pts_over).ok to be no
+  expect contains(vp.path_bounds(pts_over).error, "points") to be yes
+  expect vp.scanline_spans_result(pts_over, 4, 4).ok to be no
+  expect vp.render_tui("", 0.5, 256, 256).ok to be yes
+  expect length(vp.render_tui("", 0.5, 256, 256).lines) to be 256
+  expect vp.render_tui("", 0.5, 257, 256).ok to be no
+  expect vp.spans_to_mask_checked([], 256, 256).ok to be yes
+  expect vp.spans_to_mask_checked([], 257, 256).ok to be no
+end
+
+test "malformed and non-finite values are rejected across all public entry points"
+  import gui_vector_path as vp
+  set bad_values to ["a", yes, no, {}, [1], 1000000000001, -1000000000001, nothing]
+  for each v in bad_values
+    expect vp.flatten_commands([{op: "M", x: v, y: 0}], 0.25).ok to be no
+    expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "L", x: v, y: 0}], 0.25).ok to be no
+    expect vp.subpath_bounds([{x: v, y: 0}]).ok to be no
+    expect vp.subpath_bounds([{x: 0, y: 0}, {x: v, y: 1}]).ok to be no
+    expect vp.path_bounds([[{x: v, y: 0}]]).ok to be no
+    expect vp.scanline_spans_result([[{x: v, y: 0}, {x: 1, y: 1}]], 4, 4).ok to be no
+    expect vp.scanline_spans_evenodd_result([[{x: v, y: 0}, {x: 1, y: 1}]], 4, 4).ok to be no
+    expect length(vp.subpath_intersections([{x: v, y: 0}, {x: 1, y: 1}], 0.5, [])) to be 0
+    expect length(vp.sort_intersections([{x: v, dir: 1}])) to be 0
+    expect vp.spans_to_mask_checked([{y: 0, x0: 0, x1: v}], 4, 4).ok to be no
+    expect vp.render_ascii_checked([{y: v, x0: 0, x1: 1}], 4, 4).ok to be no
+    expect vp.framebuffer_rects_checked([{y: 0, x0: 0, x1: v}]).ok to be no
+    expect vp.command_stream_checked([{y: 0, x0: 0, x1: v}]).ok to be no
+  end
+  set non_ints to [0.5, 2.5, -1]
+  for each n in non_ints
+    expect vp.spans_to_mask_checked([{y: 0, x0: 0, x1: n}], 4, 4).ok to be no
+    expect vp.render_ascii_checked([{y: n, x0: 0, x1: 1}], 4, 4).ok to be no
+    expect vp.framebuffer_rects_checked([{y: n, x0: 0, x1: 1}]).ok to be no
+    expect vp.command_stream_checked([{y: n, x0: 0, x1: 1}]).ok to be no
+  end
+end
+
+test "exact subpath and command caps in flattening"
+  import gui_vector_path as vp
+  set cmds to [{op: "M", x: 0, y: 0}]
+  set i to 0
+  while i < 2047
+    set cmds to push(cmds, {op: "L", x: i, y: 1})
+    set i to i + 1
+  end
+  set at_cap to vp.flatten_commands(cmds, 0.25)
+  expect at_cap.ok to be yes
+  expect length(at_cap.subpaths) to be 1
+  expect length(at_cap.subpaths[0]) to be 2048
+  set over_cmds to push(cmds, {op: "L", x: 9, y: 9})
+  set over to vp.flatten_commands(over_cmds, 0.25)
+  expect over.ok to be no
+  expect contains(over.error, "too many commands") to be yes
+  set subs to []
+  set j to 0
+  while j < 1024
+    set subs to push(subs, [{x: j, y: 0}])
+    set j to j + 1
+  end
+  set many_subs to vp.scanline_spans_result(subs, 4, 4)
+  expect many_subs.ok to be yes
+  set flat_subs to vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "M", x: 1, y: 1}], 0.25)
+  expect length(flat_subs.subpaths) to be 2
+  set m_cmds to []
+  set k to 0
+  while k < 1024
+    set m_cmds to push(m_cmds, {op: "M", x: k, y: 0})
+    set k to k + 1
+  end
+  set exact_subs to vp.flatten_commands(m_cmds, 0.25)
+  expect exact_subs.ok to be yes
+  expect length(exact_subs.subpaths) to be 1024
+  set over_subs to vp.flatten_commands(push(m_cmds, {op: "M", x: 1024, y: 0}), 0.25)
+  expect over_subs.ok to be no
+  expect contains(over_subs.error, "subpaths") to be yes
+end
+
+test "total flatten point budget and per-subpath cap are enforced"
+  import gui_vector_path as vp
+  set cmds to []
+  set i to 0
+  while i < 200
+    set cmds to push(cmds, {op: "M", x: i, y: 0})
+    set cmds to push(cmds, {op: "Q", cx: 500000000000, cy: 500000000000, x: i + 1, y: 0})
+    set i to i + 1
+  end
+  set r to vp.flatten_commands(cmds, 0.001)
+  expect r.ok to be no
+  expect r.truncated to be yes
+  expect contains(r.error, "limit") to be yes
+  set total_points to 0
+  for each sp in r.subpaths
+    expect length(sp) <= 4096 to be yes
+    expect length(sp) != 4097 to be yes
+    set total_points to total_points + length(sp)
+  end
+  expect total_points <= 8192 to be yes
+end
+
+test "coordinate tolerance dimension and crossing helpers reject invalid types"
+  import gui_vector_path as vp
+  expect vp.is_valid_coord(0) to be yes
+  expect vp.is_valid_coord(-1000000000000) to be yes
+  expect vp.is_valid_coord(1000000000000) to be yes
+  expect vp.is_valid_coord(nothing) to be no
+  expect vp.is_valid_coord("1") to be no
+  expect vp.is_valid_coord(yes) to be no
+  expect vp.is_valid_coord(no) to be no
+  expect vp.is_valid_coord({}) to be no
+  expect vp.is_valid_coord([1]) to be no
+  expect vp.is_valid_coord(1000000000001) to be no
+  expect vp.clamp_dim("5") to be 0
+  expect vp.clamp_dim(yes) to be 0
+  expect vp.clamp_dim({}) to be 0
+  expect vp.clamp_dim([1]) to be 0
+  expect vp.sanitize_tolerance("bad") to be 0.25
+  expect vp.sanitize_tolerance(yes) to be 0.25
+  expect vp.sanitize_tolerance({}) to be 0.25
+  expect vp.sanitize_tolerance(1) to be 1
+  expect vp.clamp_crossing_x("bad") to be 0
+  expect vp.clamp_crossing_x(yes) to be 0
+  expect vp.clamp_crossing_x(-1e308) to be -1000000000000
+  expect vp.clamp_crossing_x(1e308) to be 1000000000000
+end
+
+test "checked intersection helper validates records and crossing sort is pure"
+  import gui_vector_path as vp
+  set tri to [{x: 0, y: 0}, {x: 10, y: 10}, {x: 0, y: 10}]
+  expect length(vp.subpath_intersections_checked(tri, 5, []).items) to be 2
+  expect length(vp.subpath_intersections_checked("bad", 5, []).items) to be 0
+  expect length(vp.subpath_intersections_checked(tri, "bad", []).items) to be 0
+  expect length(vp.subpath_intersections_checked(tri, 5, [5]).items) to be 0
+  set entries to [{x: 3, dir: 1}, {x: 1, dir: -1}, {x: 2, dir: 1}]
+  set sorted to vp.sort_intersections(entries)
+  expect sorted[0].x to be 1
+  expect sorted[1].x to be 2
+  expect sorted[2].x to be 3
+  expect entries[0].x to be 3
+  set full to []
+  set i to 0
+  while i < 2048
+    set full to push(full, {x: i, dir: 1})
+    set i to i + 1
+  end
+  set filled to vp.subpath_intersections_checked(tri, 5, full)
+  expect length(filled.items) to be 2048
+  expect filled.overflow to be yes
+end
+
+test "parser diagnostics preserve command cap and reject trailing command commas"
+  import gui_vector_path as vp
+  set cmds to []
+  set i to 0
+  while i < 2047
+    set cmds to push(cmds, "L1 1")
+    set i to i + 1
+  end
+  set over to vp.parse_path("M0 0 " + join(cmds, " ") + " L1 1,")
+  expect over.ok to be no
+  expect contains(over.error, "too many commands") to be yes
+  expect vp.parse_path("M0 0 L1 1,\r\n-2 -2").ok to be yes
+  expect vp.parse_path("M0 0 L1 1 ,\te2 2").ok to be no
+  expect vp.parse_path("M0 0 L1 1,, -2 -2").ok to be no
+  expect vp.parse_path("M0 0 Z, M1 1").ok to be no
+end
+
+test "scanline rule fallback and out-of-range span rows are bounded"
+  import gui_vector_path as vp
+  set f to vp.flatten_path("M0 0 L4 0 L4 4 L0 4 Z", 0.5)
+  set nz to vp.scanline_spans_rule(f.subpaths, 8, 8, "nonzero")
+  set fallback to vp.scanline_spans_rule(f.subpaths, 8, 8, "bogus")
+  expect length(fallback) to be length(nz)
+  expect length(fallback) to be 4
+  set buckets to vp.spans_to_row_buckets([{y: 1000000, x0: 0, x1: 4}, nothing], 2)
+  expect length(buckets) to be 2
+  expect length(buckets[0]) to be 0
+  expect length(vp.spans_to_mask([{y: 1000000, x0: 0, x1: 4}], 4, 2)) to be 2
+  expect length(vp.spans_to_mask([{y: 1000000, x0: 0, x1: 4}], 4, 2)[0]) to be 4
+end
+
+// ---------------------------------------------------------------------------
+// Exported helper validation, exact crossing caps, and numeric token boundaries
+// ---------------------------------------------------------------------------
+
+test "exported intersection and row collectors reject malformed inputs"
+  import gui_vector_path as vp
+  set tri to [{x: 0, y: 0}, {x: 10, y: 10}, {x: 0, y: 10}]
+  expect length(vp.subpath_intersections_checked(nothing, 0.5, []).items) to be 0
+  expect length(vp.subpath_intersections_checked(5, 0.5, []).items) to be 0
+  expect length(vp.subpath_intersections_checked(tri, "bad", []).items) to be 0
+  expect length(vp.subpath_intersections_checked(tri, 1000000000001, []).items) to be 0
+  expect length(vp.subpath_intersections(nothing, 0.5, [])) to be 0
+  expect length(vp.subpath_intersections(tri, "bad", [])) to be 0
+  expect length(vp.collect_row_intersections(nothing, 0.5).items) to be 0
+  expect length(vp.collect_row_intersections(5, 0.5).items) to be 0
+  expect length(vp.collect_row_intersections([nothing], 0.5).items) to be 0
+  expect length(vp.collect_row_intersections([[{x: "a", y: 0}, {x: 1, y: 1}]], 0.5).items) to be 0
+  expect length(vp.collect_row_intersections([tri], "bad").items) to be 0
+  set row to vp.collect_row_intersections([tri], 5)
+  expect row.overflow to be no
+  expect length(row.items) to be 2
+  set sorted_row to vp.sort_intersections(row.items)
+  expect sorted_row[0].x to be 0
+  expect sorted_row[1].x to be 5
+end
+
+test "row collectors enforce crossing and span caps without runtime errors"
+  import gui_vector_path as vp
+  set zig to []
+  set i to 0
+  while i < 2048
+    set py to -1
+    if i mod 2 == 1 then
+      set py to 1
+    end
+    set zig to push(zig, {x: i, y: py})
+    set i to i + 1
+  end
+  set at_cap to vp.collect_row_intersections([zig], 0.5)
+  expect at_cap.overflow to be no
+  expect length(at_cap.items) to be 2048
+  set over to push(zig, {x: 2048, y: -1})
+  set over to push(over, {x: 2049, y: 1})
+  set over_row to vp.collect_row_intersections([over], 0.5)
+  expect over_row.overflow to be yes
+  expect length(over_row.items) to be 2048
+  set st to {spans: [], count: 0, overflow: no, error: ""}
+  set clipped to vp.add_clipped_span(st, 0, -5, 10, 4)
+  expect clipped.error to be ""
+  expect length(clipped.spans) to be 1
+  expect clipped.spans[0].x0 to be 0
+  expect clipped.spans[0].x1 to be 4
+  expect vp.add_clipped_span(st, "bad", 0, 1, 4).error != "" to be yes
+  expect vp.add_clipped_span(st, 0, "bad", 1, 4).error != "" to be yes
+  expect vp.add_clipped_span(st, 0, 0, "bad", 4).error != "" to be yes
+  expect vp.add_clipped_span(st, 0, 0, 1, "bad").error != "" to be yes
+  expect vp.collect_evenodd_spans(st, [5], 0, 4).error != "" to be yes
+  expect vp.collect_nonzero_spans(st, [5], 0, 4).error != "" to be yes
+  expect vp.collect_evenodd_spans(st, [], 0, "bad").error != "" to be yes
+  expect vp.collect_nonzero_spans(st, [], "bad", 4).error != "" to be yes
+  set even_st to vp.collect_evenodd_spans(st, [{x: 0, dir: 1}, {x: 2, dir: -1}], 0, 4)
+  expect even_st.error to be ""
+  expect length(even_st.spans) to be 1
+  expect even_st.spans[0].x1 to be 2
+  set nz_st to vp.collect_nonzero_spans(st, [{x: 0, dir: 1}, {x: 2, dir: -1}], 0, 4)
+  expect nz_st.error to be ""
+  expect length(nz_st.spans) to be 1
+  expect nz_st.spans[0].x1 to be 2
+  set full_spans to {spans: [], count: 2048, overflow: no, error: ""}
+  set cap_crossings to [{x: 0, dir: 1}, {x: 2, dir: -1}]
+  set spilled to vp.collect_nonzero_spans(full_spans, cap_crossings, 0, 4)
+  expect spilled.overflow to be yes
+  expect contains(spilled.error, "spans") to be yes
+  expect length(spilled.spans) to be 0
+end
+
+test "parser number token length and exponent boundaries"
+  import gui_vector_path as vp
+  set z to "0."
+  set i to 0
+  while i < 62
+    set z to z + "0"
+    set i to i + 1
+  end
+  expect length(z) to be 64
+  set at_cap to vp.parse_path("M" + z + " 0")
+  expect at_cap.ok to be yes
+  expect at_cap.commands[0].x to be 0
+  set over_token to vp.parse_path("M" + z + "0 0")
+  expect over_token.ok to be no
+  expect contains(over_token.error, "number token too long") to be yes
+  expect vp.parse_path("M1e-400 0").ok to be yes
+  expect vp.parse_path("M1e-400 0").commands[0].x to be 0
+  expect vp.parse_path("M+0 -0").ok to be yes
+  expect vp.parse_path("M++1 0").ok to be no
+  expect vp.parse_path("M--1 0").ok to be no
+  expect vp.parse_path("M1e+ 0").ok to be no
+  expect vp.parse_path("M1e- 0").ok to be no
+  expect vp.parse_path("M1.2.3 0").ok to be no
+  expect vp.parse_path("M10000000000000000000000000000000000000000000000000000000000000000000 0").ok to be no
+end
+
+// ---------------------------------------------------------------------------
+// Final hardening: malformed unchecked helpers, accumulator purity, safe
+// interpolation, and zero-width adapter handling
+// ---------------------------------------------------------------------------
+
+test "unchecked helpers and span states fail closed without runtime errors"
+  import gui_vector_path as vp
+  set bad_row to vp.collect_row_intersections_unchecked("bad", 0.5)
+  expect bad_row.overflow to be no
+  expect length(bad_row.items) to be 0
+  set scalar_row to vp.collect_row_intersections_unchecked([5], 0.5)
+  expect scalar_row.overflow to be no
+  expect length(scalar_row.items) to be 0
+  set malformed_points to vp.collect_row_intersections_unchecked([[{x: "a", y: 0}, {x: 1, y: 1}]], 0.5)
+  expect malformed_points.overflow to be no
+  expect length(malformed_points.items) to be 0
+  set no_state to vp.add_clipped_span(nothing, 0, 0, 1, 4)
+  expect no_state.overflow to be yes
+  expect contains(no_state.error, "state") to be yes
+  set partial_state to vp.add_clipped_span({spans: []}, 0, 0, 1, 4)
+  expect partial_state.overflow to be yes
+  expect contains(partial_state.error, "state") to be yes
+  set bad_y to vp.add_clipped_span({spans: [], count: 0, overflow: no, error: ""}, -1, 0, 1, 4)
+  expect contains(bad_y.error, "span") to be yes
+  set full to {spans: [], count: 2048, overflow: no, error: ""}
+  set capped to vp.add_clipped_span(full, 0, 0, 1, 4)
+  expect capped.overflow to be yes
+  expect length(capped.spans) to be 0
+  expect contains(vp.collect_evenodd_spans_unchecked(nothing, [], 0, 4).error, "state") to be yes
+  expect contains(vp.collect_nonzero_spans_unchecked(nothing, [], 0, 4).error, "state") to be yes
+  set st to {spans: [], count: 0, overflow: no, error: ""}
+  expect contains(vp.collect_evenodd_spans(st, "bad", 0, 4).error, "invalid") to be yes
+  expect contains(vp.collect_nonzero_spans(st, "bad", 0, 4).error, "invalid") to be yes
+  expect contains(vp.collect_evenodd_spans_unchecked(st, "bad", 0, 4).error, "invalid") to be yes
+  expect contains(vp.collect_nonzero_spans_unchecked(st, "bad", 0, 4).error, "invalid") to be yes
+end
+
+test "checked intersections validate accumulators and never mutate them"
+  import gui_vector_path as vp
+  set tri to [{x: 0, y: 0}, {x: 10, y: 10}, {x: 0, y: 10}]
+  expect length(vp.subpath_intersections_checked(tri, 5, 5).items) to be 0
+  expect length(vp.subpath_intersections_checked(tri, 5, "bad").items) to be 0
+  set out to [{x: 100, dir: 1}]
+  set merged to vp.subpath_intersections(tri, 5, out)
+  expect length(merged) to be 3
+  expect length(out) to be 1
+  expect out[0].x to be 100
+  set checked to vp.subpath_intersections_checked(tri, 5, out)
+  expect length(checked.items) to be 3
+  expect length(out) to be 1
+  expect out[0].x to be 100
+  set near to [
+    {x: -1000000000000, y: 0.4999999999999999},
+    {x: 1000000000000, y: 0.5000000000000001},
+    {x: 1000000000000, y: 1},
+    {x: -1000000000000, y: 1}
+  ]
+  set crossings to vp.subpath_intersections(near, 0.5, [])
+  expect length(crossings) to be 2
+  for each c in crossings
+    expect c.x >= -1000000000000 to be yes
+    expect c.x <= 1000000000000 to be yes
+  end
+  set spans to vp.scanline_spans_result([near], 8, 1)
+  expect spans.ok to be yes
+end
+
+test "zero-width spans are ignored by rect and command adapters"
+  import gui_vector_path as vp
+  expect length(vp.framebuffer_rects([{y: 0, x0: 2, x1: 2}])) to be 0
+  expect length(vp.command_stream([{y: 0, x0: 2, x1: 2}])) to be 0
+  set rects to vp.framebuffer_rects_checked([nothing, {y: 0, x0: 2, x1: 2}, {y: 1, x0: 0, x1: 1}])
+  expect rects.ok to be yes
+  expect length(rects.rects) to be 1
+  expect rects.rects[0].width to be 1
+  set cmds to vp.command_stream_checked([nothing, {y: 0, x0: 2, x1: 2}, {y: 1, x0: 0, x1: 1}])
+  expect cmds.ok to be yes
+  expect length(cmds.commands) to be 1
+  expect cmds.commands[0].x1 to be 1
+end
+
+// ---------------------------------------------------------------------------
+// Regression: poisoned span states, separator fuzzing, fill budget propagation,
+// and post-addition relative overflow across implicit coordinate groups
+// ---------------------------------------------------------------------------
+
+test "span collectors reject poisoned caller span states"
+  import gui_vector_path as vp
+  set clean to {spans: [], count: 0, overflow: no, error: ""}
+  expect vp.span_state_records_valid(clean) to be yes
+  expect vp.span_state_records_valid(nothing) to be no
+  expect vp.span_state_records_valid({spans: [nothing, {y: 0, x0: 0, x1: 1}], count: 2, overflow: no, error: ""}) to be yes
+  set bad_fields to [
+    {y: 0, x0: 0, x1: "bad"}, {y: "bad", x0: 0, x1: 1},
+    {y: 0, x0: 2, x1: 1}, {y: -1, x0: 0, x1: 1},
+    {y: 0, x0: 0.5, x1: 1}, {y: 0, x0: 0}
+  ]
+  for each bad in bad_fields
+    set poisoned to {spans: [bad], count: 1, overflow: no, error: ""}
+    expect vp.span_state_records_valid(poisoned) to be no
+    set eo to vp.collect_evenodd_spans(poisoned, [{x: 0, dir: 1}, {x: 2, dir: -1}], 0, 4)
+    expect eo.overflow to be yes
+    expect contains(eo.error, "state") to be yes
+    expect length(eo.spans) to be 0
+    set nz to vp.collect_nonzero_spans(poisoned, [{x: 0, dir: 1}, {x: 2, dir: -1}], 0, 4)
+    expect nz.overflow to be yes
+    expect contains(nz.error, "state") to be yes
+    expect length(nz.spans) to be 0
+  end
+end
+
+test "strict comma grammar fuzz across absolute and relative commands"
+  import gui_vector_path as vp
+  set bad to [
+    ",m0 0", "m,1 1", "m1,", "l,1 1", "L1 1,", "q,1 1 2 2",
+    "q1 1,2 2,", "c1 1 2 2 3 3 4 4,", "M0 0 z , m1 1",
+    "M0 0 Q1 1 2 2, Q3 3 4 4", "M0 0 L1 1,\nL2 2", "M0,,0 0"
+  ]
+  for each c in bad
+    set r to vp.parse_path(c)
+    expect r.ok to be no
+    expect contains(r.error, "comma") to be yes
+  end
+  set good to [
+    "M0,0", "M0 0,1 1", "M0, 0 L1 , 1 2 , 2",
+    "m0,0 q1,1 2,2,3,3 4,4 c1,1 2,2 3,3,4,4 5,5 6,6 z",
+    "M0 0 L1 1 ,\r\n-2 -2"
+  ]
+  for each c in good
+    expect vp.parse_path(c).ok to be yes
+  end
+end
+
+test "fill wrappers propagate crossing and span budget errors with empty output"
+  import gui_vector_path as vp
+  set parts to ["M0 0"]
+  set i to 0
+  while i < 800
+    set py to 0
+    if i mod 2 == 1 then
+      set py to 2000
+    end
+    set parts to push(parts, "L" + to_text(i mod 3) + " " + to_text(py))
+    set i to i + 1
+  end
+  set src to join(parts, " ")
+  set work to vp.fill_path(src, 0.5, 10, 2048)
+  expect work.ok to be no
+  expect contains(work.error, "crossing work") to be yes
+  expect length(work.spans) to be 0
+  expect work.width to be 0
+  expect work.height to be 0
+  expect vp.rasterize_path(src, 0.5, 10, 2048).ok to be no
+  set cmds to []
+  set ri to 0
+  while ri < 20
+    set x to ri * 4
+    set cmds to push(cmds, {op: "M", x: x, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 200})
+    set cmds to push(cmds, {op: "L", x: x, y: 200})
+    set ri to ri + 1
+  end
+  set spans_err to vp.fill_commands(cmds, 0.5, 2048, 200)
+  expect spans_err.ok to be no
+  expect contains(spans_err.error, "spans") to be yes
+  expect length(spans_err.spans) to be 0
+end
+
+test "post-addition relative overflow is rejected across implicit groups"
+  import gui_vector_path as vp
+  expect vp.parse_path("M999999999999 0 l1 0,1 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 m-1 0 -1 0").ok to be no
+  expect vp.parse_path("M999999999999 0 q1 0 0 0 1 0").ok to be no
+  expect vp.parse_path("M-999999999999 0 q-1 0 -1 0 -1 0 0 0").ok to be no
+  expect vp.parse_path("M999999999999 0 c1 0 0 0 0 0 0 0 1 0").ok to be no
+  expect vp.parse_path("M0 0 l1000000000000 0 l1 0").ok to be no
+  set edge to vp.parse_path("M0 0 m1000000000000 0 l0 0 z")
+  expect edge.ok to be yes
+  expect edge.commands[1].x to be 1000000000000
+end
+
+test "span state consistency and unchecked row collector budgets fail closed"
+  import gui_vector_path as vp
+  set mismatch to {spans: [{y: 0, x0: 0, x1: 1}], count: 0, overflow: no, error: ""}
+  expect vp.span_state_valid(mismatch) to be no
+  expect vp.span_state_records_valid(mismatch) to be no
+  expect vp.add_clipped_span(mismatch, 0, 0, 1, 4).overflow to be yes
+  expect vp.collect_nonzero_spans(mismatch, [{x: 0, dir: 1}, {x: 2, dir: -1}], 0, 4).overflow to be yes
+  expect vp.collect_row_intersections([[{x: "bad", y: 0}, {x: 1, y: 1}]], 0.5).overflow to be yes
+  set phantom to []
+  set i to 0
+  while i < 2049
+    set phantom to push(phantom, {y: 0, x0: 0, x1: 1})
+    set i to i + 1
+  end
+  set oversized to {spans: phantom, count: 0, overflow: no, error: ""}
+  expect vp.span_state_valid(oversized) to be no
+  expect vp.span_state_records_valid(oversized) to be no
+  set bad_sy to vp.collect_row_intersections_unchecked([[{x: 0, y: 0}, {x: 1, y: 1}]], "bad")
+  expect bad_sy.overflow to be no
+  expect length(bad_sy.items) to be 0
+  set many_subs to []
+  set j to 0
+  while j < 1025
+    set many_subs to push(many_subs, [{x: 0, y: 0}, {x: 1, y: 1}])
+    set j to j + 1
+  end
+  set over_subs to vp.collect_row_intersections_unchecked(many_subs, 0.5)
+  expect over_subs.overflow to be yes
+  expect length(over_subs.items) to be 0
+  set long_sp to []
+  set k to 0
+  while k < 4097
+    set long_sp to push(long_sp, {x: k, y: 0})
+    set k to k + 1
+  end
+  set over_len to vp.collect_row_intersections_unchecked([long_sp], 0.5)
+  expect over_len.overflow to be yes
+  set chunk to []
+  set m to 0
+  while m < 4096
+    set chunk to push(chunk, {x: m, y: 0})
+    set m to m + 1
+  end
+  set many_points to []
+  set n to 0
+  while n < 9
+    set many_points to push(many_points, chunk)
+    set n to n + 1
+  end
+  set over_pts to vp.collect_row_intersections_unchecked(many_points, 0.5)
+  expect over_pts.overflow to be yes
+end
+
+test "render_tui rejects oversized pixel budgets before geometry work"
+  import gui_vector_path as vp
+  set parts to ["M0 0 L1000000000000 0"]
+  set i to 0
+  while i < 700
+    set py to 0
+    if i mod 2 == 1 then
+      set py to 1000000000000
+    end
+    set parts to push(parts, "L" + to_text(i mod 2) + " " + to_text(py))
+    set i to i + 1
+  end
+  set src to join(parts, " ")
+  set huge to vp.render_tui(src, 0.5, 512, 512)
+  expect huge.ok to be no
+  expect contains(huge.error, "pixel") to be yes
+  expect length(huge.lines) to be 0
+  set clamped to vp.render_tui(src, 0.5, 100000, 100000)
+  expect clamped.ok to be no
+  expect contains(clamped.error, "pixel") to be yes
+  expect vp.render_tui("M0 0 X", 0.5, 512, 512).ok to be no
+  expect vp.render_tui("M0 0 L4 0 L4 2 L0 2 Z", 0.5, 4, 2).ok to be yes
+  expect vp.render_tui("M0 0 X", 0.5, 0, 0).ok to be no
+end
+
+test "span append and unchecked collectors reject poisoned existing span records"
+  import gui_vector_path as vp
+  set poisoned_states to [
+    {spans: [{y: 0, x0: 0, x1: "bad"}], count: 1, overflow: no, error: ""},
+    {spans: [{y: 0, x0: 2, x1: 1}], count: 1, overflow: no, error: ""},
+    {spans: [{y: -1, x0: 0, x1: 1}], count: 1, overflow: no, error: ""},
+    {spans: [{y: 0, x0: 0.5, x1: 1}], count: 1, overflow: no, error: ""}
+  ]
+  set sorted to [{x: 0, dir: 1}, {x: 2, dir: -1}]
+  for each st in poisoned_states
+    set appended to vp.add_clipped_span(st, 1, 0, 2, 4)
+    expect appended.overflow to be yes
+    expect contains(appended.error, "state") to be yes
+    expect length(appended.spans) to be 0
+    set eo to vp.collect_evenodd_spans_unchecked(st, sorted, 1, 4)
+    expect eo.overflow to be yes
+    expect contains(eo.error, "state") to be yes
+    set nz to vp.collect_nonzero_spans_unchecked(st, sorted, 1, 4)
+    expect nz.overflow to be yes
+    expect contains(nz.error, "state") to be yes
+  end
+  set clean to {spans: [], count: 0, overflow: no, error: ""}
+  set ok_append to vp.add_clipped_span(clean, 0, 0, 2, 4)
+  expect ok_append.error to be ""
+  expect length(ok_append.spans) to be 1
+  set ok_eo to vp.collect_evenodd_spans_unchecked(clean, sorted, 0, 4)
+  expect ok_eo.error to be ""
+  expect length(ok_eo.spans) to be 1
+  set ok_nz to vp.collect_nonzero_spans_unchecked(clean, sorted, 0, 4)
+  expect ok_nz.error to be ""
+  expect length(ok_nz.spans) to be 1
+end
+
+test "scanline overflow propagates as ok no (MAX_CROSSINGS / MAX_SPANS)"
+  import gui_vector_path as vp
+  // Many crossings on one row: alternating up/down edges create > MAX_CROSSINGS crossings.
+  set pts to []
+  set i to 0
+  while i < 2200
+    set y to 0
+    if i mod 2 == 1 then
+      set y to 1
+    end
+    set pts to push(pts, {x: i, y: y})
+    set i to i + 1
+  end
+  set r to vp.scanline_spans_result([pts], 4096, 2)
+  expect r.ok to be no
+  expect r.error != "" to be yes
+  expect length(r.spans) to be 0
+  // Span overflow: many disjoint filled intervals should exceed MAX_SPANS.
+  set subs to []
+  set j to 0
+  while j < 2200
+    set x0 to j * 3
+    set x1 to x0 + 1
+    set subs to push(subs, [{x: x0, y: 0}, {x: x1, y: 0}, {x: x1, y: 1}, {x: x0, y: 1}, {x: x0, y: 0}])
+    set j to j + 1
+  end
+  set r2 to vp.scanline_spans_result(subs, 8192, 2)
+  expect r2.ok to be no
+  expect r2.error != "" to be yes
+  expect length(r2.spans) to be 0
+end
+
+test "malformed and non-finite direct records are rejected by public APIs"
+  import gui_vector_path as vp
+  // flatten_commands malformed records
+  expect vp.flatten_commands([{op: "L", x: 1, y: 2}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "Q", cx: 1, cy: "x", x: 2, y: 2}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "C", c1x: 1, c1y: 1, c2x: 2, c2y: 2, x: 3, y: nothing}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "L", x: 1, y: 1000000000001}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, nothing], 0.25).ok to be no
+  // scanline/path_bounds reject malformed points
+  expect vp.path_bounds([[{x: 0, y: "a"}]]).ok to be no
+  expect vp.path_bounds([[{x: nothing, y: 0}]]).ok to be no
+  expect vp.subpath_bounds([{x: 0, y: "bad"}]).ok to be no
+  set sr to vp.scanline_spans_result([[{x: 0, y: 0}, {x: "bad", y: 1}, {x: 1, y: 1}]], 10, 10)
+  expect sr.ok to be no
+  set sr2 to vp.scanline_spans_evenodd_result([[{x: 0, y: nothing}, {x: 1, y: 1}]], 10, 10)
+  expect sr2.ok to be no
+  // adapters reject malformed span records
+  expect length(vp.render_ascii([{y: 0, x0: 0, x1: "1"}], 2, 2)) to be 0
+  expect length(vp.spans_to_mask([{y: 0, x0: -1, x1: 1}], 2, 2)) to be 0
+  expect length(vp.framebuffer_rects([{y: "0", x0: 0, x1: 1}])) to be 0
+  expect length(vp.command_stream([{y: 0, x0: 0, x1: nothing}])) to be 0
+  set m1 to vp.spans_to_mask_checked([{y: 0, x0: 1, x1: 0}], 2, 2)
+  expect m1.ok to be no
+  set a1 to vp.render_ascii_chars_checked([{y: 0, x0: 0, x1: 1}], 2, 2, "#", ".")
+  expect a1.ok to be yes
+  set a2 to vp.render_ascii_chars_checked([{y: 0, x0: 0}], 2, 2, "#", ".")
+  expect a2.ok to be no
+end
+
+test "oversized render and mask budgets fail closed"
+  import gui_vector_path as vp
+  set spans to [{y: 0, x0: 0, x1: 1}]
+  set m to vp.spans_to_mask_checked(spans, 300, 300)
+  expect m.ok to be no
+  expect contains(m.error, "limit") to be yes
+  set r to vp.render_ascii_chars_checked(spans, 300, 300, "#", ".")
+  expect r.ok to be no
+  expect contains(r.error, "limit") to be yes
+  set tui to vp.render_tui("M0 0 L10 0 L10 10 Z", 0.25, 400, 400)
+  expect tui.ok to be no
+  expect contains(tui.error, "limit") to be yes
+end
+
+test "relative coordinate overflow is rejected across command types"
+  import gui_vector_path as vp
+  expect vp.parse_path("M0 0 l1000000000001 0").ok to be no
+  expect vp.parse_path("M0 0 q1000000000001 0 0 0").ok to be no
+  expect vp.parse_path("M0 0 c1000000000001 0 0 0 0 0").ok to be no
+  expect vp.parse_path("M0 0 L1 1 l0 1000000000001").ok to be no
+end
+
+test "character and numeric token helpers reject wrong argument types"
+  import gui_vector_path as vp
+  expect vp.is_digit_char("0") to be yes
+  expect vp.is_digit_char(0) to be no
+  expect vp.is_digit_char(nothing) to be no
+  expect vp.is_digit_char([0]) to be no
+  expect vp.is_space_char(" ") to be yes
+  expect vp.is_space_char(5) to be no
+  expect vp.is_space_char(nothing) to be no
+  expect vp.is_number_start("-") to be yes
+  expect vp.is_number_start(5) to be no
+  expect vp.is_number_start({}) to be no
+  expect vp.is_command_letter("Z") to be yes
+  expect vp.is_command_letter(5) to be no
+  expect vp.is_command_letter(nothing) to be no
+  expect vp.char_at("abc", 3, 0) to be "a"
+  expect vp.char_at("abc", 3, 99) to be ""
+  expect vp.char_at("abc", 3, -1) to be ""
+  expect vp.char_at(nothing, 3, 0) to be ""
+  expect vp.char_at(5, 3, 0) to be ""
+  expect vp.char_at("abc", "bad", 0) to be ""
+  expect vp.char_at("abc", 3, "bad") to be ""
+  expect vp.scan_number(nothing, 0, 0).ok to be no
+  expect vp.scan_number(5, 3, 0).ok to be no
+  expect vp.scan_number("M0", 2, 0).ok to be no
+  expect vp.scan_number("M0", "bad", 0).ok to be no
+  expect vp.scan_number("M0", 2, "bad").ok to be no
+  expect vp.scan_number("M0", 2, -1).ok to be no
+  expect vp.scan_number("M1", 2, 1).ok to be yes
+  expect vp.read_number_token("M1", 2, 1).value to be 1
+  expect vp.read_number_token(nothing, 0, 0).ok to be no
+  expect vp.parse_path("M1 2").ok to be yes
+end
+
+test "crossing merge sort is stable for equal abscissae and non-mutating"
+  import gui_vector_path as vp
+  set entries to [
+    {x: 2, dir: 1, tag: 0},
+    {x: 1, dir: 1, tag: 1},
+    {x: 2, dir: -1, tag: 2},
+    {x: 1, dir: -1, tag: 3}
+  ]
+  set before to to_text(entries)
+  set sorted to vp.sort_intersections(entries)
+  expect length(sorted) to be 4
+  expect sorted[0].x to be 1
+  expect sorted[0].tag to be 1
+  expect sorted[1].x to be 1
+  expect sorted[1].tag to be 3
+  expect sorted[2].x to be 2
+  expect sorted[2].tag to be 0
+  expect sorted[3].x to be 2
+  expect sorted[3].tag to be 2
+  expect to_text(entries) to be before
+  expect length(vp.sort_intersections([])) to be 0
+  expect length(vp.sort_intersections([{x: 0, dir: 1}])) to be 1
+end
+
+test "comma grammar handles exponents and strict trailing separators"
+  import gui_vector_path as vp
+  set ok to vp.parse_path("M1e2,2e-1 L1,2 3,4")
+  expect ok.ok to be yes
+  expect length(ok.commands) to be 3
+  expect ok.commands[0].x to be 100
+  expect ok.commands[0].y to be 0.2
+  expect ok.commands[1].x to be 1
+  expect ok.commands[2].x to be 3
+  expect ok.commands[2].y to be 4
+  expect vp.parse_path("M1e2,2e-1,").ok to be no
+  expect vp.parse_path("M0 0 L1e2, 2e-1,").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , -2e+1 -3").ok to be yes
+  expect vp.parse_path("M0 0 L1e 2").ok to be no
+  expect vp.parse_path("M0 0 L1e+ 2").ok to be no
+  expect vp.parse_path("M0 0 L1e- 2").ok to be no
+end
+
+test "review: strict comma grammar rejects malformed separators"
+  import gui_vector_path as vp
+  expect vp.parse_path(", , ").ok to be no
+  expect vp.parse_path(" , , ").ok to be no
+  expect vp.parse_path("M,,0,,0,,").ok to be no
+  expect vp.parse_path("M0,,0").ok to be no
+  expect vp.parse_path(",M0 0").ok to be no
+  expect vp.parse_path("M,0 0").ok to be no
+  expect vp.parse_path("M0 0,").ok to be no
+  expect vp.parse_path("M0 0,,").ok to be no
+  expect vp.parse_path("M0 0,L1 1").ok to be no
+  expect vp.parse_path("M0 0, L1 1").ok to be no
+  expect vp.parse_path("M0 0 Z,").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , , 2 2").ok to be no
+  expect vp.parse_path("M0 0 L,1 1").ok to be no
+  expect vp.parse_path("M0 0,,1 1").ok to be no
+  set ok to vp.parse_path("M0,0 L1,1 2,2 Z")
+  expect ok.ok to be yes
+  expect length(ok.commands) to be 4
+end
+
+test "review: malformed public records and finite coords rejected"
+  import gui_vector_path as vp
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "L", x: 1, y: "x"}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 1, y: 2}], 0.25).ok to be yes
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "Q", cx: 0, cy: 0, x: 1, y: 2}], 0.25).ok to be yes
+  expect vp.flatten_commands([{op: "C", c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 1, y: 2}], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Q", cx: 0, cy: 0, x: 1, y: 2}], 0.25).ok to be no
+  expect vp.subpath_bounds([{x: 0, y: 0}, {x: 1000000000001, y: 0}]).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, {x: 1, y: 2}], [{x: "bad", y: 0}]]).ok to be no
+  expect vp.scanline_spans_result([[{x: 0, y: 0}, {x: 1, y: "bad"}]], 4, 4).ok to be no
+  expect vp.scanline_spans_evenodd_result([[{x: 0, y: 0}, {x: 1, y: "bad"}]], 4, 4).ok to be no
+  expect vp.framebuffer_rects_checked([{y: 0, x0: -1, x1: 1}]).ok to be no
+  expect vp.command_stream_checked([{y: 0, x0: 0, x1: "1"}]).ok to be no
+end
+
+test "review: scanline overflow and crossing work limits propagate errors"
+  import gui_vector_path as vp
+  set subs to []
+  set si to 0
+  while si < 3
+    set pts to []
+    set pi to 0
+    while pi < 1000
+      set py to -1
+      if pi mod 2 == 1 then
+        set py to 1
+      end
+      set pts to push(pts, {x: pi mod 100, y: py})
+      set pi to pi + 1
+    end
+    set subs to push(subs, pts)
+    set si to si + 1
+  end
+  set r to vp.scanline_spans_result(subs, 10, 2)
+  expect r.ok to be no
+  expect contains(r.error, "crossings") to be yes
+  set cmds to []
+  set ri to 0
+  while ri < 20
+    set x to ri * 4
+    set cmds to push(cmds, {op: "M", x: x, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 0})
+    set cmds to push(cmds, {op: "L", x: x + 2, y: 200})
+    set cmds to push(cmds, {op: "L", x: x, y: 200})
+    set ri to ri + 1
+  end
+  set overflow to vp.fill_commands(cmds, 0.5, 2048, 200)
+  expect overflow.ok to be no
+  expect contains(overflow.error, "spans") to be yes
+end
+
+test "review: render and mask budgets enforced"
+  import gui_vector_path as vp
+  expect vp.spans_to_mask_checked([], 300, 300).ok to be no
+  expect vp.render_ascii_chars_checked([], 300, 300, "#", ".").ok to be no
+  set too_big to vp.render_tui("M0 0 L10 0 L10 10 Z", 0.5, 300, 300)
+  expect too_big.ok to be no
+  expect contains(too_big.error, "render pixel limit") to be yes
+end
+
+test "review: crossing sort bounded and deterministic for equals"
+  import gui_vector_path as vp
+  set entries to []
+  set i to 0
+  while i < 200
+    set entries to push(entries, {x: 200 - i, dir: 1})
+    if i mod 10 == 0 then
+      set entries to push(entries, {x: 5, dir: -1})
+    end
+    set i to i + 1
+  end
+  set sorted to vp.sort_intersections(entries)
+  set j to 1
+  while j < length(sorted)
+    expect sorted[j - 1].x <= sorted[j].x to be yes
+    set j to j + 1
+  end
+  expect entries[0].x to be 200
+end
+
+test "review: relative coordinate overflow and malformed direct command records"
+  import gui_vector_path as vp
+  expect vp.parse_path("M1000000000000 0 l1 0").ok to be no
+  expect vp.parse_path("M-1000000000000 0 l-1 0").ok to be no
+  expect vp.parse_path("M0 0 m1000000000000 0 m1 0").ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, nothing], 0.25).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "L", x: 1, y: 1, extra: "ok"}], 0.25).ok to be yes
+end
+
+test "extra hardening: comma-wsp boundaries and command separators"
+  import gui_vector_path as vp
+  expect vp.parse_path("M0 0,\n10 10").ok to be yes
+  expect vp.parse_path("M0 0,\t-10 -10").ok to be yes
+  expect vp.parse_path("M0 0 , , 10 10").ok to be no
+  expect vp.parse_path("M0 0 L1 1,\t,2 2").ok to be no
+  expect vp.parse_path("M0 0 Z, L1 1").ok to be no
+  expect vp.parse_path("M0 0 L1 1 2").ok to be no
+  expect vp.parse_path("m0 0 l1 1,").ok to be no
+end
+
+test "extra hardening: exact adapter caps and sanitizers"
+  import gui_vector_path as vp
+  set spans to []
+  set i to 0
+  while i < 2048
+    set spans to push(spans, {y: 0, x0: 0, x1: 1})
+    set i to i + 1
+  end
+  expect vp.spans_to_mask_checked(spans, 1, 1).ok to be yes
+  expect vp.render_ascii_checked(spans, 1, 1).ok to be yes
+  expect vp.render_ascii_chars_checked(spans, 1, 1, "0123456789abcdef", ".").ok to be yes
+  expect vp.render_ascii_chars_checked(spans, 1, 1, "0123456789abcdefX", ".").ok to be no
+  expect vp.render_tui("M0 0 L2 0 L2 2 Z", 0.5, 0, 2048).ok to be yes
+  expect vp.render_tui("M0 0 L2 0 L2 2 Z", 0.5, 2048, 0).ok to be yes
+  expect vp.clamp_dim(1e308) to be 2048
+  expect vp.sanitize_tolerance(1e308) to be 10000
+end
+
+test "extra hardening: malformed nested records fail closed"
+  import gui_vector_path as vp
+  expect vp.scanline_spans_result([[5, {x: 0, y: 0}]], 4, 4).ok to be no
+  expect vp.path_bounds([[{x: 0, y: 0}, 5]]).ok to be no
+  expect vp.flatten_commands([{op: "M", x: 0, y: 0}, {op: "Z", x: "ignored"}], 0.25).ok to be yes
+  expect vp.spans_to_mask_checked([{y: 0, x0: 0, x1: "a"}], 2, 2).ok to be no
+  expect vp.command_stream_checked([{y: 0, x0: 0, x1: 1}, nothing]).ok to be yes
+  set bad_row to vp.collect_row_intersections_unchecked([[5]], 0.5)
+  expect bad_row.overflow to be yes
+  expect length(bad_row.items) to be 0
+  set r to vp.fill_path("M0 0 L1000000000000 0 L1000000000000 1 L0 1 Z", 0.5, 4, 4)
+  expect r.ok to be yes
+  expect length(r.spans) to be 1
+  expect r.spans[0].x1 to be 4
+end
+
+test "hardening: direct merge and raw/fast span entry points reject poisoned inputs"
+  import gui_vector_path as vp
+  expect length(vp.merge_sorted_crossings("bad")) to be 0
+  expect length(vp.merge_sorted_crossings(5)) to be 0
+  expect length(vp.merge_sorted_crossings([5, nothing])) to be 0
+  expect length(vp.merge_sorted_crossings([{x: "a", dir: 1}])) to be 0
+  expect length(vp.merge_sorted_crossings([{x: 0, dir: 2}])) to be 0
+  expect length(vp.merge_sorted_crossings([{x: 0, dir: 1}, {x: 1, dir: -1}])) to be 2
+  set poisoned to {spans: [{y: 0, x0: 0, x1: "bad"}], count: 1, overflow: no, error: ""}
+  set sorted to [{x: 0, dir: 1}, {x: 2, dir: -1}]
+  set appended to vp.add_clipped_span_raw(poisoned, 1, 0, 2, 4)
+  expect appended.overflow to be yes
+  expect contains(appended.error, "state") to be yes
+  expect length(appended.spans) to be 0
+  set eo to vp.collect_evenodd_spans_fast(poisoned, sorted, 1, 4)
+  expect eo.overflow to be yes
+  expect contains(eo.error, "state") to be yes
+  set nz to vp.collect_nonzero_spans_fast(poisoned, sorted, 1, 4)
+  expect nz.overflow to be yes
+  expect contains(nz.error, "state") to be yes
+  set clean to {spans: [], count: 0, overflow: no, error: ""}
+  set ok_raw to vp.add_clipped_span_raw(clean, 0, 0, 2, 4)
+  expect ok_raw.error to be ""
+  expect length(ok_raw.spans) to be 1
+end
+
+test "hardening: grammar and malformed-record boundaries stay strict"
+  import gui_vector_path as vp
+  expect vp.parse_path("M0,0, -1e-2 .5 L+1,-2 Z").ok to be yes
+  expect vp.parse_path(",,M0 0").ok to be no
+  expect vp.parse_path("M0 0 L1 1 , \t,").ok to be no
+  expect vp.parse_path("M0 0 Q1 1, ,2 2").ok to be no
+  expect vp.parse_path("M0 0 C1 1 2 2 3 3 4 4, ,").ok to be no
+  expect vp.parse_path("M0 0 L1e309 0").ok to be no
+  expect vp.parse_path("M0 0 L1 1 " + "1" + " ").ok to be no
+  expect vp.flatten_commands("M0 0", 0.25).ok to be no
+  expect vp.flatten_commands([{op: "Z"}, {op: "M", x: 0, y: 0}], 0.25).ok to be no
+  expect vp.subpath_bounds([nothing, {x: 0, y: 0}]).ok to be no
+  expect vp.path_bounds([[nothing]]).ok to be no
+  expect vp.scanline_spans_result([nothing, [{x: 0, y: 0}, {x: 2, y: 0}, {x: 2, y: 2}]], 4, 4).ok to be yes
+  expect vp.spans_to_mask_checked([{y: 0, x0: 0, x1: 1}], 0, 0).ok to be yes
+  expect vp.render_tui("", 0.5, 256, 256).ok to be yes
+  expect vp.render_tui("", 0.5, 257, 256).ok to be no
+end

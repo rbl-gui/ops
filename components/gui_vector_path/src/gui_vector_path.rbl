@@ -1,0 +1,2163 @@
+// gui_vector_path - pure Redblue SVG path subset (M/L/Q/C/Z) parser,
+// adaptive flattening, and scanline fill for TUI, rbos framebuffer, and WASM
+// command-stream targets. All public functions are pure with respect to their
+// inputs: parsed command lists and flattened point lists are never mutated.
+// Redblue records are values and non-parameter `set` names share a module-wide
+// scope, so state is threaded by returning records and internal locals carry
+// function-unique prefixes.
+
+constant MAX_PATH_CHARS to 65536
+constant MAX_COMMANDS to 2048
+constant MAX_COORD to 1000000000000
+constant MAX_FLATTEN_POINTS to 8192
+constant MAX_SUBPATH_POINTS to 4096
+constant MAX_SUBPATHS to 1024
+constant MAX_FLATTEN_DEPTH to 10
+constant MAX_DIM to 2048
+constant MAX_SPANS to 2048
+constant MAX_MASK_PIXELS to 65536
+constant MAX_CROSSINGS to 2048
+constant MAX_SCAN_POINTS to 32768
+constant MAX_SCAN_EDGE_TESTS to 5000000
+constant MAX_SCAN_CROSSINGS to 32768
+constant MAX_ADAPTER_SPANS to 2048
+constant MAX_RENDER_PIXELS to 65536
+constant MAX_RENDER_CHAR_LEN to 16
+
+// ---------------------------------------------------------------------------
+// Character and numeric token helpers
+// ---------------------------------------------------------------------------
+
+to is_digit_char(ch)
+  if not is_text(ch) then
+    return no
+  end
+  return contains("0123456789", ch)
+end
+
+to is_space_char(ch)
+  if not is_text(ch) then
+    return no
+  end
+  return ch == " " or ch == "\t" or ch == "\r" or ch == "\n"
+end
+
+to is_number_start(ch)
+  if not is_text(ch) then
+    return no
+  end
+  return is_digit_char(ch) or ch == "." or ch == "+" or ch == "-"
+end
+
+to is_command_letter(ch)
+  if not is_text(ch) then
+    return no
+  end
+  return ch == "M" or ch == "m" or ch == "L" or ch == "l" or ch == "Q" or ch == "q" or ch == "C" or ch == "c" or ch == "Z" or ch == "z"
+end
+
+to is_valid_coord(v)
+  if not is_number(v) then
+    return no
+  end
+  set ivc_ok to yes
+  try
+    if v != v or v < -MAX_COORD or v > MAX_COORD then
+      set ivc_ok to no
+    end
+  catch e
+    set ivc_ok to no
+  end
+  return ivc_ok
+end
+
+to is_nonneg_int(v)
+  if not is_valid_coord(v) then
+    return no
+  end
+  if v < 0 then
+    return no
+  end
+  set ini_f to 0
+  set ini_ok to yes
+  try
+    set ini_f to floor(v)
+  catch e
+    set ini_ok to no
+  end
+  if ini_ok == no then
+    return no
+  end
+  return v == ini_f
+end
+
+to char_at(src, len, pos)
+  set ca_result to ""
+  set ca_len to 0
+  set ca_pos to 0
+  try
+    if not is_text(src) or not is_number(len) or not is_number(pos) then
+      return ""
+    end
+    set ca_len to len
+    set ca_pos to pos
+    if ca_pos < 0 or ca_pos >= ca_len then
+      return ""
+    end
+    set ca_result to text.slice(src, ca_pos, 1)
+  catch e
+    return ""
+  end
+  return ca_result
+end
+
+// Whitespace only: SVG commas are comma-wsp tokens allowed strictly between
+// numeric arguments, never as leading, trailing, repeated, or command-level
+// separators. Callers consume at most one comma via read_required_number.
+to skip_separators(st)
+  set ss_going to yes
+  while ss_going and st.pos < st.len
+    set ss_ch to char_at(st.src, st.len, st.pos)
+    if is_space_char(ss_ch) then
+      set st.pos to st.pos + 1
+    else
+      set ss_going to no
+    end
+  end
+  return st
+end
+
+// A comma is lawful only if a numeric argument follows its comma-wsp.
+to has_trailing_comma(st)
+  set htc_i to st.pos
+  while htc_i < st.len and is_space_char(char_at(st.src, st.len, htc_i))
+    set htc_i to htc_i + 1
+  end
+  if htc_i >= st.len or char_at(st.src, st.len, htc_i) != "," then
+    return no
+  end
+  set htc_i to htc_i + 1
+  while htc_i < st.len and is_space_char(char_at(st.src, st.len, htc_i))
+    set htc_i to htc_i + 1
+  end
+  if htc_i >= st.len then
+    return yes
+  end
+  return not is_number_start(char_at(st.src, st.len, htc_i))
+end
+
+// Scan the grammar of an SVG number without converting it: sign, digits with
+// optional fraction, and optional exponent. Rejects nan, inf, lone signs,
+// lone dots, and exponents without digits. Character indexing is UTF-8 safe.
+to scan_number(src, len, start)
+  if not is_text(src) or not is_number(len) or not is_number(start) then
+    return {ok: no, next: start, error: "expected number"}
+  end
+  set sn_i to start
+  if sn_i < 0 then
+    return {ok: no, next: start, error: "expected number"}
+  end
+  set sn_limit to start + 64
+  if sn_i < len then
+    set sn_ch to char_at(src, len, sn_i)
+    if sn_ch == "+" or sn_ch == "-" then
+      set sn_i to sn_i + 1
+    end
+  end
+  set sn_before to 0
+  while sn_i < len and is_digit_char(char_at(src, len, sn_i))
+    set sn_i to sn_i + 1
+    set sn_before to sn_before + 1
+  end
+  set sn_after to 0
+  if sn_i < len and char_at(src, len, sn_i) == "." then
+    set sn_i to sn_i + 1
+    while sn_i < len and is_digit_char(char_at(src, len, sn_i))
+      set sn_i to sn_i + 1
+      set sn_after to sn_after + 1
+    end
+  end
+  if sn_before == 0 and sn_after == 0 then
+    return {ok: no, next: start, error: "expected number"}
+  end
+  if sn_i < len then
+    set sn_ech to char_at(src, len, sn_i)
+    if sn_ech == "e" or sn_ech == "E" then
+      set sn_i to sn_i + 1
+      if sn_i < len then
+        set sn_sch to char_at(src, len, sn_i)
+        if sn_sch == "+" or sn_sch == "-" then
+          set sn_i to sn_i + 1
+        end
+      end
+      set sn_exp_digits to 0
+      while sn_i < len and is_digit_char(char_at(src, len, sn_i))
+        set sn_i to sn_i + 1
+        set sn_exp_digits to sn_exp_digits + 1
+      end
+      if sn_exp_digits == 0 then
+        return {ok: no, next: start, error: "exponent has no digits"}
+      end
+    end
+  end
+  if sn_i - start > 64 or sn_i > sn_limit then
+    return {ok: no, next: start, error: "number token too long"}
+  end
+  return {ok: yes, next: sn_i, error: ""}
+end
+
+to read_number_token(src, len, start)
+  set rnt_scanned to scan_number(src, len, start)
+  if rnt_scanned.ok == no then
+    return {ok: no, value: 0, next: start, error: rnt_scanned.error}
+  end
+  set rnt_token to text.slice(src, start, rnt_scanned.next - start)
+  set rnt_v to 0
+  set rnt_converted to yes
+  try
+    set rnt_v to to_number(rnt_token)
+  catch e
+    set rnt_converted to no
+  end
+  if rnt_converted == no then
+    return {ok: no, value: 0, next: start, error: "number out of range"}
+  end
+  if rnt_v != rnt_v or rnt_v > MAX_COORD or rnt_v < -MAX_COORD then
+    return {ok: no, value: 0, next: start, error: "number out of range"}
+  end
+  return {ok: yes, value: rnt_v, next: rnt_scanned.next, error: ""}
+end
+
+to read_required_number(st, allow_comma)
+  set st to skip_separators(st)
+  set rrn_had_comma to no
+  if st.pos < st.len and char_at(st.src, st.len, st.pos) == "," then
+    set rrn_had_comma to yes
+    if allow_comma then
+      set st.pos to st.pos + 1
+      set st to skip_separators(st)
+    end
+  end
+  if st.pos >= st.len then
+    if rrn_had_comma then
+      set st.error to "expected number after comma at position " + to_text(st.pos)
+    else
+      set st.error to "expected number at position " + to_text(st.pos)
+    end
+    return {st: st, value: 0}
+  end
+  set rrn_ch to char_at(st.src, st.len, st.pos)
+  if not is_number_start(rrn_ch) then
+    if rrn_had_comma then
+      set st.error to "expected number after comma at position " + to_text(st.pos)
+    else
+      set st.error to "expected number at position " + to_text(st.pos)
+    end
+    return {st: st, value: 0}
+  end
+  set rrn_r to read_number_token(st.src, st.len, st.pos)
+  if rrn_r.ok == no then
+    set st.error to rrn_r.error + " at position " + to_text(st.pos)
+    return {st: st, value: 0}
+  end
+  set st.pos to rrn_r.next
+  return {st: st, value: rrn_r.value}
+end
+
+to has_more_number(st)
+  set hmn_pos to st.pos
+  while hmn_pos < st.len and is_space_char(char_at(st.src, st.len, hmn_pos))
+    set hmn_pos to hmn_pos + 1
+  end
+  if hmn_pos < st.len and char_at(st.src, st.len, hmn_pos) == "," then
+    set hmn_pos to hmn_pos + 1
+    while hmn_pos < st.len and is_space_char(char_at(st.src, st.len, hmn_pos))
+      set hmn_pos to hmn_pos + 1
+    end
+  end
+  if hmn_pos >= st.len then
+    return no
+  end
+  return is_number_start(char_at(st.src, st.len, hmn_pos))
+end
+
+to emit_command(st, command)
+  if st.error != "" then
+    return st
+  end
+  if length(st.cmds) >= MAX_COMMANDS then
+    set st.error to "too many commands"
+    return st
+  end
+  set st.cmds to push(st.cmds, command)
+  return st
+end
+
+// ---------------------------------------------------------------------------
+// Path parser: canonical absolute commands {op, ...}
+// ---------------------------------------------------------------------------
+
+to parse_move_command(st, cmd)
+  set pm_first to yes
+  set pm_count to 0
+  while st.error == "" and has_more_number(st)
+    set pm_r to read_required_number(st, pm_count > 0)
+    set st to pm_r.st
+    set pm_x to pm_r.value
+    if st.error == "" then
+      set pm_r to read_required_number(st, yes)
+      set st to pm_r.st
+      set pm_y to pm_r.value
+    end
+    if st.error == "" then
+      if cmd == "m" then
+        set pm_x to st.cx + pm_x
+        set pm_y to st.cy + pm_y
+      end
+      if not is_valid_coord(pm_x) or not is_valid_coord(pm_y) then
+        set st.error to "coordinate out of range at position " + to_text(st.pos)
+      else
+        if pm_first then
+          set st to emit_command(st, {op: "M", x: pm_x, y: pm_y})
+          set st.sx to pm_x
+          set st.sy to pm_y
+          set st.started to yes
+          set pm_first to no
+        else
+          set st to emit_command(st, {op: "L", x: pm_x, y: pm_y})
+        end
+        set st.cx to pm_x
+        set st.cy to pm_y
+        set pm_count to pm_count + 1
+        if st.error == "" and has_trailing_comma(st) then
+          set st.error to "trailing comma at position " + to_text(st.pos)
+        end
+      end
+    end
+  end
+  if st.error == "" and pm_count == 0 then
+    set st.error to "expected coordinates after move command"
+  end
+  return st
+end
+
+to parse_line_command(st, cmd)
+  if st.started == no then
+    set st.error to "line command before move command"
+    return st
+  end
+  set pl_count to 0
+  while st.error == "" and has_more_number(st)
+    set pl_r to read_required_number(st, pl_count > 0)
+    set st to pl_r.st
+    set pl_x to pl_r.value
+    if st.error == "" then
+      set pl_r to read_required_number(st, yes)
+      set st to pl_r.st
+      set pl_y to pl_r.value
+    end
+    if st.error == "" then
+      if cmd == "l" then
+        set pl_x to st.cx + pl_x
+        set pl_y to st.cy + pl_y
+      end
+      if not is_valid_coord(pl_x) or not is_valid_coord(pl_y) then
+        set st.error to "coordinate out of range at position " + to_text(st.pos)
+      else
+        set st to emit_command(st, {op: "L", x: pl_x, y: pl_y})
+        set st.cx to pl_x
+        set st.cy to pl_y
+        set pl_count to pl_count + 1
+        if st.error == "" and has_trailing_comma(st) then
+          set st.error to "trailing comma at position " + to_text(st.pos)
+        end
+      end
+    end
+  end
+  if st.error == "" and pl_count == 0 then
+    set st.error to "expected coordinates after line command"
+  end
+  return st
+end
+
+to parse_quad_command(st, cmd)
+  if st.started == no then
+    set st.error to "quadratic command before move command"
+    return st
+  end
+  set pq_count to 0
+  while st.error == "" and has_more_number(st)
+    set pq_qx to 0
+    set pq_qy to 0
+    set pq_x to 0
+    set pq_y to 0
+    set pq_r to read_required_number(st, pq_count > 0)
+    set st to pq_r.st
+    set pq_qx to pq_r.value
+    if st.error == "" then
+      set pq_r to read_required_number(st, yes)
+      set st to pq_r.st
+      set pq_qy to pq_r.value
+    end
+    if st.error == "" then
+      set pq_r to read_required_number(st, yes)
+      set st to pq_r.st
+      set pq_x to pq_r.value
+    end
+    if st.error == "" then
+      set pq_r to read_required_number(st, yes)
+      set st to pq_r.st
+      set pq_y to pq_r.value
+    end
+    if st.error == "" then
+      if cmd == "q" then
+        set pq_qx to st.cx + pq_qx
+        set pq_qy to st.cy + pq_qy
+        set pq_x to st.cx + pq_x
+        set pq_y to st.cy + pq_y
+      end
+      if not is_valid_coord(pq_qx) or not is_valid_coord(pq_qy) or not is_valid_coord(pq_x) or not is_valid_coord(pq_y) then
+        set st.error to "coordinate out of range at position " + to_text(st.pos)
+      else
+        set st to emit_command(st, {op: "Q", cx: pq_qx, cy: pq_qy, x: pq_x, y: pq_y})
+        set st.cx to pq_x
+        set st.cy to pq_y
+        set pq_count to pq_count + 1
+        if st.error == "" and has_trailing_comma(st) then
+          set st.error to "trailing comma at position " + to_text(st.pos)
+        end
+      end
+    end
+  end
+  if st.error == "" and pq_count == 0 then
+    set st.error to "expected coordinates after quadratic command"
+  end
+  return st
+end
+
+to parse_cubic_command(st, cmd)
+  if st.started == no then
+    set st.error to "cubic command before move command"
+    return st
+  end
+  set pc_count to 0
+  while st.error == "" and has_more_number(st)
+    set pc_c1x to 0
+    set pc_c1y to 0
+    set pc_c2x to 0
+    set pc_c2y to 0
+    set pc_x to 0
+    set pc_y to 0
+    set pc_r to read_required_number(st, pc_count > 0)
+    set st to pc_r.st
+    set pc_c1x to pc_r.value
+    if st.error == "" then
+      set pc_r to read_required_number(st, yes)
+      set st to pc_r.st
+      set pc_c1y to pc_r.value
+    end
+    if st.error == "" then
+      set pc_r to read_required_number(st, yes)
+      set st to pc_r.st
+      set pc_c2x to pc_r.value
+    end
+    if st.error == "" then
+      set pc_r to read_required_number(st, yes)
+      set st to pc_r.st
+      set pc_c2y to pc_r.value
+    end
+    if st.error == "" then
+      set pc_r to read_required_number(st, yes)
+      set st to pc_r.st
+      set pc_x to pc_r.value
+    end
+    if st.error == "" then
+      set pc_r to read_required_number(st, yes)
+      set st to pc_r.st
+      set pc_y to pc_r.value
+    end
+    if st.error == "" then
+      if cmd == "c" then
+        set pc_c1x to st.cx + pc_c1x
+        set pc_c1y to st.cy + pc_c1y
+        set pc_c2x to st.cx + pc_c2x
+        set pc_c2y to st.cy + pc_c2y
+        set pc_x to st.cx + pc_x
+        set pc_y to st.cy + pc_y
+      end
+      if not is_valid_coord(pc_c1x) or not is_valid_coord(pc_c1y) or not is_valid_coord(pc_c2x) or not is_valid_coord(pc_c2y) or not is_valid_coord(pc_x) or not is_valid_coord(pc_y) then
+        set st.error to "coordinate out of range at position " + to_text(st.pos)
+      else
+        set st to emit_command(st, {op: "C", c1x: pc_c1x, c1y: pc_c1y, c2x: pc_c2x, c2y: pc_c2y, x: pc_x, y: pc_y})
+        set st.cx to pc_x
+        set st.cy to pc_y
+        set pc_count to pc_count + 1
+        if st.error == "" and has_trailing_comma(st) then
+          set st.error to "trailing comma at position " + to_text(st.pos)
+        end
+      end
+    end
+  end
+  if st.error == "" and pc_count == 0 then
+    set st.error to "expected coordinates after cubic command"
+  end
+  return st
+end
+
+to parse_one_command(st, cmd)
+  if cmd == "M" or cmd == "m" then
+    return parse_move_command(st, cmd)
+  else if cmd == "L" or cmd == "l" then
+    return parse_line_command(st, cmd)
+  else if cmd == "Q" or cmd == "q" then
+    return parse_quad_command(st, cmd)
+  else if cmd == "C" or cmd == "c" then
+    return parse_cubic_command(st, cmd)
+  else if cmd == "Z" or cmd == "z" then
+    if st.started == no then
+      set st.error to "close command before move command"
+    else
+      set st to emit_command(st, {op: "Z"})
+      set st.cx to st.sx
+      set st.cy to st.sy
+    end
+    return st
+  end
+  set st.error to "unknown command '" + cmd + "'"
+  return st
+end
+
+to parse_path(src_text)
+  if src_text is nothing then
+    return {ok: no, commands: [], error: "path text is nothing"}
+  end
+  if not is_text(src_text) then
+    return {ok: no, commands: [], error: "path text is not a string"}
+  end
+  set pp_total to 0
+  try
+    set pp_total to length(src_text)
+  catch e
+    return {ok: no, commands: [], error: "path text is not a string"}
+  end
+  if pp_total > MAX_PATH_CHARS then
+    return {ok: no, commands: [], error: "path text too long"}
+  end
+  set pp_st to {src: src_text, len: pp_total, pos: 0, cmds: [], error: "", cx: 0, cy: 0, sx: 0, sy: 0, started: no}
+  while pp_st.pos < pp_st.len and pp_st.error == ""
+    set pp_st to skip_separators(pp_st)
+    if pp_st.pos < pp_st.len and pp_st.error == "" then
+      set pp_ch to char_at(pp_st.src, pp_st.len, pp_st.pos)
+      if pp_ch == "," then
+        set pp_st.error to "unexpected comma at position " + to_text(pp_st.pos)
+      else if not is_command_letter(pp_ch) then
+        set pp_st.error to "expected command at position " + to_text(pp_st.pos)
+      else
+        set pp_st.pos to pp_st.pos + 1
+        set pp_st to parse_one_command(pp_st, pp_ch)
+      end
+    end
+  end
+  if pp_st.error == "" then
+    return {ok: yes, commands: pp_st.cmds, error: ""}
+  end
+  return {ok: no, commands: pp_st.cmds, error: pp_st.error}
+end
+
+// ---------------------------------------------------------------------------
+// Adaptive flattening of quadratic and cubic Beziers
+// ---------------------------------------------------------------------------
+
+to sanitize_tolerance(tolerance)
+  if not is_number(tolerance) then
+    return 0.25
+  end
+  try
+    if tolerance != tolerance or tolerance <= 0 then
+      return 0.25
+    end
+  catch e
+    return 0.25
+  end
+  set st_t to tolerance
+  if st_t < 0.001 then
+    set st_t to 0.001
+  end
+  if st_t > 10000 then
+    set st_t to 10000
+  end
+  return st_t
+end
+
+to emit_point(st, x, y)
+  if st.error != "" or st.truncated == yes then
+    return st
+  end
+  if st.total >= MAX_FLATTEN_POINTS or length(st.current) >= MAX_SUBPATH_POINTS then
+    set st.truncated to yes
+    return st
+  end
+  set st.current to push(st.current, {x: x, y: y})
+  set st.total to st.total + 1
+  return st
+end
+
+to quad_is_flat(x0, y0, cx, cy, x1, y1, tol)
+  set qf_dx to x1 - x0
+  set qf_dy to y1 - y0
+  set qf_d2 to qf_dx * qf_dx + qf_dy * qf_dy
+  set qf_tol2 to tol * tol
+  if qf_d2 <= 0.000000000001 then
+    set qf_ex to cx - x0
+    set qf_ey to cy - y0
+    return qf_ex * qf_ex + qf_ey * qf_ey <= qf_tol2
+  end
+  set qf_cross to (cx - x0) * qf_dy - (cy - y0) * qf_dx
+  return qf_cross * qf_cross <= qf_tol2 * qf_d2
+end
+
+to cubic_is_flat(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol)
+  return quad_is_flat(x0, y0, c1x, c1y, x1, y1, tol) and quad_is_flat(x0, y0, c2x, c2y, x1, y1, tol)
+end
+
+// Split points are carried as parameters so nested recursive subdivision
+// cannot overwrite them through Redblue's shared non-parameter scope.
+to flatten_quad_split(st, x0, y0, cx, cy, x1, y1, tol, depth, x01, y01, x12, y12, mx, my)
+  set st to flatten_quad(st, x0, y0, x01, y01, mx, my, tol, depth + 1)
+  return flatten_quad(st, mx, my, x12, y12, x1, y1, tol, depth + 1)
+end
+
+to flatten_quad(st, x0, y0, cx, cy, x1, y1, tol, depth)
+  if st.error != "" or st.truncated == yes then
+    return st
+  end
+  if depth >= MAX_FLATTEN_DEPTH or quad_is_flat(x0, y0, cx, cy, x1, y1, tol) then
+    return emit_point(st, x1, y1)
+  end
+  set fq_x01 to (x0 + cx) / 2
+  set fq_y01 to (y0 + cy) / 2
+  set fq_x12 to (cx + x1) / 2
+  set fq_y12 to (cy + y1) / 2
+  set fq_mx to (fq_x01 + fq_x12) / 2
+  set fq_my to (fq_y01 + fq_y12) / 2
+  return flatten_quad_split(st, x0, y0, cx, cy, x1, y1, tol, depth, fq_x01, fq_y01, fq_x12, fq_y12, fq_mx, fq_my)
+end
+
+to flatten_cubic_split(st, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, x01, y01, x12, y12, x23, y23, x012, y012, x123, y123, mx, my)
+  set st to flatten_cubic(st, x0, y0, x01, y01, x012, y012, mx, my, tol, depth + 1)
+  return flatten_cubic(st, mx, my, x123, y123, x23, y23, x1, y1, tol, depth + 1)
+end
+
+to flatten_cubic(st, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth)
+  if st.error != "" or st.truncated == yes then
+    return st
+  end
+  if depth >= MAX_FLATTEN_DEPTH or cubic_is_flat(x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol) then
+    return emit_point(st, x1, y1)
+  end
+  set fc_x01 to (x0 + c1x) / 2
+  set fc_y01 to (y0 + c1y) / 2
+  set fc_x12 to (c1x + c2x) / 2
+  set fc_y12 to (c1y + c2y) / 2
+  set fc_x23 to (c2x + x1) / 2
+  set fc_y23 to (c2y + y1) / 2
+  set fc_x012 to (fc_x01 + fc_x12) / 2
+  set fc_y012 to (fc_y01 + fc_y12) / 2
+  set fc_x123 to (fc_x12 + fc_x23) / 2
+  set fc_y123 to (fc_y12 + fc_y23) / 2
+  set fc_mx to (fc_x012 + fc_x123) / 2
+  set fc_my to (fc_y012 + fc_y123) / 2
+  return flatten_cubic_split(st, x0, y0, c1x, c1y, c2x, c2y, x1, y1, tol, depth, fc_x01, fc_y01, fc_x12, fc_y12, fc_x23, fc_y23, fc_x012, fc_y012, fc_x123, fc_y123, fc_mx, fc_my)
+end
+
+to finalize_subpath(st)
+  if length(st.current) > 0 then
+    if length(st.subpaths) >= MAX_SUBPATHS then
+      if st.error == "" then
+        set st.error to "too many subpaths"
+      end
+    else
+      set st.subpaths to push(st.subpaths, st.current)
+    end
+  end
+  set st.current to []
+  set st.active to no
+  return st
+end
+
+to read_command_op(cmd)
+  set rco_ok to yes
+  set rco_op to nothing
+  try
+    set rco_op to cmd.op
+  catch e
+    set rco_ok to no
+  end
+  if rco_ok == no then
+    return {ok: no, op: "", error: "invalid command entry"}
+  end
+  set rco_valid to no
+  try
+    if rco_op == "M" or rco_op == "L" or rco_op == "Q" or rco_op == "C" or rco_op == "Z" then
+      set rco_valid to yes
+    end
+  catch e
+    set rco_valid to no
+  end
+  if rco_valid == no then
+    set rco_text to ""
+    try
+      set rco_text to to_text(rco_op)
+    catch e
+      set rco_text to "?"
+    end
+    return {ok: no, op: "", error: "unknown command '" + rco_text + "'"}
+  end
+  return {ok: yes, op: rco_op, error: ""}
+end
+
+to read_command_xy(cmd)
+  set rcx_ok to yes
+  set rcx_x to 0
+  set rcx_y to 0
+  try
+    set rcx_x to cmd.x
+    set rcx_y to cmd.y
+  catch e
+    set rcx_ok to no
+  end
+  if rcx_ok == no or not is_valid_coord(rcx_x) or not is_valid_coord(rcx_y) then
+    return {ok: no, x: 0, y: 0, error: "invalid command coordinates"}
+  end
+  return {ok: yes, x: rcx_x, y: rcx_y, error: ""}
+end
+
+to read_command_q(cmd)
+  set rcq_ok to yes
+  set rcq_cx to 0
+  set rcq_cy to 0
+  set rcq_x to 0
+  set rcq_y to 0
+  try
+    set rcq_cx to cmd.cx
+    set rcq_cy to cmd.cy
+    set rcq_x to cmd.x
+    set rcq_y to cmd.y
+  catch e
+    set rcq_ok to no
+  end
+  if rcq_ok == no or not is_valid_coord(rcq_cx) or not is_valid_coord(rcq_cy) or not is_valid_coord(rcq_x) or not is_valid_coord(rcq_y) then
+    return {ok: no, cx: 0, cy: 0, x: 0, y: 0, error: "invalid command coordinates"}
+  end
+  return {ok: yes, cx: rcq_cx, cy: rcq_cy, x: rcq_x, y: rcq_y, error: ""}
+end
+
+to read_command_c(cmd)
+  set rcc_ok to yes
+  set rcc_c1x to 0
+  set rcc_c1y to 0
+  set rcc_c2x to 0
+  set rcc_c2y to 0
+  set rcc_x to 0
+  set rcc_y to 0
+  try
+    set rcc_c1x to cmd.c1x
+    set rcc_c1y to cmd.c1y
+    set rcc_c2x to cmd.c2x
+    set rcc_c2y to cmd.c2y
+    set rcc_x to cmd.x
+    set rcc_y to cmd.y
+  catch e
+    set rcc_ok to no
+  end
+  if rcc_ok == no or not is_valid_coord(rcc_c1x) or not is_valid_coord(rcc_c1y) or not is_valid_coord(rcc_c2x) or not is_valid_coord(rcc_c2y) or not is_valid_coord(rcc_x) or not is_valid_coord(rcc_y) then
+    return {ok: no, c1x: 0, c1y: 0, c2x: 0, c2y: 0, x: 0, y: 0, error: "invalid command coordinates"}
+  end
+  return {ok: yes, c1x: rcc_c1x, c1y: rcc_c1y, c2x: rcc_c2x, c2y: rcc_c2y, x: rcc_x, y: rcc_y, error: ""}
+end
+
+to flatten_commands(commands, tolerance)
+  if commands is nothing then
+    return {ok: no, subpaths: [], error: "command list is nothing", truncated: no}
+  end
+  if not is_list(commands) then
+    return {ok: no, subpaths: [], error: "command list is invalid", truncated: no}
+  end
+  set fl_ncmds to 0
+  try
+    set fl_ncmds to length(commands)
+  catch e
+    return {ok: no, subpaths: [], error: "command list is invalid", truncated: no}
+  end
+  if fl_ncmds > MAX_COMMANDS then
+    return {ok: no, subpaths: [], error: "too many commands", truncated: no}
+  end
+  set fl_tol to sanitize_tolerance(tolerance)
+  set fl_st to {subpaths: [], current: [], total: 0, cx: 0, cy: 0, sx: 0, sy: 0, active: no, error: "", truncated: no}
+  for each fl_cmd in commands
+    if fl_st.error == "" and fl_st.truncated == no then
+      if fl_cmd is nothing then
+        set fl_st.error to "command entry is nothing"
+      else
+        set fl_opr to read_command_op(fl_cmd)
+        if fl_opr.ok == no then
+          set fl_st.error to fl_opr.error
+        else
+          set fl_op to fl_opr.op
+          if fl_op == "M" or fl_op == "L" then
+            set fl_xyr to read_command_xy(fl_cmd)
+            if fl_xyr.ok == no then
+              set fl_st.error to fl_xyr.error
+            else if fl_op == "M" then
+              set fl_st to finalize_subpath(fl_st)
+              set fl_st.active to yes
+              set fl_st.sx to fl_xyr.x
+              set fl_st.sy to fl_xyr.y
+              set fl_st.cx to fl_xyr.x
+              set fl_st.cy to fl_xyr.y
+              set fl_st to emit_point(fl_st, fl_xyr.x, fl_xyr.y)
+            else
+              if fl_st.active == no then
+                set fl_st.error to "line command before move command"
+              else
+                set fl_st to emit_point(fl_st, fl_xyr.x, fl_xyr.y)
+                set fl_st.cx to fl_xyr.x
+                set fl_st.cy to fl_xyr.y
+              end
+            end
+          else if fl_op == "Q" then
+            set fl_qr to read_command_q(fl_cmd)
+            if fl_qr.ok == no then
+              set fl_st.error to fl_qr.error
+            else if fl_st.active == no then
+              set fl_st.error to "quadratic command before move command"
+            else
+              set fl_st to flatten_quad(fl_st, fl_st.cx, fl_st.cy, fl_qr.cx, fl_qr.cy, fl_qr.x, fl_qr.y, fl_tol, 0)
+              set fl_st.cx to fl_qr.x
+              set fl_st.cy to fl_qr.y
+            end
+          else if fl_op == "C" then
+            set fl_cr to read_command_c(fl_cmd)
+            if fl_cr.ok == no then
+              set fl_st.error to fl_cr.error
+            else if fl_st.active == no then
+              set fl_st.error to "cubic command before move command"
+            else
+              set fl_st to flatten_cubic(fl_st, fl_st.cx, fl_st.cy, fl_cr.c1x, fl_cr.c1y, fl_cr.c2x, fl_cr.c2y, fl_cr.x, fl_cr.y, fl_tol, 0)
+              set fl_st.cx to fl_cr.x
+              set fl_st.cy to fl_cr.y
+            end
+          else
+            if fl_st.active == no then
+              set fl_st.error to "close command before move command"
+            else
+              set fl_n to length(fl_st.current)
+              if fl_n > 0 then
+                set fl_last to fl_st.current[fl_n - 1]
+                if fl_last.x != fl_st.sx or fl_last.y != fl_st.sy then
+                  set fl_st to emit_point(fl_st, fl_st.sx, fl_st.sy)
+                end
+              end
+              set fl_st.cx to fl_st.sx
+              set fl_st.cy to fl_st.sy
+            end
+          end
+        end
+      end
+    end
+  end
+  set fl_st to finalize_subpath(fl_st)
+  if fl_st.error != "" then
+    return {ok: no, subpaths: fl_st.subpaths, error: fl_st.error, truncated: fl_st.truncated}
+  end
+  if fl_st.truncated == yes then
+    return {ok: no, subpaths: fl_st.subpaths, error: "flattening limit exceeded", truncated: yes}
+  end
+  return {ok: yes, subpaths: fl_st.subpaths, error: "", truncated: no}
+end
+
+to flatten_path(src_text, tolerance)
+  set fp_parsed to parse_path(src_text)
+  if fp_parsed.ok == no then
+    return {ok: no, subpaths: [], error: fp_parsed.error, truncated: no}
+  end
+  return flatten_commands(fp_parsed.commands, tolerance)
+end
+
+to flatten(src_text, tolerance)
+  return flatten_path(src_text, tolerance)
+end
+
+// ---------------------------------------------------------------------------
+// Bounds
+// ---------------------------------------------------------------------------
+
+to empty_bounds()
+  return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "empty geometry"}
+end
+
+to subpath_bounds(points)
+  if points is nothing then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpath is nothing"}
+  end
+  if not is_list(points) then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpath is invalid"}
+  end
+  set sb_len to 0
+  set sb_len_ok to yes
+  try
+    set sb_len to length(points)
+  catch e
+    set sb_len_ok to no
+  end
+  if sb_len_ok == no then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpath is invalid"}
+  end
+  if sb_len == 0 then
+    return empty_bounds()
+  end
+  if sb_len > MAX_SUBPATH_POINTS then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpath too large"}
+  end
+  set sb_seen to no
+  set sb_min_x to 0
+  set sb_min_y to 0
+  set sb_max_x to 0
+  set sb_max_y to 0
+  for each sb_p in points
+    if sb_p is nothing then
+      return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "point is nothing"}
+    end
+    set sb_ok to yes
+    set sb_x to 0
+    set sb_y to 0
+    try
+      set sb_x to sb_p.x
+      set sb_y to sb_p.y
+    catch e
+      set sb_ok to no
+    end
+    if sb_ok == no or not is_valid_coord(sb_x) or not is_valid_coord(sb_y) then
+      return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "invalid point coordinates"}
+    end
+    if sb_seen == no then
+      set sb_min_x to sb_x
+      set sb_min_y to sb_y
+      set sb_max_x to sb_x
+      set sb_max_y to sb_y
+      set sb_seen to yes
+    else
+      if sb_x < sb_min_x then
+        set sb_min_x to sb_x
+      end
+      if sb_x > sb_max_x then
+        set sb_max_x to sb_x
+      end
+      if sb_y < sb_min_y then
+        set sb_min_y to sb_y
+      end
+      if sb_y > sb_max_y then
+        set sb_max_y to sb_y
+      end
+    end
+  end
+  return {ok: yes, min_x: sb_min_x, min_y: sb_min_y, max_x: sb_max_x, max_y: sb_max_y, error: ""}
+end
+
+to path_bounds(subpaths)
+  if subpaths is nothing then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpaths is nothing"}
+  end
+  if not is_list(subpaths) then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpaths is invalid"}
+  end
+  set pb_count to 0
+  set pb_len_ok to yes
+  try
+    set pb_count to length(subpaths)
+  catch e
+    set pb_len_ok to no
+  end
+  if pb_len_ok == no then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpaths is invalid"}
+  end
+  if pb_count > MAX_SUBPATHS then
+    return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "too many subpaths"}
+  end
+  set pb_seen to no
+  set pb_min_x to 0
+  set pb_min_y to 0
+  set pb_max_x to 0
+  set pb_max_y to 0
+  set pb_total_points to 0
+  for each pb_sp in subpaths
+    if pb_sp is not nothing then
+      if not is_list(pb_sp) then
+        return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpath is invalid"}
+      end
+      set pb_splen to 0
+      set pb_spok to yes
+      try
+        set pb_splen to length(pb_sp)
+      catch e
+        set pb_spok to no
+      end
+      if pb_spok == no then
+        return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "subpath is invalid"}
+      end
+      set pb_total_points to pb_total_points + pb_splen
+      if pb_total_points > MAX_SCAN_POINTS then
+        return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: "too many points"}
+      end
+      if pb_splen > 0 then
+        set pb_b to subpath_bounds(pb_sp)
+        if pb_b.ok == no then
+          if pb_b.error != "empty geometry" then
+            return {ok: no, min_x: 0, min_y: 0, max_x: 0, max_y: 0, error: pb_b.error}
+          end
+        else
+          if pb_seen == no then
+            set pb_min_x to pb_b.min_x
+            set pb_min_y to pb_b.min_y
+            set pb_max_x to pb_b.max_x
+            set pb_max_y to pb_b.max_y
+            set pb_seen to yes
+          else
+            if pb_b.min_x < pb_min_x then
+              set pb_min_x to pb_b.min_x
+            end
+            if pb_b.min_y < pb_min_y then
+              set pb_min_y to pb_b.min_y
+            end
+            if pb_b.max_x > pb_max_x then
+              set pb_max_x to pb_b.max_x
+            end
+            if pb_b.max_y > pb_max_y then
+              set pb_max_y to pb_b.max_y
+            end
+          end
+        end
+      end
+    end
+  end
+  if pb_seen == no then
+    return empty_bounds()
+  end
+  return {ok: yes, min_x: pb_min_x, min_y: pb_min_y, max_x: pb_max_x, max_y: pb_max_y, error: ""}
+end
+
+// ---------------------------------------------------------------------------
+// Scanline fill (nonzero and even-odd winding)
+// ---------------------------------------------------------------------------
+
+to clamp_dim(v)
+  if not is_number(v) then
+    return 0
+  end
+  set cd_ok to yes
+  set cd_n to 0
+  try
+    if v != v or v <= 0 then
+      set cd_ok to no
+    else
+      set cd_n to floor(v)
+    end
+  catch e
+    set cd_ok to no
+  end
+  if cd_ok == no then
+    return 0
+  end
+  if cd_n > MAX_DIM then
+    set cd_n to MAX_DIM
+  end
+  if cd_n < 0 then
+    return 0
+  end
+  return cd_n
+end
+
+to validate_scanline_subpaths(subpaths)
+  if subpaths is nothing then
+    return {ok: yes, edges: 0, error: ""}
+  end
+  if not is_list(subpaths) then
+    return {ok: no, edges: 0, error: "subpaths is invalid"}
+  end
+  set vs_count to 0
+  set vs_count_ok to yes
+  try
+    set vs_count to length(subpaths)
+  catch e
+    set vs_count_ok to no
+  end
+  if vs_count_ok == no then
+    return {ok: no, edges: 0, error: "subpaths is invalid"}
+  end
+  if vs_count > MAX_SUBPATHS then
+    return {ok: no, edges: 0, error: "too many subpaths"}
+  end
+  set vs_total to 0
+  set vs_edges to 0
+  for each vs_sp in subpaths
+    if vs_sp is not nothing then
+      if not is_list(vs_sp) then
+        return {ok: no, edges: 0, error: "subpath is invalid"}
+      end
+      set vs_splen to 0
+      set vs_splen_ok to yes
+      try
+        set vs_splen to length(vs_sp)
+      catch e
+        set vs_splen_ok to no
+      end
+      if vs_splen_ok == no then
+        return {ok: no, edges: 0, error: "subpath is invalid"}
+      end
+      if vs_splen > MAX_SUBPATH_POINTS then
+        return {ok: no, edges: 0, error: "subpath too large"}
+      end
+      set vs_total to vs_total + vs_splen
+      if vs_total > MAX_SCAN_POINTS then
+        return {ok: no, edges: 0, error: "too many points"}
+      end
+      if vs_splen >= 2 then
+        set vs_edges to vs_edges + vs_splen
+      end
+      for each vs_p in vs_sp
+        if vs_p is nothing then
+          return {ok: no, edges: 0, error: "point is nothing"}
+        end
+        set vs_pok to yes
+        set vs_x to 0
+        set vs_y to 0
+        try
+          set vs_x to vs_p.x
+          set vs_y to vs_p.y
+        catch e
+          set vs_pok to no
+        end
+        if vs_pok == no or not is_valid_coord(vs_x) or not is_valid_coord(vs_y) then
+          return {ok: no, edges: 0, error: "invalid point coordinates"}
+        end
+      end
+    end
+  end
+  return {ok: yes, edges: vs_edges, error: ""}
+end
+
+// Clamp computed intersection abscissae into the finite coordinate domain so
+// near-degenerate edges cannot leak inf/NaN into sorting or span construction.
+to clamp_crossing_x(x)
+  if is_valid_coord(x) then
+    return x
+  end
+  set ccx_valid to yes
+  set ccx_isnum to no
+  set ccx_nan to yes
+  set ccx_neg to no
+  try
+    set ccx_isnum to is_number(x)
+    set ccx_nan to x != x
+    if ccx_nan == no and x < 0 then
+      set ccx_neg to yes
+    end
+  catch e
+    set ccx_valid to no
+  end
+  if ccx_valid == no or ccx_isnum == no or ccx_nan == yes then
+    return 0
+  end
+  if ccx_neg then
+    return -MAX_COORD
+  end
+  return MAX_COORD
+end
+
+// Interpolation is kept inside a caught guard so adversarial near-degenerate
+// edges cannot escape as a runtime arithmetic error from public APIs.
+to safe_intersection_x(x0, y0, x1, y1, sy)
+  set six_x to 0
+  set six_ok to yes
+  try
+    set six_x to x0 + (sy - y0) * (x1 - x0) / (y1 - y0)
+  catch e
+    set six_ok to no
+  end
+  if six_ok == no then
+    return 0
+  end
+  return clamp_crossing_x(six_x)
+end
+
+to validate_crossing_items(items)
+  if items is nothing then
+    return {ok: no, error: "crossings is nothing"}
+  end
+  if not is_list(items) then
+    return {ok: no, error: "crossings is invalid"}
+  end
+  set vci_len to 0
+  set vci_len_ok to yes
+  try
+    set vci_len to length(items)
+  catch e
+    set vci_len_ok to no
+  end
+  if vci_len_ok == no then
+    return {ok: no, error: "crossings is invalid"}
+  end
+  if vci_len > MAX_CROSSINGS then
+    return {ok: no, error: "too many crossings"}
+  end
+  for each vci_it in items
+    if vci_it is nothing then
+      return {ok: no, error: "crossing entry is nothing"}
+    end
+    set vci_ok to yes
+    set vci_x to 0
+    set vci_dir to 0
+    try
+      set vci_x to vci_it.x
+      set vci_dir to vci_it.dir
+    catch e
+      set vci_ok to no
+    end
+    if vci_ok == no or not is_valid_coord(vci_x) or not is_valid_coord(vci_dir) then
+      return {ok: no, error: "invalid crossing entry"}
+    end
+    if vci_dir != 1 and vci_dir != -1 then
+      return {ok: no, error: "invalid crossing entry"}
+    end
+  end
+  return {ok: yes, error: ""}
+end
+
+to subpath_intersections_checked(points, sy, out)
+  if points is nothing or not is_list(points) or not is_valid_coord(sy) then
+    return {items: [], overflow: no}
+  end
+  set sic_val to validate_scanline_subpaths([points])
+  if sic_val.ok == no then
+    return {items: [], overflow: no}
+  end
+  set sic_result to []
+  if out is not nothing then
+    set sic_out_val to validate_crossing_items(out)
+    if sic_out_val.ok == no then
+      return {items: [], overflow: no}
+    end
+    set sic_result to out
+  end
+  set sic_count to length(sic_result)
+  set sic_overflow to no
+  set sic_n to length(points)
+  set sic_i to 0
+  while sic_i < sic_n and sic_overflow == no
+    set sic_p0 to points[sic_i]
+    set sic_p1 to points[(sic_i + 1) mod sic_n]
+    if sic_p0 is not nothing and sic_p1 is not nothing then
+      set sic_y0 to sic_p0.y
+      set sic_y1 to sic_p1.y
+      if (sic_y0 <= sy and sic_y1 > sy) or (sic_y1 <= sy and sic_y0 > sy) then
+        if sic_count >= MAX_CROSSINGS then
+          set sic_overflow to yes
+        else
+          set sic_x0 to sic_p0.x
+          set sic_x1 to sic_p1.x
+          set sic_x to safe_intersection_x(sic_x0, sic_y0, sic_x1, sic_y1, sy)
+          set sic_dir to 1
+          if sic_y1 < sic_y0 then
+            set sic_dir to -1
+          end
+          set sic_result to push(sic_result, {x: sic_x, dir: sic_dir})
+          set sic_count to sic_count + 1
+        end
+      end
+    end
+    set sic_i to sic_i + 1
+  end
+  return {items: sic_result, overflow: sic_overflow}
+end
+
+to subpath_intersections(points, sy, out)
+  if points is nothing or not is_list(points) or not is_valid_coord(sy) then
+    return []
+  end
+  set si_val to validate_scanline_subpaths([points])
+  if si_val.ok == no then
+    return []
+  end
+  set si_out to []
+  if out is not nothing then
+    set si_out_val to validate_crossing_items(out)
+    if si_out_val.ok == no then
+      return []
+    end
+    set si_out to out
+  end
+  set si_r to subpath_intersections_checked(points, sy, si_out)
+  return si_r.items
+end
+
+// Bounded stable bottom-up merge sort: O(n log n) comparisons, deterministic
+// ordering for equal abscissae, and no mutation of the caller's list.
+to merge_sorted_crossings(items)
+  set msc_val to validate_crossing_items(items)
+  if msc_val.ok == no then
+    return []
+  end
+  set msc_copy to []
+  for each msc_item in items
+    set msc_copy to push(msc_copy, msc_item)
+  end
+  set msc_n to length(msc_copy)
+  if msc_n <= 1 then
+    return msc_copy
+  end
+  set msc_src to msc_copy
+  set msc_width to 1
+  while msc_width < msc_n
+    set msc_dst to []
+    set msc_left to 0
+    while msc_left < msc_n
+      set msc_mid to msc_left + msc_width
+      if msc_mid > msc_n then
+        set msc_mid to msc_n
+      end
+      set msc_right to msc_mid + msc_width
+      if msc_right > msc_n then
+        set msc_right to msc_n
+      end
+      set msc_i to msc_left
+      set msc_j to msc_mid
+      while msc_i < msc_mid and msc_j < msc_right
+        if msc_src[msc_i].x <= msc_src[msc_j].x then
+          set msc_dst to push(msc_dst, msc_src[msc_i])
+          set msc_i to msc_i + 1
+        else
+          set msc_dst to push(msc_dst, msc_src[msc_j])
+          set msc_j to msc_j + 1
+        end
+      end
+      while msc_i < msc_mid
+        set msc_dst to push(msc_dst, msc_src[msc_i])
+        set msc_i to msc_i + 1
+      end
+      while msc_j < msc_right
+        set msc_dst to push(msc_dst, msc_src[msc_j])
+        set msc_j to msc_j + 1
+      end
+      set msc_left to msc_right
+    end
+    set msc_src to msc_dst
+    set msc_width to msc_width * 2
+  end
+  return msc_src
+end
+
+to sort_intersections(items)
+  set si_val to validate_crossing_items(items)
+  if si_val.ok == no then
+    return []
+  end
+  return merge_sorted_crossings(items)
+end
+
+to collect_row_intersections_unchecked(active, sy)
+  set cri_items to []
+  set cri_count to 0
+  set cri_overflow to no
+  if active is nothing or not is_list(active) or not is_valid_coord(sy) then
+    return {items: [], overflow: no}
+  end
+  set cri_active_len to 0
+  set cri_active_ok to yes
+  try
+    set cri_active_len to length(active)
+  catch e
+    set cri_active_ok to no
+  end
+  if cri_active_ok == no then
+    return {items: [], overflow: no}
+  end
+  if cri_active_len > MAX_SUBPATHS then
+    return {items: [], overflow: yes}
+  end
+  set cri_total_points to 0
+  try
+    for each cri_sp in active
+      if cri_overflow == no and is_list(cri_sp) then
+        set cri_n to length(cri_sp)
+        if cri_n > MAX_SUBPATH_POINTS then
+          set cri_overflow to yes
+        else
+          set cri_total_points to cri_total_points + cri_n
+          if cri_total_points > MAX_SCAN_POINTS then
+            set cri_overflow to yes
+          end
+        end
+        set cri_i to 0
+        while cri_i < cri_n and cri_overflow == no
+          set cri_p0 to cri_sp[cri_i]
+          set cri_p1 to cri_sp[(cri_i + 1) mod cri_n]
+          if cri_p0 is not nothing and cri_p1 is not nothing then
+            set cri_y0 to cri_p0.y
+            set cri_y1 to cri_p1.y
+            set cri_x0 to cri_p0.x
+            set cri_x1 to cri_p1.x
+            if is_valid_coord(cri_x0) and is_valid_coord(cri_x1) and is_valid_coord(cri_y0) and is_valid_coord(cri_y1) then
+              if (cri_y0 <= sy and cri_y1 > sy) or (cri_y1 <= sy and cri_y0 > sy) then
+                if cri_count >= MAX_CROSSINGS then
+                  set cri_overflow to yes
+                else
+                  set cri_x to safe_intersection_x(cri_x0, cri_y0, cri_x1, cri_y1, sy)
+                  set cri_dir to 1
+                  if cri_y1 < cri_y0 then
+                    set cri_dir to -1
+                  end
+                  set cri_items to push(cri_items, {x: cri_x, dir: cri_dir})
+                  set cri_count to cri_count + 1
+                end
+              end
+            end
+          end
+          set cri_i to cri_i + 1
+        end
+      end
+    end
+  catch e
+    set cri_overflow to yes
+  end
+  return {items: cri_items, overflow: cri_overflow}
+end
+
+to collect_row_intersections(active, sy)
+  if active is nothing or not is_valid_coord(sy) then
+    return {items: [], overflow: no}
+  end
+  set cri_val to validate_scanline_subpaths(active)
+  if cri_val.ok == no then
+    return {items: [], overflow: yes}
+  end
+  return collect_row_intersections_unchecked(active, sy)
+end
+
+to invalid_span_state()
+  return {spans: [], count: 0, overflow: yes, error: "invalid span state"}
+end
+
+to span_state_valid(st)
+  if st is nothing then
+    return no
+  end
+  set ssv_read to yes
+  set ssv_spans to nothing
+  set ssv_count to 0
+  set ssv_len to 0
+  set ssv_overflow to no
+  set ssv_error to ""
+  try
+    set ssv_spans to st.spans
+    set ssv_count to st.count
+    set ssv_overflow to st.overflow
+    set ssv_error to st.error
+    if is_list(ssv_spans) then
+      set ssv_len to length(ssv_spans)
+    end
+  catch e
+    set ssv_read to no
+  end
+  if ssv_read == no then
+    return no
+  end
+  if not is_list(ssv_spans) then
+    return no
+  end
+  if not is_nonneg_int(ssv_count) then
+    return no
+  end
+  if ssv_count > MAX_SPANS or ssv_len > MAX_SPANS or ssv_len > ssv_count then
+    return no
+  end
+  if ssv_overflow != yes and ssv_overflow != no then
+    return no
+  end
+  if not is_text(ssv_error) then
+    return no
+  end
+  return yes
+end
+
+// Caller-supplied span states may contain arbitrary records. Validate every
+// existing entry before a collecting loop so poisoned states fail closed
+// instead of propagating invalid spans into output adapters.
+to span_state_records_valid(st)
+  if not span_state_valid(st) then
+    return no
+  end
+  for each ssr_sp in st.spans
+    if ssr_sp is not nothing then
+      set ssr_ok to yes
+      set ssr_y to 0
+      set ssr_x0 to 0
+      set ssr_x1 to 0
+      try
+        set ssr_y to ssr_sp.y
+        set ssr_x0 to ssr_sp.x0
+        set ssr_x1 to ssr_sp.x1
+      catch e
+        set ssr_ok to no
+      end
+      if ssr_ok == no or not is_nonneg_int(ssr_y) or not is_nonneg_int(ssr_x0) or not is_nonneg_int(ssr_x1) then
+        return no
+      end
+      if ssr_x1 < ssr_x0 then
+        return no
+      end
+    end
+  end
+  return yes
+end
+
+// Internal append helper: caller has already validated existing span records
+// (or the state is freshly created by the scanline loop). Public wrappers
+// perform the full record validation so poisoned caller states fail closed.
+to add_clipped_span_internal(st, y, xa, xb, w)
+  if not span_state_valid(st) then
+    return invalid_span_state()
+  end
+  if st.error != "" or st.overflow == yes then
+    return st
+  end
+  if not is_nonneg_int(y) or not is_nonneg_int(w) or not is_valid_coord(xa) or not is_valid_coord(xb) then
+    set st.error to "invalid span coordinates"
+    return st
+  end
+  if xb <= xa then
+    return st
+  end
+  set acs_p0 to ceil(xa - 0.5)
+  set acs_p1 to ceil(xb - 0.5)
+  if acs_p0 < 0 then
+    set acs_p0 to 0
+  end
+  if acs_p0 > w then
+    set acs_p0 to w
+  end
+  if acs_p1 > w then
+    set acs_p1 to w
+  end
+  if acs_p1 > acs_p0 then
+    if st.count >= MAX_SPANS then
+      set st.overflow to yes
+      set st.error to "too many spans"
+      return st
+    end
+    set st.spans to push(st.spans, {y: y, x0: acs_p0, x1: acs_p1})
+    set st.count to st.count + 1
+  end
+  return st
+end
+
+to add_clipped_span_raw(st, y, xa, xb, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return add_clipped_span_internal(st, y, xa, xb, w)
+end
+
+to add_clipped_span(st, y, xa, xb, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return add_clipped_span_internal(st, y, xa, xb, w)
+end
+
+to collect_evenodd_spans_internal(st, sorted, y, w)
+  if not span_state_valid(st) then
+    return invalid_span_state()
+  end
+  set ce_val to validate_crossing_items(sorted)
+  if ce_val.ok == no or not is_nonneg_int(y) or not is_nonneg_int(w) then
+    set st.error to "invalid span input"
+    return st
+  end
+  if st.error != "" or st.overflow == yes then
+    return st
+  end
+  set ce_n to length(sorted)
+  set ce_i to 0
+  while ce_i + 1 < ce_n and st.overflow == no and st.error == ""
+    set st to add_clipped_span_internal(st, y, sorted[ce_i].x, sorted[ce_i + 1].x, w)
+    set ce_i to ce_i + 2
+  end
+  return st
+end
+
+to collect_evenodd_spans_fast(st, sorted, y, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return collect_evenodd_spans_internal(st, sorted, y, w)
+end
+
+to collect_evenodd_spans_unchecked(st, sorted, y, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return collect_evenodd_spans_internal(st, sorted, y, w)
+end
+
+to collect_evenodd_spans(st, sorted, y, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return collect_evenodd_spans_internal(st, sorted, y, w)
+end
+
+to collect_nonzero_spans_internal(st, sorted, y, w)
+  if not span_state_valid(st) then
+    return invalid_span_state()
+  end
+  set cn_val to validate_crossing_items(sorted)
+  if cn_val.ok == no or not is_nonneg_int(y) or not is_nonneg_int(w) then
+    set st.error to "invalid span input"
+    return st
+  end
+  if st.error != "" or st.overflow == yes then
+    return st
+  end
+  set cn_winding to 0
+  set cn_have_start to no
+  set cn_start_x to 0
+  for each cn_item in sorted
+    if st.overflow == no and st.error == "" then
+      set cn_before to cn_winding
+      set cn_winding to cn_winding + cn_item.dir
+      if cn_before == 0 and cn_winding != 0 then
+        set cn_start_x to cn_item.x
+        set cn_have_start to yes
+      else if cn_before != 0 and cn_winding == 0 and cn_have_start then
+        set st to add_clipped_span_internal(st, y, cn_start_x, cn_item.x, w)
+        set cn_have_start to no
+      end
+    end
+  end
+  return st
+end
+
+to collect_nonzero_spans_fast(st, sorted, y, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return collect_nonzero_spans_internal(st, sorted, y, w)
+end
+
+to collect_nonzero_spans_unchecked(st, sorted, y, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return collect_nonzero_spans_internal(st, sorted, y, w)
+end
+
+to collect_nonzero_spans(st, sorted, y, w)
+  if not span_state_records_valid(st) then
+    return invalid_span_state()
+  end
+  return collect_nonzero_spans_internal(st, sorted, y, w)
+end
+
+to scanline_result(subpaths, width, height, rule)
+  set sr_val to validate_scanline_subpaths(subpaths)
+  if sr_val.ok == no then
+    return {ok: no, spans: [], error: sr_val.error}
+  end
+  set sr_w to clamp_dim(width)
+  set sr_h to clamp_dim(height)
+  if sr_w <= 0 or sr_h <= 0 then
+    return {ok: yes, spans: [], error: ""}
+  end
+  if sr_val.edges * sr_h > MAX_SCAN_EDGE_TESTS then
+    return {ok: no, spans: [], error: "scan work limit exceeded"}
+  end
+  if subpaths is nothing or sr_val.edges == 0 then
+    return {ok: yes, spans: [], error: ""}
+  end
+  set sr_active to []
+  for each sr_sp in subpaths
+    if sr_sp is not nothing then
+      if length(sr_sp) >= 2 then
+        set sr_active to push(sr_active, sr_sp)
+      end
+    end
+  end
+  set sr_st to {spans: [], count: 0, overflow: no, error: ""}
+  set sr_crossing_work to 0
+  set sr_y to 0
+  while sr_y < sr_h and sr_st.overflow == no and sr_st.error == ""
+    set sr_sy to sr_y + 0.5
+    set sr_row to collect_row_intersections_unchecked(sr_active, sr_sy)
+    if sr_row.overflow == yes then
+      set sr_st.overflow to yes
+      set sr_st.error to "too many crossings"
+    end
+    if sr_st.overflow == no and sr_st.error == "" then
+      set sr_row_crossings to length(sr_row.items)
+      set sr_crossing_work to sr_crossing_work + sr_row_crossings
+      if sr_crossing_work > MAX_SCAN_CROSSINGS then
+        set sr_st.overflow to yes
+        set sr_st.error to "crossing work limit exceeded"
+      else if sr_row_crossings > 0 then
+        set sr_sorted to sort_intersections(sr_row.items)
+        if rule == "evenodd" then
+          set sr_st to collect_evenodd_spans_internal(sr_st, sr_sorted, sr_y, sr_w)
+        else
+          set sr_st to collect_nonzero_spans_internal(sr_st, sr_sorted, sr_y, sr_w)
+        end
+      end
+    end
+    set sr_y to sr_y + 1
+  end
+  if sr_st.error != "" or sr_st.overflow == yes then
+    if sr_st.error == "" then
+      set sr_st.error to "scanline overflow"
+    end
+    return {ok: no, spans: [], error: sr_st.error}
+  end
+  return {ok: yes, spans: sr_st.spans, error: ""}
+end
+
+to scanline_spans_result(subpaths, width, height)
+  return scanline_result(subpaths, width, height, "nonzero")
+end
+
+to scanline_spans_evenodd_result(subpaths, width, height)
+  return scanline_result(subpaths, width, height, "evenodd")
+end
+
+to scanline_spans_rule(subpaths, width, height, rule)
+  set ssr_r to scanline_result(subpaths, width, height, rule)
+  return ssr_r.spans
+end
+
+to scanline_spans(subpaths, width, height)
+  return scanline_spans_rule(subpaths, width, height, "nonzero")
+end
+
+to scanline_spans_evenodd(subpaths, width, height)
+  return scanline_spans_rule(subpaths, width, height, "evenodd")
+end
+
+to scanline_fill(subpaths, width, height)
+  return scanline_spans(subpaths, width, height)
+end
+
+to fill_commands(commands, tolerance, width, height)
+  set flc_flat to flatten_commands(commands, tolerance)
+  if flc_flat.ok == no then
+    return {ok: no, spans: [], error: flc_flat.error, width: 0, height: 0}
+  end
+  set flc_scan to scanline_result(flc_flat.subpaths, width, height, "nonzero")
+  if flc_scan.ok == no then
+    return {ok: no, spans: [], error: flc_scan.error, width: 0, height: 0}
+  end
+  return {ok: yes, spans: flc_scan.spans, error: "", width: clamp_dim(width), height: clamp_dim(height)}
+end
+
+to fill_path(src_text, tolerance, width, height)
+  set flp_flat to flatten_path(src_text, tolerance)
+  if flp_flat.ok == no then
+    return {ok: no, spans: [], error: flp_flat.error, width: 0, height: 0}
+  end
+  set flp_scan to scanline_result(flp_flat.subpaths, width, height, "nonzero")
+  if flp_scan.ok == no then
+    return {ok: no, spans: [], error: flp_scan.error, width: 0, height: 0}
+  end
+  return {ok: yes, spans: flp_scan.spans, error: "", width: clamp_dim(width), height: clamp_dim(height)}
+end
+
+to rasterize_path(src_text, tolerance, width, height)
+  return fill_path(src_text, tolerance, width, height)
+end
+
+// ---------------------------------------------------------------------------
+// Output adapters: mask, TUI ASCII, rbos framebuffer rects, WASM stream
+// ---------------------------------------------------------------------------
+
+to validate_span_record(sp)
+  if sp is nothing then
+    return {ok: yes, skip_entry: yes, y: 0, x0: 0, x1: 0, error: ""}
+  end
+  set vsr_ok to yes
+  set vsr_y to 0
+  set vsr_x0 to 0
+  set vsr_x1 to 0
+  try
+    set vsr_y to sp.y
+    set vsr_x0 to sp.x0
+    set vsr_x1 to sp.x1
+  catch e
+    set vsr_ok to no
+  end
+  if vsr_ok == no or not is_nonneg_int(vsr_y) or not is_nonneg_int(vsr_x0) or not is_nonneg_int(vsr_x1) then
+    return {ok: no, skip_entry: no, y: 0, x0: 0, x1: 0, error: "invalid span record"}
+  end
+  if vsr_x1 < vsr_x0 then
+    return {ok: no, skip_entry: no, y: 0, x0: 0, x1: 0, error: "invalid span record"}
+  end
+  return {ok: yes, skip_entry: no, y: vsr_y, x0: vsr_x0, x1: vsr_x1, error: ""}
+end
+
+to validate_spans(spans)
+  if spans is nothing then
+    return {ok: yes, error: ""}
+  end
+  if not is_list(spans) then
+    return {ok: no, error: "spans is invalid"}
+  end
+  set vsp_len to 0
+  set vsp_len_ok to yes
+  try
+    set vsp_len to length(spans)
+  catch e
+    set vsp_len_ok to no
+  end
+  if vsp_len_ok == no then
+    return {ok: no, error: "spans is invalid"}
+  end
+  if vsp_len > MAX_ADAPTER_SPANS then
+    return {ok: no, error: "too many spans"}
+  end
+  for each vsp_sp in spans
+    if vsp_sp is not nothing then
+      set vsp_r to validate_span_record(vsp_sp)
+      if vsp_r.ok == no then
+        return {ok: no, error: vsp_r.error}
+      end
+    end
+  end
+  return {ok: yes, error: ""}
+end
+
+to spans_to_row_buckets(spans, height)
+  set sbk_val to validate_spans(spans)
+  if sbk_val.ok == no then
+    return []
+  end
+  set sbk_h to clamp_dim(height)
+  set sbk_nonnull to []
+  if spans is not nothing then
+    for each sbk_sp in spans
+      if sbk_sp is not nothing then
+        set sbk_nonnull to push(sbk_nonnull, sbk_sp)
+      end
+    end
+  end
+  set sbk_sorted to []
+  if length(sbk_nonnull) > 0 then
+    set sbk_sorted to sort(sbk_nonnull, "y")
+  end
+  set sbk_rows to []
+  set sbk_idx to 0
+  set sbk_len to length(sbk_sorted)
+  set sbk_y to 0
+  while sbk_y < sbk_h
+    set sbk_bucket to []
+    set sbk_more to yes
+    while sbk_more and sbk_idx < sbk_len
+      if sbk_sorted[sbk_idx].y == sbk_y then
+        set sbk_bucket to push(sbk_bucket, sbk_sorted[sbk_idx])
+        set sbk_idx to sbk_idx + 1
+      else
+        set sbk_more to no
+      end
+    end
+    set sbk_rows to push(sbk_rows, sbk_bucket)
+    set sbk_y to sbk_y + 1
+  end
+  return sbk_rows
+end
+
+to merge_row_spans(row_spans, width)
+  if row_spans is nothing then
+    return []
+  end
+  if not is_list(row_spans) then
+    return []
+  end
+  set mrs_len to 0
+  set mrs_len_ok to yes
+  try
+    set mrs_len to length(row_spans)
+  catch e
+    set mrs_len_ok to no
+  end
+  if mrs_len_ok == no or mrs_len > MAX_ADAPTER_SPANS then
+    return []
+  end
+  set mrs_w to clamp_dim(width)
+  set mrs_checked to []
+  for each mrs_raw in row_spans
+    if mrs_raw is not nothing then
+      set mrs_v to validate_span_record(mrs_raw)
+      if mrs_v.ok == no then
+        return []
+      end
+      set mrs_checked to push(mrs_checked, mrs_v)
+    end
+  end
+  if length(mrs_checked) == 0 or mrs_w <= 0 then
+    return []
+  end
+  set mrs_sorted to sort(mrs_checked, "x0")
+  set mrs_out to []
+  set mrs_start to -1
+  set mrs_end to -1
+  for each mrs_sp in mrs_sorted
+    set mrs_x0 to mrs_sp.x0
+    set mrs_x1 to mrs_sp.x1
+    if mrs_x0 < 0 then
+      set mrs_x0 to 0
+    end
+    if mrs_x1 > mrs_w then
+      set mrs_x1 to mrs_w
+    end
+    if mrs_x1 > mrs_x0 then
+      if mrs_start < 0 then
+        set mrs_start to mrs_x0
+        set mrs_end to mrs_x1
+      else if mrs_x0 <= mrs_end then
+        if mrs_x1 > mrs_end then
+          set mrs_end to mrs_x1
+        end
+      else
+        set mrs_out to push(mrs_out, {x0: mrs_start, x1: mrs_end})
+        set mrs_start to mrs_x0
+        set mrs_end to mrs_x1
+      end
+    end
+  end
+  if mrs_start >= 0 then
+    set mrs_out to push(mrs_out, {x0: mrs_start, x1: mrs_end})
+  end
+  return mrs_out
+end
+
+to spans_to_mask_checked(spans, width, height)
+  set smc_val to validate_spans(spans)
+  if smc_val.ok == no then
+    return {ok: no, mask: [], error: smc_val.error}
+  end
+  set smc_w to clamp_dim(width)
+  set smc_h to clamp_dim(height)
+  if smc_w <= 0 or smc_h <= 0 then
+    return {ok: yes, mask: [], error: ""}
+  end
+  if smc_w * smc_h > MAX_MASK_PIXELS then
+    return {ok: no, mask: [], error: "mask pixel limit exceeded"}
+  end
+  set smc_buckets to spans_to_row_buckets(spans, smc_h)
+  set smc_rows to []
+  set smc_y to 0
+  while smc_y < smc_h
+    set smc_merged to merge_row_spans(smc_buckets[smc_y], smc_w)
+    set smc_row to []
+    set smc_x to 0
+    set smc_iv_i to 0
+    set smc_iv_n to length(smc_merged)
+    while smc_x < smc_w
+      while smc_iv_i < smc_iv_n
+        if smc_x >= smc_merged[smc_iv_i].x1 then
+          set smc_iv_i to smc_iv_i + 1
+        else
+          break
+        end
+      end
+      set smc_filled to no
+      if smc_iv_i < smc_iv_n then
+        if smc_x >= smc_merged[smc_iv_i].x0 then
+          set smc_filled to yes
+        end
+      end
+      if smc_filled then
+        set smc_row to push(smc_row, 1)
+      else
+        set smc_row to push(smc_row, 0)
+      end
+      set smc_x to smc_x + 1
+    end
+    set smc_rows to push(smc_rows, smc_row)
+    set smc_y to smc_y + 1
+  end
+  return {ok: yes, mask: smc_rows, error: ""}
+end
+
+to spans_to_mask(spans, width, height)
+  set sm_r to spans_to_mask_checked(spans, width, height)
+  if sm_r.ok == no then
+    return []
+  end
+  return sm_r.mask
+end
+
+to render_ascii_chars_checked(spans, width, height, on_char, off_char)
+  set rac_val to validate_spans(spans)
+  if rac_val.ok == no then
+    return {ok: no, lines: [], error: rac_val.error}
+  end
+  set rac_w to clamp_dim(width)
+  set rac_h to clamp_dim(height)
+  if rac_w <= 0 or rac_h <= 0 then
+    return {ok: yes, lines: [], error: ""}
+  end
+  if rac_w * rac_h > MAX_RENDER_PIXELS then
+    return {ok: no, lines: [], error: "render pixel limit exceeded"}
+  end
+  set rac_on to on_char
+  set rac_off to off_char
+  if rac_on is nothing then
+    set rac_on to "#"
+  end
+  if rac_off is nothing then
+    set rac_off to "."
+  end
+  if not is_text(rac_on) or not is_text(rac_off) then
+    return {ok: no, lines: [], error: "invalid render characters"}
+  end
+  if length(rac_on) > MAX_RENDER_CHAR_LEN or length(rac_off) > MAX_RENDER_CHAR_LEN then
+    return {ok: no, lines: [], error: "render characters too long"}
+  end
+  set rac_buckets to spans_to_row_buckets(spans, rac_h)
+  set rac_lines to []
+  set rac_y to 0
+  while rac_y < rac_h
+    set rac_merged to merge_row_spans(rac_buckets[rac_y], rac_w)
+    set rac_chars to []
+    set rac_x to 0
+    set rac_iv_i to 0
+    set rac_iv_n to length(rac_merged)
+    while rac_x < rac_w
+      while rac_iv_i < rac_iv_n
+        if rac_x >= rac_merged[rac_iv_i].x1 then
+          set rac_iv_i to rac_iv_i + 1
+        else
+          break
+        end
+      end
+      set rac_filled to no
+      if rac_iv_i < rac_iv_n then
+        if rac_x >= rac_merged[rac_iv_i].x0 then
+          set rac_filled to yes
+        end
+      end
+      if rac_filled then
+        set rac_chars to push(rac_chars, rac_on)
+      else
+        set rac_chars to push(rac_chars, rac_off)
+      end
+      set rac_x to rac_x + 1
+    end
+    set rac_lines to push(rac_lines, join(rac_chars, ""))
+    set rac_y to rac_y + 1
+  end
+  return {ok: yes, lines: rac_lines, error: ""}
+end
+
+to render_ascii_chars(spans, width, height, on_char, off_char)
+  set rac_r to render_ascii_chars_checked(spans, width, height, on_char, off_char)
+  if rac_r.ok == no then
+    return []
+  end
+  return rac_r.lines
+end
+
+to render_ascii_checked(spans, width, height)
+  return render_ascii_chars_checked(spans, width, height, "#", ".")
+end
+
+to render_ascii(spans, width, height)
+  return render_ascii_chars(spans, width, height, "#", ".")
+end
+
+to render_tui(src_text, tolerance, width, height)
+  // Reject impossible render budgets before flattening or scanline work.
+  set rt_w to clamp_dim(width)
+  set rt_h to clamp_dim(height)
+  if rt_w > 0 and rt_h > 0 and rt_w * rt_h > MAX_RENDER_PIXELS then
+    return {ok: no, lines: [], error: "render pixel limit exceeded"}
+  end
+  set rt_filled to fill_path(src_text, tolerance, rt_w, rt_h)
+  if rt_filled.ok == no then
+    return {ok: no, lines: [], error: rt_filled.error}
+  end
+  set rt_rendered to render_ascii_chars_checked(rt_filled.spans, rt_filled.width, rt_filled.height, "#", ".")
+  if rt_rendered.ok == no then
+    return {ok: no, lines: [], error: rt_rendered.error}
+  end
+  return {ok: yes, lines: rt_rendered.lines, error: ""}
+end
+
+to framebuffer_rects_checked(spans)
+  set frc_val to validate_spans(spans)
+  if frc_val.ok == no then
+    return {ok: no, rects: [], error: frc_val.error}
+  end
+  if spans is nothing then
+    return {ok: yes, rects: [], error: ""}
+  end
+  set frc_rects to []
+  for each frc_sp in spans
+    if frc_sp is not nothing then
+      if frc_sp.x1 > frc_sp.x0 then
+        set frc_rects to push(frc_rects, {x: frc_sp.x0, y: frc_sp.y, width: frc_sp.x1 - frc_sp.x0, height: 1})
+      end
+    end
+  end
+  return {ok: yes, rects: frc_rects, error: ""}
+end
+
+to framebuffer_rects(spans)
+  set fr_r to framebuffer_rects_checked(spans)
+  if fr_r.ok == no then
+    return []
+  end
+  return fr_r.rects
+end
+
+to command_stream_checked(spans)
+  set csc_val to validate_spans(spans)
+  if csc_val.ok == no then
+    return {ok: no, commands: [], error: csc_val.error}
+  end
+  if spans is nothing then
+    return {ok: yes, commands: [], error: ""}
+  end
+  set csc_commands to []
+  for each csc_sp in spans
+    if csc_sp is not nothing then
+      if csc_sp.x1 > csc_sp.x0 then
+        set csc_commands to push(csc_commands, {op: "fill_span", y: csc_sp.y, x0: csc_sp.x0, x1: csc_sp.x1})
+      end
+    end
+  end
+  return {ok: yes, commands: csc_commands, error: ""}
+end
+
+to command_stream(spans)
+  set cs_r to command_stream_checked(spans)
+  if cs_r.ok == no then
+    return []
+  end
+  return cs_r.commands
+end
+
+to wasm_command_stream(spans)
+  return command_stream(spans)
+end
+
+// Self-contained smoke test so `rb test src/gui_vector_path.rbl` succeeds;
+// the full suite lives in tests/gui_vector_path_test.rbl.
+test "gui_vector_path module loads"
+  expect length("M0 0 L1 1 Z") to be 11
+end

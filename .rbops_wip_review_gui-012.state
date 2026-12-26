@@ -1,0 +1,61 @@
+ROUND=1
+- **[BLOCKER] Quadratic-time sorting causes attacker-controlled CPU DoS** — `components/gui_vector_path/src/gui_vector_path.rbl:774-796`, `:837-850`, `:864-883`
+  - `insert_intersection` traverses the entire list for every insertion and never breaks, making `sort_intersections` O(n²). With up to `MAX_CROSSINGS = 16384` crossings per scanline (`:19`) and up to 2048 scanlines (`:16`), a small flattened path can trigger billions of interpreted comparisons.
+  - Accepting arbitrary public `subpaths` in `scanline_spans` (`:853-890`) creates an additional unbounded-size vector; no total point/edge budget is enforced outside the flattener.
+
+- **[BLOCKER] Unbounded render/mask adapters permit memory and CPU DoS** — `components/gui_vector_path/src/gui_vector_path.rbl:926-1016`, `:1023-1028`, `:1031-1059`
+  - `spans_to_mask` enforces `MAX_MASK_PIXELS` (`:932-934`), but `render_ascii_chars` / `render_tui` only clamp dimensions to `MAX_DIM` (`:970-975`, `:1023-1028`) and can allocate/render 2048×2048 = 4M cells with no pixel cap.
+  - `spans_to_mask` (`:938-955`), `render_ascii_chars` (`:988-1011`), `framebuffer_rects` (`:1031-1044`), and `command_stream` (`:1046-1059`) accept an unbounded number of span records and perform O(rows × spans + pixels × row-spans) work.
+  - Fix: enforce output-pixel and span-count budgets consistently across all adapters and return structured errors instead of silently returning `[]` (`:932-934`).
+
+- **[MAJOR] Relative commands bypass `MAX_COORD` and allow accumulated overflow** — `components/gui_vector_path/src/gui_vector_path.rbl:137-139`, `:200-202`, `:240-242`, `:286-290`, `:346-352`
+  - Coordinate validation happens only on the parsed token before relative addition. A path such as `M1e12 0 l1e12 0` is accepted (`x = 2e12`), and 2048 relative commands can accumulate to roughly `2e15`, beyond the documented `MAX_COORD` contract (`:11`). This leaks out-of-range geometry into tolerance/flattening/blending logic.
+  - Fix: validate the post-addition coordinate in every relative `m/l/q/c` branch and reject overflow; add unit tests for relative accumulation past ±`MAX_COORD`.
+
+- **[MAJOR] Public geometry APIs lack schema/finite-value validation and can throw or return success on garbage** — `components/gui_vector_path/src/gui_vector_path.rbl:554-607`, `:642-674`, `:746-771`, `:926-1016`, `:1031-1059`
+  - `flatten_commands` reads `fl_cmd.op` and coordinates without checking record shape, numeric type, finiteness, or coordinate bounds (`:554-607`); e.g. a command record missing fields can be accepted or throw unexpectedly.
+  - `subpath_bounds` starts extrema from unchecked `sb_first.x/y` and compares without rejecting `NaN`, strings, or missing fields (`:642-674`); `NaN` returns `ok: yes` with poisoned bounds.
+  - `subpath_intersections` / `scanline_spans_rule` perform arithmetic directly on unchecked point fields (`:746-771`), and `spans_to_mask` / `framebuffer_rects` / `command_stream` do the same on span fields (`:938-955`, `:1031-1056`). Nil is tested, but scalar/non-record/non-finite inputs are not systematically rejected.
+  - Fix: validate every exported API entry point with caught type checks and finite-number/range guards; return `{ok: no, error: ...}` rather than letting runtime errors escape.
+
+- **[MAJOR] Parser accepts malformed SVG separator/ comma grammar, enabling validation bypass** — `components/gui_vector_path/src/gui_vector_path.rbl:54-64`, `:404-411`; `components/gui_vector_path/tests/gui_vector_path_test.rbl:109-120`
+  - `skip_separators` treats commas as unrestricted whitespace, so it accepts leading/trailing/repeated commas, e.g. `parse_path(" , , ")` (`tests:117`), `parse_path("M,,0,,0,,")`, and commas before commands (`"M0 0,L1 1"`). These are not valid SVG path grammar and create parser differentials for callers using this as a validation boundary.
+  - Fix: distinguish whitespace from comma-wsp and allow a comma only between valid numeric arguments; add rejection tests for leading/trailing/double commas and comma-before-command.
+
+- **[MAJOR] Tests codify bad behavior and miss the critical hardening paths** — `components/gui_vector_path/tests/gui_vector_path_test.rbl:109-120`, `:231-245`, `:520-529`, `:543-579`, `:597-627`, `:659-671`
+  - `:117` explicitly asserts malformed comma-only input succeeds.
+  - No tests cover `MAX_CROSSINGS` truncation, `MAX_SPANS` overflow returning `ok: no`, relative-coordinate overflow, malformed/non-finite direct records to `flatten_commands`/`scanline_spans`/`path_bounds`/adapters, oversized `render_tui` caps, or adversarial sort/scan performance.
+  - Bounds checks at `:210` and `:243` allow `<= 4097` while the implementation limit is `MAX_SUBPATH_POINTS = 4096` (`src:13`), masking off-by-one errors.
+  - Fix: add negative tests for every rejected grammar form, post-addition range checks, cap/overflow propagation, malformed-record fuzzing, and bounded-runtime regression tests.
+
+NEEDS_MORE_SLICES: Harden scanline overflow/error propagation, replace O(n²) crossing sorting with bounded sorted/sweep processing, enforce render/mask input and output budgets, validate all public API records/finite coordinates, and correct SVG comma grammar with adversarial regression tests.
+
+VERDICT: NOT CLEAN (BLOCKERS and MAJOR issues remain)
+timestamp=2026-12-24T12:22:08.831Z level=INFO run=346350aa message="Sent HTTP response" http.span=170789 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:22:08.841Z level=INFO run=346350aa message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:22:08.841Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=170929 role=server
+timestamp=2026-12-24T12:22:08.845Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:22:08.845Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:22:08.846Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:22:08.846Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:22:08.848Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:22:08.848Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:22:08.849Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:22:08.849Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:22:08.849Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:22:08.849Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:22:08.849Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:22:08.849Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:22:08.850Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:22:08.850Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:22:08.850Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:22:08.861Z level=INFO run=346350aa message="watcher stopped" path=/etc type=entries http.span=170949 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/ type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home/runner type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.862Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=170950 role=server
+timestamp=2026-12-24T12:22:08.866Z level=INFO run=346350aa message="watcher stopped" path=/home/runner/.opencode type=directory http.span=170954 role=server
