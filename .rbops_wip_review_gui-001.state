@@ -1,0 +1,61 @@
+ROUND=1
+[0m✱ [0mGlob "components/gui_geometry/{src,tests}/**/*" [90m2 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_geometry/src/gui_geometry.rbl 
+[0m→ [0mRead components/gui_geometry/tests/gui_geometry_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_geometry/src/gui_geometry.rbl [90m[limit=1000, offset=1607][0m
+> reviewer · deepseek-v4.1-flash-free
+- **[BLOCKER] Terminal/control injection through TUI text paths.** `sanitize_line` only replaces `\r`, `\n`, and `\t` (`components/gui_geometry/src/gui_geometry.rbl:200-205`). ESC (`\x1b`), ANSI CSI sequences, C0/C1 controls, NUL, BEL, bidi/format characters, and Unicode separators pass through and reach `tui_hit_line` (`:1561-1565`), `render_tui` labels (`:1603-1605`), and layout/color/text fields (`:1517-1526`). An untrusted hitbox ID/color can corrupt terminals or spoof output. Fix by stripping/escaping all control characters (`Cc`/`Cf` as appropriate) before any TUI emission.
+
+- **[BLOCKER] `transform_invert` lies about invertibility and silently returns a clamped, unusable inverse.** `transform_invert` reports `invertible: yes` after `pack_transform` clamps inverse coefficients to `±1e6` (`components/gui_geometry/src/gui_geometry.rbl:1064-1079`, `:917-926`). Example: non-uniform scale with determinant just above `1e-12` has inverse components `>1e6`; the clamp returns the wrong transform, breaking `hitbox_contains`/`hitbox_local_point` (`:1252-1257`, `:1272-1281`). The fixed threshold also rejects valid small uniform scales (e.g. `1e-6`) whose determinant is `1e-12`. Reject inverse components that cannot be represented, or widen the internal inverse range; use relative/scaled epsilon for singularity.
+
+- **[MAJOR] Rotation angles are clamped instead of normalized modulo 2π.** `transform_rotate_rad` clamps to `±2π` and `transform_rotate_deg` feeds degrees into it after sanitizing to `±3600000` (`components/gui_geometry/src/gui_geometry.rbl:1017-1027`). `transform_rotate_deg(450)` becomes exactly `360°` (identity) instead of `90°`; rotated hitboxes/world rects are wrong for any angle outside `[-360,360]`. Reduce modulo `2π` or reject out-of-range input consistently.
+
+- **[MAJOR] Singular non-axis transforms appear active but are never hittable.** `hitbox_is_active` requires only a non-empty transformed bounding box (`components/gui_geometry/src/gui_geometry.rbl:1219-1234`). A singular rank-1 matrix such as `make_transform(1,1,1,1,0,0)` maps a rect to a non-empty diagonal bounding box, so `active` is `yes`; `hitbox_contains` then rejects everything because `transform_invert` is non-invertible (`:1252-1254`, `:1066-1072`). Require an invertible transform in `hitbox_is_active`.
+
+- **[MAJOR] Coordinate domain is inconsistent; derived rects get shifted/clipped incorrectly near `max_coord`.** `sanitize_rect` clamps x/y to `±1e6` independently of width/height (`components/gui_geometry/src/gui_geometry.rbl:273-279`), while `sanitize_layout` permits layout offsets up to `±1e6` plus padding (`:1501-1504`) and `render_rbos_fb` adds layout offset + padding before feeding rects back into `sanitize_rect` (`:1647-1656`). At `layout.x = 1,000,000`, the clip origin `1,000,004` is clamped back to `1,000,000`, allowing up to padding/border-width leakage and drawing items at shifted coordinates; `transform_apply` separately allows `±2e6` (`:1053-1055`). Define one compositional coordinate range and avoid re-sanitizing already-derived geometry.
+
+- **[MAJOR] Unbounded label/color strings enable memory/output amplification.** `safe_text`/`sanitize_line` impose no length cap (`components/gui_geometry/src/gui_geometry.rbl:181-205`); arbitrary-size IDs (`:1164-1165`), scene colors (`:1424-1428`), and layout colors (`:1517-1526`) flow into TUI lines (`:1597-1605`), RBOs `draw_text` (`:1664-1668`), and WASM `id` fields (`:1699-1707`). `render_tui` enforces only `max_lines`, not line width/byte budget, so one huge ID renders a huge line despite `layout.width`; `truncate_text` also only bounds the requested width, not input size (`:212-223`). Add max ID/color/text lengths and truncate labels to layout width.
+
+- **[MAJOR] Exported scalar sanitizers trust caller-supplied bounds and can return non-whole or out-of-range values.** `sanitize_float`/`sanitize_whole` are exported (`components/gui_geometry/src/gui_geometry.rbl:9-11`, `:151-179`). `sanitize_whole(2.9, 0, 0, 0.5)` returns `0.5` because the `> most` branch returns `most` before `floor` (`:168-174`); fractional `least`, reversed bounds, nil/string bounds, or out-of-range `fallback` are not validated. Validate `least <= most`, require finite numeric/integer range values, and floor after final clamping or constrain bounds to integers.
+
+- **[MAJOR] Caps are inconsistent and silently truncate input, creating behavioral/security blind spots.** `points_bounds` hardcodes `100000` iterations (`components/gui_geometry/src/gui_geometry.rbl:464-468`), `union_many` stops at `4096` (`:716-719`), `sanitize_scene` stops at `4096` (`:1414-1417`), `hitboxes_bounds` stops at `4096` (`:1322-1325`), while `hit_test_hitboxes` scans up to `200000` candidates (`:1348-1352`, constants `:119-125`). Inputs beyond a cap disappear without an error/truncation flag, and padding inputs can hide later scene/hitboxes. Unify limits, expose truncation status, and add boundary tests.
+
+- **[MAJOR] WASM adapter lacks the clipping/offset guarantees of the RBOs adapter.** `render_rbos_fb` shifts content by layout offset/padding and intersects with a clip (`components/gui_geometry/src/gui_geometry.rbl:1647-1662`), while `render_wasm` emits raw active rects with no layout offset and no clip to layout bounds (`:1681-1713`, especially `:1699-1707`). A scene with off-frame/huge rects can emit thousands of offscreen 1e6×1e6 draw commands to a WASM backend without overdraw protection, and adapter outputs disagree on coordinates. Add shared clipping/offset policy or document/enforce the WASM contract.
+
+- **[MAJOR] `point_clamp_rect` can return a point that `rect_contains` rejects.** Clamping uses inclusive right/bottom edges (`components/gui_geometry/src/gui_geometry.rbl:445-456`), while `rect_contains` is half-open and rejects `x >= right` / `y >= bottom` (`:573-578`). The test at `components/gui_geometry/tests/gui_geometry_test.rbl:75` explicitly expects the boundary-excluded result `{x: 30, y: 10}`. Pick one model and enforce `rect_contains(point_clamp_rect(r,p))` as an invariant.
+
+- **[MAJOR] Tests are real but not adversarial and encode at least one clamping defect.** Coverage omits ANSI/control injection (`components/gui_geometry/tests/gui_geometry_test.rbl:25-44` only tests CR/LF/TAB), angles outside `±360°` (`:222-230`), singular diagonal transforms (`:265-372` tests only axis-aligned singular scale), inverse-component overflow (`:250-262`), cap boundaries (`:409-481`), and WASM/RBOs clipping parity (`:483-544`, `:546-575`). `components/gui_geometry/tests/gui_geometry_test.rbl:169` codifies the `max_coord` clamping loss, and `:159` similarly masks coordinate saturation. Add regression tests for each boundary and malformed/control-character input.
+
+VERDICT: NOT CLEAN
+
+NEEDS_MORE_SLICES: Harden control-character sanitization, bounded text/color/label output, coordinate-domain and clipping invariants, transform rotation/inversion correctness, consistent DoS caps/truncation signaling, and WASM/TUI adapter parity with adversarial regression tests.
+timestamp=2026-12-24T12:56:10.307Z level=INFO run=e78028cf message="Sent HTTP response" http.span=163656 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:56:10.320Z level=INFO run=e78028cf message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:56:10.321Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=163819 role=server
+timestamp=2026-12-24T12:56:10.326Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:56:10.326Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:56:10.326Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:56:10.326Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:56:10.329Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:56:10.329Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:56:10.330Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:56:10.330Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:56:10.330Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:56:10.330Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:56:10.331Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:56:10.331Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:56:10.331Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:56:10.331Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:56:10.331Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:56:10.345Z level=INFO run=e78028cf message="watcher stopped" path=/etc type=entries http.span=163843 role=server
+timestamp=2026-12-24T12:56:10.345Z level=INFO run=e78028cf message="watcher stopped" path=/ type=entries http.span=163843 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home type=entries http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner type=entries http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work type=entries http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops type=entries http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=163844 role=server
+timestamp=2026-12-24T12:56:10.346Z level=INFO run=e78028cf message="watcher stopped" path=/home/runner/.opencode type=directory http.span=163844 role=server

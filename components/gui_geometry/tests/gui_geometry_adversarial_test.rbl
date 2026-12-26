@@ -1,0 +1,337 @@
+test "adversarial control injection is stripped across all adapters"
+  import gui_geometry as gg
+  import text
+  let payload = "A\u001b[38;5;196mB\u001b]0;title\u0007C\u001b]2;x\u001b\\D\u009b2JE\u009d0;t\u009cF\u001bPqdata\u001b\\G\u001bXH\u0090I\u0085J\u0000\u0001\u001f\u007f\u0081\u009fK\u202a\u202e\u2066\ufeff\u2028L𑂽M󠀠N"
+  let clean = gg.sanitize_line(payload)
+  expect gg.sanitize_line(clean) to be clean
+  expect (gg.text_width(clean)) <= gg.max_text_length() to be yes
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "\u0000")) to be 0
+  expect (text.count(clean, "\u001f")) to be 0
+  expect (text.count(clean, "\u007f")) to be 0
+  expect (text.count(clean, "\u009b")) to be 0
+  expect (text.count(clean, "\u009d")) to be 0
+  expect (text.count(clean, "\u0090")) to be 0
+  expect (text.count(clean, "\u202e")) to be 0
+  expect (text.count(clean, "\u2066")) to be 0
+  expect (text.count(clean, "\ufeff")) to be 0
+  expect (text.count(clean, "𑂽")) to be 0
+  expect (text.count(clean, "󠀠")) to be 0
+  expect (text.count(clean, "title")) to be 0
+  expect (text.count(clean, "secret")) to be 0
+  expect (text.count(clean, "data")) to be 0
+  expect (text.count(clean, "B")) to be 1
+  expect (text.count(clean, "G")) to be 1
+  // The unterminated C1 control string strips its tail to end-of-input.
+  expect (text.count(clean, "N")) to be 0
+  let cf_only = gg.sanitize_line("A𑂽B𑃍C󠀁D󠀠E𛲠F𓐰G𝅳H")
+  expect cf_only to be "A B C D E F G H"
+  let item = {x: 0, y: 0, width: 20, height: 20, id: payload, color: "\u001b[31m#abcdef\u0007"}
+  let layout = {x: 2, y: 3, width: 40, height: 30, padding: 2, border: 0, max_lines: 8}
+  let tui = gg.render_tui([item], layout)
+  expect (text.count(tui, "\u001b")) to be 0
+  expect (text.count(tui, "\u0007")) to be 0
+  expect (text.count(tui, "𑂽")) to be 0
+  let fb = gg.render_rbos_fb([item], layout)
+  let wasm = gg.render_wasm([item], layout)
+  let all_text = tui
+  let i = 0
+  while i < (length of fb.commands)
+    let c = fb.commands[i]
+    if c.text is not nothing then
+      set all_text to all_text + c.text
+    end
+    if c.color is not nothing then
+      expect (text.count(c.color, "\u001b")) to be 0
+      expect (text.count(c.color, "\u0007")) to be 0
+    end
+    set i to i + 1
+  end
+  let j = 0
+  while j < (length of wasm.commands)
+    let wc = wasm.commands[j]
+    if wc.id is not nothing then
+      set all_text to all_text + wc.id
+    end
+    if wc.color is not nothing then
+      expect (text.count(wc.color, "\u001b")) to be 0
+      expect (text.count(wc.color, "\u0007")) to be 0
+    end
+    set j to j + 1
+  end
+  expect (text.count(all_text, "\u001b")) to be 0
+  expect (text.count(all_text, "\u0007")) to be 0
+  expect (text.count(all_text, "\u202e")) to be 0
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: payload})
+  let hit_line = gg.tui_hit_line(gg.hit_test_hitboxes([hb], 1, 1))
+  expect (text.count(hit_line, "\u001b")) to be 0
+  expect (text.count(hit_line, "\u009b")) to be 0
+  expect (text.count(hit_line, "𑂽")) to be 0
+  expect (gg.text_width(hit_line)) <= gg.max_text_length() to be yes
+  expect (gg.text_width(gg.sanitize_color(payload))) <= gg.max_color_length() to be yes
+  expect (gg.sanitize_color("\u001b]0;noise\u0007   \u009b2J")) to be ""
+end
+
+test "point clamp containment holds on derived negative and malformed probes"
+  import gui_geometry as gg
+  let rects = [
+    {x: 10, y: 10, width: 20, height: 10},
+    {x: 0, y: 0, width: 1, height: 1},
+    {x: -10, y: -20, width: 5, height: 7},
+    {x: 3000000, y: 3000000, width: 1000000, height: 1000000},
+    {x: 0 - gg.max_derived_coord(), y: 0 - gg.max_derived_coord(), width: 20, height: 20},
+    {x: 1000000, y: -1000000, width: 1000000, height: 1000000}
+  ]
+  let probes = [
+    {x: 0, y: 0},
+    [999999999, -999999999],
+    [1e308, 1e308],
+    [-1e308, -1e308],
+    nothing,
+    "bad",
+    {x: "bad", y: nothing},
+    [10],
+    {x: 29.99, y: 19.99},
+    {x: 30, y: 20}
+  ]
+  let ri = 0
+  while ri < (length of rects)
+    let r = rects[ri]
+    let sr = gg.sanitize_rect_domain(r, gg.max_derived_coord())
+    let pi = 0
+    while pi < (length of probes)
+      let p = gg.point_clamp_rect(r, probes[pi])
+      expect gg.rect_contains(sr, p.x, p.y) to be yes
+      set pi to pi + 1
+    end
+    set ri to ri + 1
+  end
+  let edge = gg.point_clamp_rect({x: 10, y: 10, width: 20, height: 10}, [30, 20])
+  expect edge to be {x: 29, y: 19}
+end
+
+test "exact cap and cap plus one across all capped APIs including masked frames"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let exact = []
+  let over = []
+  let i = 0
+  while i < cap
+    set exact to push(exact, {x: i, y: 0, width: 1, height: 1, id: "e" + to_text(i), color: "#112233"})
+    set over to push(over, {x: i, y: 0, width: 1, height: 1, id: "o" + to_text(i), color: "#112233"})
+    set i to i + 1
+  end
+  set over to push(over, {x: cap, y: 0, width: 1, height: 1, id: "overflow", color: "#445566"})
+  expect gg.points_bounds_info(exact).truncated to be no
+  expect gg.union_many_info(exact).truncated to be no
+  expect gg.hitboxes_bounds_info(exact).truncated to be no
+  expect gg.scene_bounds_info(exact).truncated to be no
+  expect gg.sanitize_scene_info(exact).truncated to be no
+  expect gg.hit_test_hitboxes(exact, 0, 0).truncated to be no
+  let tiny_frame = {width: 2, height: 2, padding: 0, border: 0, show_labels: no, show_background: no}
+  expect gg.render_tui_info(exact, {max_lines: 2}).truncated to be no
+  expect gg.render_rbos_fb(exact, tiny_frame).truncated to be no
+  expect gg.render_wasm(exact, tiny_frame).truncated to be no
+  expect gg.points_bounds_info(over).truncated to be yes
+  expect gg.union_many_info(over).truncated to be yes
+  expect gg.hitboxes_bounds_info(over).truncated to be yes
+  expect gg.scene_bounds_info(over).truncated to be yes
+  expect gg.sanitize_scene_info(over).truncated to be yes
+  expect gg.hit_test_hitboxes(over, 0, 0).truncated to be yes
+  expect gg.render_tui_info(over, {max_lines: 2}).truncated to be yes
+  expect gg.render_rbos_fb(over, tiny_frame).truncated to be yes
+  expect gg.render_wasm(over, tiny_frame).truncated to be yes
+  expect gg.points_bounds_info(over).processed to be cap
+  expect gg.points_bounds_info(over).total to be (cap + 1)
+  expect gg.scene_bounds_info(over).processed to be cap
+  expect gg.hit_test_hitboxes(over, cap, 0).found to be no
+  expect gg.hit_test_hitboxes(over, cap, 0).truncated to be yes
+  // Padding hides every rect, but truncation must still be reported.
+  let masked = {width: 10, height: 10, padding: 8, border: 0, show_background: no, show_labels: no}
+  let mw = gg.render_wasm(over, masked)
+  let mf = gg.render_rbos_fb(over, masked)
+  expect mw.truncated to be yes
+  expect mf.truncated to be yes
+  expect mw.processed to be cap
+  expect mf.processed to be cap
+  expect (length of mw.commands) to be 2
+  expect (length of mf.commands) to be 0
+end
+
+test "WASM and RBOs clipping parity under extreme scene and layout combinations"
+  import gui_geometry as gg
+  let scene = [
+    {x: -1000000, y: -1000000, width: 1000000, height: 1000000, id: "far_neg", color: "#111111"},
+    {x: 1000000, y: 1000000, width: 1000000, height: 1000000, id: "far_pos", color: "#222222"},
+    {x: -50, y: -50, width: 100000, height: 100000, id: "huge", color: "#333333"},
+    {x: 2, y: 3, width: 6, height: 4, id: "inside", color: "#444444"},
+    {x: 100, y: 0, width: 5, height: 5, id: "outside", color: "#555555"},
+    gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "rot", transform: gg.transform_rotate_deg(450), color: "#666666"}),
+    gg.make_hitbox({x: 0, y: 0, width: 100, height: 100}, {id: "disabled", enabled: no})
+  ]
+  let layouts = [
+    {x: 0, y: 0, width: 40, height: 30, padding: 0, border: 0, show_labels: no, show_background: no},
+    {x: -15, y: -7, width: 30, height: 25, padding: 3, border: 0, show_labels: yes, show_background: no},
+    {x: 1000000, y: -1000000, width: 80, height: 60, padding: 10, border: 0, show_labels: no, show_background: no},
+    {x: 0, y: 0, width: 8, height: 8, padding: 8, border: 0, show_labels: yes, show_background: no}
+  ]
+  let li = 0
+  while li < (length of layouts)
+    let layout = layouts[li]
+    let w = gg.render_wasm(scene, layout)
+    let f = gg.render_rbos_fb(scene, layout)
+    expect w.frame to be f.frame
+    expect w.count to be f.count
+    expect w.truncated to be f.truncated
+    expect w.processed to be f.processed
+    expect w.total to be f.total
+    let wrects = []
+    let wi = 0
+    while wi < (length of w.commands)
+      let c = w.commands[wi]
+      if c.op == "rect" then
+        set wrects to push(wrects, {x: c.x, y: c.y, width: c.width, height: c.height, color: c.color})
+      end
+      set wi to wi + 1
+    end
+    let frects = []
+    let fi = 0
+    while fi < (length of f.commands)
+      let fc = f.commands[fi]
+      if fc.op == "fill_rect" then
+        set frects to push(frects, {x: fc.x, y: fc.y, width: fc.width, height: fc.height, color: fc.color})
+      end
+      set fi to fi + 1
+    end
+    expect wrects to be frects
+    let ri = 0
+    while ri < (length of wrects)
+      let r = wrects[ri]
+      expect r.x >= w.frame.x to be yes
+      expect r.y >= w.frame.y to be yes
+      expect (r.x + r.width <= w.frame.x + w.frame.width) to be yes
+      expect (r.y + r.height <= w.frame.y + w.frame.height) to be yes
+      expect r.width <= w.frame.width to be yes
+      expect r.height <= w.frame.height to be yes
+      set ri to ri + 1
+    end
+    set li to li + 1
+  end
+end
+
+test "rotation modulo round-trips and singular or overflowing inverses"
+  import gui_geometry as gg
+  let angles = [450, -450, 810, -810, 1080, -1080, 360000000090, -360000000090]
+  let expected_x = [0, 0, 0, 0, 1, 1, 0, 0]
+  let expected_y = [1, -1, 1, -1, 0, 0, 1, -1]
+  let ai = 0
+  while ai < (length of angles)
+    let p = gg.transform_apply(gg.transform_rotate_deg(angles[ai]), [1, 0])
+    expect (abs(p.x - expected_x[ai]) < 1e-6) to be yes
+    expect (abs(p.y - expected_y[ai]) < 1e-6) to be yes
+    expect (abs(gg.transform_determinant(gg.transform_rotate_deg(angles[ai])) - 1) < 1e-9) to be yes
+    set ai to ai + 1
+  end
+  let tau = 6.283185307179586
+  let rp = gg.transform_apply(gg.transform_rotate_rad(tau * 50 + 1.5707963267948966), [4, 0])
+  expect (abs(rp.x) < 1e-6) to be yes
+  expect (abs(rp.y - 4) < 1e-6) to be yes
+  let singular_mats = [
+    gg.transform_scale(0, 5),
+    gg.transform_scale(5, 0),
+    gg.transform_scale(1e-13, 1e-13),
+    gg.transform_scale(1e-7, 1),
+    {a: 1, b: 1, c: 1, d: 1, e: 0, f: 0},
+    {a: 2, b: 4, c: 1, d: 2, e: 0, f: 0},
+    {a: 0, b: 0, c: 0, d: 0, e: 0, f: 0},
+    {a: 1e-6, b: 0, c: 0, d: 1e-6, e: 1e6, f: 1e6}
+  ]
+  let si = 0
+  while si < (length of singular_mats)
+    let m = singular_mats[si]
+    expect gg.transform_invert(m).invertible to be no
+    let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {transform: m})
+    expect gg.hitbox_is_active(hb) to be no
+    expect gg.hitbox_contains(hb, 1, 1) to be no
+    expect gg.hitbox_local_point(hb, [1, 1]).ok to be no
+    set si to si + 1
+  end
+  let ok_inv = gg.transform_invert(gg.transform_scale(1e-5, 1e-5))
+  expect ok_inv.invertible to be yes
+  let fwd = gg.transform_apply(gg.transform_scale(1e-5, 1e-5), [100, 200])
+  let back_pt = gg.transform_apply(ok_inv.transform, fwd)
+  expect (abs(back_pt.x - 100) < 1e-6) to be yes
+  expect (abs(back_pt.y - 200) < 1e-6) to be yes
+  let huge_out = gg.transform_apply({a: 1e6, b: 0, c: 0, d: 1e6, e: 0, f: 0}, [1e6, 1e6])
+  expect huge_out.x to be gg.max_derived_coord()
+  expect huge_out.y to be gg.max_derived_coord()
+end
+
+test "TUI derived coordinate domain and bounded line widths"
+  import gui_geometry as gg
+  let derived = gg.max_derived_coord()
+  let big = {x: 2000000, y: -2000000, width: 100, height: 50}
+  expect gg.tui_rect_line(big) to be "rect x=2000000 y=-2000000 w=100 h=50"
+  expect gg.tui_rect_line({x: 1e308, y: -1e308, width: 1e308, height: 1e308}) to be "rect x=4000000 y=-4000000 w=4000000 h=4000000"
+  let tui = gg.render_tui_info([big], {width: 16, height: 10, max_lines: 1, show_bounds: no})
+  expect (gg.text_width(tui.text)) <= 16 to be yes
+  expect tui.lines_truncated to be yes
+  let hit_record = {found: yes, id: "derived", index: 0, x: 2000000, y: -2000000}
+  expect gg.tui_hit_line(hit_record) to be "hit derived at 2000000,-2000000"
+  expect gg.tui_hit_line({found: yes, id: "extreme", index: 0, x: 1e308, y: -1e308}) to be "hit extreme at 4000000,-4000000"
+  expect derived to be 4000000
+end
+
+test "scalar sanitizer bounds whole outputs and color text caps"
+  import gui_geometry as gg
+  import text
+  import regex
+  let f = gg.sanitize_float(3, 1, 0.5, 0.9)
+  expect f >= 0.5 to be yes
+  expect f <= 0.9 to be yes
+  expect (gg.sanitize_whole(2.9, 0, 0.5, 0.9) == floor(gg.sanitize_whole(2.9, 0, 0.5, 0.9))) to be yes
+  expect gg.sanitize_whole(5, 0, 10, 0) to be 5
+  expect gg.sanitize_whole(5, 0, "x", "y") to be 5
+  expect gg.sanitize_float(1e308, 0, -2.5, 3.5) to be 3.5
+  expect gg.sanitize_float("bad", 7, -10, 10) to be 7
+  expect gg.sanitize_color(9) to be ""
+  expect gg.sanitize_color("   \t\n  ") to be ""
+  expect (text.count(gg.sanitize_color("  \u0000#abc\u001b[31m  "), "\u001b")) to be 0
+  let emoji = ""
+  let i = 0
+  while i < 100
+    set emoji to emoji + "🙂"
+    set i to i + 1
+  end
+  expect (gg.text_width(gg.sanitize_color(emoji))) to be gg.max_color_length()
+  let long_emoji = emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji
+  expect (gg.text_width(gg.sanitize_line(long_emoji))) to be gg.max_text_length()
+  expect (gg.text_width(long_emoji)) to be gg.max_text_length()
+  let long_ascii = emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji + emoji
+  let clean_ascii = gg.sanitize_line(regex.replace(long_ascii, "🙂", "x"))
+  expect (gg.text_width(clean_ascii)) to be gg.max_text_length()
+  expect (text.count(clean_ascii, "🙂")) to be 0
+end
+
+test "mutation isolation for adversarial geometry and render inputs"
+  import gui_geometry as gg
+  let r = {x: 10, y: 20, width: 30, height: 40, id: "keep", color: "#abcdef"}
+  let snap = {x: 10, y: 20, width: 30, height: 40, id: "keep", color: "#abcdef"}
+  let opts = {id: "hb", transform: gg.transform_rotate_deg(450), clip: {x: 0, y: 0, width: 100, height: 100}, z: 3}
+  let opts_snap = {id: "hb", transform: gg.transform_rotate_deg(450), clip: {x: 0, y: 0, width: 100, height: 100}, z: 3}
+  let layout = {x: 1, y: 2, width: 80, height: 40, padding: 4, border: 1}
+  let layout_snap = {x: 1, y: 2, width: 80, height: 40, padding: 4, border: 1}
+  let hb = gg.make_hitbox(r, opts)
+  let _scene = gg.sanitize_scene([r, hb])
+  let _bounds = gg.scene_bounds_info([r, hb])
+  let _hit = gg.hit_test_hitboxes([hb], 10, 20)
+  let _tui = gg.render_tui([r, hb], layout)
+  let _fb = gg.render_rbos_fb([r, hb], layout)
+  let _wasm = gg.render_wasm([r, hb], layout)
+  let _clamp = gg.point_clamp_rect(r, [1e308, -1e308])
+  let _moved = gg.offset_rect(r, 1000000, -1000000)
+  expect r to be snap
+  expect opts to be opts_snap
+  expect layout to be layout_snap
+end

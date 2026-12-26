@@ -1,0 +1,2190 @@
+import text
+import regex
+
+module gui_geometry
+  export max_coord
+  export max_extent
+  export max_derived_coord
+  export max_scene_items
+  export max_hit_visits
+  export max_text_length
+  export max_label_length
+  export max_color_length
+  export is_finite_number
+  export sanitize_float
+  export sanitize_whole
+  export clamp_whole
+  export safe_text
+  export sanitize_line
+  export text_width
+  export truncate_text
+  export sanitize_point
+  export make_point
+  export point_has_coords
+  export point_add
+  export point_sub
+  export point_scale
+  export point_dot
+  export point_cross
+  export point_distance_sq
+  export point_distance
+  export point_manhattan
+  export point_lerp
+  export point_clamp_rect
+  export points_bounds
+  export points_bounds_info
+  export rect_from_points
+  export sanitize_rect
+  export make_rect
+  export rect
+  export rect_is_empty
+  export rect_left
+  export rect_right
+  export rect_top
+  export rect_bottom
+  export rect_center
+  export rect_area
+  export rect_perimeter
+  export rect_contains
+  export rect_contains_point
+  export rect_contains_rect
+  export rect_intersects
+  export intersect_rects
+  export clip_rect
+  export union_rect
+  export union_many
+  export union_many_info
+  export inset_rect
+  export inset_rect_xy
+  export inset_rect_edges
+  export outset_rect
+  export offset_rect
+  export rect_offset
+  export rect_move
+  export rect_resize
+  export rect_equals
+  export rect_intersection_area
+  export sanitize_insets
+  export make_insets
+  export insets
+  export insets_xy
+  export insets_edges
+  export insets_negate
+  export insets_add
+  export insets_horizontal
+  export insets_vertical
+  export insets_is_zero
+  export sanitize_transform
+  export make_transform
+  export identity_transform
+  export transform_is_identity
+  export transform_equals
+  export transform_translate
+  export transform_scale
+  export transform_uniform_scale
+  export transform_rotate_rad
+  export transform_rotate_deg
+  export transform_multiply
+  export transform_then
+  export transform_apply
+  export transform_apply_rect
+  export transform_determinant
+  export transform_invert
+  export transform_inverse_point
+  export sanitize_hitbox
+  export make_hitbox
+  export hitbox_bounds
+  export hitbox_world_rect
+  export hitbox_is_active
+  export hitbox_contains
+  export hitbox_contains_point
+  export hitbox_local_point
+  export hitbox_world_point
+  export hitbox_hit
+  export hitboxes_bounds
+  export hitboxes_bounds_info
+  export hit_test_hitboxes
+  export sanitize_scene
+  export sanitize_scene_info
+  export scene_bounds
+  export scene_bounds_info
+  export sanitize_layout
+  export sanitize_color
+  export tui_rect_line
+  export tui_hit_line
+  export render_tui
+  export render_tui_info
+  export render_rbos_fb
+  export fb_frame
+  export render_wasm
+  export render_wasm_info
+  export wasm_frame
+  export wasm_frame_info
+  export wasm_commands
+
+  to max_coord()
+    give 1000000
+  end
+
+  to max_extent()
+    give 1000000
+  end
+
+  // Derived rendering coordinates combine a sanitized input rect, a layout
+  // offset/padding, and optional transform output, so they need a wider
+  // compositional domain than the input domain to avoid re-clamping.
+  to max_derived_coord()
+    give max_coord() * 4
+  end
+
+  to max_scene_items()
+    give 1024
+  end
+
+  to max_hit_visits()
+    give max_scene_items()
+  end
+
+  to max_text_length()
+    give 1024
+  end
+
+  to max_label_length()
+    give 128
+  end
+
+  to max_color_length()
+    give 64
+  end
+
+  to max_transform_component()
+    give 1000000
+  end
+
+  to max_frame_dimension()
+    give 4096
+  end
+
+  to is_finite_number(gg_fin_v)
+    if not (is_number(gg_fin_v)) then
+      give no
+    end
+    if gg_fin_v != gg_fin_v then
+      give no
+    end
+    if gg_fin_v < 0 - 1e308 then
+      give no
+    end
+    if gg_fin_v > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to sanitize_float_raw(gg_sfr_v, gg_sfr_fallback, gg_sfr_least, gg_sfr_most)
+    if not (is_finite_number(gg_sfr_v)) then
+      give gg_sfr_fallback
+    end
+    if gg_sfr_v < gg_sfr_least then
+      give gg_sfr_least
+    end
+    if gg_sfr_v > gg_sfr_most then
+      give gg_sfr_most
+    end
+    give gg_sfr_v
+  end
+
+  to sanitize_bounds(gg_sb_least, gg_sb_most)
+    let gg_sb_limit = 1000000000000
+    let gg_sb_lo = sanitize_float_raw(gg_sb_least, 0 - gg_sb_limit, 0 - gg_sb_limit, gg_sb_limit)
+    let gg_sb_hi = sanitize_float_raw(gg_sb_most, gg_sb_limit, 0 - gg_sb_limit, gg_sb_limit)
+    if gg_sb_lo > gg_sb_hi then
+      let gg_sb_swap = gg_sb_lo
+      set gg_sb_lo to gg_sb_hi
+      set gg_sb_hi to gg_sb_swap
+    end
+    give {least: gg_sb_lo, most: gg_sb_hi}
+  end
+
+  to sanitize_float(gg_sf_v, gg_sf_fallback, gg_sf_least, gg_sf_most)
+    if is_finite_number(gg_sf_least) then
+      if is_finite_number(gg_sf_most) then
+        if gg_sf_least <= gg_sf_most then
+          let gg_sf_fb = sanitize_float_raw(gg_sf_fallback, gg_sf_least, gg_sf_least, gg_sf_most)
+          give sanitize_float_raw(gg_sf_v, gg_sf_fb, gg_sf_least, gg_sf_most)
+        end
+      end
+    end
+    let gg_sf_b = sanitize_bounds(gg_sf_least, gg_sf_most)
+    let gg_sf_fb2 = sanitize_float_raw(gg_sf_fallback, gg_sf_b.least, gg_sf_b.least, gg_sf_b.most)
+    give sanitize_float_raw(gg_sf_v, gg_sf_fb2, gg_sf_b.least, gg_sf_b.most)
+  end
+
+  to sanitize_whole_raw(gg_swr_v, gg_swr_fallback, gg_swr_least, gg_swr_most)
+    if not (is_finite_number(gg_swr_v)) then
+      give gg_swr_fallback
+    end
+    if gg_swr_v < gg_swr_least then
+      give gg_swr_least
+    end
+    if gg_swr_v > gg_swr_most then
+      give gg_swr_most
+    end
+    give floor(gg_swr_v)
+  end
+
+  to sanitize_whole(gg_sw_v, gg_sw_fallback, gg_sw_least, gg_sw_most)
+    if is_finite_number(gg_sw_least) then
+      if is_finite_number(gg_sw_most) then
+        if gg_sw_least <= gg_sw_most then
+          if floor(gg_sw_least) == gg_sw_least then
+            if floor(gg_sw_most) == gg_sw_most then
+              let gg_sw_fb = sanitize_whole_raw(gg_sw_fallback, gg_sw_least, gg_sw_least, gg_sw_most)
+              give sanitize_whole_raw(gg_sw_v, gg_sw_fb, gg_sw_least, gg_sw_most)
+            end
+          end
+        end
+      end
+    end
+    let gg_sw_b = sanitize_bounds(gg_sw_least, gg_sw_most)
+    let gg_sw_lo = floor(gg_sw_b.least)
+    if gg_sw_lo < gg_sw_b.least then
+      set gg_sw_lo to gg_sw_lo + 1
+    end
+    let gg_sw_hi = floor(gg_sw_b.most)
+    if gg_sw_lo > gg_sw_hi then
+      set gg_sw_hi to gg_sw_lo
+    end
+    let gg_sw_fb = sanitize_whole_raw(gg_sw_fallback, gg_sw_lo, gg_sw_lo, gg_sw_hi)
+    give sanitize_whole_raw(gg_sw_v, gg_sw_fb, gg_sw_lo, gg_sw_hi)
+  end
+
+  to clamp_whole(gg_cw_v, gg_cw_fallback, gg_cw_least, gg_cw_most)
+    give sanitize_whole(gg_cw_v, gg_cw_fallback, gg_cw_least, gg_cw_most)
+  end
+
+  to safe_text(gg_st_v)
+    if gg_st_v is nothing then
+      give ""
+    end
+    if is_text(gg_st_v) then
+      give gg_st_v
+    end
+    if is_number(gg_st_v) then
+      give to_text(gg_st_v)
+    end
+    if gg_st_v == yes then
+      give "yes"
+    end
+    if gg_st_v == no then
+      give "no"
+    end
+    give ""
+  end
+
+  to sanitize_line(gg_sl_v)
+    let gg_sl_s = safe_text(gg_sl_v)
+    if gg_sl_s == "" then
+      give ""
+    end
+    // Fast path: already-clean printable ASCII within the length cap needs no
+    // greedy ANSI/control stripping passes.
+    if regex.replace(gg_sl_s, "^[ -~]{1,1024}$", "") == "" then
+      give gg_sl_s
+    end
+    // Long printable-ASCII inputs contain no controls or escape payloads;
+    // skip the multi-pass sanitizer and apply only the length cap so a large
+    // clean string cannot amplify regex work.
+    if regex.replace(gg_sl_s, "^[ -~]+$", "") == "" then
+      if text.grapheme_count(gg_sl_s) <= max_text_length() then
+        give gg_sl_s
+      end
+      give join(take(text.graphemes(gg_sl_s), max_text_length()), "")
+    end
+    // Normalize line/tab controls first so malformed control strings cannot
+    // hide payloads behind embedded newlines during tail stripping.
+    set gg_sl_s to text.replace(gg_sl_s, "\r", " ")
+    set gg_sl_s to text.replace(gg_sl_s, "\n", " ")
+    set gg_sl_s to text.replace(gg_sl_s, "\t", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\[[0-9:;<=>?]*[ -/]*[@-~]", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u009b[0-9:;<=>?]*[ -/]*[@-~]", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\][^\u0007\u001b\u009c]*\u0007", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\][^\u0007\u001b\u009c]*\u001b\\\\", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\][^\u0007\u001b\u009c]*\u009c", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u009d[^\u0007\u009c]*\u0007", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u009d[^\u0007\u009c]*\u009c", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b[PX^_][^\u001b\u009c]*\u001b\\\\", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b[PX^_][^\u001b\u009c]*\u009c", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "[\u0090\u0098\u009d\u009e\u009f][^\u001b\u009c]*\u001b\\\\", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "[\u0090\u0098\u009d\u009e\u009f][^\u001b\u009c]*\u009c", " ")
+    // Strip unterminated escape/control-string tails to end-of-input instead of
+    // leaking their payload as visible text. Match to the end even when the
+    // malformed payload contains nested ESC or printable characters.
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\[.*$", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u009b.*$", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\].*$", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u009d.*$", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b[PX^_].*$", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "[\u0090\u0098\u009d\u009e\u009f].*$", " ")
+    // Valid 2-byte and intermediate+final ESC escapes (e.g. ESC M, ESC ( B).
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b[ -/]*[0-~]", " ")
+    set gg_sl_s to regex.replace(gg_sl_s, "\u001b.", " ")
+    // Supplementary-plane format/tag controls (Unicode Cf): language and tag
+    // characters, shorthand format controls, and musical/hieroglyph format
+    // controls. These are written as literal UTF-8 because RedBlue string
+    // escapes only accept four hex digits (BMP).
+    set gg_sl_s to regex.replace(gg_sl_s, "[𑂽𑃍󠀁󠀠-󠁿𛲠-𛲣𓐰-𓐸𝅳-𝅺]", " ")
+    // Remove any residual ESC and control bytes that survived malformed
+    // sequences, including BMP Unicode format/control characters.
+    set gg_sl_s to regex.replace(gg_sl_s, "[\u0000-\u001f\u007f-\u009f\u00ad\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]", " ")
+    if gg_sl_s == "" then
+      give ""
+    end
+    if text.grapheme_count(gg_sl_s) <= max_text_length() then
+      give gg_sl_s
+    end
+    give join(take(text.graphemes(gg_sl_s), max_text_length()), "")
+  end
+
+  to text_width(gg_tw_v)
+    give text.grapheme_count(sanitize_line(gg_tw_v))
+  end
+
+  to truncate_text(gg_tt_v, gg_tt_width)
+    let gg_tt_w = sanitize_whole(gg_tt_width, 0, 0, max_frame_dimension())
+    if gg_tt_w == 0 then
+      give ""
+    end
+    let gg_tt_s = sanitize_line(gg_tt_v)
+    if gg_tt_s == "" then
+      give ""
+    end
+    if text.grapheme_count(gg_tt_s) <= gg_tt_w then
+      give gg_tt_s
+    end
+    give join(take(text.graphemes(gg_tt_s), gg_tt_w), "")
+  end
+
+  to trim_edges(gg_te_v)
+    let gg_te_s = safe_text(gg_te_v)
+    if gg_te_s == "" then
+      give ""
+    end
+    let gg_te_g = text.graphemes(gg_te_s)
+    let gg_te_start = 0
+    let gg_te_end = length of gg_te_g
+    let gg_te_scanning = yes
+    while gg_te_scanning
+      if gg_te_start >= gg_te_end then
+        set gg_te_scanning to no
+      else
+        if gg_te_g[gg_te_start] == " " then
+          set gg_te_start to gg_te_start + 1
+        else
+          set gg_te_scanning to no
+        end
+      end
+    end
+    set gg_te_scanning to yes
+    while gg_te_scanning
+      if gg_te_end <= gg_te_start then
+        set gg_te_scanning to no
+      else
+        if gg_te_g[gg_te_end - 1] == " " then
+          set gg_te_end to gg_te_end - 1
+        else
+          set gg_te_scanning to no
+        end
+      end
+    end
+    if gg_te_start >= gg_te_end then
+      give ""
+    end
+    if gg_te_start == 0 and gg_te_end == length of gg_te_g then
+      give gg_te_s
+    end
+    let gg_te_out = []
+    let gg_te_i = gg_te_start
+    while gg_te_i < gg_te_end
+      set gg_te_out to push(gg_te_out, gg_te_g[gg_te_i])
+      set gg_te_i to gg_te_i + 1
+    end
+    give join(gg_te_out, "")
+  end
+
+  to sanitize_color(gg_sc_v)
+    if not (is_text(gg_sc_v)) then
+      give ""
+    end
+    let gg_sc_clean = trim_edges(sanitize_line(gg_sc_v))
+    let gg_sc_count = text.grapheme_count(gg_sc_clean)
+    if gg_sc_count == 0 then
+      give ""
+    end
+    if text.replace(gg_sc_clean, " ", "") == "" then
+      give ""
+    end
+    if gg_sc_count > max_color_length() then
+      give join(take(text.graphemes(gg_sc_clean), max_color_length()), "")
+    end
+    give gg_sc_clean
+  end
+
+  to snap_near_whole(gg_snw_value)
+    if not (is_finite_number(gg_snw_value)) then
+      give 0
+    end
+    let gg_snw_r = round(gg_snw_value)
+    if abs(gg_snw_value - gg_snw_r) < 1e-9 then
+      give gg_snw_r
+    end
+    give gg_snw_value
+  end
+
+  to ceil_whole(gg_cv_v)
+    if not (is_finite_number(gg_cv_v)) then
+      give 0
+    end
+    let gg_cv_s = snap_near_whole(gg_cv_v)
+    let gg_cv_f = floor(gg_cv_s)
+    if gg_cv_s == gg_cv_f then
+      give gg_cv_f
+    end
+    give gg_cv_f + 1
+  end
+
+  // Rect primitives are declared before point helpers because point bounds and
+  // clamping build on rect normalization.
+  to sanitize_rect_domain(gg_srd_rect, gg_srd_bound)
+    let gg_srd_rx = 0
+    let gg_srd_ry = 0
+    let gg_srd_rw = 0
+    let gg_srd_rh = 0
+    if is_list(gg_srd_rect) then
+      let gg_srd_rlen = length of gg_srd_rect
+      if gg_srd_rlen >= 2 then
+        set gg_srd_rx to gg_srd_rect[0]
+        set gg_srd_ry to gg_srd_rect[1]
+      end
+      if gg_srd_rlen >= 4 then
+        set gg_srd_rw to gg_srd_rect[2]
+        set gg_srd_rh to gg_srd_rect[3]
+      end
+    else
+      if is_record(gg_srd_rect) then
+        set gg_srd_rx to gg_srd_rect.x
+        set gg_srd_ry to gg_srd_rect.y
+        set gg_srd_rw to gg_srd_rect.width
+        set gg_srd_rh to gg_srd_rect.height
+      end
+    end
+    let gg_srd_sx = sanitize_whole(gg_srd_rx, 0, 0 - gg_srd_bound, gg_srd_bound)
+    let gg_srd_sy = sanitize_whole(gg_srd_ry, 0, 0 - gg_srd_bound, gg_srd_bound)
+    let gg_srd_sw = sanitize_whole(gg_srd_rw, 0, 0, gg_srd_bound)
+    let gg_srd_sh = sanitize_whole(gg_srd_rh, 0, 0, gg_srd_bound)
+    give {x: gg_srd_sx, y: gg_srd_sy, width: gg_srd_sw, height: gg_srd_sh}
+  end
+
+  to sanitize_rect(gg_sr_rect)
+    give sanitize_rect_domain(gg_sr_rect, max_coord())
+  end
+
+  to make_rect(gg_mr_x, gg_mr_y, gg_mr_width, gg_mr_height)
+    give sanitize_rect({x: gg_mr_x, y: gg_mr_y, width: gg_mr_width, height: gg_mr_height})
+  end
+
+  to rect(gg_rect_x, gg_rect_y, gg_rect_width, gg_rect_height)
+    give make_rect(gg_rect_x, gg_rect_y, gg_rect_width, gg_rect_height)
+  end
+
+  to rect_is_empty(gg_re_rect)
+    let gg_re_r = sanitize_rect(gg_re_rect)
+    if gg_re_r.width <= 0 or gg_re_r.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  // ---------------------------------------------------------------------------
+  // Points, vectors, and point-cloud bounds
+  // ---------------------------------------------------------------------------
+
+  to point_has_coords(gg_phc_p)
+    if is_record(gg_phc_p) then
+      if not (is_finite_number(gg_phc_p.x)) then
+        give no
+      end
+      if not (is_finite_number(gg_phc_p.y)) then
+        give no
+      end
+      give yes
+    end
+    if is_list(gg_phc_p) then
+      if length of gg_phc_p >= 2 then
+        if not (is_finite_number(gg_phc_p[0])) then
+          give no
+        end
+        if not (is_finite_number(gg_phc_p[1])) then
+          give no
+        end
+        give yes
+      end
+    end
+    give no
+  end
+
+  to sanitize_point_domain(gg_spd_p, gg_spd_bound)
+    let gg_spd_rawx = 0
+    let gg_spd_rawy = 0
+    if is_list(gg_spd_p) then
+      if length of gg_spd_p >= 2 then
+        set gg_spd_rawx to gg_spd_p[0]
+        set gg_spd_rawy to gg_spd_p[1]
+      end
+    else
+      if is_record(gg_spd_p) then
+        set gg_spd_rawx to gg_spd_p.x
+        set gg_spd_rawy to gg_spd_p.y
+      end
+    end
+    let gg_spd_x = sanitize_float(gg_spd_rawx, 0, 0 - gg_spd_bound, gg_spd_bound)
+    let gg_spd_y = sanitize_float(gg_spd_rawy, 0, 0 - gg_spd_bound, gg_spd_bound)
+    give {x: gg_spd_x, y: gg_spd_y}
+  end
+
+  to sanitize_point(gg_sp_p)
+    give sanitize_point_domain(gg_sp_p, max_coord())
+  end
+
+  to make_point(gg_mp_x, gg_mp_y)
+    give sanitize_point({x: gg_mp_x, y: gg_mp_y})
+  end
+
+  to point_add(gg_pa_a, gg_pa_b)
+    let gg_pa_va = sanitize_point(gg_pa_a)
+    let gg_pa_vb = sanitize_point(gg_pa_b)
+    give make_point(gg_pa_va.x + gg_pa_vb.x, gg_pa_va.y + gg_pa_vb.y)
+  end
+
+  to point_sub(gg_ps_a, gg_ps_b)
+    let gg_ps_va = sanitize_point(gg_ps_a)
+    let gg_ps_vb = sanitize_point(gg_ps_b)
+    give make_point(gg_ps_va.x - gg_ps_vb.x, gg_ps_va.y - gg_ps_vb.y)
+  end
+
+  to point_scale(gg_psc_p, gg_psc_s)
+    let gg_psc_vp = sanitize_point(gg_psc_p)
+    let gg_psc_vs = sanitize_float(gg_psc_s, 0, 0 - max_coord(), max_coord())
+    give make_point(gg_psc_vp.x * gg_psc_vs, gg_psc_vp.y * gg_psc_vs)
+  end
+
+  to point_dot(gg_pd_a, gg_pd_b)
+    let gg_pd_va = sanitize_point(gg_pd_a)
+    let gg_pd_vb = sanitize_point(gg_pd_b)
+    give gg_pd_va.x * gg_pd_vb.x + gg_pd_va.y * gg_pd_vb.y
+  end
+
+  to point_cross(gg_pc_a, gg_pc_b)
+    let gg_pc_va = sanitize_point(gg_pc_a)
+    let gg_pc_vb = sanitize_point(gg_pc_b)
+    give gg_pc_va.x * gg_pc_vb.y - gg_pc_va.y * gg_pc_vb.x
+  end
+
+  to point_distance_sq(gg_pds_a, gg_pds_b)
+    let gg_pds_va = sanitize_point(gg_pds_a)
+    let gg_pds_vb = sanitize_point(gg_pds_b)
+    let gg_pds_dx = gg_pds_va.x - gg_pds_vb.x
+    let gg_pds_dy = gg_pds_va.y - gg_pds_vb.y
+    give gg_pds_dx * gg_pds_dx + gg_pds_dy * gg_pds_dy
+  end
+
+  to point_distance(gg_pdist_a, gg_pdist_b)
+    give sqrt(point_distance_sq(gg_pdist_a, gg_pdist_b))
+  end
+
+  to point_manhattan(gg_pm_a, gg_pm_b)
+    let gg_pm_va = sanitize_point(gg_pm_a)
+    let gg_pm_vb = sanitize_point(gg_pm_b)
+    give abs(gg_pm_va.x - gg_pm_vb.x) + abs(gg_pm_va.y - gg_pm_vb.y)
+  end
+
+  to point_lerp(gg_pl_a, gg_pl_b, gg_pl_t)
+    let gg_pl_va = sanitize_point(gg_pl_a)
+    let gg_pl_vb = sanitize_point(gg_pl_b)
+    let gg_pl_vt = sanitize_float(gg_pl_t, 0, 0, 1)
+    let gg_pl_x = gg_pl_va.x + (gg_pl_vb.x - gg_pl_va.x) * gg_pl_vt
+    let gg_pl_y = gg_pl_va.y + (gg_pl_vb.y - gg_pl_va.y) * gg_pl_vt
+    give make_point(gg_pl_x, gg_pl_y)
+  end
+
+  to rect_from_points(gg_rfp_a, gg_rfp_b)
+    if not (point_has_coords(gg_rfp_a)) then
+      give make_rect(0, 0, 0, 0)
+    end
+    if not (point_has_coords(gg_rfp_b)) then
+      give make_rect(0, 0, 0, 0)
+    end
+    let gg_rfp_pa = sanitize_point(gg_rfp_a)
+    let gg_rfp_pb = sanitize_point(gg_rfp_b)
+    let gg_rfp_tempx = gg_rfp_pa.x
+    let gg_rfp_tempx2 = gg_rfp_pb.x
+    if gg_rfp_pa.x > gg_rfp_pb.x then
+      set gg_rfp_tempx to gg_rfp_pb.x
+      set gg_rfp_tempx2 to gg_rfp_pa.x
+    end
+    let gg_rfp_tempy = gg_rfp_pa.y
+    let gg_rfp_tempy2 = gg_rfp_pb.y
+    if gg_rfp_pa.y > gg_rfp_pb.y then
+      set gg_rfp_tempy to gg_rfp_pb.y
+      set gg_rfp_tempy2 to gg_rfp_pa.y
+    end
+    let gg_rfp_left = floor(gg_rfp_tempx)
+    let gg_rfp_top = floor(gg_rfp_tempy)
+    let gg_rfp_right = ceil_whole(gg_rfp_tempx2)
+    let gg_rfp_bottom = ceil_whole(gg_rfp_tempy2)
+    give sanitize_rect_domain({x: gg_rfp_left, y: gg_rfp_top, width: gg_rfp_right - gg_rfp_left, height: gg_rfp_bottom - gg_rfp_top}, max_derived_coord())
+  end
+
+  to point_clamp_rect(gg_pcr_rect, gg_pcr_point)
+    let gg_pcr_r = sanitize_rect_domain(gg_pcr_rect, max_derived_coord())
+    if gg_pcr_r.width <= 0 or gg_pcr_r.height <= 0 then
+      give make_point(0, 0)
+    end
+    if not (point_has_coords(gg_pcr_point)) then
+      // Return the sanitized rect origin directly: make_point() clamps to
+      // max_coord() and would move the point outside a derived-domain rect.
+      give {x: gg_pcr_r.x, y: gg_pcr_r.y}
+    end
+    let gg_pcr_p = sanitize_point_domain(gg_pcr_point, max_derived_coord())
+    let gg_pcr_x = gg_pcr_p.x
+    let gg_pcr_y = gg_pcr_p.y
+    let gg_pcr_right = gg_pcr_r.x + gg_pcr_r.width
+    let gg_pcr_bottom = gg_pcr_r.y + gg_pcr_r.height
+    let gg_pcr_hi_x = gg_pcr_right - 1
+    if gg_pcr_hi_x < gg_pcr_r.x then
+      set gg_pcr_hi_x to gg_pcr_r.x
+    end
+    let gg_pcr_hi_y = gg_pcr_bottom - 1
+    if gg_pcr_hi_y < gg_pcr_r.y then
+      set gg_pcr_hi_y to gg_pcr_r.y
+    end
+    if gg_pcr_x < gg_pcr_r.x then
+      set gg_pcr_x to gg_pcr_r.x
+    end
+    if gg_pcr_x >= gg_pcr_right then
+      set gg_pcr_x to gg_pcr_hi_x
+    end
+    if gg_pcr_y < gg_pcr_r.y then
+      set gg_pcr_y to gg_pcr_r.y
+    end
+    if gg_pcr_y >= gg_pcr_bottom then
+      set gg_pcr_y to gg_pcr_hi_y
+    end
+    // Final invariant guard: half-open containment must accept the result.
+    let gg_pcr_ok = yes
+    if gg_pcr_x < gg_pcr_r.x or gg_pcr_y < gg_pcr_r.y then
+      set gg_pcr_ok to no
+    end
+    if gg_pcr_x >= gg_pcr_right or gg_pcr_y >= gg_pcr_bottom then
+      set gg_pcr_ok to no
+    end
+    if not gg_pcr_ok then
+      if gg_pcr_x < gg_pcr_r.x then
+        set gg_pcr_x to gg_pcr_r.x
+      end
+      if gg_pcr_x >= gg_pcr_right then
+        set gg_pcr_x to gg_pcr_hi_x
+      end
+      if gg_pcr_y < gg_pcr_r.y then
+        set gg_pcr_y to gg_pcr_r.y
+      end
+      if gg_pcr_y >= gg_pcr_bottom then
+        set gg_pcr_y to gg_pcr_hi_y
+      end
+      if gg_pcr_x < gg_pcr_r.x or gg_pcr_y < gg_pcr_r.y or gg_pcr_x >= gg_pcr_right or gg_pcr_y >= gg_pcr_bottom then
+        give {x: gg_pcr_r.x, y: gg_pcr_r.y}
+      end
+    end
+    give {x: gg_pcr_x, y: gg_pcr_y}
+  end
+
+  to points_bounds_info(gg_pbi_points)
+    let gg_pbi_empty = {rect: make_rect(0, 0, 0, 0), truncated: no, processed: 0, total: 0}
+    if not (is_list(gg_pbi_points)) then
+      give gg_pbi_empty
+    end
+    let gg_pbi_total = length of gg_pbi_points
+    let gg_pbi_limit = gg_pbi_total
+    if gg_pbi_limit > max_scene_items() then
+      set gg_pbi_limit to max_scene_items()
+    end
+    let gg_pbi_truncated = no
+    if gg_pbi_total > gg_pbi_limit then
+      set gg_pbi_truncated to yes
+    end
+    let gg_pbi_found = no
+    let gg_pbi_minx = 0
+    let gg_pbi_maxx = 0
+    let gg_pbi_miny = 0
+    let gg_pbi_maxy = 0
+    let gg_pbi_i = 0
+    while gg_pbi_i < gg_pbi_limit
+      let gg_pbi_cand = gg_pbi_points[gg_pbi_i]
+      if point_has_coords(gg_pbi_cand) then
+        let gg_pbi_p = sanitize_point(gg_pbi_cand)
+        if not gg_pbi_found then
+          set gg_pbi_found to yes
+          set gg_pbi_minx to gg_pbi_p.x
+          set gg_pbi_maxx to gg_pbi_p.x
+          set gg_pbi_miny to gg_pbi_p.y
+          set gg_pbi_maxy to gg_pbi_p.y
+        else
+          if gg_pbi_p.x < gg_pbi_minx then
+            set gg_pbi_minx to gg_pbi_p.x
+          end
+          if gg_pbi_p.x > gg_pbi_maxx then
+            set gg_pbi_maxx to gg_pbi_p.x
+          end
+          if gg_pbi_p.y < gg_pbi_miny then
+            set gg_pbi_miny to gg_pbi_p.y
+          end
+          if gg_pbi_p.y > gg_pbi_maxy then
+            set gg_pbi_maxy to gg_pbi_p.y
+          end
+        end
+      end
+      set gg_pbi_i to gg_pbi_i + 1
+    end
+    if not gg_pbi_found then
+      give {rect: make_rect(0, 0, 0, 0), truncated: gg_pbi_truncated, processed: gg_pbi_limit, total: gg_pbi_total}
+    end
+    let gg_pbi_left = floor(gg_pbi_minx)
+    let gg_pbi_top = floor(gg_pbi_miny)
+    let gg_pbi_right = ceil_whole(gg_pbi_maxx)
+    let gg_pbi_bottom = ceil_whole(gg_pbi_maxy)
+    give {
+      rect: sanitize_rect_domain({x: gg_pbi_left, y: gg_pbi_top, width: gg_pbi_right - gg_pbi_left, height: gg_pbi_bottom - gg_pbi_top}, max_derived_coord()),
+      truncated: gg_pbi_truncated,
+      processed: gg_pbi_limit,
+      total: gg_pbi_total
+    }
+  end
+
+  to points_bounds(gg_pb_points)
+    give points_bounds_info(gg_pb_points).rect
+  end
+
+  // ---------------------------------------------------------------------------
+  // Rectangles (half-open pixel geometry)
+  // ---------------------------------------------------------------------------
+
+  to rect_left(gg_rl_rect)
+    let gg_rl_r = sanitize_rect(gg_rl_rect)
+    give gg_rl_r.x
+  end
+
+  to rect_right(gg_rr_rect)
+    let gg_rr_r = sanitize_rect(gg_rr_rect)
+    give gg_rr_r.x + gg_rr_r.width
+  end
+
+  to rect_top(gg_rt_rect)
+    let gg_rt_r = sanitize_rect(gg_rt_rect)
+    give gg_rt_r.y
+  end
+
+  to rect_bottom(gg_rb_rect)
+    let gg_rb_r = sanitize_rect(gg_rb_rect)
+    give gg_rb_r.y + gg_rb_r.height
+  end
+
+  to rect_center(gg_rc_rect)
+    let gg_rc_r = sanitize_rect(gg_rc_rect)
+    let gg_rc_cx = gg_rc_r.x + gg_rc_r.width / 2
+    let gg_rc_cy = gg_rc_r.y + gg_rc_r.height / 2
+    give sanitize_point_domain({x: gg_rc_cx, y: gg_rc_cy}, max_derived_coord())
+  end
+
+  to rect_area(gg_ra_rect)
+    let gg_ra_r = sanitize_rect(gg_ra_rect)
+    give gg_ra_r.width * gg_ra_r.height
+  end
+
+  to rect_perimeter(gg_rp_rect)
+    let gg_rp_r = sanitize_rect(gg_rp_rect)
+    if gg_rp_r.width <= 0 or gg_rp_r.height <= 0 then
+      give 0
+    end
+    give (gg_rp_r.width + gg_rp_r.height) * 2
+  end
+
+  to rect_contains(gg_rcon_rect, gg_rcon_x, gg_rcon_y)
+    if not (is_finite_number(gg_rcon_x)) then
+      give no
+    end
+    if not (is_finite_number(gg_rcon_y)) then
+      give no
+    end
+    let gg_rcon_r = sanitize_rect_domain(gg_rcon_rect, max_derived_coord())
+    if gg_rcon_r.width <= 0 or gg_rcon_r.height <= 0 then
+      give no
+    end
+    if gg_rcon_x < gg_rcon_r.x then
+      give no
+    end
+    if gg_rcon_y < gg_rcon_r.y then
+      give no
+    end
+    if gg_rcon_x >= gg_rcon_r.x + gg_rcon_r.width then
+      give no
+    end
+    if gg_rcon_y >= gg_rcon_r.y + gg_rcon_r.height then
+      give no
+    end
+    give yes
+  end
+
+  to rect_contains_point(gg_rcp_rect, gg_rcp_point)
+    if is_record(gg_rcp_point) then
+      give rect_contains(gg_rcp_rect, gg_rcp_point.x, gg_rcp_point.y)
+    end
+    if is_list(gg_rcp_point) then
+      if length of gg_rcp_point >= 2 then
+        give rect_contains(gg_rcp_rect, gg_rcp_point[0], gg_rcp_point[1])
+      end
+    end
+    give no
+  end
+
+  to rect_contains_rect(gg_rcr_outer, gg_rcr_inner)
+    let gg_rcr_o = sanitize_rect_domain(gg_rcr_outer, max_derived_coord())
+    let gg_rcr_i = sanitize_rect_domain(gg_rcr_inner, max_derived_coord())
+    if gg_rcr_o.width <= 0 or gg_rcr_o.height <= 0 then
+      give no
+    end
+    if gg_rcr_i.width <= 0 or gg_rcr_i.height <= 0 then
+      give no
+    end
+    if gg_rcr_i.x < gg_rcr_o.x then
+      give no
+    end
+    if gg_rcr_i.y < gg_rcr_o.y then
+      give no
+    end
+    if gg_rcr_i.x + gg_rcr_i.width > gg_rcr_o.x + gg_rcr_o.width then
+      give no
+    end
+    if gg_rcr_i.y + gg_rcr_i.height > gg_rcr_o.y + gg_rcr_o.height then
+      give no
+    end
+    give yes
+  end
+
+  to rect_intersects(gg_ri_a, gg_ri_b)
+    let gg_ri_ra = sanitize_rect_domain(gg_ri_a, max_derived_coord())
+    let gg_ri_rb = sanitize_rect_domain(gg_ri_b, max_derived_coord())
+    if gg_ri_ra.width <= 0 or gg_ri_ra.height <= 0 then
+      give no
+    end
+    if gg_ri_rb.width <= 0 or gg_ri_rb.height <= 0 then
+      give no
+    end
+    let gg_ri_left = gg_ri_ra.x
+    if gg_ri_rb.x > gg_ri_left then
+      set gg_ri_left to gg_ri_rb.x
+    end
+    let gg_ri_top = gg_ri_ra.y
+    if gg_ri_rb.y > gg_ri_top then
+      set gg_ri_top to gg_ri_rb.y
+    end
+    let gg_ri_right = gg_ri_ra.x + gg_ri_ra.width
+    if gg_ri_rb.x + gg_ri_rb.width < gg_ri_right then
+      set gg_ri_right to gg_ri_rb.x + gg_ri_rb.width
+    end
+    let gg_ri_bottom = gg_ri_ra.y + gg_ri_ra.height
+    if gg_ri_rb.y + gg_ri_rb.height < gg_ri_bottom then
+      set gg_ri_bottom to gg_ri_rb.y + gg_ri_rb.height
+    end
+    if gg_ri_right <= gg_ri_left or gg_ri_bottom <= gg_ri_top then
+      give no
+    end
+    give yes
+  end
+
+  to intersect_rects(gg_ir_a, gg_ir_b)
+    let gg_ir_ra = sanitize_rect_domain(gg_ir_a, max_derived_coord())
+    let gg_ir_rb = sanitize_rect_domain(gg_ir_b, max_derived_coord())
+    let gg_ir_left = gg_ir_ra.x
+    if gg_ir_rb.x > gg_ir_left then
+      set gg_ir_left to gg_ir_rb.x
+    end
+    let gg_ir_top = gg_ir_ra.y
+    if gg_ir_rb.y > gg_ir_top then
+      set gg_ir_top to gg_ir_rb.y
+    end
+    let gg_ir_right = gg_ir_ra.x + gg_ir_ra.width
+    if gg_ir_rb.x + gg_ir_rb.width < gg_ir_right then
+      set gg_ir_right to gg_ir_rb.x + gg_ir_rb.width
+    end
+    let gg_ir_bottom = gg_ir_ra.y + gg_ir_ra.height
+    if gg_ir_rb.y + gg_ir_rb.height < gg_ir_bottom then
+      set gg_ir_bottom to gg_ir_rb.y + gg_ir_rb.height
+    end
+    let gg_ir_w = gg_ir_right - gg_ir_left
+    let gg_ir_h = gg_ir_bottom - gg_ir_top
+    if gg_ir_w <= 0 or gg_ir_h <= 0 then
+      give make_rect(0, 0, 0, 0)
+    end
+    give sanitize_rect_domain({x: gg_ir_left, y: gg_ir_top, width: gg_ir_w, height: gg_ir_h}, max_derived_coord())
+  end
+
+  to clip_rect(gg_cr_a, gg_cr_b)
+    give intersect_rects(gg_cr_a, gg_cr_b)
+  end
+
+  to union_rect(gg_ur_a, gg_ur_b)
+    let gg_ur_ra = sanitize_rect_domain(gg_ur_a, max_derived_coord())
+    let gg_ur_rb = sanitize_rect_domain(gg_ur_b, max_derived_coord())
+    if gg_ur_ra.width <= 0 or gg_ur_ra.height <= 0 then
+      give gg_ur_rb
+    end
+    if gg_ur_rb.width <= 0 or gg_ur_rb.height <= 0 then
+      give gg_ur_ra
+    end
+    let gg_ur_left = gg_ur_ra.x
+    if gg_ur_rb.x < gg_ur_left then
+      set gg_ur_left to gg_ur_rb.x
+    end
+    let gg_ur_top = gg_ur_ra.y
+    if gg_ur_rb.y < gg_ur_top then
+      set gg_ur_top to gg_ur_rb.y
+    end
+    let gg_ur_right = gg_ur_ra.x + gg_ur_ra.width
+    if gg_ur_rb.x + gg_ur_rb.width > gg_ur_right then
+      set gg_ur_right to gg_ur_rb.x + gg_ur_rb.width
+    end
+    let gg_ur_bottom = gg_ur_ra.y + gg_ur_ra.height
+    if gg_ur_rb.y + gg_ur_rb.height > gg_ur_bottom then
+      set gg_ur_bottom to gg_ur_rb.y + gg_ur_rb.height
+    end
+    give sanitize_rect_domain({x: gg_ur_left, y: gg_ur_top, width: gg_ur_right - gg_ur_left, height: gg_ur_bottom - gg_ur_top}, max_derived_coord())
+  end
+
+  to union_many_info(gg_umi_rects)
+    let gg_umi_out = make_rect(0, 0, 0, 0)
+    if not (is_list(gg_umi_rects)) then
+      give {rect: gg_umi_out, truncated: no, processed: 0, total: 0}
+    end
+    let gg_umi_total = length of gg_umi_rects
+    let gg_umi_limit = gg_umi_total
+    if gg_umi_limit > max_scene_items() then
+      set gg_umi_limit to max_scene_items()
+    end
+    let gg_umi_truncated = no
+    if gg_umi_total > gg_umi_limit then
+      set gg_umi_truncated to yes
+    end
+    let gg_umi_i = 0
+    while gg_umi_i < gg_umi_limit
+      let gg_umi_item = gg_umi_rects[gg_umi_i]
+      if is_record(gg_umi_item) or is_list(gg_umi_item) then
+        set gg_umi_out to union_rect(gg_umi_out, gg_umi_item)
+      end
+      set gg_umi_i to gg_umi_i + 1
+    end
+    give {rect: gg_umi_out, truncated: gg_umi_truncated, processed: gg_umi_limit, total: gg_umi_total}
+  end
+
+  to union_many(gg_um_rects)
+    give union_many_info(gg_um_rects).rect
+  end
+
+  to rect_intersection_area(gg_ria_a, gg_ria_b)
+    if not (rect_intersects(gg_ria_a, gg_ria_b)) then
+      give 0
+    end
+    give rect_area(intersect_rects(gg_ria_a, gg_ria_b))
+  end
+
+  to rect_equals(gg_req_a, gg_req_b)
+    let gg_req_ra = sanitize_rect(gg_req_a)
+    let gg_req_rb = sanitize_rect(gg_req_b)
+    if gg_req_ra.x != gg_req_rb.x then
+      give no
+    end
+    if gg_req_ra.y != gg_req_rb.y then
+      give no
+    end
+    if gg_req_ra.width != gg_req_rb.width then
+      give no
+    end
+    if gg_req_ra.height != gg_req_rb.height then
+      give no
+    end
+    give yes
+  end
+
+  to offset_rect(gg_or_rect, gg_or_dx, gg_or_dy)
+    let gg_or_r = sanitize_rect(gg_or_rect)
+    let gg_or_ox = sanitize_whole(gg_or_dx, 0, 0 - max_extent(), max_extent())
+    let gg_or_oy = sanitize_whole(gg_or_dy, 0, 0 - max_extent(), max_extent())
+    give sanitize_rect_domain({x: gg_or_r.x + gg_or_ox, y: gg_or_r.y + gg_or_oy, width: gg_or_r.width, height: gg_or_r.height}, max_derived_coord())
+  end
+
+  to rect_offset(gg_ro_rect, gg_ro_dx, gg_ro_dy)
+    give offset_rect(gg_ro_rect, gg_ro_dx, gg_ro_dy)
+  end
+
+  to rect_move(gg_rm_rect, gg_rm_dx, gg_rm_dy)
+    give offset_rect(gg_rm_rect, gg_rm_dx, gg_rm_dy)
+  end
+
+  to rect_resize(gg_rrs_rect, gg_rrs_width, gg_rrs_height)
+    let gg_rrs_r = sanitize_rect(gg_rrs_rect)
+    let gg_rrs_w = sanitize_whole(gg_rrs_width, 0, 0, max_extent())
+    let gg_rrs_h = sanitize_whole(gg_rrs_height, 0, 0, max_extent())
+    give make_rect(gg_rrs_r.x, gg_rrs_r.y, gg_rrs_w, gg_rrs_h)
+  end
+
+  // ---------------------------------------------------------------------------
+  // EdgeInsets
+  // ---------------------------------------------------------------------------
+
+  to pack_insets(gg_pi_top, gg_pi_right, gg_pi_bottom, gg_pi_left)
+    let gg_pi_bound = max_extent()
+    let gg_pi_t = sanitize_whole(gg_pi_top, 0, 0 - gg_pi_bound, gg_pi_bound)
+    let gg_pi_r = sanitize_whole(gg_pi_right, 0, 0 - gg_pi_bound, gg_pi_bound)
+    let gg_pi_b = sanitize_whole(gg_pi_bottom, 0, 0 - gg_pi_bound, gg_pi_bound)
+    let gg_pi_l = sanitize_whole(gg_pi_left, 0, 0 - gg_pi_bound, gg_pi_bound)
+    give {top: gg_pi_t, right: gg_pi_r, bottom: gg_pi_b, left: gg_pi_l}
+  end
+
+  to make_insets(gg_mi_top, gg_mi_right, gg_mi_bottom, gg_mi_left)
+    give pack_insets(gg_mi_top, gg_mi_right, gg_mi_bottom, gg_mi_left)
+  end
+
+  to insets_edges(gg_ie_top, gg_ie_right, gg_ie_bottom, gg_ie_left)
+    give pack_insets(gg_ie_top, gg_ie_right, gg_ie_bottom, gg_ie_left)
+  end
+
+  to insets(gg_ins_all)
+    give pack_insets(gg_ins_all, gg_ins_all, gg_ins_all, gg_ins_all)
+  end
+
+  to insets_xy(gg_ix_horizontal, gg_ix_vertical)
+    give pack_insets(gg_ix_vertical, gg_ix_horizontal, gg_ix_vertical, gg_ix_horizontal)
+  end
+
+  to pick_number(gg_pn_a, gg_pn_b, gg_pn_c, gg_pn_d, gg_pn_e, gg_pn_fallback)
+    if is_finite_number(gg_pn_a) then
+      give gg_pn_a
+    end
+    if is_finite_number(gg_pn_b) then
+      give gg_pn_b
+    end
+    if is_finite_number(gg_pn_c) then
+      give gg_pn_c
+    end
+    if is_finite_number(gg_pn_d) then
+      give gg_pn_d
+    end
+    if is_finite_number(gg_pn_e) then
+      give gg_pn_e
+    end
+    give gg_pn_fallback
+  end
+
+  to sanitize_insets(gg_si_value)
+    if is_number(gg_si_value) then
+      give pack_insets(gg_si_value, gg_si_value, gg_si_value, gg_si_value)
+    end
+    if is_list(gg_si_value) then
+      let gg_si_n = length of gg_si_value
+      if gg_si_n == 1 then
+        give pack_insets(gg_si_value[0], gg_si_value[0], gg_si_value[0], gg_si_value[0])
+      end
+      if gg_si_n == 2 then
+        give pack_insets(gg_si_value[0], gg_si_value[1], gg_si_value[0], gg_si_value[1])
+      end
+      if gg_si_n == 3 then
+        give pack_insets(gg_si_value[0], gg_si_value[1], gg_si_value[2], gg_si_value[1])
+      end
+      if gg_si_n >= 4 then
+        give pack_insets(gg_si_value[0], gg_si_value[1], gg_si_value[2], gg_si_value[3])
+      end
+      give pack_insets(0, 0, 0, 0)
+    end
+    if is_record(gg_si_value) then
+      let gg_si_top = pick_number(gg_si_value.top, gg_si_value.t, gg_si_value.vertical, gg_si_value.y, gg_si_value.all, 0)
+      let gg_si_right = pick_number(gg_si_value.right, gg_si_value.r, gg_si_value.horizontal, gg_si_value.x, gg_si_value.all, 0)
+      let gg_si_bottom = pick_number(gg_si_value.bottom, gg_si_value.b, gg_si_value.vertical, gg_si_value.y, gg_si_value.all, 0)
+      let gg_si_left = pick_number(gg_si_value.left, gg_si_value.l, gg_si_value.horizontal, gg_si_value.x, gg_si_value.all, 0)
+      give pack_insets(gg_si_top, gg_si_right, gg_si_bottom, gg_si_left)
+    end
+    give pack_insets(0, 0, 0, 0)
+  end
+
+  to insets_negate(gg_in_value)
+    let gg_in_i = sanitize_insets(gg_in_value)
+    give pack_insets(0 - gg_in_i.top, 0 - gg_in_i.right, 0 - gg_in_i.bottom, 0 - gg_in_i.left)
+  end
+
+  to insets_add(gg_ia_a, gg_ia_b)
+    let gg_ia_va = sanitize_insets(gg_ia_a)
+    let gg_ia_vb = sanitize_insets(gg_ia_b)
+    give pack_insets(gg_ia_va.top + gg_ia_vb.top, gg_ia_va.right + gg_ia_vb.right, gg_ia_va.bottom + gg_ia_vb.bottom, gg_ia_va.left + gg_ia_vb.left)
+  end
+
+  to insets_horizontal(gg_ih_value)
+    let gg_ih_i = sanitize_insets(gg_ih_value)
+    give gg_ih_i.left + gg_ih_i.right
+  end
+
+  to insets_vertical(gg_iv_value)
+    let gg_iv_i = sanitize_insets(gg_iv_value)
+    give gg_iv_i.top + gg_iv_i.bottom
+  end
+
+  to insets_is_zero(gg_iz_value)
+    let gg_iz_i = sanitize_insets(gg_iz_value)
+    if gg_iz_i.top != 0 or gg_iz_i.right != 0 or gg_iz_i.bottom != 0 or gg_iz_i.left != 0 then
+      give no
+    end
+    give yes
+  end
+
+  to inset_rect_edges(gg_ire_rect, gg_ire_insets)
+    let gg_ire_r = sanitize_rect(gg_ire_rect)
+    let gg_ire_i = sanitize_insets(gg_ire_insets)
+    let gg_ire_x = gg_ire_r.x + gg_ire_i.left
+    let gg_ire_y = gg_ire_r.y + gg_ire_i.top
+    let gg_ire_w = gg_ire_r.width - gg_ire_i.left - gg_ire_i.right
+    let gg_ire_h = gg_ire_r.height - gg_ire_i.top - gg_ire_i.bottom
+    if gg_ire_w < 0 then
+      set gg_ire_w to 0
+    end
+    if gg_ire_h < 0 then
+      set gg_ire_h to 0
+    end
+    give sanitize_rect_domain({x: gg_ire_x, y: gg_ire_y, width: gg_ire_w, height: gg_ire_h}, max_derived_coord())
+  end
+
+  to inset_rect_xy(gg_irx_rect, gg_irx_dx, gg_irx_dy)
+    give inset_rect_edges(gg_irx_rect, insets_xy(gg_irx_dx, gg_irx_dy))
+  end
+
+  to inset_rect(gg_ir_rect, gg_ir_amount)
+    give inset_rect_edges(gg_ir_rect, insets(gg_ir_amount))
+  end
+
+  to outset_rect(gg_out_rect, gg_out_amount)
+    give inset_rect_edges(gg_out_rect, insets_negate(insets(gg_out_amount)))
+  end
+
+  // ---------------------------------------------------------------------------
+  // 2D affine transforms: x' = a*x + c*y + e, y' = b*x + d*y + f
+  // ---------------------------------------------------------------------------
+
+  to pack_transform(gg_pt_a, gg_pt_b, gg_pt_c, gg_pt_d, gg_pt_e, gg_pt_f)
+    let gg_pt_bound = max_transform_component()
+    give {
+      a: sanitize_float(gg_pt_a, 1, 0 - gg_pt_bound, gg_pt_bound),
+      b: sanitize_float(gg_pt_b, 0, 0 - gg_pt_bound, gg_pt_bound),
+      c: sanitize_float(gg_pt_c, 0, 0 - gg_pt_bound, gg_pt_bound),
+      d: sanitize_float(gg_pt_d, 1, 0 - gg_pt_bound, gg_pt_bound),
+      e: sanitize_float(gg_pt_e, 0, 0 - gg_pt_bound, gg_pt_bound),
+      f: sanitize_float(gg_pt_f, 0, 0 - gg_pt_bound, gg_pt_bound)
+    }
+  end
+
+  to make_transform(gg_mt_a, gg_mt_b, gg_mt_c, gg_mt_d, gg_mt_e, gg_mt_f)
+    give pack_transform(gg_mt_a, gg_mt_b, gg_mt_c, gg_mt_d, gg_mt_e, gg_mt_f)
+  end
+
+  to sanitize_transform(gg_str_value)
+    if is_list(gg_str_value) then
+      let gg_str_n = length of gg_str_value
+      if gg_str_n >= 6 then
+        give pack_transform(gg_str_value[0], gg_str_value[1], gg_str_value[2], gg_str_value[3], gg_str_value[4], gg_str_value[5])
+      end
+      if gg_str_n >= 4 then
+        give pack_transform(gg_str_value[0], gg_str_value[1], gg_str_value[2], gg_str_value[3], 0, 0)
+      end
+      give pack_transform(1, 0, 0, 1, 0, 0)
+    end
+    if is_record(gg_str_value) then
+      let gg_str_a = 1
+      let gg_str_b = 0
+      let gg_str_c = 0
+      let gg_str_d = 1
+      let gg_str_e = 0
+      let gg_str_f = 0
+      if is_finite_number(gg_str_value.a) then
+        set gg_str_a to gg_str_value.a
+      end
+      if is_finite_number(gg_str_value.b) then
+        set gg_str_b to gg_str_value.b
+      end
+      if is_finite_number(gg_str_value.c) then
+        set gg_str_c to gg_str_value.c
+      end
+      if is_finite_number(gg_str_value.d) then
+        set gg_str_d to gg_str_value.d
+      end
+      if is_finite_number(gg_str_value.e) then
+        set gg_str_e to gg_str_value.e
+      end
+      if is_finite_number(gg_str_value.f) then
+        set gg_str_f to gg_str_value.f
+      end
+      give pack_transform(gg_str_a, gg_str_b, gg_str_c, gg_str_d, gg_str_e, gg_str_f)
+    end
+    give pack_transform(1, 0, 0, 1, 0, 0)
+  end
+
+  to identity_transform()
+    give pack_transform(1, 0, 0, 1, 0, 0)
+  end
+
+  to transform_is_identity(gg_tii_t)
+    let gg_tii_m = sanitize_transform(gg_tii_t)
+    if gg_tii_m.a != 1 or gg_tii_m.b != 0 or gg_tii_m.c != 0 then
+      give no
+    end
+    if gg_tii_m.d != 1 or gg_tii_m.e != 0 or gg_tii_m.f != 0 then
+      give no
+    end
+    give yes
+  end
+
+  to transform_equals(gg_te_a, gg_te_b)
+    let gg_te_ma = sanitize_transform(gg_te_a)
+    let gg_te_mb = sanitize_transform(gg_te_b)
+    if gg_te_ma.a != gg_te_mb.a or gg_te_ma.b != gg_te_mb.b or gg_te_ma.c != gg_te_mb.c then
+      give no
+    end
+    if gg_te_ma.d != gg_te_mb.d or gg_te_ma.e != gg_te_mb.e or gg_te_ma.f != gg_te_mb.f then
+      give no
+    end
+    give yes
+  end
+
+  to transform_translate(gg_tt_tx, gg_tt_ty)
+    let gg_tt_x = sanitize_whole(gg_tt_tx, 0, 0 - max_coord(), max_coord())
+    let gg_tt_y = sanitize_whole(gg_tt_ty, 0, 0 - max_coord(), max_coord())
+    give pack_transform(1, 0, 0, 1, gg_tt_x, gg_tt_y)
+  end
+
+  to transform_scale(gg_ts_sx, gg_ts_sy)
+    let gg_ts_x = sanitize_float(gg_ts_sx, 1, 0 - max_transform_component(), max_transform_component())
+    let gg_ts_y = sanitize_float(gg_ts_sy, 1, 0 - max_transform_component(), max_transform_component())
+    give pack_transform(gg_ts_x, 0, 0, gg_ts_y, 0, 0)
+  end
+
+  to transform_uniform_scale(gg_tus_s)
+    give transform_scale(gg_tus_s, gg_tus_s)
+  end
+
+  to transform_rotate_rad(gg_trr_rad)
+    let gg_trr_tau = 6.283185307179586
+    let gg_trr_raw = sanitize_float(gg_trr_rad, 0, 0 - 1000000000000, 1000000000000)
+    let gg_trr_r = gg_trr_raw - floor(gg_trr_raw / gg_trr_tau) * gg_trr_tau
+    if gg_trr_r >= gg_trr_tau then
+      set gg_trr_r to gg_trr_r - gg_trr_tau
+    end
+    if gg_trr_r < 0 then
+      set gg_trr_r to gg_trr_r + gg_trr_tau
+    end
+    if gg_trr_r >= gg_trr_tau then
+      set gg_trr_r to 0
+    end
+    let gg_trr_c = cos(gg_trr_r)
+    let gg_trr_s = sin(gg_trr_r)
+    give pack_transform(gg_trr_c, gg_trr_s, 0 - gg_trr_s, gg_trr_c, 0, 0)
+  end
+
+  to transform_rotate_deg(gg_trd_deg)
+    let gg_trd_d = sanitize_float(gg_trd_deg, 0, 0 - 1000000000000, 1000000000000)
+    let gg_trd_norm = gg_trd_d - floor(gg_trd_d / 360) * 360
+    if gg_trd_norm >= 360 then
+      set gg_trd_norm to gg_trd_norm - 360
+    end
+    if gg_trd_norm < 0 then
+      set gg_trd_norm to gg_trd_norm + 360
+    end
+    if gg_trd_norm >= 360 then
+      set gg_trd_norm to 0
+    end
+    give transform_rotate_rad(gg_trd_norm * 3.141592653589793 / 180)
+  end
+
+  to transform_multiply(gg_tm_left, gg_tm_right)
+    let gg_tm_l = sanitize_transform(gg_tm_left)
+    let gg_tm_r = sanitize_transform(gg_tm_right)
+    let gg_tm_a = gg_tm_l.a * gg_tm_r.a + gg_tm_l.c * gg_tm_r.b
+    let gg_tm_b = gg_tm_l.b * gg_tm_r.a + gg_tm_l.d * gg_tm_r.b
+    let gg_tm_c = gg_tm_l.a * gg_tm_r.c + gg_tm_l.c * gg_tm_r.d
+    let gg_tm_d = gg_tm_l.b * gg_tm_r.c + gg_tm_l.d * gg_tm_r.d
+    let gg_tm_e = gg_tm_l.a * gg_tm_r.e + gg_tm_l.c * gg_tm_r.f + gg_tm_l.e
+    let gg_tm_f = gg_tm_l.b * gg_tm_r.e + gg_tm_l.d * gg_tm_r.f + gg_tm_l.f
+    give pack_transform(gg_tm_a, gg_tm_b, gg_tm_c, gg_tm_d, gg_tm_e, gg_tm_f)
+  end
+
+  to transform_then(gg_tn_first, gg_tn_second)
+    give transform_multiply(gg_tn_second, gg_tn_first)
+  end
+
+  to transform_apply(gg_ta_transform, gg_ta_point)
+    let gg_ta_m = sanitize_transform(gg_ta_transform)
+    if not (point_has_coords(gg_ta_point)) then
+      give make_point(0, 0)
+    end
+    let gg_ta_p = sanitize_point_domain(gg_ta_point, max_derived_coord())
+    let gg_ta_x = gg_ta_m.a * gg_ta_p.x + gg_ta_m.c * gg_ta_p.y + gg_ta_m.e
+    let gg_ta_y = gg_ta_m.b * gg_ta_p.x + gg_ta_m.d * gg_ta_p.y + gg_ta_m.f
+    let gg_ta_bound = max_derived_coord()
+    let gg_ta_ox = sanitize_float(gg_ta_x, 0, 0 - gg_ta_bound, gg_ta_bound)
+    let gg_ta_oy = sanitize_float(gg_ta_y, 0, 0 - gg_ta_bound, gg_ta_bound)
+    give {x: gg_ta_ox, y: gg_ta_oy}
+  end
+
+  to transform_determinant(gg_td_transform)
+    let gg_td_m = sanitize_transform(gg_td_transform)
+    give gg_td_m.a * gg_td_m.d - gg_td_m.b * gg_td_m.c
+  end
+
+  to transform_invert(gg_ti_transform)
+    let gg_ti_m = sanitize_transform(gg_ti_transform)
+    let gg_ti_det = gg_ti_m.a * gg_ti_m.d - gg_ti_m.b * gg_ti_m.c
+    if not (is_finite_number(gg_ti_det)) then
+      give {invertible: no, transform: identity_transform(), determinant: 0}
+    end
+    let gg_ti_eps = 1e-12 * (abs(gg_ti_m.a * gg_ti_m.d) + abs(gg_ti_m.b * gg_ti_m.c))
+    if abs(gg_ti_det) <= gg_ti_eps then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    let gg_ti_a = gg_ti_m.d / gg_ti_det
+    let gg_ti_b = (0 - gg_ti_m.b) / gg_ti_det
+    let gg_ti_c = (0 - gg_ti_m.c) / gg_ti_det
+    let gg_ti_d = gg_ti_m.a / gg_ti_det
+    let gg_ti_e = (gg_ti_m.c * gg_ti_m.f - gg_ti_m.d * gg_ti_m.e) / gg_ti_det
+    let gg_ti_f = (gg_ti_m.b * gg_ti_m.e - gg_ti_m.a * gg_ti_m.f) / gg_ti_det
+    let gg_ti_bound = max_transform_component()
+    if not (is_finite_number(gg_ti_a)) or abs(gg_ti_a) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_b)) or abs(gg_ti_b) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_c)) or abs(gg_ti_c) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_d)) or abs(gg_ti_d) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_e)) or abs(gg_ti_e) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_f)) or abs(gg_ti_f) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    give {invertible: yes, transform: pack_transform(gg_ti_a, gg_ti_b, gg_ti_c, gg_ti_d, gg_ti_e, gg_ti_f), determinant: gg_ti_det}
+  end
+
+  to transform_inverse_point(gg_tip_transform, gg_tip_point)
+    let gg_tip_inv = transform_invert(gg_tip_transform)
+    if not gg_tip_inv.invertible then
+      give {ok: no, point: make_point(0, 0), invertible: no}
+    end
+    let gg_tip_p = transform_apply(gg_tip_inv.transform, gg_tip_point)
+    give {ok: yes, point: gg_tip_p, invertible: yes}
+  end
+
+  to transform_apply_rect(gg_tar_transform, gg_tar_rect)
+    let gg_tar_m = sanitize_transform(gg_tar_transform)
+    let gg_tar_r = sanitize_rect(gg_tar_rect)
+    if gg_tar_r.width <= 0 or gg_tar_r.height <= 0 then
+      give make_rect(0, 0, 0, 0)
+    end
+    if gg_tar_m.a == 1 and gg_tar_m.b == 0 and gg_tar_m.c == 0 and gg_tar_m.d == 1 and gg_tar_m.e == 0 and gg_tar_m.f == 0 then
+      give gg_tar_r
+    end
+    let gg_tar_x0 = gg_tar_r.x
+    let gg_tar_y0 = gg_tar_r.y
+    let gg_tar_x1 = gg_tar_r.x + gg_tar_r.width
+    let gg_tar_y1 = gg_tar_r.y + gg_tar_r.height
+    let gg_tar_p0 = transform_apply(gg_tar_m, {x: gg_tar_x0, y: gg_tar_y0})
+    let gg_tar_p1 = transform_apply(gg_tar_m, {x: gg_tar_x1, y: gg_tar_y0})
+    let gg_tar_p2 = transform_apply(gg_tar_m, {x: gg_tar_x1, y: gg_tar_y1})
+    let gg_tar_p3 = transform_apply(gg_tar_m, {x: gg_tar_x0, y: gg_tar_y1})
+    let gg_tar_minx = gg_tar_p0.x
+    let gg_tar_maxx = gg_tar_p0.x
+    let gg_tar_miny = gg_tar_p0.y
+    let gg_tar_maxy = gg_tar_p0.y
+    if gg_tar_p1.x < gg_tar_minx then
+      set gg_tar_minx to gg_tar_p1.x
+    end
+    if gg_tar_p1.x > gg_tar_maxx then
+      set gg_tar_maxx to gg_tar_p1.x
+    end
+    if gg_tar_p1.y < gg_tar_miny then
+      set gg_tar_miny to gg_tar_p1.y
+    end
+    if gg_tar_p1.y > gg_tar_maxy then
+      set gg_tar_maxy to gg_tar_p1.y
+    end
+    if gg_tar_p2.x < gg_tar_minx then
+      set gg_tar_minx to gg_tar_p2.x
+    end
+    if gg_tar_p2.x > gg_tar_maxx then
+      set gg_tar_maxx to gg_tar_p2.x
+    end
+    if gg_tar_p2.y < gg_tar_miny then
+      set gg_tar_miny to gg_tar_p2.y
+    end
+    if gg_tar_p2.y > gg_tar_maxy then
+      set gg_tar_maxy to gg_tar_p2.y
+    end
+    if gg_tar_p3.x < gg_tar_minx then
+      set gg_tar_minx to gg_tar_p3.x
+    end
+    if gg_tar_p3.x > gg_tar_maxx then
+      set gg_tar_maxx to gg_tar_p3.x
+    end
+    if gg_tar_p3.y < gg_tar_miny then
+      set gg_tar_miny to gg_tar_p3.y
+    end
+    if gg_tar_p3.y > gg_tar_maxy then
+      set gg_tar_maxy to gg_tar_p3.y
+    end
+    let gg_tar_left = floor(snap_near_whole(gg_tar_minx))
+    let gg_tar_top = floor(snap_near_whole(gg_tar_miny))
+    let gg_tar_right = ceil_whole(gg_tar_maxx)
+    let gg_tar_bottom = ceil_whole(gg_tar_maxy)
+    give sanitize_rect_domain({x: gg_tar_left, y: gg_tar_top, width: gg_tar_right - gg_tar_left, height: gg_tar_bottom - gg_tar_top}, max_derived_coord())
+  end
+
+  // ---------------------------------------------------------------------------
+  // Hit-boxes
+  // ---------------------------------------------------------------------------
+
+  to make_hitbox(gg_mh_rect, gg_mh_options)
+    let gg_mh_id = ""
+    let gg_mh_enabled = yes
+    let gg_mh_visible = yes
+    let gg_mh_z = 0
+    let gg_mh_transform = identity_transform()
+    let gg_mh_clip = nothing
+    if is_record(gg_mh_options) then
+      if gg_mh_options.id is not nothing then
+        set gg_mh_id to truncate_text(sanitize_line(gg_mh_options.id), max_label_length())
+      end
+      if gg_mh_options.enabled == no or gg_mh_options.disabled == yes then
+        set gg_mh_enabled to no
+      end
+      if gg_mh_options.visible == no or gg_mh_options.hidden == yes then
+        set gg_mh_visible to no
+      end
+      if is_finite_number(gg_mh_options.z) then
+        set gg_mh_z to sanitize_whole(gg_mh_options.z, 0, 0 - max_coord(), max_coord())
+      end
+      if gg_mh_options.transform is not nothing then
+        set gg_mh_transform to sanitize_transform(gg_mh_options.transform)
+      end
+      if gg_mh_options.clip is not nothing then
+        set gg_mh_clip to sanitize_rect(gg_mh_options.clip)
+      end
+    end
+    give {
+      id: gg_mh_id,
+      rect: sanitize_rect(gg_mh_rect),
+      transform: gg_mh_transform,
+      clip: gg_mh_clip,
+      enabled: gg_mh_enabled,
+      visible: gg_mh_visible,
+      z: gg_mh_z
+    }
+  end
+
+  to sanitize_hitbox(gg_sh_value)
+    if is_record(gg_sh_value) then
+      if gg_sh_value.rect is not nothing then
+        give make_hitbox(gg_sh_value.rect, gg_sh_value)
+      end
+      if gg_sh_value.x is not nothing or gg_sh_value.y is not nothing or gg_sh_value.width is not nothing or gg_sh_value.height is not nothing then
+        give make_hitbox(gg_sh_value, gg_sh_value)
+      end
+    end
+    give make_hitbox(gg_sh_value, {})
+  end
+
+  to hitbox_bounds_sanitized(gg_hbs_hb)
+    let gg_hbs_b = gg_hbs_hb.rect
+    let gg_hbs_m = gg_hbs_hb.transform
+    if not (gg_hbs_m.a == 1 and gg_hbs_m.b == 0 and gg_hbs_m.c == 0 and gg_hbs_m.d == 1 and gg_hbs_m.e == 0 and gg_hbs_m.f == 0) then
+      set gg_hbs_b to transform_apply_rect(gg_hbs_m, gg_hbs_b)
+    end
+    if gg_hbs_hb.clip is not nothing then
+      give intersect_rects(gg_hbs_b, gg_hbs_hb.clip)
+    end
+    give gg_hbs_b
+  end
+
+  to hitbox_bounds(gg_hb_bounds_value)
+    give hitbox_bounds_sanitized(sanitize_hitbox(gg_hb_bounds_value))
+  end
+
+  to hitbox_world_rect(gg_hwr_value)
+    give hitbox_bounds(gg_hwr_value)
+  end
+
+  to hitbox_is_active_sanitized(gg_hias_hb)
+    if gg_hias_hb.enabled == no then
+      give no
+    end
+    if gg_hias_hb.visible == no then
+      give no
+    end
+    if rect_is_empty(gg_hias_hb.rect) then
+      give no
+    end
+    let gg_hias_m = gg_hias_hb.transform
+    let gg_hias_identity = gg_hias_m.a == 1 and gg_hias_m.b == 0 and gg_hias_m.c == 0 and gg_hias_m.d == 1 and gg_hias_m.e == 0 and gg_hias_m.f == 0
+    if gg_hias_identity then
+      if gg_hias_hb.clip is not nothing then
+        if rect_is_empty(intersect_rects(gg_hias_hb.rect, gg_hias_hb.clip)) then
+          give no
+        end
+      end
+      give yes
+    end
+    if rect_is_empty(hitbox_bounds_sanitized(gg_hias_hb)) then
+      give no
+    end
+    if not (transform_invert(gg_hias_hb.transform).invertible) then
+      give no
+    end
+    give yes
+  end
+
+  to hitbox_is_active(gg_hia_value)
+    give hitbox_is_active_sanitized(sanitize_hitbox(gg_hia_value))
+  end
+
+  to hitbox_contains_sanitized(gg_hcs_hb, gg_hcs_x, gg_hcs_y)
+    if not (is_finite_number(gg_hcs_x)) then
+      give no
+    end
+    if not (is_finite_number(gg_hcs_y)) then
+      give no
+    end
+    if not (hitbox_is_active_sanitized(gg_hcs_hb)) then
+      give no
+    end
+    if not (rect_contains(hitbox_bounds_sanitized(gg_hcs_hb), gg_hcs_x, gg_hcs_y)) then
+      give no
+    end
+    if gg_hcs_hb.clip is not nothing then
+      if not (rect_contains(gg_hcs_hb.clip, gg_hcs_x, gg_hcs_y)) then
+        give no
+      end
+    end
+    let gg_hcs_inv = transform_invert(gg_hcs_hb.transform)
+    if not gg_hcs_inv.invertible then
+      give no
+    end
+    let gg_hcs_local = transform_apply(gg_hcs_inv.transform, {x: gg_hcs_x, y: gg_hcs_y})
+    give rect_contains(gg_hcs_hb.rect, gg_hcs_local.x, gg_hcs_local.y)
+  end
+
+  to hitbox_contains(gg_hc_value, gg_hc_x, gg_hc_y)
+    give hitbox_contains_sanitized(sanitize_hitbox(gg_hc_value), gg_hc_x, gg_hc_y)
+  end
+
+  to hitbox_contains_point(gg_hcp_value, gg_hcp_point)
+    if is_record(gg_hcp_point) then
+      give hitbox_contains(gg_hcp_value, gg_hcp_point.x, gg_hcp_point.y)
+    end
+    if is_list(gg_hcp_point) then
+      if length of gg_hcp_point >= 2 then
+        give hitbox_contains(gg_hcp_value, gg_hcp_point[0], gg_hcp_point[1])
+      end
+    end
+    give no
+  end
+
+  to hitbox_local_point(gg_hlp_value, gg_hlp_point)
+    let gg_hlp_hb = sanitize_hitbox(gg_hlp_value)
+    if not (point_has_coords(gg_hlp_point)) then
+      give {ok: no, point: make_point(0, 0)}
+    end
+    let gg_hlp_inv = transform_invert(gg_hlp_hb.transform)
+    if not gg_hlp_inv.invertible then
+      give {ok: no, point: make_point(0, 0)}
+    end
+    give {ok: yes, point: transform_apply(gg_hlp_inv.transform, gg_hlp_point)}
+  end
+
+  to hitbox_world_point(gg_hwp_value, gg_hwp_point)
+    let gg_hwp_hb = sanitize_hitbox(gg_hwp_value)
+    if not (point_has_coords(gg_hwp_point)) then
+      give {ok: no, point: make_point(0, 0)}
+    end
+    give {ok: yes, point: transform_apply(gg_hwp_hb.transform, gg_hwp_point)}
+  end
+
+  to hitbox_hit(gg_hh_value, gg_hh_x, gg_hh_y)
+    let gg_hh_hb = sanitize_hitbox(gg_hh_value)
+    let gg_hh_hit = hitbox_contains_sanitized(gg_hh_hb, gg_hh_x, gg_hh_y)
+    let gg_hh_world = hitbox_bounds_sanitized(gg_hh_hb)
+    let gg_hh_local = make_point(0, 0)
+    let gg_hh_invok = no
+    if is_finite_number(gg_hh_x) and is_finite_number(gg_hh_y) then
+      let gg_hh_inv = transform_invert(gg_hh_hb.transform)
+      if gg_hh_inv.invertible then
+        set gg_hh_invok to yes
+        set gg_hh_local to transform_apply(gg_hh_inv.transform, {x: gg_hh_x, y: gg_hh_y})
+      end
+    end
+    give {
+      hit: gg_hh_hit,
+      id: gg_hh_hb.id,
+      hitbox: gg_hh_hb,
+      x: gg_hh_x,
+      y: gg_hh_y,
+      world_rect: gg_hh_world,
+      local_point: gg_hh_local,
+      inverse_ok: gg_hh_invok
+    }
+  end
+
+  to hitboxes_bounds_info(gg_hbbi_items)
+    let gg_hbbi_out = make_rect(0, 0, 0, 0)
+    if not (is_list(gg_hbbi_items)) then
+      give {rect: gg_hbbi_out, truncated: no, processed: 0, total: 0}
+    end
+    let gg_hbbi_total = length of gg_hbbi_items
+    let gg_hbbi_limit = gg_hbbi_total
+    if gg_hbbi_limit > max_scene_items() then
+      set gg_hbbi_limit to max_scene_items()
+    end
+    let gg_hbbi_truncated = no
+    if gg_hbbi_total > gg_hbbi_limit then
+      set gg_hbbi_truncated to yes
+    end
+    let gg_hbbi_i = 0
+    while gg_hbbi_i < gg_hbbi_limit
+      let gg_hbbi_hb = sanitize_hitbox(gg_hbbi_items[gg_hbbi_i])
+      if hitbox_is_active_sanitized(gg_hbbi_hb) then
+        set gg_hbbi_out to union_rect(gg_hbbi_out, hitbox_bounds_sanitized(gg_hbbi_hb))
+      end
+      set gg_hbbi_i to gg_hbbi_i + 1
+    end
+    give {rect: gg_hbbi_out, truncated: gg_hbbi_truncated, processed: gg_hbbi_limit, total: gg_hbbi_total}
+  end
+
+  to hitboxes_bounds(gg_hbb_items)
+    give hitboxes_bounds_info(gg_hbb_items).rect
+  end
+
+  to hit_test_hitboxes(gg_hth_items, gg_hth_x, gg_hth_y)
+    let gg_hth_empty = {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_x, y: gg_hth_y, truncated: no, processed: 0, total: 0}
+    if not (is_list(gg_hth_items)) then
+      give gg_hth_empty
+    end
+    let gg_hth_total = length of gg_hth_items
+    let gg_hth_limit = gg_hth_total
+    if gg_hth_limit > max_hit_visits() then
+      set gg_hth_limit to max_hit_visits()
+    end
+    let gg_hth_truncated = no
+    if gg_hth_total > gg_hth_limit then
+      set gg_hth_truncated to yes
+    end
+    if not (is_finite_number(gg_hth_x)) then
+      give {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_x, y: gg_hth_y, truncated: gg_hth_truncated, processed: 0, total: gg_hth_total}
+    end
+    if not (is_finite_number(gg_hth_y)) then
+      give {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_x, y: gg_hth_y, truncated: gg_hth_truncated, processed: 0, total: gg_hth_total}
+    end
+    let gg_hth_found = no
+    let gg_hth_best_index = 0 - 1
+    let gg_hth_best_z = 0 - max_coord()
+    let gg_hth_best_hb = nothing
+    let gg_hth_best_hit = nothing
+    let gg_hth_i = 0
+    while gg_hth_i < gg_hth_limit
+      let gg_hth_cand = gg_hth_items[gg_hth_i]
+      let gg_hth_hb = sanitize_hitbox(gg_hth_cand)
+      if hitbox_contains_sanitized(gg_hth_hb, gg_hth_x, gg_hth_y) then
+        let gg_hth_take = no
+        if not gg_hth_found then
+          set gg_hth_take to yes
+        else
+          if gg_hth_hb.z > gg_hth_best_z then
+            set gg_hth_take to yes
+          else
+            if gg_hth_hb.z == gg_hth_best_z and gg_hth_i >= gg_hth_best_index then
+              set gg_hth_take to yes
+            end
+          end
+        end
+        if gg_hth_take then
+          set gg_hth_found to yes
+          set gg_hth_best_index to gg_hth_i
+          set gg_hth_best_z to gg_hth_hb.z
+          set gg_hth_best_hb to gg_hth_hb
+          set gg_hth_best_hit to hitbox_hit(gg_hth_hb, gg_hth_x, gg_hth_y)
+        end
+      end
+      set gg_hth_i to gg_hth_i + 1
+    end
+    if not gg_hth_found then
+      give {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_x, y: gg_hth_y, truncated: gg_hth_truncated, processed: gg_hth_limit, total: gg_hth_total}
+    end
+    give {
+      found: yes,
+      index: gg_hth_best_index,
+      id: gg_hth_best_hb.id,
+      hitbox: gg_hth_best_hb,
+      hit: gg_hth_best_hit,
+      x: gg_hth_x,
+      y: gg_hth_y,
+      truncated: gg_hth_truncated,
+      processed: gg_hth_limit,
+      total: gg_hth_total
+    }
+  end
+
+  // ---------------------------------------------------------------------------
+  // Scenes: normalized render entries and bounds
+  // ---------------------------------------------------------------------------
+
+  to sanitize_scene_info(gg_ssi_items)
+    let gg_ssi_out = []
+    if gg_ssi_items is nothing then
+      give {entries: gg_ssi_out, truncated: no, processed: 0, total: 0}
+    end
+    let gg_ssi_raw = []
+    if is_list(gg_ssi_items) then
+      set gg_ssi_raw to gg_ssi_items
+    else
+      set gg_ssi_raw to [gg_ssi_items]
+    end
+    let gg_ssi_total = length of gg_ssi_raw
+    let gg_ssi_limit = gg_ssi_total
+    if gg_ssi_limit > max_scene_items() then
+      set gg_ssi_limit to max_scene_items()
+    end
+    let gg_ssi_truncated = no
+    if gg_ssi_total > gg_ssi_limit then
+      set gg_ssi_truncated to yes
+    end
+    let gg_ssi_i = 0
+    while gg_ssi_i < gg_ssi_limit
+      let gg_ssi_item = gg_ssi_raw[gg_ssi_i]
+      let gg_ssi_hb = sanitize_hitbox(gg_ssi_item)
+      let gg_ssi_color = ""
+      if is_record(gg_ssi_item) then
+        if is_text(gg_ssi_item.color) then
+          let gg_ssi_cs = sanitize_color(gg_ssi_item.color)
+          if text.grapheme_count(gg_ssi_cs) > 0 then
+            set gg_ssi_color to gg_ssi_cs
+          end
+        end
+      end
+      set gg_ssi_out to push(gg_ssi_out, {
+        index: gg_ssi_i,
+        id: gg_ssi_hb.id,
+        hitbox: gg_ssi_hb,
+        rect: hitbox_bounds_sanitized(gg_ssi_hb),
+        local_rect: gg_ssi_hb.rect,
+        active: hitbox_is_active_sanitized(gg_ssi_hb),
+        color: gg_ssi_color
+      })
+      set gg_ssi_i to gg_ssi_i + 1
+    end
+    give {entries: gg_ssi_out, truncated: gg_ssi_truncated, processed: gg_ssi_limit, total: gg_ssi_total}
+  end
+
+  to sanitize_scene(gg_ss_items)
+    give sanitize_scene_info(gg_ss_items).entries
+  end
+
+  to count_active_entries(gg_cae_entries)
+    let gg_cae_n = 0
+    let gg_cae_i = 0
+    while gg_cae_i < length of gg_cae_entries
+      if gg_cae_entries[gg_cae_i].active then
+        set gg_cae_n to gg_cae_n + 1
+      end
+      set gg_cae_i to gg_cae_i + 1
+    end
+    give gg_cae_n
+  end
+
+  to entries_bounds(gg_eb_entries)
+    let gg_eb_out = make_rect(0, 0, 0, 0)
+    let gg_eb_i = 0
+    while gg_eb_i < length of gg_eb_entries
+      let gg_eb_e = gg_eb_entries[gg_eb_i]
+      if gg_eb_e.active and not (rect_is_empty(gg_eb_e.rect)) then
+        set gg_eb_out to union_rect(gg_eb_out, gg_eb_e.rect)
+      end
+      set gg_eb_i to gg_eb_i + 1
+    end
+    give gg_eb_out
+  end
+
+  to scene_bounds_info(gg_sbi_items)
+    let gg_sbi_info = sanitize_scene_info(gg_sbi_items)
+    give {
+      rect: entries_bounds(gg_sbi_info.entries),
+      truncated: gg_sbi_info.truncated,
+      processed: gg_sbi_info.processed,
+      total: gg_sbi_info.total
+    }
+  end
+
+  to scene_bounds(gg_sb_items)
+    give scene_bounds_info(gg_sb_items).rect
+  end
+
+  // ---------------------------------------------------------------------------
+  // Target adapters: TUI, rbos framebuffer, WASM command stream
+  // ---------------------------------------------------------------------------
+
+  // Shared viewport policy for framebuffer and WASM adapters: both offset scene
+  // geometry by layout origin + padding and intersect with the padded frame.
+  to layout_viewport(gg_lv_layout)
+    let gg_lv_pad = gg_lv_layout.padding
+    let gg_lv_ox = gg_lv_layout.x + gg_lv_pad
+    let gg_lv_oy = gg_lv_layout.y + gg_lv_pad
+    let gg_lv_clip = sanitize_rect_domain({
+      x: gg_lv_ox,
+      y: gg_lv_oy,
+      width: gg_lv_layout.width - gg_lv_pad * 2,
+      height: gg_lv_layout.height - gg_lv_pad * 2
+    }, max_derived_coord())
+    give {ox: gg_lv_ox, oy: gg_lv_oy, clip: gg_lv_clip}
+  end
+
+  to visible_entry_rect(gg_ver_view, gg_ver_entry)
+    let gg_ver_left = gg_ver_entry.rect.x + gg_ver_view.ox
+    let gg_ver_top = gg_ver_entry.rect.y + gg_ver_view.oy
+    let gg_ver_right = gg_ver_left + gg_ver_entry.rect.width
+    let gg_ver_bottom = gg_ver_top + gg_ver_entry.rect.height
+    let gg_ver_clip = gg_ver_view.clip
+    let gg_ver_clip_right = gg_ver_clip.x + gg_ver_clip.width
+    let gg_ver_clip_bottom = gg_ver_clip.y + gg_ver_clip.height
+    if gg_ver_left < gg_ver_clip.x then
+      set gg_ver_left to gg_ver_clip.x
+    end
+    if gg_ver_top < gg_ver_clip.y then
+      set gg_ver_top to gg_ver_clip.y
+    end
+    if gg_ver_right > gg_ver_clip_right then
+      set gg_ver_right to gg_ver_clip_right
+    end
+    if gg_ver_bottom > gg_ver_clip_bottom then
+      set gg_ver_bottom to gg_ver_clip_bottom
+    end
+    let gg_ver_w = gg_ver_right - gg_ver_left
+    let gg_ver_h = gg_ver_bottom - gg_ver_top
+    if gg_ver_w <= 0 or gg_ver_h <= 0 then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    give {x: gg_ver_left, y: gg_ver_top, width: gg_ver_w, height: gg_ver_h}
+  end
+
+  to color_or(gg_co_value, gg_co_fallback)
+    if is_text(gg_co_value) then
+      let gg_co_clean = sanitize_color(gg_co_value)
+      if text.grapheme_count(gg_co_clean) > 0 then
+        give gg_co_clean
+      end
+    end
+    give gg_co_fallback
+  end
+
+  to sanitize_layout(gg_slay_layout)
+    let gg_slay_x = 0
+    let gg_slay_y = 0
+    let gg_slay_width = 320
+    let gg_slay_height = 200
+    let gg_slay_padding = 4
+    let gg_slay_border = 1
+    let gg_slay_max_lines = 32
+    let gg_slay_show_background = yes
+    let gg_slay_show_labels = yes
+    let gg_slay_show_bounds = yes
+    let gg_slay_bg = "#101418"
+    let gg_slay_color = "#2b6cb0"
+    let gg_slay_border_color = "#4a5568"
+    let gg_slay_text_color = "#e6edf3"
+    if is_record(gg_slay_layout) then
+      set gg_slay_x to sanitize_whole(gg_slay_layout.x, gg_slay_x, 0 - max_coord(), max_coord())
+      set gg_slay_y to sanitize_whole(gg_slay_layout.y, gg_slay_y, 0 - max_coord(), max_coord())
+      set gg_slay_width to sanitize_whole(gg_slay_layout.width, gg_slay_width, 0, max_frame_dimension())
+      set gg_slay_height to sanitize_whole(gg_slay_layout.height, gg_slay_height, 0, max_frame_dimension())
+      set gg_slay_padding to sanitize_whole(gg_slay_layout.padding, gg_slay_padding, 0, 64)
+      set gg_slay_border to sanitize_whole(gg_slay_layout.border, gg_slay_border, 0, 8)
+      set gg_slay_max_lines to sanitize_whole(gg_slay_layout.max_lines, gg_slay_max_lines, 0, 256)
+      if gg_slay_layout.show_background == no or gg_slay_layout.background == no then
+        set gg_slay_show_background to no
+      end
+      if gg_slay_layout.show_labels == no or gg_slay_layout.labels == no then
+        set gg_slay_show_labels to no
+      end
+      if gg_slay_layout.show_bounds == no or gg_slay_layout.bounds == no then
+        set gg_slay_show_bounds to no
+      end
+      set gg_slay_bg to color_or(gg_slay_layout.bg, gg_slay_bg)
+      if is_text(gg_slay_layout.background) then
+        set gg_slay_bg to color_or(gg_slay_layout.background, gg_slay_bg)
+      end
+      set gg_slay_color to color_or(gg_slay_layout.color, gg_slay_color)
+      if is_text(gg_slay_layout.rect_color) then
+        set gg_slay_color to color_or(gg_slay_layout.rect_color, gg_slay_color)
+      end
+      set gg_slay_border_color to color_or(gg_slay_layout.border_color, gg_slay_border_color)
+      set gg_slay_text_color to color_or(gg_slay_layout.text_color, gg_slay_text_color)
+    end
+    give {
+      x: gg_slay_x,
+      y: gg_slay_y,
+      width: gg_slay_width,
+      height: gg_slay_height,
+      padding: gg_slay_padding,
+      border: gg_slay_border,
+      max_lines: gg_slay_max_lines,
+      show_background: gg_slay_show_background,
+      show_labels: gg_slay_show_labels,
+      show_bounds: gg_slay_show_bounds,
+      background: gg_slay_bg,
+      color: gg_slay_color,
+      border_color: gg_slay_border_color,
+      text_color: gg_slay_text_color
+    }
+  end
+
+  // TUI summaries describe scene/world rects that may sit in the derived
+  // coordinate domain, so use the same domain as scene bounds and the frame
+  // adapters instead of re-clamping to the input domain.
+  to tui_rect_line(gg_trl_rect)
+    let gg_trl_r = sanitize_rect_domain(gg_trl_rect, max_derived_coord())
+    give truncate_text("rect x=" + to_text(gg_trl_r.x) + " y=" + to_text(gg_trl_r.y) + " w=" + to_text(gg_trl_r.width) + " h=" + to_text(gg_trl_r.height), max_text_length())
+  end
+
+  to rect_token(gg_rtok_rect)
+    let gg_rtok_r = sanitize_rect_domain(gg_rtok_rect, max_derived_coord())
+    give to_text(gg_rtok_r.x) + "," + to_text(gg_rtok_r.y) + " " + to_text(gg_rtok_r.width) + "x" + to_text(gg_rtok_r.height)
+  end
+
+  to tui_hit_line(gg_thl_result)
+    if not (is_record(gg_thl_result)) then
+      give "hit none"
+    end
+    if gg_thl_result.found == yes then
+      let gg_thl_id = truncate_text(sanitize_line(safe_text(gg_thl_result.id)), max_label_length())
+      if gg_thl_id == "" then
+        let gg_thl_index = sanitize_whole(gg_thl_result.index, 0, 0, max_scene_items())
+        set gg_thl_id to "rect" + to_text(gg_thl_index)
+      end
+      let gg_thl_x = sanitize_float(gg_thl_result.x, 0, 0 - max_derived_coord(), max_derived_coord())
+      let gg_thl_y = sanitize_float(gg_thl_result.y, 0, 0 - max_derived_coord(), max_derived_coord())
+      give truncate_text("hit " + gg_thl_id + " at " + to_text(gg_thl_x) + "," + to_text(gg_thl_y), max_text_length())
+    end
+    give "hit none"
+  end
+
+  to render_tui_info(gg_rtui_items, gg_rtui_layout)
+    let gg_rtui_lay = sanitize_layout(gg_rtui_layout)
+    let gg_rtui_max = gg_rtui_lay.max_lines
+    if gg_rtui_max <= 0 then
+      let gg_rtui_scene0 = sanitize_scene_info(gg_rtui_items)
+      give {text: "", truncated: gg_rtui_scene0.truncated, lines_truncated: no, processed: gg_rtui_scene0.processed, total: gg_rtui_scene0.total, active: count_active_entries(gg_rtui_scene0.entries)}
+    end
+    let gg_rtui_scene = sanitize_scene_info(gg_rtui_items)
+    let gg_rtui_entries = gg_rtui_scene.entries
+    let gg_rtui_active = count_active_entries(gg_rtui_entries)
+    let gg_rtui_line_cap = gg_rtui_lay.width
+    if gg_rtui_line_cap <= 0 then
+      set gg_rtui_line_cap to max_text_length()
+    end
+    let gg_rtui_lines = []
+    let gg_rtui_head = "gui_geometry " + to_text(gg_rtui_lay.width) + "x" + to_text(gg_rtui_lay.height) + " items=" + to_text(gg_rtui_active)
+    if gg_rtui_lay.show_bounds then
+      set gg_rtui_head to gg_rtui_head + " bounds=" + rect_token(entries_bounds(gg_rtui_entries))
+    end
+    set gg_rtui_lines to push(gg_rtui_lines, truncate_text(gg_rtui_head, gg_rtui_line_cap))
+    let gg_rtui_budget = gg_rtui_max - 1
+    let gg_rtui_lines_truncated = no
+    if gg_rtui_active == 0 then
+      if gg_rtui_budget > 0 then
+        set gg_rtui_lines to push(gg_rtui_lines, truncate_text("empty", gg_rtui_line_cap))
+      end
+      give {text: join(gg_rtui_lines, "\n"), truncated: gg_rtui_scene.truncated, lines_truncated: no, processed: gg_rtui_scene.processed, total: gg_rtui_scene.total, active: gg_rtui_active}
+    end
+    let gg_rtui_used = 0
+    let gg_rtui_i = 0
+    while gg_rtui_i < length of gg_rtui_entries
+      let gg_rtui_e = gg_rtui_entries[gg_rtui_i]
+      if gg_rtui_e.active and not (rect_is_empty(gg_rtui_e.rect)) then
+        if gg_rtui_used < gg_rtui_budget then
+          let gg_rtui_label = gg_rtui_e.id
+          if gg_rtui_label == "" then
+            set gg_rtui_label to "rect" + to_text(gg_rtui_e.index)
+          end
+          let gg_rtui_line = ""
+          if gg_rtui_lay.show_labels then
+            set gg_rtui_line to truncate_text(sanitize_line(gg_rtui_label), max_label_length()) + " "
+          end
+          set gg_rtui_line to gg_rtui_line + tui_rect_line(gg_rtui_e.rect)
+          set gg_rtui_lines to push(gg_rtui_lines, truncate_text(gg_rtui_line, gg_rtui_line_cap))
+          set gg_rtui_used to gg_rtui_used + 1
+        else
+          set gg_rtui_lines_truncated to yes
+        end
+      end
+      set gg_rtui_i to gg_rtui_i + 1
+    end
+    give {text: join(gg_rtui_lines, "\n"), truncated: gg_rtui_scene.truncated, lines_truncated: gg_rtui_lines_truncated, processed: gg_rtui_scene.processed, total: gg_rtui_scene.total, active: gg_rtui_active}
+  end
+
+  to render_tui(gg_rtui_items, gg_rtui_layout)
+    give render_tui_info(gg_rtui_items, gg_rtui_layout).text
+  end
+
+  to render_rbos_fb(gg_rfb_items, gg_rfb_layout)
+    let gg_rfb_lay = sanitize_layout(gg_rfb_layout)
+    let gg_rfb_scene = sanitize_scene_info(gg_rfb_items)
+    let gg_rfb_entries = gg_rfb_scene.entries
+    let gg_rfb_count = count_active_entries(gg_rfb_entries)
+    let gg_rfb_bounds = entries_bounds(gg_rfb_entries)
+    let gg_rfb_cmds = []
+    let gg_rfb_view = layout_viewport(gg_rfb_lay)
+    let gg_rfb_clip = gg_rfb_view.clip
+    if gg_rfb_lay.width <= 0 or gg_rfb_lay.height <= 0 then
+      give {target: "rbos-fb", width: gg_rfb_lay.width, height: gg_rfb_lay.height, x: gg_rfb_lay.x, y: gg_rfb_lay.y, count: gg_rfb_count, bounds: gg_rfb_bounds, commands: gg_rfb_cmds, frame: gg_rfb_clip, truncated: gg_rfb_scene.truncated, processed: gg_rfb_scene.processed, total: gg_rfb_scene.total}
+    end
+    let gg_rfb_frame = {x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_lay.width, height: gg_rfb_lay.height}
+    if gg_rfb_lay.show_background then
+      set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_lay.width, height: gg_rfb_lay.height, color: gg_rfb_lay.background})
+    end
+    if gg_rfb_lay.border > 0 then
+      let gg_rfb_b = gg_rfb_lay.border
+      let gg_rfb_top = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_lay.width, height: gg_rfb_b}, gg_rfb_frame)
+      if not (rect_is_empty(gg_rfb_top)) then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_top.x, y: gg_rfb_top.y, width: gg_rfb_top.width, height: gg_rfb_top.height, color: gg_rfb_lay.border_color})
+      end
+      let gg_rfb_bottom_rect = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y + gg_rfb_lay.height - gg_rfb_b, width: gg_rfb_lay.width, height: gg_rfb_b}, gg_rfb_frame)
+      if not (rect_is_empty(gg_rfb_bottom_rect)) then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_bottom_rect.x, y: gg_rfb_bottom_rect.y, width: gg_rfb_bottom_rect.width, height: gg_rfb_bottom_rect.height, color: gg_rfb_lay.border_color})
+      end
+      let gg_rfb_left = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_b, height: gg_rfb_lay.height}, gg_rfb_frame)
+      if not (rect_is_empty(gg_rfb_left)) then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_left.x, y: gg_rfb_left.y, width: gg_rfb_left.width, height: gg_rfb_left.height, color: gg_rfb_lay.border_color})
+      end
+      let gg_rfb_right_rect = intersect_rects({x: gg_rfb_lay.x + gg_rfb_lay.width - gg_rfb_b, y: gg_rfb_lay.y, width: gg_rfb_b, height: gg_rfb_lay.height}, gg_rfb_frame)
+      if not (rect_is_empty(gg_rfb_right_rect)) then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_right_rect.x, y: gg_rfb_right_rect.y, width: gg_rfb_right_rect.width, height: gg_rfb_right_rect.height, color: gg_rfb_lay.border_color})
+      end
+    end
+    let gg_rfb_i = 0
+    while gg_rfb_i < length of gg_rfb_entries
+      let gg_rfb_e = gg_rfb_entries[gg_rfb_i]
+      if gg_rfb_e.active and not (rect_is_empty(gg_rfb_e.rect)) then
+        let gg_rfb_visible = visible_entry_rect(gg_rfb_view, gg_rfb_e)
+        if not (rect_is_empty(gg_rfb_visible)) then
+          let gg_rfb_color = gg_rfb_lay.color
+          if gg_rfb_e.color != "" then
+            set gg_rfb_color to gg_rfb_e.color
+          end
+          set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_visible.x, y: gg_rfb_visible.y, width: gg_rfb_visible.width, height: gg_rfb_visible.height, color: gg_rfb_color})
+          if gg_rfb_lay.show_labels then
+            let gg_rfb_label = gg_rfb_e.id
+            if gg_rfb_label == "" then
+              set gg_rfb_label to "rect" + to_text(gg_rfb_e.index)
+            end
+            // Keep label text inside both the label cap and the visible clip width
+            // so clipped entries cannot emit text outside the frame.
+            let gg_rfb_label_cap = max_label_length()
+            if gg_rfb_visible.width < gg_rfb_label_cap then
+              set gg_rfb_label_cap to gg_rfb_visible.width
+            end
+            set gg_rfb_cmds to push(gg_rfb_cmds, {op: "draw_text", x: gg_rfb_visible.x, y: gg_rfb_visible.y, text: truncate_text(sanitize_line(gg_rfb_label), gg_rfb_label_cap), color: gg_rfb_lay.text_color})
+          end
+        end
+      end
+      set gg_rfb_i to gg_rfb_i + 1
+    end
+    give {target: "rbos-fb", width: gg_rfb_lay.width, height: gg_rfb_lay.height, x: gg_rfb_lay.x, y: gg_rfb_lay.y, count: gg_rfb_count, bounds: gg_rfb_bounds, commands: gg_rfb_cmds, frame: gg_rfb_clip, truncated: gg_rfb_scene.truncated, processed: gg_rfb_scene.processed, total: gg_rfb_scene.total}
+  end
+
+  to fb_frame(gg_ff_items, gg_ff_layout)
+    give render_rbos_fb(gg_ff_items, gg_ff_layout)
+  end
+
+  to render_wasm(gg_rw_items, gg_rw_layout)
+    let gg_rw_lay = sanitize_layout(gg_rw_layout)
+    let gg_rw_scene = sanitize_scene_info(gg_rw_items)
+    let gg_rw_entries = gg_rw_scene.entries
+    let gg_rw_count = count_active_entries(gg_rw_entries)
+    let gg_rw_bounds = entries_bounds(gg_rw_entries)
+    let gg_rw_cmds = []
+    let gg_rw_view = layout_viewport(gg_rw_lay)
+    let gg_rw_clip = gg_rw_view.clip
+    if gg_rw_lay.width <= 0 or gg_rw_lay.height <= 0 then
+      give {target: "wasm", width: gg_rw_lay.width, height: gg_rw_lay.height, x: gg_rw_lay.x, y: gg_rw_lay.y, count: gg_rw_count, bounds: gg_rw_bounds, commands: gg_rw_cmds, frame: gg_rw_clip, truncated: gg_rw_scene.truncated, processed: gg_rw_scene.processed, total: gg_rw_scene.total}
+    end
+    set gg_rw_cmds to push(gg_rw_cmds, {op: "begin", width: gg_rw_lay.width, height: gg_rw_lay.height, x: gg_rw_lay.x, y: gg_rw_lay.y, count: gg_rw_count, truncated: gg_rw_scene.truncated})
+    let gg_rw_i = 0
+    while gg_rw_i < length of gg_rw_entries
+      let gg_rw_e = gg_rw_entries[gg_rw_i]
+      if gg_rw_e.active and not (rect_is_empty(gg_rw_e.rect)) then
+        let gg_rw_visible = visible_entry_rect(gg_rw_view, gg_rw_e)
+        if not (rect_is_empty(gg_rw_visible)) then
+          let gg_rw_color = gg_rw_lay.color
+          if gg_rw_e.color != "" then
+            set gg_rw_color to gg_rw_e.color
+          end
+          set gg_rw_cmds to push(gg_rw_cmds, {
+            op: "rect",
+            index: gg_rw_e.index,
+            id: gg_rw_e.id,
+            x: gg_rw_visible.x,
+            y: gg_rw_visible.y,
+            width: gg_rw_visible.width,
+            height: gg_rw_visible.height,
+            color: gg_rw_color
+          })
+        end
+      end
+      set gg_rw_i to gg_rw_i + 1
+    end
+    set gg_rw_cmds to push(gg_rw_cmds, {op: "end", count: gg_rw_count, bounds: gg_rw_bounds, truncated: gg_rw_scene.truncated})
+    give {target: "wasm", width: gg_rw_lay.width, height: gg_rw_lay.height, x: gg_rw_lay.x, y: gg_rw_lay.y, count: gg_rw_count, bounds: gg_rw_bounds, commands: gg_rw_cmds, frame: gg_rw_clip, truncated: gg_rw_scene.truncated, processed: gg_rw_scene.processed, total: gg_rw_scene.total}
+  end
+
+  to render_wasm_info(gg_wfi_items, gg_wfi_layout)
+    give render_wasm(gg_wfi_items, gg_wfi_layout)
+  end
+
+  to wasm_frame_info(gg_wfi2_items, gg_wfi2_layout)
+    give render_wasm(gg_wfi2_items, gg_wfi2_layout)
+  end
+
+  to wasm_frame(gg_wf_items, gg_wf_layout)
+    give render_wasm(gg_wf_items, gg_wf_layout)
+  end
+
+  to wasm_commands(gg_wc_frame)
+    if is_record(gg_wc_frame) then
+      if is_list(gg_wc_frame.commands) then
+        give gg_wc_frame.commands
+      end
+    end
+    give []
+  end
+end
