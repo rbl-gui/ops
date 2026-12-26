@@ -1,0 +1,2551 @@
+test "bounded numbers, rect sanitization, and color normalization"
+  import gui_canvas2d as cv
+  expect cv.max_dimension_value() to be 4096
+  expect cv.max_pixels_value() to be 1000000
+  expect cv.is_finite_number(12.5) to be yes
+  expect cv.is_finite_number(1e308) to be yes
+  expect cv.is_finite_number("12") to be no
+  expect cv.is_finite_number(nothing) to be no
+  expect cv.is_finite_number(yes) to be no
+  expect cv.clamp_whole(2.9, 7, 0, 10) to be 2
+  expect cv.clamp_whole(99, 7, 0, 10) to be 10
+  expect cv.clamp_whole(-3, 7, 0, 10) to be 0
+  expect cv.clamp_whole("x", 7, 0, 10) to be 7
+  expect cv.clamp_whole(1.9, 7, 1.5, 10) to be 1.5
+  expect cv.clamp_whole(5, 7, 10, 0) to be 7
+  expect cv.clamp_whole(5, 7, nothing, 10) to be 7
+  expect cv.clamp_whole(5, 7, 0, "x") to be 7
+  expect cv.clamp_whole(5, 7, 0 - 1e308, 1e308) to be 5
+  expect cv.sanitize_float(2.5, 0, 0, 10) to be 2.5
+  expect cv.sanitize_float("x", 4, 0, 10) to be 4
+  expect cv.sanitize_float(99, 4, 0, 10) to be 10
+  expect cv.sanitize_float(99, 4, 10, 0) to be 4
+  expect cv.sanitize_float(99, 4, "x", 10) to be 4
+  expect cv.clamp_whole("x", 1000, 0, 10) to be 10
+  expect cv.clamp_whole("x", 0 - 1000, 0, 10) to be 0
+  expect cv.clamp_whole("x", nothing, 0, 10) to be 0
+  expect cv.clamp_whole(5, 1e308, 10, 0) to be 10
+  expect cv.clamp_whole("x", 1e308, 0, "bad") to be 1000000
+  expect cv.sanitize_float("x", 1000, 0, 10) to be 10
+  expect cv.sanitize_float("x", 0 - 1000, 0, 10) to be 0
+  expect cv.sanitize_float(99, 1e308, 10, 0) to be 10
+  expect cv.sanitize_float(2.5, 1000, 0, 10) to be 2.5
+  expect cv.sanitize_float("x", 1000, "bad", 10) to be 10
+  expect cv.sanitize_float("x", 0 - 1000, "bad", 10) to be -1000
+  expect cv.sanitize_float("x", 0 - 1e308, "bad", 10) to be -1000000
+  expect cv.sanitize_float("x", 0 - 1e308, 0, "bad") to be 0
+  expect cv.max_clip_depth_value() to be 64
+  expect cv.max_color_length_value() to be 64
+
+  expect cv.sanitize_rect(nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_rect("bad") to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_rect({}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_rect({x: 2.9, y: -2.9, width: 10.8, height: -4}) to be {x: 2, y: -3, width: 10, height: 0}
+  expect cv.sanitize_rect({x: 0 - 1e308, y: 1e308, width: 1e308, height: 1e308}) to be {x: -1000000, y: 1000000, width: 1000000, height: 1000000}
+  expect cv.sanitize_rect([1, 2, 3, 4]) to be {x: 1, y: 2, width: 3, height: 4}
+  expect cv.sanitize_rect([7, 8]) to be {x: 7, y: 8, width: 0, height: 0}
+  expect cv.make_rect("x", nothing, -5, 2) to be {x: 0, y: 0, width: 0, height: 2}
+
+  expect cv.sanitize_color("#ABC") to be "#aabbcc"
+  expect cv.sanitize_color("#FF00AA") to be "#ff00aa"
+  expect cv.sanitize_color("  #123  ") to be "#112233"
+  expect cv.sanitize_color("transparent") to be ""
+  expect cv.sanitize_color("NONE") to be ""
+  expect cv.sanitize_color("nothing") to be ""
+  expect cv.sanitize_color("  NoThInG  ") to be ""
+  expect cv.sanitize_color(nothing) to be ""
+  expect cv.sanitize_color("#12") to be ""
+  expect cv.sanitize_color("#ggg") to be ""
+  expect cv.sanitize_color("#1234567") to be ""
+  expect cv.sanitize_color(123) to be ""
+  expect cv.is_color("#fff") to be yes
+  expect cv.is_color("not-a-color") to be no
+  expect cv.is_transparent(nothing) to be yes
+  expect cv.is_transparent("") to be yes
+  expect cv.is_transparent("transparent") to be yes
+  expect cv.is_transparent("none") to be yes
+  expect cv.is_transparent("nothing") to be yes
+  expect cv.is_transparent("  NOTHING ") to be yes
+  expect cv.sanitize_color("TRANSPARENT") to be ""
+  expect cv.is_transparent("#000") to be no
+  let long_color = ""
+  let long_i = 0
+  while long_i < 80
+    set long_color to long_color + "a"
+    set long_i to long_i + 1
+  end
+  expect cv.sanitize_color(long_color) to be ""
+  expect cv.is_transparent(long_color) to be no
+  expect cv.sanitize_color(long_color + "#fff") to be ""
+  expect cv.color_or("bad", "#ABC") to be "#aabbcc"
+  expect cv.color_or("#123456", "#fff") to be "#123456"
+end
+
+test "rect containment, empty rects, intersections, and clipping helpers"
+  import gui_canvas2d as cv
+  let r = {x: 10, y: 20, width: 30, height: 40}
+  expect cv.rect_is_empty(r) to be no
+  expect cv.rect_is_empty({x: 0, y: 0, width: 0, height: 10}) to be yes
+  expect cv.rect_is_empty({x: 0, y: 0, width: -5, height: 10}) to be yes
+  expect cv.rect_contains(r, 10, 20) to be yes
+  expect cv.rect_contains(r, 39.9, 59.9) to be yes
+  expect cv.rect_contains(r, 40, 20) to be no
+  expect cv.rect_contains(r, 10, 60) to be no
+  expect cv.rect_contains(r, "10", 20) to be no
+  expect cv.rect_contains(r, 10, nothing) to be no
+  expect cv.rect_contains_point(r, {x: 15, y: 25}) to be yes
+  expect cv.rect_contains_point(r, [15, 25]) to be yes
+  expect cv.rect_contains_point(r, [15]) to be no
+  expect cv.rect_contains_point(r, 15) to be no
+  let a = {x: 0, y: 0, width: 20, height: 20}
+  let b = {x: 10, y: 10, width: 20, height: 20}
+  expect cv.rect_intersects(a, b) to be yes
+  expect cv.intersect_rects(a, b) to be {x: 10, y: 10, width: 10, height: 10}
+  expect cv.rect_intersects(a, {x: 20, y: 0, width: 5, height: 5}) to be no
+  expect cv.intersect_rects(a, {x: 100, y: 100, width: 5, height: 5}) to be {x: 100, y: 100, width: 0, height: 0}
+  expect cv.intersect_rects({x: 0, y: 0, width: 0, height: 5}, a) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.rect_intersects(nothing, a) to be no
+end
+
+test "canvas construction, bounds, normalization, and alias safety"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(4, 3)
+  expect c.width to be 4
+  expect c.height to be 3
+  expect (length of c.pixels) to be 12
+  expect c.pixels[0] to be ""
+  expect c.clip to be {x: 0, y: 0, width: 4, height: 3}
+  expect (length of c.clip_stack) to be 0
+  expect cv.canvas_bounds(c) to be {x: 0, y: 0, width: 4, height: 3}
+  expect cv.canvas_clip(c) to be {x: 0, y: 0, width: 4, height: 3}
+  expect cv.canvas_clip(nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  let active = cv.set_clip(c, {x: 1, y: 1, width: 2, height: 2})
+  expect cv.canvas_clip(active) to be {x: 1, y: 1, width: 2, height: 2}
+  let raw_clipped = cv.sanitize_canvas({width: 4, height: 3, pixels: [], clip: {x: 2, y: 1, width: 10, height: 10}})
+  expect cv.canvas_clip(raw_clipped) to be {x: 2, y: 1, width: 2, height: 2}
+
+  let bad = cv.new_canvas(-2, "x")
+  expect bad.width to be 0
+  expect bad.height to be 0
+  expect (length of bad.pixels) to be 0
+  let rounded = cv.new_canvas(2.9, 3.1)
+  expect rounded.width to be 2
+  expect rounded.height to be 3
+  let wide = cv.new_canvas(5000, 0)
+  expect wide.width to be 4096
+  expect wide.height to be 0
+  expect (length of wide.pixels) to be 0
+  let huge = cv.new_canvas(1e308, 1e308)
+  expect huge.width to be 0
+  expect huge.height to be 0
+  expect (length of huge.pixels) to be 0
+
+  let filled = cv.new_canvas_filled(3, 2, "#FFF")
+  expect (length of filled.pixels) to be 6
+  expect filled.pixels[0] to be "#ffffff"
+  expect filled.pixels[5] to be "#ffffff"
+  let blank_filled = cv.new_canvas_filled(2, 2, "bogus")
+  expect blank_filled.pixels[0] to be ""
+
+  let repaired = cv.sanitize_canvas({width: 2, height: 2, pixels: []})
+  expect (length of repaired.pixels) to be 4
+  expect repaired.pixels[0] to be ""
+  expect cv.sanitize_canvas(nothing).width to be 0
+  expect cv.sanitize_canvas("bad").width to be 0
+  let pre = cv.set_pixel(c, 1, 1, "#f00")
+  expect pre.width to be 4
+  expect (cv.get_pixel(pre, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(c, 1, 1)) to be ""
+  expect (length of cv.blank_pixels(3)) to be 3
+  expect (length of cv.blank_pixels(-5)) to be 0
+  let nontext = cv.sanitize_canvas({width: 2, height: 2, pixels: ["#FFF", 123, "bogus", "nothing"]})
+  expect nontext.pixels[0] to be "#ffffff"
+  expect nontext.pixels[1] to be ""
+  expect nontext.pixels[2] to be ""
+  expect nontext.pixels[3] to be ""
+  expect (cv.get_pixel(nontext, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(nontext, 1, 0)) to be ""
+end
+
+test "pixel access, clipping, and transparent erasing"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 3)
+  let p = cv.set_pixel(c, 1.9, 2.1, "#0F0")
+  expect (cv.get_pixel(p, 1, 2)) to be "#00ff00"
+  expect (cv.pixel_index(p, 1, 2)) to be 7
+  expect (cv.pixel_index(p, 9, 2) is nothing) to be yes
+  expect (cv.pixel_index(p, "x", 2) is nothing) to be yes
+  expect cv.in_bounds(p, 1, 2) to be yes
+  expect cv.in_bounds(p, 3, 2) to be no
+  expect cv.in_bounds(p, nothing, 2) to be no
+  expect cv.in_clip(p, 1, 2) to be yes
+  expect (cv.get_pixel(p, 9, 2)) to be ""
+  expect (cv.get_pixel(p, -1, 2)) to be ""
+  expect (cv.get_pixel(p, nothing, 2)) to be ""
+  let ignored = cv.set_pixel(p, 0, 0, "not-a-color")
+  expect ignored.pixels[0] to be ""
+  expect (cv.get_pixel(p, 0, 0)) to be ""
+  let outside = cv.set_pixel(p, 10, 10, "#fff")
+  expect outside.pixels[7] to be "#00ff00"
+  let erased = cv.set_pixel(p, 1, 2, "transparent")
+  expect (cv.get_pixel(erased, 1, 2)) to be ""
+  expect (cv.get_pixel(p, 1, 2)) to be "#00ff00"
+
+  let clipped = cv.set_clip(c, {x: 1, y: 1, width: 1, height: 1})
+  expect cv.clip_of(clipped) to be {x: 1, y: 1, width: 1, height: 1}
+  expect cv.in_clip(clipped, 1, 1) to be yes
+  expect cv.in_clip(clipped, 0, 0) to be no
+  let blocked = cv.set_pixel(clipped, 0, 0, "#f00")
+  expect (cv.get_pixel(blocked, 0, 0)) to be ""
+  let allowed = cv.set_pixel(clipped, 1, 1, "#f00")
+  expect (cv.get_pixel(allowed, 1, 1)) to be "#ff0000"
+end
+
+test "rect fill, stroke rect, clear, and negative or zero geometry"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(4, 4)
+  let f = cv.fill_rect(c, 1, 1, 2, 2, "#F00")
+  expect f.pixels[5] to be "#ff0000"
+  expect f.pixels[6] to be "#ff0000"
+  expect f.pixels[9] to be "#ff0000"
+  expect f.pixels[10] to be "#ff0000"
+  expect f.pixels[0] to be ""
+  expect f.pixels[4] to be ""
+  expect (cv.get_pixel(c, 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(c, 1, 1, 0, 2, "#f00"), 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(c, 1, 1, -2, 2, "#f00"), 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(c, -10, -10, 11, 11, "#f00"), 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(cv.fill_rect(c, 1, 1, 2, 2, "bad"), 1, 1)) to be ""
+  expect (cv.get_pixel(cv.fill_rect(f, 1, 1, 2, 2, "transparent"), 1, 1)) to be ""
+
+  let s = cv.stroke_rect(c, 0, 0, 4, 4, "#00f")
+  expect (cv.get_pixel(s, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(s, 3, 0)) to be "#0000ff"
+  expect (cv.get_pixel(s, 0, 3)) to be "#0000ff"
+  expect (cv.get_pixel(s, 3, 3)) to be "#0000ff"
+  expect (cv.get_pixel(s, 1, 1)) to be ""
+  let thick = cv.stroke_rect_with(c, 0, 0, 6, 6, 2, "#fff")
+  expect (cv.get_pixel(thick, 1, 1)) to be "#ffffff"
+  expect (cv.get_pixel(thick, 2, 2)) to be ""
+  expect (cv.get_pixel(thick, 3, 3)) to be ""
+  expect (cv.get_pixel(cv.stroke_rect_with(c, 0, 0, 4, 4, 0, "#fff"), 0, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rect_with(c, 0, 0, 4, 4, "x", "#fff"), 0, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rect(c, 0, 0, 0, 4, "#fff"), 0, 0)) to be ""
+
+  let cleared = cv.clear(f, "#000")
+  expect cleared.pixels[0] to be "#000000"
+  expect cleared.pixels[5] to be "#000000"
+  expect cleared.clip to be {x: 0, y: 0, width: 4, height: 4}
+  let still = cv.clear(f, "not-a-color")
+  expect (cv.get_pixel(still, 1, 1)) to be "#ff0000"
+  let filled = cv.canvas_fill(c, "#ABC")
+  expect (cv.get_pixel(filled, 3, 3)) to be "#aabbcc"
+  let zero_w = cv.new_canvas(5, 0)
+  let cleared_w = cv.clear(zero_w, "#f00")
+  expect cleared_w.width to be 5
+  expect cleared_w.height to be 0
+  expect (length of cleared_w.pixels) to be 0
+  expect cleared_w.clip to be {x: 0, y: 0, width: 5, height: 0}
+  expect (length of cleared_w.clip_stack) to be 0
+  let zero_h = cv.new_canvas(0, 5)
+  let cleared_h = cv.clear(zero_h, "#f00")
+  expect cleared_h.width to be 0
+  expect cleared_h.height to be 5
+  expect (length of cleared_h.pixels) to be 0
+  expect cleared_h.clip to be {x: 0, y: 0, width: 0, height: 5}
+end
+
+test "clip stack: set, intersect, push, pop, reset, empty"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(5, 5, "#000")
+  let sc = cv.set_clip(base, {x: 1, y: 1, width: 3, height: 3})
+  expect sc.clip to be {x: 1, y: 1, width: 3, height: 3}
+  let painted = cv.fill_rect(sc, 0, 0, 5, 5, "#f00")
+  expect (cv.get_pixel(painted, 0, 0)) to be "#000000"
+  expect (cv.get_pixel(painted, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(painted, 3, 3)) to be "#ff0000"
+  expect (cv.get_pixel(painted, 4, 4)) to be "#000000"
+
+  let c2 = cv.with_clip(sc, {x: 2, y: 2, width: 4, height: 4})
+  expect c2.clip to be {x: 2, y: 2, width: 2, height: 2}
+  expect cv.clip_rect(sc, {x: 2, y: 2, width: 4, height: 4}).clip to be {x: 2, y: 2, width: 2, height: 2}
+
+  let pushed = cv.push_clip(base, {x: 1, y: 1, width: 3, height: 3})
+  expect (length of pushed.clip_stack) to be 1
+  let deep = base
+  let deep_i = 0
+  while deep_i < cv.max_clip_depth_value() + 20
+    set deep to cv.push_clip(deep, {x: 0, y: 0, width: 5, height: 5})
+    set deep_i to deep_i + 1
+  end
+  expect (length of deep.clip_stack) to be cv.max_clip_depth_value()
+  let saturated = cv.push_clip(deep, {x: 1, y: 1, width: 2, height: 2})
+  expect (length of saturated.clip_stack) to be cv.max_clip_depth_value()
+  expect saturated.clip to be {x: 0, y: 0, width: 5, height: 5}
+  let sat_differing = cv.push_clip(saturated, {x: 2, y: 2, width: 1, height: 1})
+  expect (length of sat_differing.clip_stack) to be cv.max_clip_depth_value()
+  expect sat_differing.clip to be {x: 0, y: 0, width: 5, height: 5}
+  let sat_popped = cv.pop_clip(sat_differing)
+  expect sat_popped.clip to be {x: 0, y: 0, width: 5, height: 5}
+  let saturated_paint = cv.fill_rect(saturated, 0, 0, 5, 5, "#fff")
+  expect (cv.get_pixel(saturated_paint, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(saturated_paint, 4, 4)) to be "#ffffff"
+  // Multi-pop LIFO restoration after rejected overflow pushes.
+  let nested = cv.new_canvas_filled(80, 80, "#000")
+  let ni = 0
+  while ni < cv.max_clip_depth_value()
+    set nested to cv.push_clip(nested, {x: ni, y: ni, width: 80 - ni, height: 80 - ni})
+    set ni to ni + 1
+  end
+  expect (length of nested.clip_stack) to be cv.max_clip_depth_value()
+  expect nested.clip to be {x: 63, y: 63, width: 17, height: 17}
+  let overflow = cv.push_clip(nested, {x: 0, y: 0, width: 1, height: 1})
+  expect (length of overflow.clip_stack) to be cv.max_clip_depth_value()
+  expect overflow.clip to be {x: 63, y: 63, width: 17, height: 17}
+  let pop1 = cv.pop_clip(overflow)
+  expect pop1.clip to be {x: 62, y: 62, width: 18, height: 18}
+  let pop2 = cv.pop_clip(pop1)
+  expect pop2.clip to be {x: 61, y: 61, width: 19, height: 19}
+  let restored_paint = cv.fill_rect(pop2, 0, 0, 80, 80, "#fff")
+  expect (cv.get_pixel(restored_paint, 60, 60)) to be "#000000"
+  expect (cv.get_pixel(restored_paint, 61, 61)) to be "#ffffff"
+  expect (cv.get_pixel(restored_paint, 79, 79)) to be "#ffffff"
+  expect (cv.get_pixel(restored_paint, 60, 79)) to be "#000000"
+  let sat_deep = cv.push_clip(pop2, {x: 61, y: 61, width: 1, height: 1})
+  expect sat_deep.clip to be {x: 61, y: 61, width: 1, height: 1}
+  let sat_deep_pop = cv.pop_clip(sat_deep)
+  expect sat_deep_pop.clip to be {x: 61, y: 61, width: 19, height: 19}
+  let raw_deep = []
+  let raw_i = 0
+  while raw_i < 200
+    set raw_deep to push(raw_deep, {x: 0, y: 0, width: 5, height: 5})
+    set raw_i to raw_i + 1
+  end
+  let capped_deep = cv.sanitize_canvas({width: 5, height: 5, pixels: [], clip_stack: raw_deep})
+  expect (length of capped_deep.clip_stack) to be cv.max_clip_depth_value()
+  expect pushed.clip to be {x: 1, y: 1, width: 3, height: 3}
+  let pushed2 = cv.push_clip(pushed, {x: 2, y: 2, width: 3, height: 3})
+  expect (length of pushed2.clip_stack) to be 2
+  expect pushed2.clip to be {x: 2, y: 2, width: 2, height: 2}
+  let popped = cv.pop_clip(pushed2)
+  expect popped.clip to be {x: 1, y: 1, width: 3, height: 3}
+  expect (length of popped.clip_stack) to be 1
+  let root = cv.pop_clip(popped)
+  expect root.clip to be {x: 0, y: 0, width: 5, height: 5}
+  expect (length of root.clip_stack) to be 0
+  expect (length of cv.pop_clip(root).clip_stack) to be 0
+  expect cv.reset_clip(pushed2).clip to be {x: 0, y: 0, width: 5, height: 5}
+  expect (length of cv.clear_clip(pushed2).clip_stack) to be 0
+
+  let empty = cv.set_clip(base, {x: 20, y: 20, width: 5, height: 5})
+  expect empty.clip.width to be 0
+  expect empty.clip.height to be 0
+  let no_paint = cv.fill_rect(empty, 0, 0, 5, 5, "#fff")
+  expect (cv.get_pixel(no_paint, 0, 0)) to be "#000000"
+  expect cv.push_clip(base, nothing).clip.width to be 0
+end
+
+test "lines: horizontal, vertical, diagonal, reversed, single point, and clipping"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(5, 5)
+  let h = cv.draw_line(c, 0, 2, 4, 2, "#f00")
+  expect (cv.get_pixel(h, 0, 2)) to be "#ff0000"
+  expect (cv.get_pixel(h, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(h, 4, 2)) to be "#ff0000"
+  expect (cv.get_pixel(h, 2, 1)) to be ""
+  let rev = cv.draw_line(c, 4, 2, 0, 2, "#f00")
+  expect rev.pixels to be h.pixels
+  let v = cv.stroke_line(c, 3, 0, 3, 4, "#0f0")
+  expect (cv.get_pixel(v, 3, 0)) to be "#00ff00"
+  expect (cv.get_pixel(v, 3, 4)) to be "#00ff00"
+  let d = cv.line(c, 0, 0, 4, 4, "#00f")
+  expect (cv.get_pixel(d, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(d, 1, 1)) to be "#0000ff"
+  expect (cv.get_pixel(d, 4, 4)) to be "#0000ff"
+  let steep = cv.draw_line(c, 1, 0, 2, 4, "#fff")
+  expect (cv.get_pixel(steep, 1, 0)) to be "#ffffff"
+  expect (cv.get_pixel(steep, 2, 4)) to be "#ffffff"
+  let dot = cv.draw_line(c, 2, 2, 2, 2, "#fff")
+  expect (cv.get_pixel(dot, 2, 2)) to be "#ffffff"
+
+  let clipped = cv.draw_line(c, -10, 2, 10, 2, "#f00")
+  expect (cv.get_pixel(clipped, 0, 2)) to be "#ff0000"
+  expect (cv.get_pixel(clipped, 4, 2)) to be "#ff0000"
+  let diag = cv.draw_line(c, 0, 0, 10, 10, "#00f")
+  expect (cv.get_pixel(diag, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(diag, 4, 4)) to be "#0000ff"
+  let outside = cv.draw_line(c, 10, 10, 20, 20, "#fff")
+  expect outside.pixels to be c.pixels
+  let huge = cv.draw_line(c, 0 - 1e308, 0, 1e308, 0, "#f00")
+  expect (cv.get_pixel(huge, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(huge, 4, 0)) to be "#ff0000"
+  let bad = cv.draw_line(c, "x", 0, 4, 4, "#fff")
+  expect bad.pixels to be c.pixels
+  expect (cv.draw_line(c, nothing, 0, 4, 4, "#fff").pixels) to be c.pixels
+
+  let clipped_canvas = cv.set_clip(cv.new_canvas(5, 5), {x: 1, y: 1, width: 2, height: 2})
+  let restricted = cv.draw_line(clipped_canvas, 0, 1, 4, 1, "#f00")
+  expect (cv.get_pixel(restricted, 0, 1)) to be ""
+  expect (cv.get_pixel(restricted, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(restricted, 2, 1)) to be "#ff0000"
+  expect (cv.get_pixel(restricted, 3, 1)) to be ""
+  let erase_line = cv.draw_line(h, 0, 2, 4, 2, "transparent")
+  expect (cv.get_pixel(erase_line, 2, 2)) to be ""
+end
+
+test "rounded rectangles: fill, stroke, radii clamping, and edge cases"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(8, 8)
+  let rr = cv.fill_rounded_rect(c, 0, 0, 8, 8, 2, "#f00")
+  expect (cv.get_pixel(rr, 0, 0)) to be ""
+  expect (cv.get_pixel(rr, 7, 0)) to be ""
+  expect (cv.get_pixel(rr, 0, 7)) to be ""
+  expect (cv.get_pixel(rr, 7, 7)) to be ""
+  expect (cv.get_pixel(rr, 1, 0)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 0, 1)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 7, 1)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 1, 7)) to be "#ff0000"
+  expect (cv.get_pixel(rr, 4, 4)) to be "#ff0000"
+  let flat = cv.fill_rounded_rect(c, 1, 1, 4, 4, 0, "#0f0")
+  expect (cv.get_pixel(flat, 1, 1)) to be "#00ff00"
+  expect (cv.get_pixel(flat, 4, 4)) to be "#00ff00"
+  let flat_neg = cv.fill_rounded_rect(c, 1, 1, 4, 4, -5, "#0f0")
+  expect (cv.get_pixel(flat_neg, 1, 1)) to be "#00ff00"
+  let flat_bad = cv.fill_rounded_rect(c, 1, 1, 4, 4, "x", "#0f0")
+  expect (cv.get_pixel(flat_bad, 1, 1)) to be ""
+  let clamped = cv.fill_rounded_rect(c, 0, 0, 8, 8, 999, "#00f")
+  expect (cv.get_pixel(clamped, 0, 0)) to be ""
+  expect (cv.get_pixel(clamped, 4, 4)) to be "#0000ff"
+  expect cv.rounded_rect(c, 0, 0, 8, 8, 2, "#f00").pixels to be rr.pixels
+  expect (cv.get_pixel(cv.fill_rounded_rect(c, 0, 0, 0, 8, 2, "#f00"), 0, 0)) to be ""
+  expect (cv.get_pixel(cv.fill_rounded_rect(c, 0, 0, -4, 8, 2, "#f00"), 0, 0)) to be ""
+
+  let sr = cv.stroke_rounded_rect(c, 0, 0, 8, 8, 2, 1, "#fff")
+  expect (cv.get_pixel(sr, 0, 0)) to be ""
+  expect (cv.get_pixel(sr, 1, 0)) to be "#ffffff"
+  expect (cv.get_pixel(sr, 4, 0)) to be "#ffffff"
+  expect (cv.get_pixel(sr, 4, 1)) to be ""
+  expect (cv.get_pixel(sr, 1, 1)) to be ""
+  expect (cv.get_pixel(sr, 4, 4)) to be ""
+  expect (cv.get_pixel(sr, 4, 7)) to be "#ffffff"
+  let sflat = cv.stroke_rounded_rect(c, 0, 0, 5, 5, 0, 1, "#fff")
+  expect (cv.get_pixel(sflat, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(sflat, 1, 1)) to be ""
+  let sfull = cv.stroke_rounded_rect(c, 0, 0, 5, 5, 0, 99, "#fff")
+  expect (cv.get_pixel(sfull, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(cv.stroke_rounded_rect(c, 0, 0, 8, 8, 2, 0, "#fff"), 1, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rounded_rect(c, 0, 0, 8, 8, "x", 1, "#fff"), 1, 0)) to be ""
+  expect (cv.get_pixel(cv.stroke_rounded_rect(c, 0, 0, 8, 8, 2, "x", "#fff"), 1, 0)) to be ""
+
+  let clipped = cv.set_clip(c, {x: 2, y: 2, width: 2, height: 2})
+  let rrc = cv.fill_rounded_rect(clipped, 0, 0, 8, 8, 2, "#f00")
+  expect (cv.get_pixel(rrc, 1, 1)) to be ""
+  expect (cv.get_pixel(rrc, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(rrc, 3, 3)) to be "#ff0000"
+  expect (cv.get_pixel(rrc, 4, 4)) to be ""
+  expect cv.rounded_contains(0, 0, 0, 0, 8, 8, 2) to be no
+  expect cv.rounded_contains(4, 4, 0, 0, 8, 8, 2) to be yes
+  expect cv.rounded_contains(0, 0, 0, 0, 0, 8, 2) to be no
+  expect cv.rounded_contains("x", 4, 0, 0, 8, 8, 2) to be no
+  expect cv.rounded_contains(4, "x", 0, 0, 8, 8, 2) to be no
+  expect cv.rounded_contains(4, 4, "x", 0, 8, 8, 2) to be no
+  expect cv.rounded_contains(4, 4, 0, "x", 8, 8, 2) to be no
+  expect cv.rounded_contains(4, 4, 0, 0, "8", 8, 2) to be no
+  expect cv.rounded_contains(4, 4, 0, 0, 8, "8", 2) to be no
+  expect cv.rounded_contains(4, 4, 0, 0, 8, 8, "2") to be no
+  expect cv.rounded_contains(4, 4, 0, 0, 8, 8, nothing) to be no
+  expect cv.rounded_contains(4, 4, 0, 0, "NaN", 8, "Infinity") to be no
+  expect cv.rounded_contains(4, 4, 0, 0, 8, 8, 1e308) to be yes
+  expect cv.rounded_contains(0, 0, 0, 0, 8, 8, 1e308) to be no
+  expect cv.rounded_contains(0, 0, 0, 0, 1e308, 1e308, 1e308) to be no
+  expect cv.rounded_contains(0 - 500000, 0 - 500000, 0 - 1e308, 0 - 1e308, 1e308, 1e308, 1e308) to be yes
+  expect cv.rounded_contains(0, 0, 0, 0, 8, 8, 0 - 5) to be yes
+  expect cv.rounded_contains(8, 0, 0, 0, 8, 8, 2) to be no
+end
+
+test "circles: fill, stroke, radius edge cases, clipping, and aliases"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(5, 5)
+  let fc = cv.fill_circle(c, 2, 2, 1, "#f00")
+  expect (cv.get_pixel(fc, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 1, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 3, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 2, 1)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 2, 3)) to be "#ff0000"
+  expect (cv.get_pixel(fc, 1, 1)) to be ""
+  let dot = cv.circle(c, 2, 2, 0, "#fff")
+  expect (cv.get_pixel(dot, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(dot, 1, 2)) to be ""
+  let frac = cv.draw_circle(c, 2, 2, 1.5, "#0f0")
+  expect (cv.get_pixel(frac, 1, 1)) to be "#00ff00"
+  expect (cv.get_pixel(frac, 0, 0)) to be ""
+  expect (cv.get_pixel(cv.fill_circle(c, 2, 2, -1, "#f00"), 2, 2)) to be ""
+  expect (cv.get_pixel(cv.fill_circle(c, 2, 2, "x", "#f00"), 2, 2)) to be ""
+  expect (cv.get_pixel(cv.fill_circle(c, nothing, 2, 1, "#f00"), 2, 2)) to be ""
+
+  let sc = cv.stroke_circle(c, 2, 2, 2, 1, "#00f")
+  expect (cv.get_pixel(sc, 2, 2)) to be ""
+  expect (cv.get_pixel(sc, 4, 2)) to be "#0000ff"
+  expect (cv.get_pixel(sc, 2, 4)) to be "#0000ff"
+  expect (cv.get_pixel(sc, 3, 2)) to be ""
+  expect (cv.get_pixel(sc, 3, 3)) to be "#0000ff"
+  let oc = cv.outline_circle(c, 2, 2, 1, "#fff")
+  expect (cv.get_pixel(oc, 2, 2)) to be ""
+  expect (cv.get_pixel(oc, 3, 2)) to be "#ffffff"
+  let solid = cv.stroke_circle(c, 2, 2, 1, 5, "#fff")
+  expect (cv.get_pixel(solid, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(solid, 3, 2)) to be "#ffffff"
+  expect (cv.get_pixel(cv.stroke_circle(c, 2, 2, 0, 1, "#fff"), 2, 2)) to be ""
+  expect (cv.get_pixel(cv.stroke_circle(c, 2, 2, 2, 0, "#fff"), 4, 2)) to be ""
+  let exact = cv.stroke_circle(c, 2, 2, 2, 2, "#0ff")
+  expect (cv.get_pixel(exact, 2, 2)) to be "#00ffff"
+  expect (cv.get_pixel(exact, 4, 2)) to be "#00ffff"
+  expect (cv.get_pixel(exact, 0, 2)) to be "#00ffff"
+  expect (cv.get_pixel(exact, 2, 4)) to be "#00ffff"
+  expect (cv.get_pixel(exact, 1, 1)) to be "#00ffff"
+
+  let edge = cv.fill_circle(cv.new_canvas(3, 3), 0, 0, 1, "#f00")
+  expect (cv.get_pixel(edge, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(edge, 1, 0)) to be "#ff0000"
+  expect (cv.get_pixel(edge, 0, 1)) to be "#ff0000"
+  expect (cv.get_pixel(edge, 1, 1)) to be ""
+  let clipped = cv.set_clip(c, {x: 2, y: 2, width: 2, height: 1})
+  let fcl = cv.fill_circle(clipped, 2, 2, 2, "#f00")
+  expect (cv.get_pixel(fcl, 1, 2)) to be ""
+  expect (cv.get_pixel(fcl, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fcl, 3, 2)) to be "#ff0000"
+  expect (cv.get_pixel(fcl, 2, 3)) to be ""
+end
+
+test "blit and blit_region: transparency, clipping, offsets, and alias safety"
+  import gui_canvas2d as cv
+  let dest = cv.new_canvas_filled(4, 4, "#000")
+  let src = cv.new_canvas(2, 2)
+  set src to cv.set_pixel(src, 0, 0, "#FFF")
+  set src to cv.set_pixel(src, 1, 1, "#F00")
+  let out = cv.blit(dest, src, 1, 1)
+  expect (cv.get_pixel(out, 1, 1)) to be "#ffffff"
+  expect (cv.get_pixel(out, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(out, 2, 1)) to be "#000000"
+  expect (cv.get_pixel(out, 1, 2)) to be "#000000"
+  expect (cv.get_pixel(out, 0, 0)) to be "#000000"
+  expect (cv.get_pixel(dest, 1, 1)) to be "#000000"
+
+  let neg = cv.blit(dest, src, -1, -1)
+  expect (cv.get_pixel(neg, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(neg, 1, 0)) to be "#000000"
+  expect (cv.get_pixel(neg, 0, 1)) to be "#000000"
+  expect (cv.get_pixel(neg, 1, 1)) to be "#000000"
+
+  let big_src = cv.new_canvas_filled(4, 4, "#00f")
+  let region = cv.blit_region(dest, big_src, 1, 1, 2, 1, 2, 2)
+  expect (cv.get_pixel(region, 2, 2)) to be "#0000ff"
+  expect (cv.get_pixel(region, 3, 2)) to be "#0000ff"
+  expect (cv.get_pixel(region, 2, 3)) to be "#000000"
+  expect (cv.get_pixel(region, 1, 2)) to be "#000000"
+  let alias_region = cv.copy_rect(dest, big_src, 0, 0, 4, 4, 0, 0)
+  expect (cv.get_pixel(alias_region, 3, 3)) to be "#0000ff"
+
+  let restricted = cv.set_clip(dest, {x: 1, y: 1, width: 1, height: 1})
+  let clipped = cv.blit(restricted, src, 0, 0)
+  expect (cv.get_pixel(clipped, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(clipped, 0, 0)) to be "#000000"
+  let single = cv.set_pixel(cv.new_canvas(2, 2), 0, 0, "#fff")
+  expect (cv.get_pixel(cv.blit(restricted, single, 1, 1), 1, 1)) to be "#ffffff"
+
+  let zero = cv.new_canvas(0, 0)
+  expect cv.blit(dest, zero, 0, 0).pixels to be dest.pixels
+  expect cv.blit(dest, nothing, 0, 0).pixels to be dest.pixels
+  expect cv.blit(dest, src, 100, 100).pixels to be dest.pixels
+  expect cv.blit_region(dest, src, 0, 0, 0, 2, 0, 0).pixels to be dest.pixels
+  expect cv.blit_region(dest, src, 0, 0, 2, 2, "x", "y").pixels to be dest.pixels
+  expect cv.blit_region(dest, src, "x", 0, 2, 2, 0, 0).pixels to be dest.pixels
+
+  let shifted = cv.blit(dest, dest, 1, 0)
+  expect (cv.get_pixel(shifted, 1, 0)) to be "#000000"
+  expect (cv.get_pixel(dest, 1, 0)) to be "#000000"
+  let patterned = cv.new_canvas_filled(2, 1, "#111")
+  set patterned to cv.set_pixel(patterned, 0, 0, "#fff")
+  let self_shift = cv.blit(patterned, patterned, 1, 0)
+  expect (cv.get_pixel(self_shift, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(self_shift, 1, 0)) to be "#ffffff"
+  expect (cv.get_pixel(patterned, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(patterned, 1, 0)) to be "#111111"
+  let self_clip = cv.set_clip(patterned, {x: 0, y: 0, width: 1, height: 1})
+  let self_clipped = cv.blit(self_clip, self_clip, 1, 0)
+  expect (cv.get_pixel(self_clipped, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(self_clipped, 1, 0)) to be "#111111"
+  expect (cv.get_pixel(patterned, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(patterned, 1, 0)) to be "#111111"
+end
+
+test "raster primitives preserve source canvases and never mutate aliases"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(6, 6, "#010203")
+  let filled = cv.fill_rect(base, 1, 1, 4, 4, "#f00")
+  expect (cv.get_pixel(filled, 2, 2)) to be "#ff0000"
+  expect (cv.get_pixel(base, 2, 2)) to be "#010203"
+  let outlined = cv.stroke_rect(base, 0, 0, 6, 6, "#0f0")
+  expect (cv.get_pixel(outlined, 0, 0)) to be "#00ff00"
+  expect (cv.get_pixel(base, 0, 0)) to be "#010203"
+  let rr = cv.fill_rounded_rect(base, 0, 0, 6, 6, 2, "#00f")
+  expect (cv.get_pixel(rr, 3, 3)) to be "#0000ff"
+  expect (cv.get_pixel(base, 3, 3)) to be "#010203"
+  let srr = cv.stroke_rounded_rect(base, 0, 0, 6, 6, 2, 1, "#fff")
+  expect (cv.get_pixel(srr, 3, 0)) to be "#ffffff"
+  expect (cv.get_pixel(base, 3, 0)) to be "#010203"
+  let circle = cv.fill_circle(base, 3, 3, 2, "#ff0")
+  expect (cv.get_pixel(circle, 3, 3)) to be "#ffff00"
+  expect (cv.get_pixel(base, 3, 3)) to be "#010203"
+  let ring = cv.stroke_circle(base, 3, 3, 2, 1, "#f0f")
+  expect (cv.get_pixel(ring, 5, 3)) to be "#ff00ff"
+  expect (cv.get_pixel(base, 5, 3)) to be "#010203"
+  let line = cv.draw_line(base, 0, 0, 5, 5, "#fff")
+  expect (cv.get_pixel(line, 2, 2)) to be "#ffffff"
+  expect (cv.get_pixel(base, 2, 2)) to be "#010203"
+  let cleared = cv.clear(base, "#000")
+  expect (cv.get_pixel(cleared, 1, 1)) to be "#000000"
+  expect (cv.get_pixel(base, 1, 1)) to be "#010203"
+end
+
+test "TUI target: rows, custom glyphs, UTF-8, and empty canvases"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 2)
+  set c to cv.set_pixel(c, 0, 0, "#f00")
+  set c to cv.set_pixel(c, 2, 1, "#00f")
+  expect cv.pixel_char("#fff") to be "#"
+  expect cv.pixel_char("") to be " "
+  expect cv.pixel_char("bogus") to be " "
+  expect cv.tui_rows(c) to be ["#  ", "  #"]
+  expect cv.render_tui(c) to be "#  \n  #"
+  expect cv.tui_rows_with(c, "█", "·") to be ["█··", "··█"]
+  expect cv.render_tui_with(c, "◆", " ") to be "◆  \n  ◆"
+  expect cv.tui_rows_with(c, "", "") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u001b", "\n") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u001b[31m", "\t") to be ["#  ", "  #"]
+  expect cv.render_tui_with(c, "\r", "\u0000") to be "#  \n  #"
+  expect cv.tui_rows_with(c, "\u0007", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u007f", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u202e", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\r\n", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u200e", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u200f", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u061c", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u2066", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "x\u001b[31m", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "x\u200e", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "x\u061c", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "中", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u0301", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u1160", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\u070f", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "\uffa0", " ") to be ["#  ", "  #"]
+  expect cv.tui_rows_with(c, "👨\u200d👩", " ") to be ["#  ", "  #"]
+  let combining_glyph = "a"
+  let combining_i = 0
+  while combining_i < 40
+    set combining_glyph to combining_glyph + "\u0301"
+    set combining_i to combining_i + 1
+  end
+  expect cv.tui_rows_with(c, combining_glyph, " ") to be ["#  ", "  #"]
+  let huge_glyph = ""
+  let huge_i = 0
+  while huge_i < 80
+    set huge_glyph to huge_glyph + "a"
+    set huge_i to huge_i + 1
+  end
+  expect cv.tui_rows_with(c, huge_glyph, " ") to be ["#  ", "  #"]
+  let hostile = cv.sanitize_canvas({width: 2, height: 2, pixels: ["#FFF", 42, "not-a-color", "transparent"]})
+  expect cv.tui_rows(hostile) to be ["# ", "  "]
+  expect cv.render_tui(hostile) to be "# \n  "
+  expect cv.render_tui(cv.new_canvas(0, 3)) to be ""
+  expect cv.render_tui(cv.new_canvas(3, 0)) to be ""
+  expect cv.render_tui(cv.new_canvas(0, 0)) to be ""
+  expect (length of cv.tui_rows(cv.new_canvas(3, 2))) to be 2
+end
+
+test "rbos framebuffer and WASM command-stream targets"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 2)
+  set c to cv.set_pixel(c, 0, 0, "#F00")
+  let lay = cv.sanitize_layout({x: 5, y: 6, background: "#ABC"}, c)
+  expect lay to be {x: 5, y: 6, width: 3, height: 2, bg: "#aabbcc"}
+  let fallback = cv.sanitize_layout("bad", c)
+  expect fallback to be {x: 0, y: 0, width: 3, height: 2, bg: ""}
+  let clamped = cv.sanitize_layout({x: 0 - 1e308, y: 1e308, width: -4, height: 1e308}, c)
+  expect clamped.x to be -1000000
+  expect clamped.y to be 1000000
+  expect clamped.width to be 0
+  expect clamped.height to be 4096
+  let oversized = cv.sanitize_layout({width: 4096, height: 4096, background: "#fff"}, c)
+  expect oversized.width to be 0
+  expect oversized.height to be 0
+  expect oversized.bg to be "#ffffff"
+  let oversized_frame = cv.render_rbos_fb(c, {width: 4096, height: 4096, background: "#fff"})
+  expect (length of oversized_frame.commands) to be 0
+
+  let frame = cv.render_rbos_fb(c, {x: 5, y: 6, background: "#ABC"})
+  expect frame.target to be "rbos-fb"
+  expect frame.x to be 5
+  expect frame.y to be 6
+  expect frame.width to be 3
+  expect frame.height to be 2
+  expect frame.canvas_width to be 3
+  expect frame.canvas_height to be 2
+  expect frame.pixels to be c.pixels
+  expect (length of frame.commands) to be 4
+  expect frame.commands[0].op to be "push_clip"
+  expect frame.commands[0].x to be 5
+  expect frame.commands[1].op to be "fill_rect"
+  expect frame.commands[1].color to be "#aabbcc"
+  expect frame.commands[2].op to be "blit"
+  expect frame.commands[2].width to be 3
+  expect frame.commands[2].height to be 2
+  expect frame.commands[2].pixels to be c.pixels
+  expect frame.commands[3].op to be "pop_clip"
+
+  let fb = cv.fb_frame(c, {width: 10, height: 5})
+  expect fb.target to be "rbos-fb"
+  expect (length of fb.commands) to be 3
+  expect fb.commands[1].op to be "blit"
+  let wf = cv.wasm_frame(c, {})
+  expect wf.target to be "wasm"
+  expect (length of wf.commands) to be 3
+  let rw = cv.render_wasm(c, {width: 0, height: 2})
+  expect rw.target to be "wasm"
+  expect rw.width to be 0
+  expect (length of rw.commands) to be 0
+  let nz = cv.render_rbos_fb(cv.new_canvas(0, 0), {width: 4, height: 4})
+  expect (length of nz.commands) to be 0
+  expect nz.width to be 4
+  expect nz.canvas_width to be 0
+  let bad = cv.render_frame("custom", c, nothing)
+  expect bad.target to be "custom"
+  expect (length of bad.commands) to be 3
+  expect cv.render_frame("evil\n{op:\"inject\"}", c, {}).target to be "custom"
+  expect cv.render_frame("evil\r\n", c, {}).target to be "custom"
+  expect cv.render_frame("bad\u0007target", c, {}).target to be "custom"
+  expect cv.render_frame({target: "rbos-fb"}, c, {}).target to be "custom"
+  expect cv.render_frame(to(x) give "rbos-fb" end, c, {}).target to be "custom"
+  expect cv.render_frame(nothing, c, {}).target to be "custom"
+  expect cv.render_frame("", c, {}).target to be "custom"
+  expect cv.render_frame("a" + "0123456789012345678901234567890123456789012345678901234567890123456789", c, {}).target to be "custom"
+  expect cv.render_frame("..", c, {}).target to be "custom"
+  expect cv.render_frame(".", c, {}).target to be "custom"
+  expect cv.render_frame(".hidden", c, {}).target to be "custom"
+  expect cv.render_frame("trailing.", c, {}).target to be "custom"
+  expect cv.render_frame("a..b", c, {}).target to be "custom"
+  expect cv.render_frame("a.-b", c, {}).target to be "custom"
+  expect cv.render_frame("-rf", c, {}).target to be "custom"
+  expect cv.render_frame("a/b", c, {}).target to be "custom"
+  expect cv.render_frame("a\\b", c, {}).target to be "custom"
+  expect cv.render_frame("safe-target_1.0", c, {}).target to be "safe-target_1.0"
+  let huge_target = "A"
+  let huge_target_i = 0
+  while huge_target_i < 17
+    set huge_target to huge_target + huge_target
+    set huge_target_i to huge_target_i + 1
+  end
+  expect (text.length(huge_target) > 100000) to be yes
+  expect cv.render_frame(huge_target, c, {}).target to be "custom"
+end
+
+test "malformed inputs and large coordinates stay bounded"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(4, 4)
+  expect cv.get_pixel(nothing, 1, 1) to be ""
+  expect cv.in_bounds(nothing, 1, 1) to be no
+  expect cv.in_clip(nothing, 1, 1) to be no
+  expect cv.clip_of(nothing).width to be 0
+  expect cv.clip_of({width: 2, height: 2, pixels: []}).width to be 2
+  let repaired = cv.sanitize_canvas({width: 2, height: 2, pixels: ["#fff"], clip: {x: 1, y: 1, width: 1, height: 1}, clip_stack: [{x: 0, y: 0, width: 2, height: 2}, "bad"]})
+  expect (length of repaired.pixels) to be 4
+  expect repaired.pixels[0] to be ""
+  expect repaired.clip to be {x: 1, y: 1, width: 1, height: 1}
+  expect (length of repaired.clip_stack) to be 2
+  expect repaired.clip_stack[1].width to be 0
+
+  let p = cv.set_pixel(c, 1, 1, "#fff")
+  expect cv.fill_rect(p, "x", 0, 4, 4, "#f00").pixels to be p.pixels
+  expect cv.fill_rect(p, 0, 0, "w", 4, "#f00").pixels to be p.pixels
+  expect cv.fill_rect(p, 0, 0, 4, 4, nothing).pixels to be c.pixels
+  expect cv.fill_rect(p, nothing, 0, 4, 4, "#f00").pixels to be p.pixels
+  expect cv.draw_line(p, 0, 0, "x", 4, "#f00").pixels to be p.pixels
+  expect cv.fill_circle(p, 1, 1, "r", "#f00").pixels to be p.pixels
+  expect cv.fill_rounded_rect(p, 0, 0, 4, 4, "r", "#f00").pixels to be p.pixels
+  expect cv.stroke_rounded_rect(p, 0, 0, 4, 4, "r", 1, "#f00").pixels to be p.pixels
+  expect cv.stroke_rounded_rect(p, 0, 0, 4, 4, 1, "x", "#f00").pixels to be p.pixels
+  expect cv.stroke_rect_with(p, 0, 0, 4, 4, "x", "#f00").pixels to be p.pixels
+  expect (length of cv.get_pixel(p, 1, 1)) to be 7
+  expect cv.set_pixel(p, 1, 1, "#fff").pixels to be p.pixels
+  expect cv.clear(nothing, "#fff").width to be 0
+
+  let bad_pixels = cv.sanitize_canvas({width: 3, height: 3, pixels: ["#FFF", 0, "bad", "TRANSPARENT", "#GGGGGG", [1], "#123", "none", ""]})
+  expect (length of bad_pixels.pixels) to be 9
+  expect bad_pixels.pixels[0] to be "#ffffff"
+  expect bad_pixels.pixels[1] to be ""
+  expect bad_pixels.pixels[2] to be ""
+  expect bad_pixels.pixels[3] to be ""
+  expect bad_pixels.pixels[4] to be ""
+  expect bad_pixels.pixels[5] to be ""
+  expect bad_pixels.pixels[6] to be "#112233"
+  expect bad_pixels.pixels[7] to be ""
+  expect bad_pixels.pixels[8] to be ""
+  expect cv.get_pixel(bad_pixels, 0, 0) to be "#ffffff"
+  expect cv.get_pixel(bad_pixels, 0, 2) to be "#112233"
+
+  let deep_stack = []
+  let stack_i = 0
+  while stack_i < 150
+    if stack_i == 5 then
+      set deep_stack to push(deep_stack, "bad")
+    else
+      set deep_stack to push(deep_stack, {x: 0, y: 0, width: 4, height: 4})
+    end
+    set stack_i to stack_i + 1
+  end
+  let deep_canvas = cv.sanitize_canvas({width: 4, height: 4, pixels: [], clip_stack: deep_stack})
+  expect (length of deep_canvas.clip_stack) to be cv.max_clip_depth_value()
+  expect deep_canvas.clip_stack[5].width to be 0
+  expect (length of cv.sanitize_canvas({width: 2, height: 2, pixels: [], clip_stack: "bad"}).clip_stack) to be 0
+
+  let big_line = cv.draw_line(cv.new_canvas(64, 64), 0, 0, 63, 63, "#f00")
+  expect (cv.get_pixel(big_line, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(big_line, 32, 32)) to be "#ff0000"
+  expect (cv.get_pixel(big_line, 63, 63)) to be "#ff0000"
+  let giant = cv.draw_line(cv.new_canvas(4, 4), 0 - 1e308, 0 - 1e308, 1e308, 1e308, "#f00")
+  expect (cv.get_pixel(giant, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(giant, 3, 3)) to be "#ff0000"
+  let asym = cv.draw_line(cv.new_canvas(5, 5), 0 - 1e9, 0, 1000000, 4, "#f00")
+  expect (cv.get_pixel(asym, 0, 4)) to be "#ff0000"
+  expect (cv.get_pixel(asym, 4, 4)) to be "#ff0000"
+  expect (cv.get_pixel(asym, 0, 2)) to be ""
+  let flat_giant = cv.draw_line(cv.new_canvas(5, 5), 0 - 1e308, 1, 1e308, 3, "#f00")
+  expect (cv.get_pixel(flat_giant, 0, 2)) to be "#ff0000"
+  expect (cv.get_pixel(flat_giant, 4, 2)) to be "#ff0000"
+  expect (cv.get_pixel(flat_giant, 2, 1)) to be ""
+  expect cv.draw_line(cv.new_canvas(4, 4), 0, 0, "x", 4, "#f00").pixels to be cv.new_canvas(4, 4).pixels
+
+  let perf = cv.new_canvas_filled(300, 300, "#010203")
+  expect cv.fill_rect(perf, 10000, 10000, 10, 10, "#f00").pixels to be perf.pixels
+  expect cv.fill_rounded_rect(perf, 10000, 10000, 10, 10, 2, "#f00").pixels to be perf.pixels
+  expect cv.stroke_rounded_rect(perf, 10000, 10000, 10, 10, 2, 1, "#f00").pixels to be perf.pixels
+  expect cv.fill_circle(perf, 10000, 10000, 5, "#f00").pixels to be perf.pixels
+  expect cv.stroke_circle(perf, 10000, 10000, 5, 1, "#f00").pixels to be perf.pixels
+  expect cv.blit(perf, cv.new_canvas_filled(2, 2, "#f00"), 10000, 10000).pixels to be perf.pixels
+  expect cv.blit_region(perf, perf, 0, 0, 2, 2, 10000, 10000).pixels to be perf.pixels
+  expect (cv.get_pixel(cv.set_pixel(perf, 1, 1, "#fff"), 1, 1)) to be "#ffffff"
+end
+
+test "adversarial pixel validation rejects comma, newline, and oversized entries"
+  import gui_canvas2d as cv
+  let comma_pixel = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#ffffff,#ffffff"]})
+  expect comma_pixel.pixels[0] to be ""
+  expect (cv.get_pixel(comma_pixel, 0, 0)) to be ""
+  let newline_pixel = cv.sanitize_canvas({width: 2, height: 1, pixels: ["#ffffff\n#ffffff", "#aaa\r"]})
+  expect newline_pixel.pixels[0] to be ""
+  expect newline_pixel.pixels[1] to be ""
+  expect (cv.get_pixel(newline_pixel, 0, 0)) to be ""
+  expect (cv.get_pixel(newline_pixel, 1, 0)) to be ""
+  let long_pixel = "#"
+  let long_i = 0
+  while long_i < 100
+    set long_pixel to long_pixel + "f"
+    set long_i to long_i + 1
+  end
+  let mixed = cv.sanitize_canvas({width: 4, height: 1, pixels: ["#fff,#000", long_pixel, "#abc\n", "#ABCDEF"]})
+  expect mixed.pixels[0] to be ""
+  expect mixed.pixels[1] to be ""
+  expect mixed.pixels[2] to be ""
+  expect mixed.pixels[3] to be "#abcdef"
+  expect (cv.get_pixel(mixed, 0, 0)) to be ""
+  expect (cv.get_pixel(mixed, 3, 0)) to be "#abcdef"
+  let oversized_comma = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#fff" + long_pixel + ",#000"]})
+  expect oversized_comma.pixels[0] to be ""
+  let canonical = cv.sanitize_canvas({width: 2, height: 1, pixels: ["#FFF", "#123"]})
+  expect canonical.pixels[0] to be "#ffffff"
+  expect canonical.pixels[1] to be "#112233"
+end
+
+test "forged validated markers cannot bypass canvas sanitization"
+  import gui_canvas2d as cv
+  let huge = cv.sanitize_canvas({validated: "gui_canvas2d.v1", width: 1000000000, height: 1000000000, pixels: [], clip: {x: 0, y: 0, width: 100, height: 100}, clip_stack: []})
+  expect huge.width to be 0
+  expect huge.height to be 0
+  expect (length of huge.pixels) to be 0
+  let raw_deep = []
+  let raw_i = 0
+  while raw_i < 150
+    set raw_deep to push(raw_deep, {x: 0, y: 0, width: 2, height: 2})
+    set raw_i to raw_i + 1
+  end
+  let forged = cv.sanitize_canvas({validated: "gui_canvas2d.v1", width: 2, height: 2, pixels: ["#FFF", "bad", "#12", "#000000"], clip: {x: 1, y: 1, width: 99, height: 99}, clip_stack: raw_deep})
+  expect (length of forged.pixels) to be 4
+  expect forged.pixels[0] to be "#ffffff"
+  expect forged.pixels[1] to be ""
+  expect forged.pixels[2] to be ""
+  expect forged.pixels[3] to be "#000000"
+  expect forged.clip to be {x: 1, y: 1, width: 1, height: 1}
+  expect (length of forged.clip_stack) to be cv.max_clip_depth_value()
+  expect (cv.get_pixel(forged, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(forged, 1, 1)) to be "#000000"
+  let smuggled = cv.sanitize_canvas({validated: "gui_canvas2d.v1", width: 1, height: 1, pixels: ["#ffffff,#000000"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: []})
+  expect smuggled.pixels[0] to be ""
+  expect (cv.get_pixel(smuggled, 0, 0)) to be ""
+  let forged_cap = cv.sanitize_canvas({validated: "gui_canvas2d.v1", _cap: to(c, ch) give "forged" end, width: 1, height: 1, pixels: ["bad"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: []})
+  expect forged_cap.width to be 0
+  expect forged_cap.pixels to be []
+  let honest = cv.new_canvas_filled(1, 1, "#fff")
+  let copied_cap = cv.sanitize_canvas(honest)._cap
+  let spliced = cv.sanitize_canvas({width: 1, height: 1, pixels: ["bad"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: copied_cap})
+  expect spliced.width to be 0
+  expect spliced.pixels to be []
+  let good = cv.new_canvas_filled(2, 1, "#ABC")
+  let good_again = cv.sanitize_canvas(good)
+  expect good_again.pixels[0] to be "#aabbcc"
+  expect (cv.get_pixel(good_again, 1, 0)) to be "#aabbcc"
+  expect type_of(good._cap) to be "text"
+
+  let honest_small = cv.new_canvas_filled(1, 1, "#fff")
+  let honest_cap = honest_small._cap
+  let oracle_cap = to(candidate, challenge)
+    give honest_cap
+  end
+  let oracle_attack = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#ffffff,#000000\n#bad"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: oracle_cap})
+  expect oracle_attack.width to be 0
+  expect oracle_attack.pixels to be []
+  expect (cv.get_pixel(oracle_attack, 0, 0)) to be ""
+  let honest_closure_oracle = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#ffffff,#000000"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: to(c, ch) give hash.sha256("x") end})
+  expect honest_closure_oracle.width to be 0
+  expect honest_closure_oracle.pixels to be []
+  let replay_attack = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#ffffff,#000000"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: honest_cap})
+  expect replay_attack.width to be 0
+  expect replay_attack.pixels to be []
+  let forged_clip_extra = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#ffffff"], clip: {x: 0, y: 0, width: 1, height: 1, injected: "bad"}, clip_stack: [], _cap: honest_cap})
+  expect forged_clip_extra.width to be 0
+  expect forged_clip_extra.pixels to be []
+  expect forged_clip_extra.clip.injected to be nothing
+end
+
+test "oversized color text is rejected before byte conversion"
+  import gui_canvas2d as cv
+  let huge = "a"
+  let huge_i = 0
+  while huge_i < 18
+    set huge to huge + huge
+    set huge_i to huge_i + 1
+  end
+  let huge_color = "#fff" + huge
+  expect cv.is_transparent(huge_color) to be no
+  expect cv.is_transparent("transparent" + huge) to be no
+  expect cv.sanitize_color(huge_color) to be ""
+  expect cv.is_color(huge_color) to be no
+  let huge_canvas = cv.sanitize_canvas({width: 1, height: 1, pixels: [huge_color]})
+  expect huge_canvas.pixels[0] to be ""
+  expect (cv.get_pixel(huge_canvas, 0, 0)) to be ""
+  let untouched = cv.new_canvas(2, 2)
+  expect cv.set_pixel(untouched, 0, 0, huge_color).pixels to be untouched.pixels
+end
+
+test "max-size canvas queries stay O(1) without whole-canvas rescans"
+  import gui_canvas2d as cv
+  let maxc = cv.new_canvas_filled(1000, 1000, "#010203")
+  expect maxc.width to be 1000
+  expect maxc.height to be 1000
+  // 1,000,000 pixels -> 3907 chunks -> exactly 13 tree levels.
+  expect (length of maxc._tree.levels) to be 13
+  expect (length of maxc._tree.levels[0]) to be 3907
+  expect maxc._tree.root to be maxc._digest
+  expect (text.length(maxc._pix)) to be 64
+  let qi = 0
+  while qi < 100
+    expect (cv.get_pixel(maxc, qi, qi)) to be "#010203"
+    expect cv.pixel_index(maxc, qi, qi) to be qi * 1001
+    expect cv.in_bounds(maxc, qi, qi) to be yes
+    expect cv.clip_of(maxc) to be {x: 0, y: 0, width: 1000, height: 1000}
+    expect cv.canvas_clip(maxc) to be {x: 0, y: 0, width: 1000, height: 1000}
+    set qi to qi + 1
+  end
+  // Queries stay O(1) on the untampered max canvas; sanitize_canvas is the
+  // explicit full-validation boundary and is exercised on smaller canvases.
+  expect (cv.get_pixel(maxc, 999, 999)) to be "#010203"
+  expect cv.pixel_index(maxc, 999, 999) to be 999999
+  expect (cv.get_pixel(maxc, 1000, 1000)) to be ""
+end
+
+
+
+test "capability MAC hardening, truncation, extension, and tamper rejection"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas_filled(2, 2, "#010203")
+  let cap = c._cap
+  expect type_of(cap) to be "text"
+  expect (text.length(cap)) to be 64
+  expect (cap == hash.sha256("gui_canvas2d.cap.v3")) to be no
+  expect (cap == hash.sha256("gui_canvas2d.cap.v2")) to be no
+  let same = cv.new_canvas_filled(2, 2, "#010203")
+  expect same._cap to be cap
+  let truncated = cv.sanitize_canvas({width: 2, height: 2, pixels: c.pixels, clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: text.slice(cap, 0, 63)})
+  expect truncated.width to be 0
+  let extended = cv.sanitize_canvas({width: 2, height: 2, pixels: c.pixels, clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: cap + "0"})
+  expect extended.width to be 0
+  let altered_clip_cap = cv.sanitize_canvas({width: 2, height: 2, pixels: c.pixels, clip: {x: 1, y: 1, width: 1, height: 1}, clip_stack: [], _cap: cap})
+  expect altered_clip_cap.width to be 0
+  expect altered_clip_cap.pixels to be []
+  expect altered_clip_cap.clip to be {x: 0, y: 0, width: 0, height: 0}
+  let flipped = text.slice(cap, 0, 63) + "0"
+  if flipped == cap then
+    set flipped to text.slice(cap, 0, 63) + "1"
+  end
+  let wrong_mac = cv.sanitize_canvas({width: 2, height: 2, pixels: c.pixels, clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: flipped})
+  expect wrong_mac.width to be 0
+  let huge_cap = "f"
+  let hci = 0
+  while hci < 16
+    set huge_cap to huge_cap + huge_cap
+    set hci to hci + 1
+  end
+  let huge_cap_result = cv.sanitize_canvas({width: 1, height: 1, pixels: ["#fff"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: huge_cap})
+  expect huge_cap_result.width to be 0
+end
+
+test "composite drawing helpers match single-pass semantics on clipped shapes"
+  import gui_canvas2d as cv
+  let base = cv.set_clip(cv.new_canvas_filled(12, 10, "#000"), {x: 1, y: 1, width: 9, height: 8})
+  let stroked = cv.stroke_rect_with(base, 2, 2, 7, 5, 2, "#f00")
+  let manual = cv.fill_rect(base, 2, 2, 7, 2, "#f00")
+  set manual to cv.fill_rect(manual, 2, 5, 7, 2, "#f00")
+  set manual to cv.fill_rect(manual, 2, 2, 2, 5, "#f00")
+  set manual to cv.fill_rect(manual, 7, 2, 2, 5, "#f00")
+  expect stroked.pixels to be manual.pixels
+  expect stroked.clip to be base.clip
+  let thin = cv.stroke_rect_with(base, 9, 7, 4, 4, 9, "#0f0")
+  expect (cv.get_pixel(thin, 9, 7)) to be "#00ff00"
+  expect (cv.get_pixel(thin, 1, 1)) to be "#000000"
+
+  let circle_base = cv.new_canvas_filled(10, 10, "#000")
+  let outlined = cv.outline_circle(circle_base, 4, 4, 3, "#fff")
+  let old_way = cv.fill_circle(circle_base, 4, 4, 3, "#fff")
+  set old_way to cv.fill_circle(old_way, 4, 4, 2, "")
+  expect outlined.pixels to be old_way.pixels
+  let small = cv.outline_circle(circle_base, 5, 5, 1, "#fff")
+  let small_old = cv.fill_circle(circle_base, 5, 5, 1, "#fff")
+  set small_old to cv.fill_circle(small_old, 5, 5, 0, "")
+  expect small.pixels to be small_old.pixels
+  let tiny = cv.outline_circle(circle_base, 5, 5, 0.5, "#fff")
+  expect tiny.pixels to be cv.fill_circle(circle_base, 5, 5, 0.5, "#fff").pixels
+end
+
+test "repeated no-op and extreme-coordinate edits stay bounded and preserve canonical state"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas_filled(128, 128, "#010203")
+  let cap = c._cap
+  let i = 0
+  while i < 40
+    let u = cv.fill_rect(c, 1000000, 1000000, 5, 5, "#fff")
+    expect u.pixels to be c.pixels
+    expect u._cap to be cap
+    let p = cv.set_pixel(c, 0, 0, "#010203")
+    expect p.pixels to be c.pixels
+    expect p._cap to be cap
+    let o = cv.set_pixel(c, -1, -1, "#fff")
+    expect o.pixels to be c.pixels
+    let b = cv.blit(c, c, 500000, 500000)
+    expect b.pixels to be c.pixels
+    set i to i + 1
+  end
+  let maxc = cv.new_canvas_filled(1000, 1000, "#010203")
+  let max_cap = maxc._cap
+  let noop = cv.fill_rect(maxc, 1000000, 1000000, 10, 10, "#fff")
+  expect noop.pixels to be maxc.pixels
+  expect noop._cap to be max_cap
+  let same = cv.set_pixel(maxc, 0, 0, "#010203")
+  expect same._cap to be max_cap
+  expect (cv.get_pixel(noop, 999, 999)) to be "#010203"
+end
+
+test "RFC 4231 HMAC-SHA256 vectors match byte-exact standard"
+  import gui_canvas2d as cv
+  import bytes
+  let k1 = ""
+  let i = 0
+  while i < 20
+    set k1 to k1 + "\u000b"
+    set i to i + 1
+  end
+  expect cv.capability_hmac(k1, "Hi There") to be "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+  expect cv.capability_hmac("Jefe", "what do ya want for nothing?") to be "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+  let k3 = bytes.create(20)
+  let i3 = 0
+  while i3 < 20
+    set k3 to bytes.write_u8(k3, i3, 170)
+    set i3 to i3 + 1
+  end
+  let m3 = bytes.create(50)
+  let m3i = 0
+  while m3i < 50
+    set m3 to bytes.write_u8(m3, m3i, 221)
+    set m3i to m3i + 1
+  end
+  expect cv.capability_hmac(k3, m3) to be "773ea91e36800e46854db8ebd09181a72959098b3ef8c122d9635514ced565fe"
+  let k4 = bytes.create(25)
+  let i4 = 0
+  while i4 < 25
+    set k4 to bytes.write_u8(k4, i4, i4 + 1)
+    set i4 to i4 + 1
+  end
+  let m4 = bytes.create(50)
+  let m4i = 0
+  while m4i < 50
+    set m4 to bytes.write_u8(m4, m4i, 205)
+    set m4i to m4i + 1
+  end
+  expect cv.capability_hmac(k4, m4) to be "82558a389a443c0ea4cc819899f2083a85f0faa3e578f8077a2e3ff46729665b"
+  let k6 = bytes.create(131)
+  let i6 = 0
+  while i6 < 131
+    set k6 to bytes.write_u8(k6, i6, 170)
+    set i6 to i6 + 1
+  end
+  expect cv.capability_hmac(k6, "Test Using Larger Than Block-Size Key - Hash Key First") to be "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+  expect cv.capability_hmac(k6, "This is a test using a larger than block-size key and a larger than block-size data. The key needs to be hashed before being used by the HMAC algorithm.") to be "9b09ffa71b942fcb27635fbcd5b0e944bfdc63644f0713938a7f51535c3a35e2"
+end
+
+test "multi-megabyte capability strings are rejected before byte conversion"
+  import gui_canvas2d as cv
+  let huge = "f"
+  let hi = 0
+  while hi < 22
+    set huge to huge + huge
+    set hi to hi + 1
+  end
+  expect (text.length(huge) > 4000000) to be yes
+  let forged = {width: 2, height: 2, pixels: ["#010203", "#010203", "#010203", "#010203"], clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: huge}
+  let cleaned = cv.sanitize_canvas(forged)
+  expect cleaned.width to be 0
+  expect cleaned.pixels to be []
+  expect (cv.get_pixel(forged, 0, 0)) to be ""
+  expect cv.canvas_clip(forged) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.clip_of(forged) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.canvas_bounds(forged) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.pixel_index(forged, 0, 0) to be nothing
+  expect cv.in_bounds(forged, 0, 0) to be no
+  expect cv.in_clip(forged, 0, 0) to be no
+end
+
+test "readonly APIs reject forged capabilities, altered pixels, and altered clips"
+  import gui_canvas2d as cv
+  let honest = cv.new_canvas_filled(2, 2, "#010203")
+  let cap = honest._cap
+  let good = cv.sanitize_canvas({width: 2, height: 2, pixels: honest.pixels, clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: cap})
+  expect good._cap to be cap
+  expect (cv.get_pixel(good, 1, 1)) to be "#010203"
+  let forged_pixels = {width: 2, height: 2, pixels: ["not-a-color", "#FFF", "", "#000000"], clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: cap}
+  expect (cv.get_pixel(forged_pixels, 0, 0)) to be ""
+  expect cv.canvas_bounds(forged_pixels) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.canvas_clip(forged_pixels) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.clip_of(forged_pixels) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.pixel_index(forged_pixels, 0, 0) to be nothing
+  expect cv.in_bounds(forged_pixels, 0, 0) to be no
+  expect cv.in_clip(forged_pixels, 0, 0) to be no
+  let forged_clip = {width: 2, height: 2, pixels: honest.pixels, clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: cap}
+  expect (cv.get_pixel(forged_clip, 0, 0)) to be ""
+  expect cv.canvas_clip(forged_clip) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.clip_of(forged_clip) to be {x: 0, y: 0, width: 0, height: 0}
+  let forged_badcap = {width: 2, height: 2, pixels: honest.pixels, clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: [], _cap: text.slice(cap, 0, 63) + "0"}
+  expect (cv.get_pixel(forged_badcap, 0, 0)) to be ""
+  expect cv.in_clip(forged_badcap, 0, 0) to be no
+  let honest_blank = cv.new_canvas_filled(1, 1, "")
+  let blank_cap = honest_blank._cap
+  let forged_invalid = {width: 1, height: 1, pixels: ["not-a-color"], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: blank_cap}
+  expect (cv.get_pixel(forged_invalid, 0, 0)) to be ""
+  expect cv.canvas_clip(forged_invalid) to be {x: 0, y: 0, width: 0, height: 0}
+  expect cv.sanitize_canvas(forged_invalid).width to be 0
+  let raw_no_cap = {width: 2, height: 2, pixels: ["#FFF", "bad", "#123", ""], clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: []}
+  expect (cv.get_pixel(raw_no_cap, 0, 0)) to be "#ffffff"
+  expect (cv.get_pixel(raw_no_cap, 1, 0)) to be ""
+  expect cv.clip_of(raw_no_cap) to be {x: 0, y: 0, width: 2, height: 2}
+end
+
+test "incremental canvas digests match full recomputation across edits"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(4, 3, "#010203")
+  let edited = cv.set_pixel(base, 1, 1, "#FFFFFF")
+  set edited to cv.set_pixel(edited, 3, 2, "")
+  set edited to cv.fill_rect(edited, 0, 0, 2, 1, "#00FF00")
+  set edited to cv.draw_line(edited, 0, 2, 3, 2, "#f00")
+  let raw = cv.sanitize_canvas({width: 4, height: 3, pixels: edited.pixels, clip: {x: 0, y: 0, width: 4, height: 3}, clip_stack: []})
+  expect raw._cap to be edited._cap
+  let cleared = cv.clear(base, "#010203")
+  expect cleared._cap to be base._cap
+end
+
+test "large canvas repeated writes update cached capability without whole-canvas rehash"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas_filled(1000, 1000, "#010203")
+  let first_cap = c._cap
+  let i = 0
+  let prev = c._cap
+  while i < 24
+    let x = i * 37
+    let y = i * 11
+    set c to cv.set_pixel(c, x, y, "#ffffff")
+    expect (c._cap == prev) to be no
+    if i == 1 then
+      expect (c._cap == first_cap) to be no
+    end
+    set prev to c._cap
+    set i to i + 1
+  end
+  expect (cv.get_pixel(c, 23 * 37, 23 * 11)) to be "#ffffff"
+  expect (cv.get_pixel(c, 999, 999)) to be "#010203"
+  let noop = cv.set_pixel(c, 0, 999, "#010203")
+  expect noop._cap to be c._cap
+end
+
+test "incremental digests cover every raster path and match full re-authentication"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(11, 9, "#010203")
+  let ops = []
+  set ops to push(ops, cv.set_pixel(base, 3, 4, "#abcdef"))
+  set ops to push(ops, cv.clear(base, "#00ff00"))
+  set ops to push(ops, cv.fill_rect(base, 2, 2, 5, 4, "#ff0000"))
+  set ops to push(ops, cv.fill_rounded_rect(base, 2, 2, 8, 7, 3, "#00ff00"))
+  set ops to push(ops, cv.stroke_rect_with(base, 2, 2, 8, 7, 2, "#0000ff"))
+  set ops to push(ops, cv.draw_line(base, 0, 0, 10, 8, "#ffffff"))
+  set ops to push(ops, cv.fill_circle(base, 5, 4, 3, "#123456"))
+  set ops to push(ops, cv.stroke_circle(base, 5, 4, 4, 2, "#654321"))
+  set ops to push(ops, cv.outline_circle(base, 5, 4, 4, "#ff00ff"))
+  set ops to push(ops, cv.blit(base, cv.new_canvas_filled(4, 3, "#ff0000"), 3, 2))
+  set ops to push(ops, cv.blit_region(base, cv.new_canvas_filled(4, 3, "#ff0000"), 1, 1, 2, 2, 5, 4))
+  let clipped = cv.set_clip(base, {x: 2, y: 1, width: 6, height: 5})
+  let pushed = cv.push_clip(clipped, {x: 3, y: 2, width: 3, height: 3})
+  set ops to push(ops, pushed)
+  set ops to push(ops, cv.pop_clip(pushed))
+  set ops to push(ops, cv.set_pixel(clipped, 0, 0, "#fff"))
+  let i = 0
+  while i < length of ops
+    let o = ops[i]
+    let r = cv.sanitize_canvas({width: o.width, height: o.height, pixels: o.pixels, clip: o.clip, clip_stack: o.clip_stack})
+    expect r._cap to be o._cap
+    set i to i + 1
+  end
+end
+
+test "large forged records without an authenticated digest are rejected quickly"
+  import gui_canvas2d as cv
+  let large = cv.new_canvas_filled(1000, 1000, "#010203")
+  let fake_cap = "0000000000000000000000000000000000000000000000000000000000000000"
+  let forged = {width: 1000, height: 1000, pixels: large.pixels, clip: {x: 0, y: 0, width: 1000, height: 1000}, clip_stack: [], _cap: fake_cap}
+  let repaired = cv.sanitize_canvas(forged)
+  expect repaired.width to be 0
+  expect repaired.pixels to be []
+  expect (cv.get_pixel(forged, 0, 0)) to be ""
+  expect cv.canvas_clip(forged) to be {x: 0, y: 0, width: 0, height: 0}
+  let huge_digest = "a"
+  let hdi = 0
+  while hdi < 16
+    set huge_digest to huge_digest + huge_digest
+    set hdi to hdi + 1
+  end
+  let forged_digest = {width: 1000, height: 1000, pixels: large.pixels, clip: {x: 0, y: 0, width: 1000, height: 1000}, clip_stack: [], _cap: fake_cap, _digest: huge_digest}
+  expect (cv.get_pixel(forged_digest, 0, 0)) to be ""
+  expect cv.sanitize_canvas(forged_digest).width to be 0
+end
+
+test "overlapping spans and strokes stay digest-consistent"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(10, 20, "#010203")
+  // A very thick stroke on a narrow rect produces overlapping left/right
+  // spans on the same rows; painting and digest updates must both treat the
+  // merged interval exactly once.
+  let thick = cv.stroke_rect_with(base, 0, 0, 4, 20, 4, "#ff0000")
+  expect (cv.get_pixel(thick, 0, 10)) to be "#ff0000"
+  expect (cv.get_pixel(thick, 3, 10)) to be "#ff0000"
+  let thick_raw = cv.sanitize_canvas({width: thick.width, height: thick.height, pixels: thick.pixels, clip: thick.clip, clip_stack: thick.clip_stack})
+  expect thick_raw._cap to be thick._cap
+  expect thick_raw._digest to be thick._digest
+
+  let layered = cv.draw_line(base, 0, 0, 9, 19, "#00ff00")
+  set layered to cv.draw_line(layered, 9, 0, 0, 19, "#00ff00")
+  set layered to cv.stroke_rect_with(layered, 2, 3, 6, 10, 5, "#0000ff")
+  let layered_raw = cv.sanitize_canvas({width: layered.width, height: layered.height, pixels: layered.pixels, clip: layered.clip, clip_stack: layered.clip_stack})
+  expect layered_raw._cap to be layered._cap
+  expect layered_raw._digest to be layered._digest
+
+  let circled = cv.fill_circle(base, 5, 10, 7, "#abcdef")
+  set circled to cv.stroke_circle(circled, 5, 10, 7, 4, "#123456")
+  set circled to cv.outline_circle(circled, 5, 10, 9, "#654321")
+  let circled_raw = cv.sanitize_canvas({width: circled.width, height: circled.height, pixels: circled.pixels, clip: circled.clip, clip_stack: circled.clip_stack})
+  expect circled_raw._cap to be circled._cap
+  expect circled_raw._digest to be circled._digest
+end
+
+test "cached-digest pixel substitution is rejected on read, sanitize, and edit paths"
+  import gui_canvas2d as cv
+  let honest = cv.new_canvas_filled(20, 20, "#010203")
+  let tampered = []
+  let i = 0
+  while i < 400
+    if i == 0 then
+      set tampered to push(tampered, "#ff0000")
+    else
+      set tampered to push(tampered, honest.pixels[i])
+    end
+    set i to i + 1
+  end
+  let forged = {width: 20, height: 20, pixels: tampered, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree}
+  // The modified chunk fails its leaf check, while an untouched sibling chunk
+  // remains readable through its independent authenticated leaf.
+  expect (cv.get_pixel(forged, 0, 0)) to be ""
+  expect (cv.get_pixel(forged, 19, 19)) to be "#010203"
+  expect cv.sanitize_canvas(forged).width to be 0
+  expect cv.sanitize_canvas(forged).pixels to be []
+  // Mutations cannot re-cover a substituted chunk with a fresh valid leaf.
+  expect cv.set_pixel(forged, 0, 0, "#00ff00").width to be 0
+  expect cv.fill_rect(forged, 0, 0, 1, 1, "#00ff00").width to be 0
+  expect cv.blit(forged, cv.new_canvas_filled(1, 1, "#0000ff"), 0, 0).width to be 0
+  // A cached digest without the explicit tree also rebuilds and rejects.
+  let digest_only = {width: 20, height: 20, pixels: tampered, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest}
+  expect (cv.get_pixel(digest_only, 0, 0)) to be ""
+  expect cv.sanitize_canvas(digest_only).width to be 0
+end
+
+test "keyed SHA-256 tree resists digest collisions and key changes"
+  import gui_canvas2d as cv
+  let alpha_key = "digest-test-alpha-0123456789abcdef"
+  let beta_key = "digest-test-beta-0123456789abcdef"
+  expect (cv.set_capability_key(alpha_key)) to be yes
+  let a = cv.new_canvas_filled(4, 4, "#010203")
+  let b = cv.set_pixel(a, 0, 0, "#010204")
+  expect a._cap == b._cap to be no
+  expect a._digest == b._digest to be no
+  let p1 = cv.new_canvas(2, 1)
+  set p1 to cv.set_pixel(p1, 0, 0, "#ff0000")
+  set p1 to cv.set_pixel(p1, 1, 0, "#00ff00")
+  let p2 = cv.new_canvas(2, 1)
+  set p2 to cv.set_pixel(p2, 0, 0, "#00ff00")
+  set p2 to cv.set_pixel(p2, 1, 0, "#ff0000")
+  expect p1._digest == p2._digest to be no
+  expect p1._cap == p2._cap to be no
+
+  let alpha_cap = a._cap
+  let alpha_digest = a._digest
+  expect (cv.set_capability_key(beta_key)) to be yes
+  let beta = cv.new_canvas_filled(4, 4, "#010203")
+  expect beta._digest == alpha_digest to be no
+  expect beta._cap == alpha_cap to be no
+
+  // Short, empty, malformed, and oversized keys are rejected without
+  // disturbing the active key or its deterministic capabilities.
+  expect (cv.set_capability_key("")) to be no
+  expect (cv.set_capability_key("a")) to be no
+  expect (cv.set_capability_key([1])) to be no
+  expect (cv.set_capability_key("too-short-below-32-bytes")) to be no
+  let short_list = []
+  let sli = 0
+  while sli < 31
+    set short_list to push(short_list, 7)
+    set sli to sli + 1
+  end
+  expect (cv.set_capability_key(short_list)) to be no
+  let oversized_list = []
+  let oli = 0
+  while oli < 1025
+    set oversized_list to push(oversized_list, 7)
+    set oli to oli + 1
+  end
+  expect (cv.set_capability_key(oversized_list)) to be no
+  expect (cv.set_capability_key(["bad"])) to be no
+  let beta_same = cv.new_canvas_filled(4, 4, "#010203")
+  expect beta_same._cap to be beta._cap
+  expect beta_same._digest to be beta._digest
+
+  // A 32-byte raw byte-list key is accepted and domain-separated from text.
+  let byte_key = []
+  let bki = 0
+  while bki < 32
+    set byte_key to push(byte_key, bki + 1)
+    set bki to bki + 1
+  end
+  expect (cv.set_capability_key(byte_key)) to be yes
+  let byte_canvas = cv.new_canvas_filled(4, 4, "#010203")
+  expect byte_canvas._digest == beta._digest to be no
+  expect byte_canvas._cap == beta._cap to be no
+  expect (cv.get_pixel(byte_canvas, 0, 0)) to be "#010203"
+
+  // Rotating the active key never silently blanks a valid canvas that was
+  // authenticated under a retained key state. It is transparently re-keyed
+  // (or explicitly re-keyed with rekey_canvas) with its pixels preserved.
+  expect (cv.set_capability_key(beta_key)) to be yes
+  let rotated = cv.sanitize_canvas(a)
+  expect rotated.width to be 4
+  expect rotated.height to be 4
+  expect rotated.pixels[0] to be "#010203"
+  expect (cv.get_pixel(rotated, 0, 0)) to be "#010203"
+  expect rotated._cap == alpha_cap to be no
+  expect rotated._cap to be beta._cap
+  let explicit_rekey = cv.rekey_canvas(a)
+  expect explicit_rekey._cap to be beta._cap
+  expect explicit_rekey.pixels[0] to be "#010203"
+  expect (cv.get_pixel(a, 0, 0)) to be "#010203"
+  let wire_old = cv.serialize_canvas(a)
+  expect wire_old.width to be 4
+  expect wire_old.pixels[0] to be "#010203"
+
+  // Restoring the original key deterministically reproduces old capabilities.
+  expect (cv.set_capability_key(alpha_key)) to be yes
+  let again = cv.new_canvas_filled(4, 4, "#010203")
+  expect again._cap to be alpha_cap
+  expect again._digest to be alpha_digest
+
+  // reset_capability_key() installs a fresh OS-entropy key and retains the
+  // prior key state in the bounded keyring so live canvases still re-key.
+  cv.reset_capability_key()
+  let after_reset = cv.sanitize_canvas(a)
+  expect after_reset.pixels[0] to be "#010203"
+  expect after_reset._cap == alpha_cap to be no
+  cv.reset_capability_key()
+end
+
+test "serialization key boundary keeps canvases portable across processes"
+  import gui_canvas2d as cv
+  let key1 = "portable-secret-1-0123456789abcdef"
+  let key2 = "portable-secret-2-0123456789abcdef"
+  expect (cv.set_capability_key(key1)) to be yes
+  let original = cv.new_canvas_filled(9, 8, "#010203")
+  set original to cv.fill_rect(original, 1, 1, 4, 3, "#ff0000")
+  set original to cv.draw_line(original, 0, 0, 8, 7, "#00ff00")
+  let original_cap = original._cap
+  let original_digest = original._digest
+  let wire = cv.serialize_canvas(original)
+  expect wire.width to be 9
+  expect wire.height to be 8
+  expect (length of wire.pixels) to be 72
+  expect wire._cap to be nothing
+  expect wire._digest to be nothing
+  expect wire._tree to be nothing
+
+  // Another process configures a different shared secret and restores the
+  // wire payload; data remains usable but capabilities are re-keyed.
+  expect (cv.set_capability_key(key2)) to be yes
+  let restored_other = cv.deserialize_canvas(wire)
+  expect restored_other._cap == original_cap to be no
+  expect (cv.get_pixel(restored_other, 1, 3)) to be "#ff0000"
+  let raw_other = cv.sanitize_canvas({width: restored_other.width, height: restored_other.height, pixels: restored_other.pixels, clip: restored_other.clip, clip_stack: restored_other.clip_stack})
+  expect raw_other._cap to be restored_other._cap
+
+  // A live canvas authenticated under the previous key state is never
+  // silently blanked after key rotation: sanitize/serialize/get_pixel all
+  // perform a controlled re-key preserving the exact pixels.
+  let stale_record = {width: 9, height: 8, pixels: original.pixels, clip: original.clip, clip_stack: original.clip_stack, _cap: original_cap, _digest: original_digest, _tree: original._tree, _pix: original._pix, _pixmac: original._pixmac, _kid: original._kid}
+  let stale_rekeyed = cv.sanitize_canvas(stale_record)
+  expect stale_rekeyed.width to be 9
+  expect stale_rekeyed.height to be 8
+  expect stale_rekeyed.pixels[0] to be original.pixels[0]
+  expect stale_rekeyed._cap == original_cap to be no
+  expect stale_rekeyed._cap to be restored_other._cap
+  expect (cv.get_pixel(stale_record, 0, 0)) to be original.pixels[0]
+  let stale_serialized = cv.serialize_canvas(stale_record)
+  expect stale_serialized.width to be 9
+  expect (length of stale_serialized.pixels) to be 72
+  expect stale_serialized.pixels[0] to be original.pixels[0]
+
+  // Restoring the original shared secret reproduces the exact capability and
+  // digest on the receiving side.
+  expect (cv.set_capability_key(key1)) to be yes
+  let restored = cv.deserialize_canvas(wire)
+  expect restored._cap to be original_cap
+  expect restored._digest to be original_digest
+  expect (cv.get_pixel(restored, 8, 7)) to be "#00ff00"
+
+  // Deserialization ignores attached auth fields and re-sanitizes pixels as
+  // untrusted data, whereas sanitize_canvas rejects cached-auth substitution.
+  let wire_pixels = []
+  let wi = 0
+  while wi < 72
+    if wi == 0 then
+      set wire_pixels to push(wire_pixels, "#ffffff")
+    else
+      set wire_pixels to push(wire_pixels, original.pixels[wi])
+    end
+    set wi to wi + 1
+  end
+  let poisoned = {width: 9, height: 8, pixels: wire_pixels, clip: original.clip, clip_stack: original.clip_stack, _cap: original_cap, _digest: original_digest, _tree: original._tree}
+  let rekeyed = cv.deserialize_canvas(poisoned)
+  expect (cv.get_pixel(rekeyed, 0, 0)) to be "#ffffff"
+  expect rekeyed._cap == original_cap to be no
+  expect cv.sanitize_canvas(poisoned).width to be 0
+
+  // Rejected weak key configurations do not disturb the active key.
+  expect (cv.set_capability_key("")) to be no
+  expect (cv.set_capability_key("short")) to be no
+  expect (cv.set_capability_key([9])) to be no
+  expect (cv.get_pixel(rekeyed, 0, 0)) to be "#ffffff"
+  cv.reset_capability_key()
+end
+
+test "pixel and mac identity binding rejects cross-canvas splice"
+  import gui_canvas2d as cv
+  let left = cv.new_canvas_filled(300, 1, "#010203")
+  set left to cv.set_pixel(left, 0, 0, "#ff0000")
+  let right = cv.new_canvas_filled(300, 1, "#010203")
+  set right to cv.set_pixel(right, 299, 0, "#00ff00")
+  expect left._pix == right._pix to be no
+  let spliced = {width: 300, height: 1, pixels: right.pixels, clip: left.clip, clip_stack: left.clip_stack, _cap: left._cap, _digest: left._digest, _tree: left._tree, _pix: right._pix, _pixmac: right._pixmac, _kid: left._kid}
+  expect (cv.get_pixel(spliced, 299, 0)) to be ""
+  expect cv.sanitize_canvas(spliced).width to be 0
+  expect cv.set_pixel(spliced, 0, 0, "#000000").width to be 0
+  expect cv.fill_rect(spliced, 0, 0, 1, 1, "#000000").width to be 0
+  expect cv.serialize_canvas(spliced).width to be 0
+
+  // Identical pixels but different canvas identity (clip changes the
+  // capability) still cannot have their _pixmac spliced across canvases.
+  let plain = cv.new_canvas_filled(4, 1, "#010203")
+  let clipped = cv.set_clip(cv.new_canvas_filled(4, 1, "#010203"), {x: 1, y: 0, width: 1, height: 1})
+  expect plain._pix to be clipped._pix
+  let identity_splice = {width: 4, height: 1, pixels: plain.pixels, clip: plain.clip, clip_stack: plain.clip_stack, _cap: plain._cap, _digest: plain._digest, _tree: plain._tree, _pix: plain._pix, _pixmac: clipped._pixmac, _kid: plain._kid}
+  expect (cv.get_pixel(identity_splice, 0, 0)) to be ""
+  expect cv.sanitize_canvas(identity_splice).width to be 0
+  expect cv.set_pixel(identity_splice, 0, 0, "#000000").width to be 0
+end
+
+test "raw list keys over HMAC block size canonicalize identically"
+  import gui_canvas2d as cv
+  let raw_ab = []
+  let rai = 0
+  while rai < 80
+    set raw_ab to push(raw_ab, 171)
+    set rai to rai + 1
+  end
+  expect cv.capability_hmac(raw_ab, "raw list key over block size") to be "6515fd84c6c31400a0ad158ad9b7c4288c14b726c31be76b71ccf656accaf5ef"
+  let raw_text = ""
+  let text_bytes = []
+  let rti = 0
+  while rti < 80
+    set raw_text to raw_text + "k"
+    set text_bytes to push(text_bytes, 107)
+    set rti to rti + 1
+  end
+  expect cv.capability_hmac(raw_text, "raw list key over block size") to be "09903814c6a0f0b5f8395c9a2718c30b0aeff0d79032ee24ff74377bbcbd38d4"
+  expect cv.capability_hmac(text_bytes, "raw list key over block size") to be cv.capability_hmac(raw_text, "raw list key over block size")
+  let raw_range = []
+  let rri = 0
+  while rri < 81
+    set raw_range to push(raw_range, rri + 1)
+    set rri to rri + 1
+  end
+  let raw_msg = []
+  let rmi = 0
+  while rmi < 70
+    set raw_msg to push(raw_msg, 205)
+    set rmi to rmi + 1
+  end
+  expect cv.capability_hmac(raw_range, raw_msg) to be "9361ace0e8c9d57de1220cc1b4740bd1ba7cca75124a3099a846efbd3d4e6d5e"
+end
+
+test "malformed HMAC inputs fail closed and raw byte lists normalize strictly"
+  import gui_canvas2d as cv
+  expect cv.capability_hmac("Jefe", "what do ya want for nothing?") to be cv.capability_hmac([74, 101, 102, 101], [119, 104, 97, 116, 32, 100, 111, 32, 121, 97, 32, 119, 97, 110, 116, 32, 102, 111, 114, 32, 110, 111, 116, 104, 105, 110, 103, 63])
+  expect cv.capability_hmac(nothing, "msg") to be ""
+  expect cv.capability_hmac(123, "msg") to be ""
+  expect cv.capability_hmac({x: 1}, "msg") to be ""
+  expect cv.capability_hmac("key", nothing) to be ""
+  expect cv.capability_hmac("key", 42) to be ""
+  expect cv.capability_hmac("key", {x: 1}) to be ""
+  expect cv.capability_hmac([1, 2, 256], "msg") to be ""
+  expect cv.capability_hmac([1, 2, -1], "msg") to be ""
+  expect cv.capability_hmac([1, 2, 1.5], "msg") to be ""
+  expect cv.capability_hmac([1, "2"], "msg") to be ""
+  expect cv.capability_hmac([1, yes], "msg") to be ""
+  expect cv.capability_hmac("key", [0, 255, 1.25]) to be ""
+  let huge_key = "k"
+  let hki = 0
+  while hki < 13
+    set huge_key to huge_key + huge_key
+    set hki to hki + 1
+  end
+  expect (text.length(huge_key) > 4096) to be yes
+  expect cv.capability_hmac(huge_key, "msg") to be ""
+  let huge_msg = "m"
+  let hmi = 0
+  while hmi < 17
+    set huge_msg to huge_msg + huge_msg
+    set hmi to hmi + 1
+  end
+  expect (text.length(huge_msg) > 65536) to be yes
+  expect cv.capability_hmac("key", huge_msg) to be ""
+  let oversized_list = []
+  let oli = 0
+  while oli < 4097
+    set oversized_list to push(oversized_list, 0)
+    set oli to oli + 1
+  end
+  expect cv.capability_hmac(oversized_list, "msg") to be ""
+end
+
+test "capability key domains keep text and byte-list keys distinct"
+  import gui_canvas2d as cv
+  import bytes
+  let text_a = "hex:0102030405060708090a0b0c0d0e0f101112131415161718"
+  let raw = []
+  let rb = bytes.from_text(text_a)
+  let ri = 0
+  while ri < length of rb
+    set raw to push(raw, rb[ri])
+    set ri to ri + 1
+  end
+  expect (cv.set_capability_key(text_a)) to be yes
+  let text_canvas = cv.new_canvas_filled(4, 4, "#010203")
+  expect (cv.set_capability_key(raw)) to be yes
+  let bytes_canvas = cv.new_canvas_filled(4, 4, "#010203")
+  expect bytes_canvas._cap == text_canvas._cap to be no
+  expect bytes_canvas._digest == text_canvas._digest to be no
+  expect (cv.set_capability_key("bytes:" + text_a)) to be yes
+  let text_b = cv.new_canvas_filled(4, 4, "#010203")
+  expect text_b._cap == bytes_canvas._cap to be no
+  expect text_b._digest == bytes_canvas._digest to be no
+  expect (cv.set_capability_key("txt:" + text_a)) to be yes
+  let text_c = cv.new_canvas_filled(4, 4, "#010203")
+  expect (cv.set_capability_key(text_a)) to be yes
+  let text_d = cv.new_canvas_filled(4, 4, "#010203")
+  expect text_c._cap == text_d._cap to be no
+  expect text_c._digest == text_d._digest to be no
+  cv.reset_capability_key()
+end
+
+test "rounded rect strokes clamp extreme thickness before inner arithmetic"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(6, 6, "#000000")
+  let huge = cv.stroke_rounded_rect(base, 0, 0, 6, 6, 2, 1e308, "#ff0000")
+  let clamped = cv.stroke_rounded_rect(base, 0, 0, 6, 6, 2, 6, "#ff0000")
+  expect huge.width to be 6
+  expect huge.pixels to be clamped.pixels
+  let zero_rad = cv.stroke_rounded_rect(base, 0, 0, 6, 6, 0, 1e308, "#ff0000")
+  let zero_clamped = cv.stroke_rounded_rect(base, 0, 0, 6, 6, 0, 6, "#ff0000")
+  expect zero_rad.pixels to be zero_clamped.pixels
+end
+
+test "line clipping stays accurate for extreme asymmetric endpoints"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(5, 5)
+  // These endpoints lie on y = 0.5*x and cross the full 0..4 x range.
+  let shallow = cv.draw_line(c, 0 - 1e308, 0 - 5e307, 2.5e307, 1.25e307, "#f00")
+  expect (cv.get_pixel(shallow, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(shallow, 2, 1)) to be "#ff0000"
+  expect (cv.get_pixel(shallow, 4, 2)) to be "#ff0000"
+  expect (cv.get_pixel(shallow, 4, 0)) to be ""
+  // These endpoints lie on y = 2*x and exercise the mostly-vertical branch.
+  let steep = cv.draw_line(c, 0 - 5e307, 0 - 1e308, 1.25e307, 2.5e307, "#00f")
+  expect (cv.get_pixel(steep, 0, 0)) to be "#0000ff"
+  expect (cv.get_pixel(steep, 1, 2)) to be "#0000ff"
+  expect (cv.get_pixel(steep, 2, 4)) to be "#0000ff"
+  expect (cv.get_pixel(steep, 0, 4)) to be ""
+  let far_horizontal = cv.draw_line(c, 0 - 1e308, 1e308, 1e308, 1e308, "#f00")
+  expect far_horizontal.pixels to be c.pixels
+  let far_vertical = cv.draw_line(c, 1e308, 0 - 1e308, 1e308, 1e308, "#f00")
+  expect far_vertical.pixels to be c.pixels
+end
+
+test "tree validation rejects extra depth, tampered internal nodes, and cross-chunk edits"
+  import gui_canvas2d as cv
+  let honest = cv.new_canvas_filled(20, 20, "#010203")
+  let extra_tree = {root: honest._tree.root, levels: [honest._tree.levels[0], honest._tree.levels[1], [honest._tree.root]]}
+  let extra_record = {width: 20, height: 20, pixels: honest.pixels, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: extra_tree, _pix: honest._pix, _pixmac: honest._pixmac}
+  expect (cv.get_pixel(extra_record, 0, 0)) to be ""
+  expect cv.sanitize_canvas(extra_record).width to be 0
+  expect cv.set_pixel(extra_record, 0, 0, "#fff").width to be 0
+
+  // Five chunks => levels lengths [5, 3, 2, 1]; tamper a non-root internal node.
+  let wide = cv.new_canvas_filled(1280, 1, "#010203")
+  expect (length of wide._tree.levels) to be 4
+  let l0 = wide._tree.levels[0]
+  let l1 = wide._tree.levels[1]
+  let l2 = wide._tree.levels[2]
+  let l3 = wide._tree.levels[3]
+  let bad_l1 = []
+  let bi = 0
+  while bi < length of l1
+    if bi == 0 then
+      set bad_l1 to push(bad_l1, hash.sha256("tampered-internal-node"))
+    else
+      set bad_l1 to push(bad_l1, l1[bi])
+    end
+    set bi to bi + 1
+  end
+  let bad_tree = {root: wide._tree.root, levels: [l0, bad_l1, l2, l3]}
+  let bad_record = {width: 1280, height: 1, pixels: wide.pixels, clip: wide.clip, clip_stack: wide.clip_stack, _cap: wide._cap, _digest: wide._digest, _tree: bad_tree, _pix: wide._pix, _pixmac: wide._pixmac}
+  expect cv.sanitize_canvas(bad_record).width to be 0
+  expect cv.set_pixel(bad_record, 0, 0, "#fff").width to be 0
+
+  // Tamper chunk 0 pixels, then edit only chunk 1: the whole tree must reject.
+  let bad_pixels = []
+  let pi = 0
+  while pi < 400
+    if pi == 0 then
+      set bad_pixels to push(bad_pixels, "#ff0000")
+    else
+      set bad_pixels to push(bad_pixels, honest.pixels[pi])
+    end
+    set pi to pi + 1
+  end
+  let cross = {width: 20, height: 20, pixels: bad_pixels, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac}
+  expect (cv.get_pixel(cross, 0, 0)) to be ""
+  expect (cv.get_pixel(cross, 19, 19)) to be "#010203"
+  expect cv.set_pixel(cross, 19, 19, "#00ff00").width to be 0
+  expect cv.fill_rect(cross, 19, 19, 1, 1, "#00ff00").width to be 0
+  // Legacy clones without optional pixel digest fields still get full-tree checks.
+  let legacy_cross = {width: 20, height: 20, pixels: bad_pixels, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree}
+  expect (cv.get_pixel(legacy_cross, 0, 0)) to be ""
+  expect (cv.get_pixel(legacy_cross, 19, 19)) to be "#010203"
+  expect cv.set_pixel(legacy_cross, 19, 19, "#00ff00").width to be 0
+end
+
+test "v2 authenticated metadata splice rejects touched reads, edits, and full sanitize"
+  import gui_canvas2d as cv
+  let honest = cv.set_pixel(cv.new_canvas_filled(20, 20, "#010203"), 0, 0, "#ff0000")
+  let substituted = []
+  let i = 0
+  while i < 400
+    if i == 0 then
+      set substituted to push(substituted, "#00ff00")
+    else
+      set substituted to push(substituted, honest.pixels[i])
+    end
+    set i to i + 1
+  end
+  let spliced = {width: 20, height: 20, pixels: substituted, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  expect (cv.get_pixel(spliced, 0, 0)) to be ""
+  // Untouched chunks remain locally readable, but full sanitization and any
+  // mutation reject the forged pixel list before re-signing.
+  expect (cv.get_pixel(spliced, 19, 19)) to be "#010203"
+  expect cv.sanitize_canvas(spliced).width to be 0
+  expect cv.sanitize_canvas(spliced).pixels to be []
+  expect cv.set_pixel(spliced, 19, 19, "#000000").width to be 0
+  expect cv.fill_rect(spliced, 0, 0, 2, 2, "#000000").width to be 0
+  expect cv.set_clip(spliced, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.blit(spliced, cv.new_canvas_filled(1, 1, "#0000ff"), 0, 0).width to be 0
+  expect cv.serialize_canvas(spliced).width to be 0
+  let rekeyed = cv.rekey_canvas(spliced)
+  expect rekeyed.width to be 0
+  expect rekeyed.pixels to be []
+  expect rekeyed._digest == honest._digest to be no
+
+  // Same-size whole-canvas substituted pixels from another authenticated
+  // canvas: every touched chunk path fails, sanitize/edit reject.
+  let other = cv.new_canvas_filled(20, 20, "#112233")
+  let cross_pixels = {width: 20, height: 20, pixels: other.pixels, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  expect (cv.get_pixel(cross_pixels, 0, 0)) to be ""
+  expect (cv.get_pixel(cross_pixels, 19, 19)) to be ""
+  expect cv.sanitize_canvas(cross_pixels).width to be 0
+  expect cv.set_pixel(cross_pixels, 19, 19, "#000000").width to be 0
+  expect cv.fill_rect(cross_pixels, 0, 0, 1, 1, "#000000").width to be 0
+end
+
+test "off-path salted internal-node tamper cannot survive edit fast-path re-sign"
+  import gui_canvas2d as cv
+  import hash
+  let wide = cv.new_canvas_filled(1280, 1, "#010203")
+  expect (length of wide._tree.levels) to be 4
+  let l0 = wide._tree.levels[0]
+  let l1 = wide._tree.levels[1]
+  let l2 = wide._tree.levels[2]
+  let l3 = wide._tree.levels[3]
+  // Editing pixel 1279 (chunk 4) traverses l1[2], l2[1], root; l1[0] is an
+  // off-path node that a naive incremental re-sign would carry forward.
+  let bad_l1 = []
+  let bi = 0
+  while bi < length of l1
+    if bi == 0 then
+      set bad_l1 to push(bad_l1, hash.sha256("off-path-tamper"))
+    else
+      set bad_l1 to push(bad_l1, l1[bi])
+    end
+    set bi to bi + 1
+  end
+  let bad_tree = {root: wide._tree.root, levels: [l0, bad_l1, l2, l3]}
+  let tampered = {width: 1280, height: 1, pixels: wide.pixels, clip: wide.clip, clip_stack: wide.clip_stack, _cap: wide._cap, _digest: wide._digest, _tree: bad_tree, _pix: wide._pix, _pixmac: wide._pixmac, _kid: wide._kid}
+  // The tampered node affects chunk 0's path; chunk 4 stays locally readable
+  // on read-only lookup, but full sanitize and every edit reject the record.
+  expect (cv.get_pixel(tampered, 0, 0)) to be ""
+  expect (cv.get_pixel(tampered, 1279, 0)) to be "#010203"
+  expect cv.sanitize_canvas(tampered).width to be 0
+  let edited = cv.set_pixel(tampered, 1279, 0, "#00ff00")
+  expect edited.width to be 0
+  expect edited.pixels to be []
+  let filled = cv.fill_rect(tampered, 1279, 0, 1, 1, "#00ff00")
+  expect filled.width to be 0
+  let clipped = cv.set_clip(tampered, {x: 0, y: 0, width: 1, height: 1})
+  expect clipped.width to be 0
+  // Legacy record without _pix must also fail full salted internal-node checks
+  // before any edit can re-sign the poisoned tree.
+  let legacy_tampered = {width: 1280, height: 1, pixels: wide.pixels, clip: wide.clip, clip_stack: wide.clip_stack, _cap: wide._cap, _digest: wide._digest, _tree: bad_tree}
+  expect (cv.set_pixel(legacy_tampered, 1279, 0, "#00ff00").width) to be 0
+  expect (cv.fill_rect(legacy_tampered, 1279, 0, 1, 1, "#00ff00").width) to be 0
+  let legacy_clipped = cv.set_clip(legacy_tampered, {x: 0, y: 0, width: 1, height: 1})
+  expect legacy_clipped.width to be 0
+
+  // Above the full-binding threshold an unrelated edit must also fail closed:
+  // the full pixel+tree commitment is checked before any fresh signature.
+  let big = cv.new_canvas_filled(1280, 4, "#010203")
+  expect (length of big.pixels) to be 5120
+  let big_l1 = big._tree.levels[1]
+  let bad_big_l1 = []
+  let bbi = 0
+  while bbi < length of big_l1
+    if bbi == 0 then
+      set bad_big_l1 to push(bad_big_l1, hash.sha256("big-off-path-tamper"))
+    else
+      set bad_big_l1 to push(bad_big_l1, big_l1[bbi])
+    end
+    set bbi to bbi + 1
+  end
+  let bad_big_tree = {root: big._tree.root, levels: [big._tree.levels[0], bad_big_l1, big._tree.levels[2], big._tree.levels[3], big._tree.levels[4], big._tree.levels[5]]}
+  let big_tampered = {width: 1280, height: 4, pixels: big.pixels, clip: big.clip, clip_stack: big.clip_stack, _cap: big._cap, _digest: big._digest, _tree: bad_big_tree, _pix: big._pix, _pixmac: big._pixmac, _kid: big._kid}
+  expect (cv.get_pixel(big_tampered, 0, 0)) to be ""
+  expect (cv.get_pixel(big_tampered, 1279, 3)) to be "#010203"
+  expect cv.sanitize_canvas(big_tampered).width to be 0
+  expect cv.set_pixel(big_tampered, 0, 0, "#00ff00").width to be 0
+  let big_edited = cv.set_pixel(big_tampered, 1279, 3, "#00ff00")
+  expect big_edited.width to be 0
+  expect big_edited.pixels to be []
+  expect cv.fill_rect(big_tampered, 1279, 3, 1, 1, "#00ff00").width to be 0
+  expect cv.set_clip(big_tampered, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.sanitize_canvas(big_tampered).width to be 0
+  expect cv.serialize_canvas(big_tampered).width to be 0
+end
+
+test "frame target and glyph parsing reject grapheme-less, expansion, and control inputs"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(1, 1)
+  // Grapheme-less/format-only and combining-only targets must fail closed and
+  // never bypass the allowed-character loop.
+  let targets = ["\u200d", "\u200b", "\u200c", "\u0301", "\ufeff", "\u00ad", "\u200d\u200d", "\u0130"]
+  let ti = 0
+  while ti < length of targets
+    expect cv.render_frame(targets[ti], c, {}).target to be "custom"
+    set ti to ti + 1
+  end
+  // Lowercase expansion must remain bounded and rejected if invalid.
+  expect cv.render_frame("\u0130", c, {}).target to be "custom"
+  expect cv.render_frame("SAFE-target_1.0", c, {}).target to be "safe-target_1.0"
+  // Glyph fallback also rejects format/combining graphemes and bad clusters.
+  expect (cv.tui_rows_with(c, "\u200d", "\u0301")) to be [" "]
+  expect (cv.render_tui_with(c, "\u200b", "\u200c")) to be " "
+  let one = cv.set_pixel(c, 0, 0, "#ffffff")
+  expect (cv.render_tui_with(one, "X\u0301", "Y")) to be "#"
+  expect (cv.tui_rows_with(one, "\u200d", "Y")) to be ["#"]
+end
+
+test "alternating max-size canvases keep reads and edits incremental"
+  import gui_canvas2d as cv
+  let left = cv.new_canvas_filled(1000, 1000, "#010203")
+  let right = cv.new_canvas_filled(1000, 1000, "#040506")
+  expect (length of left.pixels) to be 1000000
+  expect left._pix == right._pix to be no
+  let i = 0
+  while i < 10
+    let x = i * 97
+    let y = i * 61
+    expect (cv.get_pixel(left, x, y)) to be "#010203"
+    expect (cv.get_pixel(right, x, y)) to be "#040506"
+    set left to cv.set_pixel(left, x, y, "#ffffff")
+    set right to cv.set_pixel(right, x, y, "#000000")
+    expect (cv.get_pixel(left, x, y)) to be "#ffffff"
+    expect (cv.get_pixel(right, x, y)) to be "#000000"
+    set i to i + 1
+  end
+  expect (cv.get_pixel(left, 999, 999)) to be "#010203"
+  expect (cv.get_pixel(right, 999, 999)) to be "#040506"
+  // A small localized paint must not rehash or scan all chunks: the touched
+  // corner chunk updates and an untouched sibling stays valid.
+  let painted = cv.fill_rect(left, 10, 10, 2, 2, "#00ff00")
+  expect painted.width to be 1000
+  expect (cv.get_pixel(painted, 10, 10)) to be "#00ff00"
+  expect (cv.get_pixel(painted, 999, 999)) to be "#010203"
+end
+
+test "empty HMAC keys of both input types fail closed"
+  import gui_canvas2d as cv
+  expect cv.capability_hmac("", "message") to be ""
+  expect cv.capability_hmac([], "message") to be ""
+  expect cv.capability_hmac("", "") to be ""
+  expect cv.capability_hmac([], []) to be ""
+  expect cv.capability_hmac("", [0, 1, 2]) to be ""
+  expect cv.capability_hmac([], "non-empty message") to be ""
+  // A non-empty message still authenticates correctly after the fail-closed
+  // empty-key check; only zero-length keys are rejected here.
+  expect cv.capability_hmac("Jefe", "what do ya want for nothing?") to be "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+end
+
+test "single huge combining grapheme is rejected before byte conversion"
+  import gui_canvas2d as cv
+  import text
+  let marks = "\u0301"
+  let mi = 0
+  while mi < 20
+    set marks to marks + marks
+    set mi to mi + 1
+  end
+  let bomb = "e" + marks
+  expect text.grapheme_count(bomb) to be 1
+  expect (text.length(bomb) > 1000000) to be yes
+  expect cv.sanitize_color(bomb) to be ""
+  expect (cv.is_color(bomb)) to be no
+  expect (cv.is_transparent(bomb)) to be no
+  expect cv.capability_hmac(bomb, "msg") to be ""
+  expect cv.capability_hmac("secret", bomb) to be ""
+  let huge_pixel = cv.sanitize_canvas({width: 1, height: 1, pixels: [bomb]})
+  expect huge_pixel.pixels[0] to be ""
+  expect (cv.get_pixel(huge_pixel, 0, 0)) to be ""
+  let one = cv.set_pixel(cv.new_canvas(1, 1), 0, 0, "#ffffff")
+  expect (cv.tui_rows_with(one, bomb, bomb)) to be ["#"]
+  expect (cv.render_tui_with(one, bomb, bomb)) to be "#"
+  expect (cv.render_frame(bomb, one, {x: 0, y: 0, width: 1, height: 1})).target to be "custom"
+end
+
+test "delimiter-containing raw pixel payloads cannot reuse authenticated metadata"
+  import gui_canvas2d as cv
+  let honest = cv.new_canvas_filled(2, 1, "#010203")
+  let legacy = {width: 2, height: 1, pixels: ["#010203,#010203", ""], clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree}
+  expect (cv.get_pixel(legacy, 0, 0)) to be ""
+  expect (cv.get_pixel(legacy, 1, 0)) to be ""
+  expect cv.set_pixel(legacy, 0, 0, "#ff0000").width to be 0
+  let spliced = {width: 2, height: 1, pixels: ["#010203,#010203", ""], clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  expect (cv.get_pixel(spliced, 0, 0)) to be ""
+  expect (cv.get_pixel(spliced, 1, 0)) to be ""
+  expect cv.sanitize_canvas(spliced).width to be 0
+  expect cv.sanitize_canvas(spliced).pixels to be []
+  let newline = {width: 2, height: 1, pixels: ["#010203\n#fff", "#010203"], clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  expect (cv.get_pixel(newline, 0, 0)) to be ""
+  expect cv.sanitize_canvas(newline).width to be 0
+end
+
+test "large canvas local verification rejects touched tamper and keeps edits fast"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas_filled(70, 60, "#010203")
+  expect (length of c.pixels) to be 4200
+  expect (text.length(c._pix)) to be 64
+  let updated = cv.set_pixel(c, 0, 0, "#ff0000")
+  expect (cv.get_pixel(updated, 0, 0)) to be "#ff0000"
+  expect (cv.get_pixel(updated, 69, 59)) to be "#010203"
+  set updated to cv.fill_rect(updated, 10, 10, 5, 5, "#00ff00")
+  expect (cv.get_pixel(updated, 10, 10)) to be "#00ff00"
+  expect (cv.get_pixel(updated, 14, 14)) to be "#00ff00"
+  expect (cv.get_pixel(updated, 15, 15)) to be "#010203"
+  set updated to cv.draw_line(updated, 0, 30, 20, 30, "#0000ff")
+  expect (cv.get_pixel(updated, 20, 30)) to be "#0000ff"
+  let full = cv.sanitize_canvas(updated)
+  expect full._cap to be updated._cap
+  expect (cv.get_pixel(full, 20, 30)) to be "#0000ff"
+
+  let bad_pixels = chain(["#ffffff"], skip(c.pixels, 1))
+  let forged = {width: 70, height: 60, pixels: bad_pixels, clip: c.clip, clip_stack: c.clip_stack, _cap: c._cap, _digest: c._digest, _tree: c._tree, _pix: c._pix, _pixmac: c._pixmac, _kid: c._kid}
+  expect (cv.get_pixel(forged, 0, 0)) to be ""
+  expect cv.sanitize_canvas(forged).width to be 0
+  expect cv.set_pixel(forged, 0, 0, "#123456").width to be 0
+  expect cv.fill_rect(forged, 0, 0, 2, 2, "#123456").width to be 0
+  expect cv.draw_line(forged, 0, 0, 5, 0, "#123456").width to be 0
+end
+
+test "key reset and rotation do not reuse global pixel/tree state across sessions"
+  import gui_canvas2d as cv
+  let key1 = "cache-reset-key-1-0123456789abcdef"
+  let key2 = "cache-reset-key-2-0123456789abcdef"
+  expect (cv.set_capability_key(key1)) to be yes
+  let c = cv.new_canvas_filled(32, 32, "#010203")
+  set c to cv.set_pixel(c, 3, 4, "#abcdef")
+  let old_pix = c._pix
+  let old_cap = c._cap
+  cv.reset_capability_key()
+  let rekeyed = cv.set_pixel(c, 5, 6, "#fedcba")
+  expect rekeyed._cap == old_cap to be no
+  expect (cv.get_pixel(rekeyed, 3, 4)) to be "#abcdef"
+  expect (cv.get_pixel(rekeyed, 5, 6)) to be "#fedcba"
+  expect (cv.set_capability_key(key2)) to be yes
+  let tampered_pixels = chain(["#ffffff"], skip(c.pixels, 1))
+  let stale_splice = {width: 32, height: 32, pixels: tampered_pixels, clip: c.clip, clip_stack: c.clip_stack, _cap: old_cap, _digest: c._digest, _tree: c._tree, _pix: old_pix, _pixmac: c._pixmac, _kid: c._kid}
+  expect (cv.get_pixel(stale_splice, 0, 0)) to be ""
+  expect cv.set_pixel(stale_splice, 0, 0, "#000000").width to be 0
+  expect cv.sanitize_canvas(stale_splice).width to be 0
+  expect cv.sanitize_canvas(stale_splice).pixels to be []
+  cv.reset_capability_key()
+end
+
+test "multi-grapheme custom glyphs are rejected instead of truncated"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(3, 1)
+  set c to cv.set_pixel(c, 0, 0, "#f00")
+  expect (cv.tui_rows_with(c, "AB", " ")) to be ["#  "]
+  expect (cv.tui_rows_with(c, "A B", " ")) to be ["#  "]
+  expect (cv.tui_rows_with(c, "AB", "CD")) to be ["#  "]
+  expect (cv.tui_rows_with(c, "A", "BC")) to be ["A  "]
+  expect (cv.render_tui_with(c, "AB", "CD")) to be "#  "
+end
+
+test "large canvas untouched-chunk tamper and old-key rekey fail closed"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(1280, 4, "#010203")
+  set base to cv.set_pixel(base, 1279, 3, "#00ff00")
+  let charged = []
+  let ci = 0
+  while ci < 5120
+    if ci == 5 then
+      set charged to push(charged, "#ffffff")
+    else
+      set charged to push(charged, base.pixels[ci])
+    end
+    set ci to ci + 1
+  end
+  let tampered = {width: 1280, height: 4, pixels: charged, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.get_pixel(tampered, 5, 0)) to be ""
+  expect (cv.get_pixel(tampered, 1279, 3)) to be "#00ff00"
+  expect cv.sanitize_canvas(tampered).width to be 0
+  expect cv.sanitize_canvas(tampered).pixels to be []
+  expect cv.set_pixel(tampered, 1279, 3, "#ff0000").width to be 0
+  expect cv.fill_rect(tampered, 1278, 3, 1, 1, "#ff0000").width to be 0
+  expect cv.draw_line(tampered, 1279, 0, 1279, 3, "#ff0000").width to be 0
+  expect cv.set_clip(tampered, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  let rekeyed_blank = cv.rekey_canvas(tampered)
+  expect rekeyed_blank.width to be 0
+  expect rekeyed_blank.height to be 0
+  expect rekeyed_blank.pixels to be []
+  expect (cv.get_pixel(rekeyed_blank, 1279, 3)) to be ""
+
+  let key_old = "old-large-rekey-secret-0123456789abcdef"
+  let key_new = "new-large-rekey-secret-0123456789abcdef"
+  expect (cv.set_capability_key(key_old)) to be yes
+  let old = cv.new_canvas_filled(1280, 4, "#010203")
+  set old to cv.set_pixel(old, 1279, 3, "#00ff00")
+  let old_bad_pixels = []
+  let oi = 0
+  while oi < 5120
+    if oi == 5 then
+      set old_bad_pixels to push(old_bad_pixels, "#ffffff")
+    else
+      set old_bad_pixels to push(old_bad_pixels, old.pixels[oi])
+    end
+    set oi to oi + 1
+  end
+  let old_tampered = {width: 1280, height: 4, pixels: old_bad_pixels, clip: old.clip, clip_stack: old.clip_stack, _cap: old._cap, _digest: old._digest, _tree: old._tree, _pix: old._pix, _pixmac: old._pixmac, _kid: old._kid}
+  expect (cv.set_capability_key(key_new)) to be yes
+  let valid_rekey = cv.rekey_canvas(old)
+  expect valid_rekey.width to be 1280
+  expect valid_rekey.pixels[5] to be "#010203"
+  expect (cv.get_pixel(valid_rekey, 1279, 3)) to be "#00ff00"
+  expect valid_rekey._cap == old._cap to be no
+  let bad_rekey = cv.rekey_canvas(old_tampered)
+  expect bad_rekey.width to be 0
+  expect bad_rekey.height to be 0
+  expect bad_rekey.pixels to be []
+  expect (cv.get_pixel(bad_rekey, 1279, 3)) to be ""
+  expect cv.set_pixel(old_tampered, 1279, 3, "#ff0000").width to be 0
+  cv.reset_capability_key()
+end
+
+test "authenticated serialization rejects payload and metadata tampering"
+  import gui_canvas2d as cv
+  import hash
+  let key = "auth-serial-secret-0123456789abcdef"
+  expect (cv.set_capability_key(key)) to be yes
+  let original = cv.new_canvas_filled(8, 6, "#010203")
+  set original to cv.fill_rect(original, 1, 1, 3, 2, "#ff0000")
+  set original to cv.set_clip(original, {x: 0, y: 0, width: 7, height: 5})
+  let env = cv.serialize_canvas_authenticated(original)
+  expect env.version to be "gui_canvas2d.auth.v1"
+  expect (text.length(env.mac)) to be 64
+  expect env.payload.width to be 8
+  expect env.payload.height to be 6
+  expect env.payload._cap is nothing to be yes
+  expect env.payload._tree is nothing to be yes
+  let restored = cv.deserialize_canvas_authenticated(env)
+  expect restored.width to be 8
+  expect restored._cap to be original._cap
+  expect (cv.get_pixel(restored, 1, 1)) to be "#ff0000"
+  expect (cv.get_pixel(restored, 7, 5)) to be "#010203"
+  expect cv.canvas_clip(restored) to be {x: 0, y: 0, width: 7, height: 5}
+
+  let bad_pixels = chain(["#ffffff"], skip(env.payload.pixels, 1))
+  let bad_payload = {width: env.payload.width, height: env.payload.height, pixels: bad_pixels, clip: env.payload.clip, clip_stack: env.payload.clip_stack}
+  let bad_pixel_env = {version: env.version, kid: env.kid, payload: bad_payload, mac: env.mac}
+  expect cv.deserialize_canvas_authenticated(bad_pixel_env).width to be 0
+  let bad_clip_payload = {width: env.payload.width, height: env.payload.height, pixels: env.payload.pixels, clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: []}
+  let bad_clip_env = {version: env.version, kid: env.kid, payload: bad_clip_payload, mac: env.mac}
+  expect cv.deserialize_canvas_authenticated(bad_clip_env).width to be 0
+  let bad_mac_env = {version: env.version, kid: env.kid, payload: env.payload, mac: hash.sha256("different-mac")}
+  expect cv.deserialize_canvas_authenticated(bad_mac_env).width to be 0
+  let alt_first = "0"
+  if text.slice(env.kid, 0, 1) == "0" then
+    set alt_first to "1"
+  end
+  let bad_kid_env = {version: env.version, kid: alt_first + text.slice(env.kid, 1, 63), payload: env.payload, mac: env.mac}
+  expect cv.deserialize_canvas_authenticated(bad_kid_env).width to be 0
+  let bad_version_env = {version: "gui_canvas2d.auth.v0", kid: env.kid, payload: env.payload, mac: env.mac}
+  expect cv.deserialize_canvas_authenticated(bad_version_env).width to be 0
+  let bad_payload_env = {version: env.version, kid: env.kid, payload: env.payload, mac: text.slice(env.mac, 0, 63)}
+  expect cv.deserialize_canvas_authenticated(bad_payload_env).width to be 0
+  expect cv.deserialize_canvas_authenticated("bad").width to be 0
+  cv.reset_capability_key()
+end
+
+test "huge negative-origin spanning geometry stays clip-equivalent"
+  import gui_canvas2d as cv
+  let c = cv.new_canvas(6, 5)
+  let rect = cv.fill_rect(c, 0 - 1e9, 0 - 1e9, 2e9, 2e9, "#f00")
+  let i = 0
+  while i < 30
+    expect rect.pixels[i] to be "#ff0000"
+    set i to i + 1
+  end
+  let partial = cv.fill_rect(c, 0 - 1e9, 0 - 1e9, 1e9 + 3, 1e9 + 3, "#0f0")
+  expect (cv.get_pixel(partial, 0, 0)) to be "#00ff00"
+  expect (cv.get_pixel(partial, 2, 2)) to be "#00ff00"
+  expect (cv.get_pixel(partial, 3, 0)) to be ""
+  expect (cv.get_pixel(partial, 0, 3)) to be ""
+  expect (cv.get_pixel(partial, 5, 4)) to be ""
+  let clipped = cv.set_clip(c, {x: 1, y: 1, width: 2, height: 2})
+  let crect = cv.fill_rect(clipped, 0 - 1e9, 0 - 1e9, 2e9, 2e9, "#00f")
+  expect (cv.get_pixel(crect, 0, 0)) to be ""
+  expect (cv.get_pixel(crect, 1, 1)) to be "#0000ff"
+  expect (cv.get_pixel(crect, 3, 3)) to be ""
+  let circ = cv.fill_circle(c, 0 - 1e9, 0 - 1e9, 1.5e9, "#f00")
+  set i to 0
+  while i < 30
+    expect circ.pixels[i] to be "#ff0000"
+    set i to i + 1
+  end
+  let ring = cv.stroke_circle(c, 0 - 1e9, 0 - 1e9, 1.5e9, 1e9, "#00f")
+  set i to 0
+  while i < 30
+    expect ring.pixels[i] to be "#0000ff"
+    set i to i + 1
+  end
+  let rr = cv.fill_rounded_rect(c, 0 - 1e9, 0 - 1e9, 2e9, 2e9, 4, "#f0f")
+  set i to 0
+  while i < 30
+    expect rr.pixels[i] to be "#ff00ff"
+    set i to i + 1
+  end
+  let base = cv.new_canvas_filled(6, 5, "#010203")
+  let outlined = cv.outline_circle(base, 0 - 1e9, 0 - 1e9, 1.5e9, "#f00")
+  expect outlined.pixels[0] to be ""
+  expect outlined.pixels[29] to be ""
+end
+
+test "authenticated tamper fails closed without allocating attacker dimensions"
+  import gui_canvas2d as cv
+  let honest = cv.new_canvas_filled(2, 2, "#010203")
+  let huge_auth = {width: 1000, height: 1000, pixels: [], clip: {x: 0, y: 0, width: 1000, height: 1000}, clip_stack: [], _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  let cleaned = cv.sanitize_canvas(huge_auth)
+  expect cleaned.width to be 0
+  expect cleaned.height to be 0
+  expect cleaned.pixels to be []
+  expect (cv.get_pixel(huge_auth, 0, 0)) to be ""
+  let forged_pixels = {width: 2, height: 2, pixels: ["#ffffff"], clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  let cleaned_pixels = cv.sanitize_canvas(forged_pixels)
+  expect cleaned_pixels.width to be 0
+  expect cleaned_pixels.height to be 0
+  expect cleaned_pixels.pixels to be []
+  expect (cv.set_pixel(forged_pixels, 0, 0, "#ff0000")).pixels to be []
+end
+
+test "large authenticated envelopes bind pixels and verify the full tree"
+  import gui_canvas2d as cv
+  import hash
+  let key = "large-auth-secret-0123456789abcdef"
+  expect (cv.set_capability_key(key)) to be yes
+  let original = cv.new_canvas_filled(257, 256, "#010203")
+  set original to cv.set_pixel(original, 3, 4, "#abcdef")
+  expect (length of original.pixels) to be 65792
+  let env = cv.serialize_canvas_authenticated(original)
+  expect env.version to be "gui_canvas2d.auth.v1"
+  expect (text.length(env.mac)) to be 64
+  expect env.payload.width to be 257
+  expect env.payload.height to be 256
+  expect (length of env.payload.pixels) to be 65792
+  let restored = cv.deserialize_canvas_authenticated(env)
+  expect restored.width to be 257
+  expect restored.height to be 256
+  expect restored._cap to be original._cap
+  expect (cv.get_pixel(restored, 3, 4)) to be "#abcdef"
+  expect (cv.get_pixel(restored, 256, 255)) to be "#010203"
+  expect (cv.sanitize_canvas(restored)).width to be 257
+  expect (cv.serialize_canvas_authenticated(restored)).payload.width to be 257
+
+  // Substituting a large payload pixel must fail because the signed manifest
+  // binds the canonical pixel digest as well as the tree commitment.
+  let bad_pixels = chain(["#ffffff"], skip(env.payload.pixels, 1))
+  let bad_payload = {width: env.payload.width, height: env.payload.height, pixels: bad_pixels, clip: env.payload.clip, clip_stack: env.payload.clip_stack}
+  let bad_pixel_env = {version: env.version, kid: env.kid, payload: bad_payload, tree: env.tree, mac: env.mac}
+  expect (cv.deserialize_canvas_authenticated(bad_pixel_env)).width to be 0
+  expect (cv.deserialize_canvas_authenticated(bad_pixel_env)).pixels to be []
+
+  // Tampering an internal Merkle node leaves the root/levels-length commitment
+  // and MAC unchanged, so full leaf/internal verification must reject it.
+  let l1 = env.tree.levels[1]
+  let bad_l1 = []
+  let li = 0
+  while li < length of l1
+    if li == 0 then
+      set bad_l1 to push(bad_l1, hash.sha256("tampered-large-internal-node"))
+    else
+      set bad_l1 to push(bad_l1, l1[li])
+    end
+    set li to li + 1
+  end
+  let bad_levels = []
+  let lj = 0
+  while lj < length of env.tree.levels
+    if lj == 1 then
+      set bad_levels to push(bad_levels, bad_l1)
+    else
+      set bad_levels to push(bad_levels, env.tree.levels[lj])
+    end
+    set lj to lj + 1
+  end
+  let bad_tree = {root: env.tree.root, levels: bad_levels}
+  let bad_tree_env = {version: env.version, kid: env.kid, payload: env.payload, tree: bad_tree, mac: env.mac}
+  expect (cv.deserialize_canvas_authenticated(bad_tree_env)).width to be 0
+
+  // Serialization itself rejects a tampered large canvas instead of re-signing.
+  let forged = {width: original.width, height: original.height, pixels: bad_pixels, clip: original.clip, clip_stack: original.clip_stack, _cap: original._cap, _digest: original._digest, _tree: original._tree, _pix: original._pix, _pixmac: original._pixmac, _kid: original._kid}
+  let forged_env = cv.serialize_canvas_authenticated(forged)
+  expect forged_env.mac to be ""
+  expect forged_env.payload.width to be 0
+  cv.reset_capability_key()
+end
+
+test "large historical-key envelopes verify pixels before re-keying"
+  import gui_canvas2d as cv
+  import hash
+  let key_old = "historical-large-old-0123456789abcdef"
+  let key_new = "historical-large-new-0123456789abcdef"
+  expect (cv.set_capability_key(key_old)) to be yes
+  let old = cv.new_canvas_filled(257, 256, "#010203")
+  set old to cv.set_pixel(old, 256, 255, "#00ff00")
+  let old_env = cv.serialize_canvas_authenticated(old)
+  expect (text.length(old_env.mac)) to be 64
+  expect old_env.payload.width to be 257
+  expect (cv.set_capability_key(key_new)) to be yes
+  let migrated = cv.deserialize_canvas_authenticated(old_env)
+  expect migrated.width to be 257
+  expect migrated.height to be 256
+  expect migrated._cap == old._cap to be no
+  expect (cv.get_pixel(migrated, 256, 255)) to be "#00ff00"
+  expect (cv.get_pixel(migrated, 0, 0)) to be "#010203"
+  expect (cv.sanitize_canvas(migrated)).width to be 257
+
+  let bad_pixels = chain(["#ffffff"], skip(old_env.payload.pixels, 1))
+  let bad_payload = {width: old_env.payload.width, height: old_env.payload.height, pixels: bad_pixels, clip: old_env.payload.clip, clip_stack: old_env.payload.clip_stack}
+  let bad_pixel_env = {version: old_env.version, kid: old_env.kid, payload: bad_payload, tree: old_env.tree, mac: old_env.mac}
+  expect (cv.deserialize_canvas_authenticated(bad_pixel_env)).width to be 0
+  expect (cv.deserialize_canvas_authenticated(bad_pixel_env)).pixels to be []
+
+  let old_l1 = old_env.tree.levels[1]
+  let bad_old_l1 = []
+  let oi = 0
+  while oi < length of old_l1
+    if oi == 0 then
+      set bad_old_l1 to push(bad_old_l1, hash.sha256("tampered-historical-node"))
+    else
+      set bad_old_l1 to push(bad_old_l1, old_l1[oi])
+    end
+    set oi to oi + 1
+  end
+  let bad_old_levels = []
+  let oj = 0
+  while oj < length of old_env.tree.levels
+    if oj == 1 then
+      set bad_old_levels to push(bad_old_levels, bad_old_l1)
+    else
+      set bad_old_levels to push(bad_old_levels, old_env.tree.levels[oj])
+    end
+    set oj to oj + 1
+  end
+  let bad_old_tree = {root: old_env.tree.root, levels: bad_old_levels}
+  let bad_tree_env = {version: old_env.version, kid: old_env.kid, payload: old_env.payload, tree: bad_old_tree, mac: old_env.mac}
+  expect (cv.deserialize_canvas_authenticated(bad_tree_env)).width to be 0
+  cv.reset_capability_key()
+end
+
+test "constant-time text comparison supports unequal lengths and non-ASCII"
+  import gui_canvas2d as cv
+  expect (cv.constant_time_text_equal("secret", "secret")) to be yes
+  expect (cv.constant_time_text_equal("secret", "secre")) to be no
+  expect (cv.constant_time_text_equal("secret", "secret-longer")) to be no
+  expect (cv.constant_time_text_equal("", "")) to be yes
+  expect (cv.constant_time_text_equal("", "a")) to be no
+  expect (cv.constant_time_text_equal("é", "é")) to be yes
+  expect (cv.constant_time_text_equal("é", "e")) to be no
+  expect (cv.constant_time_text_equal("café", "cafe")) to be no
+  expect (cv.constant_time_text_equal("密码测试", "密码测试")) to be yes
+  expect (cv.constant_time_text_equal("密码测试", "密码检试")) to be no
+  expect (cv.constant_time_text_equal("secret", nothing)) to be no
+  expect (cv.constant_time_text_equal(nothing, nothing)) to be no
+  expect (cv.constant_time_text_equal(["a"], ["a"])) to be no
+  let long_a = "x"
+  let li = 0
+  while li < 11
+    set long_a to long_a + long_a
+    set li to li + 1
+  end
+  expect (text.length(long_a) > 1024) to be yes
+  expect (cv.constant_time_text_equal(long_a, long_a)) to be yes
+  expect (cv.constant_time_text_equal(long_a, text.slice(long_a, 0, 2047))) to be no
+end
+
+test "key ids are randomly salted and weak capability keys are rejected"
+  import gui_canvas2d as cv
+  import hash
+  let strong = "kid-leak-test-secret-0123456789abcdef"
+  expect (cv.set_capability_key(strong)) to be yes
+  let st = cv.key_state_status()
+  let kid = st.active_kid
+  expect (text.length(kid)) to be 64
+  expect st.key is nothing to be yes
+  expect st.salt is nothing to be yes
+  expect kid == hash.sha256("gui_canvas2d.kid.v1|txt:" + strong) to be no
+  expect kid == hash.sha256("gui_canvas2d.kid.v2|txt:" + strong) to be no
+  expect kid == hash.sha256("gui_canvas2d.kid.v1|" + strong) to be no
+  expect kid == hash.sha256(strong) to be no
+  cv.reset_capability_key()
+  expect (cv.key_state_status().active_kid == kid) to be no
+  expect (cv.set_capability_key(strong)) to be yes
+  expect cv.key_state_status().active_kid to be kid
+
+  let active_cap = cv.new_canvas_filled(2, 2, "#010203")._cap
+  expect (cv.set_capability_key("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")) to be no
+  let zeros = []
+  let zi = 0
+  while zi < 32
+    set zeros to push(zeros, 0)
+    set zi to zi + 1
+  end
+  expect (cv.set_capability_key(zeros)) to be no
+  expect (cv.set_capability_key("0000111122223333")) to be no
+  expect (cv.set_capability_key("01234567abc")) to be no
+  expect (cv.set_capability_key("0123456789abcdef0123456789abcdef")) to be no
+  expect (cv.set_capability_key("01234567012345670123456701234567")) to be no
+  let after_cap = cv.new_canvas_filled(2, 2, "#010203")._cap
+  expect after_cap to be active_cap
+  cv.reset_capability_key()
+end
+
+test "forged canvas kid markers cannot pin or unpin keyring states"
+  import gui_canvas2d as cv
+  // Clear any pinned state left by earlier administration.
+  let pre = cv.key_state_status()
+  let ci = 0
+  while ci < length of pre.kids
+    cv.unpin_key_state(pre.kids[ci])
+    set ci to ci + 1
+  end
+  expect cv.key_state_status().pinned_count to be 0
+  let key_old = "forged-kid-old-secret-0123456789abcdef"
+  let key_new = "forged-kid-new-secret-0123456789abcdef"
+  expect (cv.set_capability_key(key_old)) to be yes
+  let old_canvas = cv.new_canvas_filled(2, 2, "#010203")
+  let old_kid = old_canvas._kid
+  expect (text.length(old_kid)) to be 64
+  expect (cv.pin_canvas_key(old_canvas)) to be yes
+  expect cv.key_state_status().pinned_count to be 1
+  expect cv.key_state_status().pinned_kids[0] to be old_kid
+
+  let forged = {width: 2, height: 2, pixels: old_canvas.pixels, clip: old_canvas.clip, clip_stack: old_canvas.clip_stack, _kid: old_kid}
+  expect (cv.pin_canvas_key(forged)) to be no
+  expect (cv.unpin_canvas_key(forged)) to be no
+  expect cv.key_state_status().pinned_count to be 1
+  let bad_pixels = chain(["#ffffff"], skip(old_canvas.pixels, 1))
+  let forged_meta = {width: 2, height: 2, pixels: bad_pixels, clip: old_canvas.clip, clip_stack: old_canvas.clip_stack, _cap: old_canvas._cap, _digest: old_canvas._digest, _tree: old_canvas._tree, _pix: old_canvas._pix, _pixmac: old_canvas._pixmac, _kid: old_kid}
+  expect (cv.pin_canvas_key(forged_meta)) to be no
+  expect (cv.unpin_canvas_key(forged_meta)) to be no
+  expect cv.key_state_status().pinned_count to be 1
+
+  // A valid old-key canvas whose claimed _kid is replaced with another
+  // existing state's kid must not authorize pin/unpin either.
+  expect (cv.set_capability_key(key_new)) to be yes
+  let new_canvas = cv.new_canvas_filled(2, 2, "#010203")
+  let wrong_kid_canvas = {width: old_canvas.width, height: old_canvas.height, pixels: old_canvas.pixels, clip: old_canvas.clip, clip_stack: old_canvas.clip_stack, _cap: old_canvas._cap, _digest: old_canvas._digest, _tree: old_canvas._tree, _pix: old_canvas._pix, _pixmac: old_canvas._pixmac, _kid: new_canvas._kid}
+  expect (cv.pin_canvas_key(wrong_kid_canvas)) to be no
+  expect (cv.unpin_canvas_key(wrong_kid_canvas)) to be no
+  expect cv.key_state_status().pinned_count to be 1
+
+  expect (cv.unpin_canvas_key(old_canvas)) to be yes
+  expect cv.key_state_status().pinned_count to be 0
+  cv.reset_capability_key()
+end
+
+test "oversized clip stacks fail closed before authentication work"
+  import gui_canvas2d as cv
+  let base = cv.new_canvas_filled(1, 1, "#010203")
+  let huge_stack = []
+  let hi = 0
+  while hi < 5000
+    set huge_stack to push(huge_stack, {x: 0, y: 0, width: 1, height: 1})
+    set hi to hi + 1
+  end
+  let forged = {width: 1, height: 1, pixels: base.pixels, clip: base.clip, clip_stack: huge_stack, _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  let env = cv.serialize_canvas_authenticated(forged)
+  expect env.mac to be ""
+  expect env.payload.width to be 0
+  expect (cv.get_pixel(forged, 0, 0)) to be ""
+  let cleaned = cv.sanitize_canvas(forged)
+  expect cleaned.width to be 0
+  expect cleaned.height to be 0
+  expect cleaned.pixels to be []
+  expect (cv.pin_canvas_key(forged)) to be no
+  let valid_env = cv.serialize_canvas_authenticated(base)
+  let bad_payload = {width: 1, height: 1, pixels: base.pixels, clip: base.clip, clip_stack: huge_stack}
+  let bad_env = {version: valid_env.version, kid: valid_env.kid, payload: bad_payload, mac: valid_env.mac}
+  expect (cv.deserialize_canvas_authenticated(bad_env)).width to be 0
+end
+
+test "a fully pinned keyring fails closed without evicting live states"
+  import gui_canvas2d as cv
+  cv.reset_capability_key()
+  let guard = 0
+  while cv.key_state_status().count < 64 and guard < 80
+    let key = "saturate-key-" + to_text(guard) + "-0123456789abcdefghijklmnopqrstuvwxyz"
+    expect (cv.set_capability_key(key)) to be yes
+    set guard to guard + 1
+  end
+  let st = cv.key_state_status()
+  expect st.count to be 64
+  let kids = st.kids
+  let i = 0
+  while i < length of kids
+    cv.unpin_key_state(kids[i])
+    set i to i + 1
+  end
+  set i to 0
+  while i < length of kids
+    expect (cv.pin_key_state(kids[i])) to be yes
+    set i to i + 1
+  end
+  expect cv.key_state_status().pinned_count to be 64
+  let active_before = cv.key_state_status().active_kid
+  let evicted_before = cv.key_state_status().evicted_count
+  let rejected_before = cv.key_state_status().rejected_count
+  let live = cv.new_canvas_filled(2, 2, "#abcdef")
+  expect (cv.set_capability_key("overflow-key-0123456789abcdefghijklmnopqrstuvwxyz")) to be no
+  expect (cv.reset_capability_key()) to be no
+  let after = cv.key_state_status()
+  expect after.active_kid to be active_before
+  expect after.evicted_count to be evicted_before
+  expect after.rejected_count to be rejected_before + 2
+  expect (cv.get_pixel(live, 0, 0)) to be "#abcdef"
+  expect (text.length(cv.serialize_canvas_authenticated(live).mac)) to be 64
+  let cleanup_kids = cv.key_state_status().kids
+  let ck = 0
+  while ck < length of cleanup_kids
+    cv.unpin_key_state(cleanup_kids[ck])
+    set ck to ck + 1
+  end
+  expect cv.key_state_status().pinned_count to be 0
+  expect (cv.reset_capability_key()) to be yes
+end
+
+test "oversized authenticated payload pixels fail closed before hashing"
+  import gui_canvas2d as cv
+  let honest = cv.new_canvas_filled(2, 1, "#010203")
+  let huge_px = "a"
+  let hi = 0
+  while hi < 20
+    set huge_px to huge_px + huge_px
+    set hi to hi + 1
+  end
+  expect (text.length(huge_px) > 1000000) to be yes
+  let legacy = {width: 1, height: 1, pixels: [huge_px], clip: {x: 0, y: 0, width: 1, height: 1}, clip_stack: [], _cap: honest._cap}
+  expect cv.sanitize_canvas(legacy).width to be 0
+  expect (cv.get_pixel(legacy, 0, 0)) to be ""
+  let forged = {width: 2, height: 1, pixels: [huge_px, honest.pixels[1]], clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  expect cv.sanitize_canvas(forged).width to be 0
+  expect (cv.get_pixel(forged, 0, 0)) to be ""
+  expect cv.set_pixel(forged, 0, 0, "#ff0000").width to be 0
+  expect cv.serialize_canvas_authenticated(forged).mac to be ""
+  let uppercase = {width: 2, height: 1, pixels: ["#FFFFFF", honest.pixels[1]], clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: honest._pixmac, _kid: honest._kid}
+  expect cv.sanitize_canvas(uppercase).width to be 0
+  expect (cv.get_pixel(uppercase, 0, 0)) to be ""
+  let env = cv.serialize_canvas_authenticated(honest)
+  let bad_payload = {width: 2, height: 1, pixels: [huge_px, honest.pixels[1]], clip: honest.clip, clip_stack: honest.clip_stack}
+  let bad_env = {version: env.version, kid: env.kid, payload: bad_payload, mac: env.mac}
+  expect cv.deserialize_canvas_authenticated(bad_env).width to be 0
+  let huge_tag = huge_px + huge_px
+  let tag_forged = {width: 2, height: 1, pixels: honest.pixels, clip: honest.clip, clip_stack: honest.clip_stack, _cap: honest._cap, _digest: honest._digest, _tree: honest._tree, _pix: honest._pix, _pixmac: huge_tag, _kid: honest._kid}
+  expect cv.sanitize_canvas(tag_forged).width to be 0
+end
+
+test "above incremental limit every edit validates untouched chunks and off-path nodes"
+  import gui_canvas2d as cv
+  import hash
+  let base = cv.new_canvas_filled(257, 256, "#010203")
+  expect (length of base.pixels) to be 65792
+  expect (length of base._tree.levels[0]) to be 257
+  let src = cv.new_canvas_filled(1, 1, "#0000ff")
+  let bad_pixels = chain(["#ffffff"], skip(base.pixels, 1))
+  let tampered_pixels = {width: base.width, height: base.height, pixels: bad_pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.get_pixel(tampered_pixels, 4, 0)) to be ""
+  expect cv.sanitize_canvas(tampered_pixels).width to be 0
+  expect cv.set_pixel(tampered_pixels, 256, 255, "#00ff00").width to be 0
+  expect cv.fill_rect(tampered_pixels, 256, 255, 1, 1, "#00ff00").width to be 0
+  expect cv.blit(tampered_pixels, src, 256, 255).width to be 0
+  expect cv.set_clip(tampered_pixels, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.with_clip(tampered_pixels, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.push_clip(tampered_pixels, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.pop_clip(tampered_pixels).width to be 0
+  expect cv.reset_clip(tampered_pixels).width to be 0
+
+  let l1 = base._tree.levels[1]
+  let bad_l1 = chain([hash.sha256("tampered-above-incremental-node")], skip(l1, 1))
+  let bad_levels = []
+  let li = 0
+  while li < length of base._tree.levels
+    if li == 1 then
+      set bad_levels to push(bad_levels, bad_l1)
+    else
+      set bad_levels to push(bad_levels, base._tree.levels[li])
+    end
+    set li to li + 1
+  end
+  let bad_tree = {root: base._tree.root, levels: bad_levels}
+  let tampered_node = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _tree: bad_tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.get_pixel(tampered_node, 0, 0)) to be ""
+  expect (cv.get_pixel(tampered_node, 256, 255)) to be "#010203"
+  expect cv.sanitize_canvas(tampered_node).width to be 0
+  expect cv.set_pixel(tampered_node, 256, 255, "#00ff00").width to be 0
+  expect cv.set_clip(tampered_node, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.push_clip(tampered_node, {x: 0, y: 0, width: 1, height: 1}).width to be 0
+  expect cv.blit(tampered_node, src, 256, 255).width to be 0
+
+  let edited = cv.set_pixel(base, 256, 255, "#00ff00")
+  expect (cv.get_pixel(edited, 256, 255)) to be "#00ff00"
+  expect (cv.get_pixel(edited, 0, 0)) to be "#010203"
+end
+
+test "oversized and non-hex key ids are rejected before constant-time comparison"
+  import gui_canvas2d as cv
+  let huge = "a"
+  let hi = 0
+  while hi < 20
+    set huge to huge + huge
+    set hi to hi + 1
+  end
+  expect (text.length(huge) > 1000000) to be yes
+  expect (cv.constant_time_text_equal(huge, huge)) to be no
+  expect (cv.constant_time_text_equal(huge, "x")) to be no
+  expect (cv.unpin_key_state(huge)) to be no
+  expect (cv.pin_key_state(huge)) to be no
+  let nonhex = "z"
+  let ni = 0
+  while ni < 6
+    set nonhex to nonhex + nonhex
+    set ni to ni + 1
+  end
+  expect (text.length(nonhex)) to be 64
+  expect (cv.pin_key_state(nonhex)) to be no
+  expect (cv.unpin_key_state(nonhex)) to be no
+  let valid = cv.key_state_status().active_kid
+  expect (text.length(valid)) to be 64
+  expect (cv.pin_key_state(valid)) to be yes
+  expect (cv.unpin_key_state(valid)) to be yes
+end
