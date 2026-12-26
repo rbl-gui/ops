@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2026-12-24T12:34:35.778Z level=INFO run=a1a44251 message=event event.id=evt_2a80bce82002kOFRPlhGN7x0KT event.created=1798115675778 event.type=command.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=681 role=server
+timestamp=2026-12-24T12:34:35.829Z level=INFO run=a1a44251 message="watcher started" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=732 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGlob "**/gui_color/**" [90m5 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_color/src/gui_color.rbl 
+[0m→ [0mRead components/gui_color/tests/gui_color_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+- [BLOCKER] ANSI/terminal escape injection: `src/gui_color.rbl:516-524` sanitizes only `\r`, `\n`, `\t`. ESC, BEL, C0/C1 controls, DEL, and bidi controls pass through into `tui_cell` (`src/gui_color.rbl:1004-1012`) and `fit_cell_text`; an attacker label can issue arbitrary terminal escape/OSC commands. Tests (`tests/gui_color_test.rbl:437-447`, `671-678`) omit ESC/control-char cases. Fix: strip or replace all control/dangerous Unicode format chars and add regression tests.
+
+- [BLOCKER] Quadratic parser DoS: `parse_hex_impl` (`src/gui_color.rbl:357-381`) runs `slice_from` (`src/gui_color.rbl:342-355`) before validating length; any untrusted string starting with `#` or `0x` triggers per-grapheme string concatenation, giving O(n²) copying on large input. Fix: cap accepted input length before parsing/prefix stripping, and slice via index/join instead of repeated concatenation. Add large-input regression coverage.
+
+- [MAJOR] TUI width calculation is wrong for real terminals: `fit_cell_text` (`src/gui_color.rbl:538-553`) measures grapheme count, not display cell width. CJK/emoji glyphs take two columns and combining/zero-width chars take zero, so rendered cells overflow and corrupt neighboring cells. Tests explicitly encode the flaw at `tests/gui_color_test.rbl:441-443` and `673-674` (`"é🙂中x"` width 3). Fix with wcwidth/display-width-aware truncation and padding, especially for framebuffer `draw_text` (`src/gui_color.rbl:1134-1136`).
+
+- [MAJOR] Arbitrary finiteness cutoff breaks numeric edge behavior: `is_finite_number` (`src/gui_color.rbl:109-122`) rejects valid finite doubles above `±1e308`. Consequently `clamp_channel(1.5e308, 0)` and `wrap_hue(1.5e308)` fall back to `0` instead of saturating/wrapping. Fix: detect only NaN/Infinity, then clamp finite out-of-range values normally; add `1.5e308` and ±Infinity tests.
+
+- [MAJOR] `wrap_hue` changes values by clamping to `±1e9` before modulo (`src/gui_color.rbl:167-174`): `wrap_hue(1000000001)` returns `280` instead of `281`; all larger values lose congruence. Tests at `tests/gui_color_test.rbl:44-45` only assert `0 <= hue < 360`, hiding the wrong result. Fix: perform mathematically correct modulo reduction without an arbitrary pre-cap.
+
+- [MAJOR] Unbounded cell-label preprocessing: `fit_cell_text` (`src/gui_color.rbl:538-553`) runs three full-string replacements via `sanitize_line` (`src/gui_color.rbl:516-524`) and materializes every grapheme before applying the `256`-column cap. Untrusted labels can force linear/huge allocations and latency despite tiny output limits. Fix: bound input work/scan only enough graphemes to fill the capped width and use safe truncation.
+
+- [MAJOR] Exported clamp fallbacks can violate output invariants: `clamp_float`/`clamp_whole` (`src/gui_color.rbl:125-149`) return an arbitrary fallback without clamping it; `clamp_channel("x", 999)` returns `999`, outside `[0,255]`, and `clamp_whole("x", -5, 0, 10)` returns `-5`. Fix: validate or clamp fallbacks to `[least,most]`; broaden tests (`tests/gui_color_test.rbl:28-37` uses only valid fallbacks).
+
+- [MAJOR] Transparent color contrast is computed against un-composited RGB: `readable_foreground` (`src/gui_color.rbl:976-984`) ignores alpha, and `build_frame` (`src/gui_color.rbl:1131-1136`) chooses label foreground from the raw semi-transparent swatch without flattening it over `layout.background`. A low-alpha dark swatch over a light background can be assigned white text, failing WCAG contrast. Fix: composite swatch color over the known background before selecting foreground; add semi-transparent background/label contrast tests.
+
+- [MAJOR] `visible_count` is always equal to total count even when all or some swatches are clipped/off-viewport (`src/gui_color.rbl:1109-1142`). Offscreen commands are still emitted and metadata lies to callers. Tests (`tests/gui_color_test.rbl:543-584`, `587-607`, `611-638`) never assert visibility clipping. Fix: compute visible cell bounds against the clip/layout rectangle or rename/remove the misleading field, and test narrow viewports/large columns.
+
+- [MAJOR] Color-shape type confusion in `palette_colors` (`src/gui_color.rbl:1069-1078`), `normalize_color` (`src/gui_color.rbl:1161-1169`), and `color_or` (`src/gui_color.rbl:1184-1192`): records are classified as RGB/HSL if *any* component is finite. Mixed/malformed records with both RGB and HSL keys are silently interpreted nondeterministically from partial data. Fix: require complete valid shape for the selected model, reject ambiguous mixed records, and add adversarial mixed-record tests.
+
+- [MINOR] `color_field` (`src/gui_color.rbl:1015-1022`) discards alpha via `to_hex(...)`, so layout `background`/`text_color` silently lose transparency. Also `color_eq` (`src/gui_color.rbl:617-633`) uses exact float equality after sanitization, making visually identical values from different paths fragile while malformed inputs coerce to black and may compare equal; tests (`tests/gui_color_test.rbl:89-90`) only cover trivial cases.
+
+NEEDS_MORE_SLICES: add control-character-safe TUI sanitization, display-width-aware cell fitting, bounded O(n) hex parsing with early length rejection, correct finite/modulo numeric handling, composited alpha contrast, strict color-shape validation, accurate visibility metadata, and adversarial regression tests.
+timestamp=2026-12-24T12:36:17.700Z level=INFO run=a1a44251 message="Sent HTTP response" http.span=102451 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:36:17.710Z level=INFO run=a1a44251 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:36:17.710Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=102613 role=server
+timestamp=2026-12-24T12:36:17.714Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:36:17.714Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:36:17.714Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:36:17.714Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:36:17.717Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:36:17.717Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:36:17.717Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:36:17.717Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:36:17.717Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:36:17.718Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:36:17.718Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:36:17.718Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:36:17.718Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:36:17.718Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:36:17.718Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/etc type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/ type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.731Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=102634 role=server
+timestamp=2026-12-24T12:36:17.732Z level=INFO run=a1a44251 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=102635 role=server

@@ -1,0 +1,2593 @@
+import text
+
+test "gui_color module smoke"
+  import gui_color as gc
+  let c = gc.parse_hex("#2b6cb0")
+  expect c.r to be 43
+  expect c.g to be 108
+  expect c.b to be 176
+  expect c.a to be 1
+  expect gc.to_hex(c) to be "#2b6cb0"
+  expect gc.contrast(c, "#ffffff") > 1 to be yes
+  let frame = gc.render_rbos_fb([c], {width: 40})
+  expect frame.target to be "rbos-fb"
+  expect frame.count to be 1
+end
+
+test "numeric helpers clamp and reject malformed values"
+  import gui_color as gc
+  expect gc.is_finite_number(1) to be yes
+  expect gc.is_finite_number(1e308) to be yes
+  expect gc.is_finite_number("1") to be no
+  expect gc.is_finite_number(nothing) to be no
+  expect gc.is_finite_number(yes) to be no
+  expect gc.is_finite_number([]) to be no
+  expect gc.clamp_float(5, 1, 0, 10) to be 5
+  expect gc.clamp_float(-5, 1, 0, 10) to be 0
+  expect gc.clamp_float(50, 1, 0, 10) to be 10
+  expect gc.clamp_float("zzz", 1, 0, 10) to be 1
+  expect gc.clamp_float("zzz", 999, 0, 10) to be 10
+  expect gc.clamp_float("zzz", -5, 0, 10) to be 0
+  expect gc.clamp_float("zzz", "bad", 0, 10) to be 0
+  expect gc.clamp_whole("zzz", 4, 0, 10) to be 4
+  expect gc.clamp_whole("zzz", -5, 0, 10) to be 0
+  expect gc.clamp_whole("zzz", 999, 0, 10) to be 10
+  expect gc.clamp_whole("zzz", "bad", 0, 10) to be 0
+  expect gc.clamp_whole(3.9, 0, 0, 10) to be 3
+  expect gc.clamp_whole(-3.9, 0, 0, 10) to be 0
+  expect gc.clamp_whole(1e308, 0, 0, 255) to be 255
+  expect gc.clamp_whole(-1e308, 0, 0, 255) to be 0
+  expect gc.clamp_channel(-4, 0) to be 0
+  expect gc.clamp_channel(999, 0) to be 255
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -5) to be 0
+  expect gc.clamp_alpha(2, 1) to be 1
+  expect gc.clamp_alpha("x", 1) to be 1
+  expect gc.clamp_alpha("x", 999) to be 1
+  expect gc.clamp_alpha("x", -5) to be 0
+  expect gc.wrap_hue(0) to be 0
+  expect gc.wrap_hue(359.5) to be 359.5
+  expect gc.wrap_hue(360) to be 0
+  expect gc.wrap_hue(720) to be 0
+  expect gc.wrap_hue(-120) to be 240
+  expect gc.wrap_hue(480) to be 120
+  expect gc.wrap_hue(1e308) >= 0 to be yes
+  expect gc.wrap_hue(1e308) < 360 to be yes
+  expect gc.wrap_hue("x") to be 0
+  expect gc.wrap_hue(nothing) to be 0
+end
+
+test "RGBA construction and sanitization"
+  import gui_color as gc
+  let c = gc.rgba(12.5, 34.25, 56, 0.5)
+  expect c.r to be 12.5
+  expect c.g to be 34.25
+  expect c.b to be 56
+  expect c.a to be 0.5
+  expect gc.rgb(1, 2, 3).a to be 1
+  expect gc.make_rgba(10, 20, 30, 0.25).a to be 0.25
+  expect gc.from_rgba({r: 10, g: 20, b: 30, a: 0.5}).g to be 20
+  let clamped = gc.rgba(999, -50, "zzz", 9)
+  expect clamped.r to be 255
+  expect clamped.g to be 0
+  expect clamped.b to be 0
+  expect clamped.a to be 1
+  let alpha_alias = gc.sanitize_color({r: 1, g: 2, b: 3, alpha: 0.3})
+  expect alpha_alias.a to be 0.3
+  let list_color = gc.sanitize_color([10, 20, 30, 0.4])
+  expect list_color.r to be 10
+  expect list_color.g to be 20
+  expect list_color.b to be 30
+  expect list_color.a to be 0.4
+  let short_list = gc.sanitize_color([10, 20])
+  expect short_list.r to be 0
+  expect short_list.g to be 0
+  expect short_list.b to be 0
+  expect short_list.a to be 1
+  let malformed = gc.sanitize_color("not a color")
+  expect malformed to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color(nothing) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color({r: 1e308, g: -1e308, b: [], a: -5}) to be {r: 255, g: 0, b: 0, a: 0}
+  expect gc.is_color(gc.rgba(1, 2, 3, 1)) to be yes
+  expect gc.is_color({r: 300, g: 0, b: 0, a: 1}) to be no
+  expect gc.is_color({r: 0, g: 0, b: 0}) to be no
+  expect gc.is_color("red") to be no
+  expect gc.is_opaque({r: 0, g: 0, b: 0, a: 1}) to be yes
+  expect gc.is_opaque({r: 0, g: 0, b: 0, a: 0.99}) to be no
+  expect gc.is_transparent({r: 0, g: 0, b: 0, a: 0}) to be yes
+  expect gc.is_transparent({r: 0, g: 0, b: 0, a: 0.01}) to be no
+  expect gc.color_eq("#ff0000", {r: 255, g: 0, b: 0, a: 1}) to be yes
+  expect gc.colors_equal("#ff0000", "#ff0001") to be no
+  expect gc.with_alpha("#ff0000", 0.25).a to be 0.25
+  expect gc.with_red("#000000", 128).r to be 128
+  expect gc.with_green("#000000", 64).g to be 64
+  expect gc.with_blue("#000000", 32).b to be 32
+  expect gc.with_red("#ff0000", 999).r to be 255
+end
+
+test "hex parsing forms and invalid inputs"
+  import gui_color as gc
+  expect gc.parse_hex("#f80") to be {r: 255, g: 136, b: 0, a: 1}
+  expect gc.parse_hex("f80") to be {r: 255, g: 136, b: 0, a: 1}
+  expect gc.parse_hex("#0f08") to be {r: 0, g: 255, b: 0, a: 136 / 255}
+  expect gc.parse_hex("#2B6CB0") to be {r: 43, g: 108, b: 176, a: 1}
+  let rgba8 = gc.parse_hex("#2b6cb080")
+  expect rgba8.r to be 43
+  expect rgba8.g to be 108
+  expect rgba8.b to be 176
+  expect (text.grapheme_count(gc.to_hex_alpha(rgba8))) to be 9
+  expect gc.to_hex_alpha(rgba8) to be "#2b6cb080"
+  expect gc.parse_hex("  #fff  ") to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.parse_hex("0x00ff00") to be {r: 0, g: 255, b: 0, a: 1}
+  expect gc.parse_hex("0XFFFFFF") to be {r: 255, g: 255, b: 255, a: 1}
+  let ok = gc.try_parse_hex("#123456")
+  expect ok.ok to be yes
+  expect ok.color.r to be 18
+  expect ok.color.g to be 52
+  expect ok.color.b to be 86
+  let bad_cases = ["", "#", "#12", "#12345", "#1234567", "#gggggg", "red", "##ffffff", "0x", "#fffffff", "#+12345", "12 34 56", "🙂"]
+  let i = 0
+  while i < length of bad_cases
+    let item = bad_cases[i]
+    let result = gc.try_parse_hex(item)
+    expect result.ok to be no
+    expect result.color to be {r: 0, g: 0, b: 0, a: 1}
+    expect gc.is_valid_hex(item) to be no
+    expect gc.parse_hex(item) to be {r: 0, g: 0, b: 0, a: 1}
+    set i to i + 1
+  end
+  let non_strings = [nothing, 42, yes, [], {}]
+  let j = 0
+  while j < length of non_strings
+    expect gc.try_parse_hex(non_strings[j]).ok to be no
+    expect gc.parse_hex(non_strings[j]) to be {r: 0, g: 0, b: 0, a: 1}
+    set j to j + 1
+  end
+  expect gc.is_valid_hex("#abc") to be yes
+  expect gc.is_valid_hex("#abcd") to be yes
+  expect gc.is_valid_hex("0xabcdef") to be yes
+  expect gc.hex_to_rgba("#00f") to be {r: 0, g: 0, b: 255, a: 1}
+  expect gc.hex_value("a") to be 10
+  expect gc.hex_value("F") to be 15
+  expect gc.hex_value("0") to be 0
+  expect (gc.hex_value("g") is nothing) to be yes
+  expect (gc.hex_value("ab") is nothing) to be yes
+  expect (gc.hex_value(5) is nothing) to be yes
+  expect gc.hex_digit(0) to be "0"
+  expect gc.hex_digit(15) to be "f"
+end
+
+test "hex formatting and rounding"
+  import gui_color as gc
+  expect gc.to_hex({r: 255, g: 136, b: 0, a: 1}) to be "#ff8800"
+  expect gc.hex_rgb("#2b6cb0") to be "#2b6cb0"
+  expect gc.to_hex({r: 0.4, g: 127.6, b: 255.4, a: 1}) to be "#0080ff"
+  expect gc.to_hex({r: -10, g: 999, b: "x", a: 1}) to be "#00ff00"
+  expect gc.to_hex_alpha({r: 0, g: 255, b: 0, a: 0.5}) to be "#00ff0080"
+  expect gc.to_hex_alpha({r: 0, g: 255, b: 0, a: 0}) to be "#00ff0000"
+  expect gc.to_hex_alpha({r: 0, g: 255, b: 0, a: 1}) to be "#00ff00ff"
+  expect gc.hex_rgba("#ff0000") to be "#ff0000ff"
+  expect gc.format_hex("#ff000080", no) to be "#ff0000"
+  expect gc.format_hex("#ff000080", yes) to be "#ff000080"
+  expect gc.format_hex("#ff000080", "yes") to be "#ff0000"
+  expect gc.color_label("#ff0000") to be "#ff0000"
+  expect gc.color_label("#ff000080") to be "#ff000080"
+  expect gc.parse_hex(gc.to_hex("#abc")) to be {r: 170, g: 187, b: 204, a: 1}
+end
+
+test "RGBA to HSLA and HSLA to RGBA primary colors"
+  import gui_color as gc
+  let red = gc.rgba_to_hsla({r: 255, g: 0, b: 0, a: 1})
+  expect red.h to be 0
+  expect red.s to be 1
+  expect red.l to be 0.5
+  expect red.a to be 1
+  let green = gc.rgb_to_hsl({r: 0, g: 255, b: 0, a: 1})
+  expect green.h to be 120
+  expect green.s to be 1
+  expect green.l to be 0.5
+  let blue = gc.rgba_to_hsla({r: 0, g: 0, b: 255, a: 0.25})
+  expect blue.h to be 240
+  expect blue.s to be 1
+  expect blue.l to be 0.5
+  expect blue.a to be 0.25
+  let white = gc.rgba_to_hsla({r: 255, g: 255, b: 255, a: 1})
+  expect white.h to be 0
+  expect white.s to be 0
+  expect white.l to be 1
+  let black = gc.rgba_to_hsla({r: 0, g: 0, b: 0, a: 1})
+  expect black.l to be 0
+  expect black.s to be 0
+  let gray = gc.rgba_to_hsla({r: 128, g: 128, b: 128, a: 1})
+  expect gray.s to be 0
+  let back_red = gc.hsla_to_rgba({h: 0, s: 1, l: 0.5, a: 1})
+  expect (back_red.r - 255) < 0.001 to be yes
+  expect back_red.g < 0.001 to be yes
+  expect back_red.b < 0.001 to be yes
+  let back_green = gc.hsl_to_rgb(gc.hsl(120, 1, 0.5))
+  expect back_green.g to be 255
+  expect back_green.r < 0.001 to be yes
+  let back_blue = gc.hsla_to_rgba(gc.hsla(240, 1, 0.5, 0.5))
+  expect back_blue.b to be 255
+  expect back_blue.a to be 0.5
+  let wrapped = gc.hsla_to_rgba(gc.hsla(-120, 1, 0.5, 1))
+  expect wrapped.b to be 255
+  expect wrapped.r < 0.001 to be yes
+  let full_wrap = gc.hsla_to_rgba(gc.hsla(720, 1, 0.5, 1))
+  expect full_wrap.r to be 255
+  expect full_wrap.g < 0.001 to be yes
+  let mid_gray = gc.hsla_to_rgba(gc.hsla(45, 0, 0.5, 1))
+  expect (mid_gray.r - 127.5) < 0.001 to be yes
+  expect mid_gray.r == mid_gray.g to be yes
+  expect mid_gray.g == mid_gray.b to be yes
+  let custom = {r: 43, g: 108, b: 176, a: 0.75}
+  let round = gc.hsla_to_rgba(gc.rgba_to_hsla(custom))
+  expect (gc.abs_diff(round.r, 43) < 0.001) to be yes
+  expect (gc.abs_diff(round.g, 108) < 0.001) to be yes
+  expect (gc.abs_diff(round.b, 176) < 0.001) to be yes
+  expect round.a to be 0.75
+  let make_h = gc.make_hsla(60, 1, 0.5, 1)
+  expect make_h.h to be 60
+  let list_h = gc.sanitize_hsla([120, 1, 0.5, 0.5])
+  expect list_h.h to be 120
+  expect list_h.a to be 0.5
+  let bad_h = gc.sanitize_hsla("zzz")
+  expect bad_h.h to be 0
+  expect bad_h.s to be 0
+  expect bad_h.l to be 0
+  expect bad_h.a to be 1
+  let clamped_h = gc.sanitize_hsla({h: 450, s: 5, l: -2, a: 3})
+  expect clamped_h.h to be 90
+  expect clamped_h.s to be 1
+  expect clamped_h.l to be 0
+  expect clamped_h.a to be 1
+  expect gc.hsla_with_hue({h: 0, s: 1, l: 0.5, a: 1}, 120).h to be 120
+  expect gc.hsla_with_saturation({h: 0, s: 1, l: 0.5, a: 1}, 0.25).s to be 0.25
+  expect gc.hsla_with_lightness({h: 0, s: 1, l: 0.5, a: 1}, 0.25).l to be 0.25
+  expect gc.hsla_with_alpha({h: 0, s: 1, l: 0.5, a: 1}, 0.1).a to be 0.1
+end
+
+test "HSL based manipulation preserves alpha and wraps hue"
+  import gui_color as gc
+  let red = gc.rgba(255, 0, 0, 0.5)
+  let comp = gc.complement(red)
+  expect (text.grapheme_count(gc.to_hex(comp))) to be 7
+  expect comp.r < 0.001 to be yes
+  expect (comp.g - 255) < 0.001 to be yes
+  expect (comp.b - 255) < 0.001 to be yes
+  expect comp.a to be 0.5
+  let shifted = gc.adjust_hue(red, 120)
+  expect shifted.r < 0.001 to be yes
+  expect (shifted.g - 255) < 0.001 to be yes
+  expect shifted.b < 0.001 to be yes
+  let neg = gc.adjust_hue(red, -120)
+  expect (neg.b - 255) < 0.001 to be yes
+  let light = gc.lighten(gc.rgb(0, 0, 0), 0.5)
+  expect (gc.abs_diff(light.r, 127.5) < 0.001) to be yes
+  expect light.a to be 1
+  let dark = gc.darken(gc.rgb(255, 255, 255), 0.5)
+  expect (gc.abs_diff(dark.r, 127.5) < 0.001) to be yes
+  let over_light = gc.lighten(gc.rgb(100, 100, 100), 9)
+  expect over_light.r to be 255
+  let over_dark = gc.darken(gc.rgb(100, 100, 100), 9)
+  expect over_dark.r to be 0
+  let sat = gc.saturate(gc.rgb(128, 128, 128), 0.5)
+  expect sat.r <= 255 to be yes
+  expect sat.r >= 0 to be yes
+  let desat = gc.desaturate(red, 1)
+  expect (gc.abs_diff(desat.r, desat.g) < 0.001) to be yes
+  expect (gc.abs_diff(desat.g, desat.b) < 0.001) to be yes
+  expect desat.a to be 0.5
+  let gray = gc.grayscale(red)
+  expect (gc.abs_diff(gray.r, gray.g) < 0.001) to be yes
+  expect (gc.abs_diff(gray.g, gray.b) < 0.001) to be yes
+  expect gray.a to be 0.5
+  let inv = gc.invert(red)
+  expect inv.r to be 0
+  expect inv.g to be 255
+  expect inv.b to be 255
+  expect inv.a to be 0.5
+  let adj_l = gc.adjust_lightness(red, -9)
+  expect adj_l.r to be 0
+  let adj_s = gc.adjust_saturation(red, 9)
+  expect adj_s.g < 0.001 to be yes
+  let bad = gc.lighten("zzz", "lots")
+  expect bad to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "alpha blending source over destination"
+  import gui_color as gc
+  let red = gc.rgb(255, 0, 0)
+  let blue = gc.rgb(0, 0, 255)
+  let opaque = gc.blend(red, blue)
+  expect opaque.r to be 255
+  expect opaque.g to be 0
+  expect opaque.b to be 0
+  expect opaque.a to be 1
+  let transparent = gc.blend({r: 255, g: 0, b: 0, a: 0}, blue)
+  expect transparent.r to be 0
+  expect transparent.g to be 0
+  expect transparent.b to be 255
+  expect transparent.a to be 1
+  let half_white = gc.blend({r: 255, g: 255, b: 255, a: 0.5}, gc.rgb(0, 0, 0))
+  expect (gc.abs_diff(half_white.r, 127.5) < 0.001) to be yes
+  expect half_white.a to be 1
+  let half_red_blue = gc.alpha_over({r: 255, g: 0, b: 0, a: 0.5}, blue)
+  expect (gc.abs_diff(half_red_blue.r, 127.5) < 0.001) to be yes
+  expect half_red_blue.g to be 0
+  expect (gc.abs_diff(half_red_blue.b, 127.5) < 0.001) to be yes
+  expect half_red_blue.a to be 1
+  let zero = gc.composite({r: 10, g: 20, b: 30, a: 0}, {r: 1, g: 2, b: 3, a: 0})
+  expect zero to be {r: 0, g: 0, b: 0, a: 0}
+  let alias1 = gc.blend_rgba({r: 0, g: 255, b: 0, a: 0.5}, {r: 0, g: 0, b: 0, a: 0.5})
+  expect (gc.abs_diff(alias1.a, 0.75) < 0.0001) to be yes
+  expect (gc.abs_diff(alias1.g, 170) < 0.001) to be yes
+  let alias2 = gc.over({r: 255, g: 0, b: 0, a: 0.25}, gc.rgb(255, 255, 255))
+  expect alias2.a to be 1
+  expect gc.blend("zzz", "also bad") to be {r: 0, g: 0, b: 0, a: 1}
+  let many = gc.blend_many([{r: 255, g: 255, b: 255, a: 0.5}, {r: 255, g: 0, b: 0, a: 0}], gc.rgb(0, 0, 0))
+  expect (gc.abs_diff(many.r, 127.5) < 0.001) to be yes
+  expect many.a to be 1
+  let many_bad = gc.blend_many("nope", gc.rgb(1, 2, 3))
+  expect many_bad to be {r: 1, g: 2, b: 3, a: 1}
+  let many_empty = gc.blend_many([], gc.rgb(1, 2, 3))
+  expect many_empty to be {r: 1, g: 2, b: 3, a: 1}
+end
+
+test "mixing premultiplication and ramps"
+  import gui_color as gc
+  let mid = gc.mix(gc.rgb(255, 0, 0), gc.rgb(0, 0, 255), 0.5)
+  expect (gc.abs_diff(mid.r, 127.5) < 0.001) to be yes
+  expect mid.g to be 0
+  expect (gc.abs_diff(mid.b, 127.5) < 0.001) to be yes
+  expect gc.lerp_color(gc.rgb(0, 0, 0), gc.rgb(255, 255, 255), 0).r to be 0
+  expect gc.mix(gc.rgb(0, 0, 0), gc.rgb(255, 255, 255), 9).r to be 255
+  expect gc.mix(gc.rgb(0, 0, 0), gc.rgb(255, 255, 255), -3).r to be 0
+  let m_alpha = gc.mix({r: 0, g: 0, b: 0, a: 0}, {r: 100, g: 100, b: 100, a: 1}, 0.25)
+  expect m_alpha.a to be 0.25
+  expect (gc.abs_diff(m_alpha.r, 25) < 0.001) to be yes
+  let pre = gc.premultiply({r: 200, g: 100, b: 50, a: 0.5})
+  expect pre.r to be 100
+  expect pre.g to be 50
+  expect pre.b to be 25
+  expect pre.a to be 0.5
+  let un = gc.unpremultiply(pre)
+  expect (gc.abs_diff(un.r, 200) < 0.001) to be yes
+  expect (gc.abs_diff(un.g, 100) < 0.001) to be yes
+  expect (gc.abs_diff(un.b, 50) < 0.001) to be yes
+  expect un.a to be 0.5
+  expect gc.unpremultiply({r: 50, g: 50, b: 50, a: 0}) to be {r: 0, g: 0, b: 0, a: 0}
+  let r3 = gc.ramp(gc.rgb(255, 0, 0), gc.rgb(0, 0, 255), 3)
+  expect length of r3 to be 3
+  expect r3[0].r to be 255
+  expect r3[2].b to be 255
+  expect (gc.abs_diff(r3[1].r, 127.5) < 0.001) to be yes
+  expect gc.color_ramp("#000000", "#ffffff", 0) to be []
+  expect gc.ramp("#000000", "#ffffff", -5) to be []
+  expect length of gc.ramp("#000000", "#ffffff", "x") to be 0
+  let one = gc.ramp(gc.rgb(10, 20, 30), gc.rgb(40, 50, 60), 1)
+  expect length of one to be 1
+  expect one[0].r to be 10
+  let huge = gc.ramp(gc.rgb(0, 0, 0), gc.rgb(255, 255, 255), 1e308)
+  expect length of huge to be 256
+  expect huge[0].r to be 0
+  expect huge[255].r to be 255
+end
+
+test "WCAG relative luminance and contrast"
+  import gui_color as gc
+  expect gc.relative_luminance(gc.rgb(0, 0, 0)) to be 0
+  expect (gc.abs_diff(gc.relative_luminance(gc.rgb(255, 255, 255)), 1) < 0.0001) to be yes
+  expect gc.luminance(gc.rgb(0, 0, 0)) to be 0
+  let bw = gc.contrast(gc.rgb(0, 0, 0), gc.rgb(255, 255, 255))
+  expect (gc.abs_diff(bw, 21) < 0.001) to be yes
+  expect gc.contrast_ratio("#ffffff", "#ffffff") to be 1
+  expect gc.wcag_contrast("#000000", "#000000") to be 1
+  expect gc.contrast("#000000", "#ffffff") to be bw
+  expect gc.contrast("#ffffff", "#000000") to be bw
+  expect gc.meets_aa("#000000", "#ffffff") to be yes
+  expect gc.meets_aaa("#000000", "#ffffff") to be yes
+  expect gc.meets_aa_large("#000000", "#ffffff") to be yes
+  expect gc.meets_aaa_large("#000000", "#ffffff") to be yes
+  expect gc.contrast_level("#000000", "#ffffff") to be "AAA"
+  expect gc.meets_aa("#808080", "#ffffff") to be no
+  expect gc.meets_aa_large("#808080", "#ffffff") to be yes
+  expect gc.meets_aaa("#808080", "#ffffff") to be no
+  expect gc.meets_aaa_large("#808080", "#ffffff") to be no
+  expect gc.contrast_level("#808080", "#ffffff") to be "AA-Large"
+  expect gc.contrast_level("#ffffff", "#ffffff") to be "Fail"
+  let semi = gc.contrast_on({r: 0, g: 0, b: 0, a: 0.5}, gc.rgb(255, 255, 255))
+  expect semi > 1 to be yes
+  expect semi < bw to be yes
+  expect gc.contrast_on("#000000", "#ffffff") to be bw
+  let semi_bg = gc.contrast_on(gc.rgb(0, 0, 0), {r: 255, g: 255, b: 255, a: 0.5})
+  expect semi_bg > 1 to be yes
+  expect semi_bg < bw to be yes
+  expect gc.readable_foreground("#ffffff") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.readable_foreground("#000000") to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.pick_foreground("#ffff00") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.best_text_color("#2b6cb0").r to be 255
+  expect gc.best_text_color("#121212").r to be 255
+  expect gc.best_text_color("zzz") to be {r: 255, g: 255, b: 255, a: 1}
+end
+
+test "generic color parsing"
+  import gui_color as gc
+  let from_hex = gc.parse_color("#ff0000")
+  expect from_hex to be {r: 255, g: 0, b: 0, a: 1}
+  let from_rgba = gc.parse_color({r: 1, g: 2, b: 3, a: 0.5})
+  expect from_rgba to be {r: 1, g: 2, b: 3, a: 0.5}
+  let from_hsl = gc.parse_color(gc.hsl(120, 1, 0.5))
+  expect (gc.abs_diff(from_hsl.g, 255) < 0.001) to be yes
+  expect from_hsl.r < 0.001 to be yes
+  expect gc.parse_color([10, 20, 30]).b to be 30
+  expect gc.parse_color(nothing) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.parse_color("nope") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color("#0f0") to be {r: 0, g: 255, b: 0, a: 1}
+  expect gc.color_or("#0f0", "#ff0000") to be {r: 0, g: 255, b: 0, a: 1}
+  expect gc.color_or("zzz", "#ff0000") to be {r: 255, g: 0, b: 0, a: 1}
+  expect gc.color_or({h: 240, s: 1, l: 0.5, a: 1}, "#ff0000").b > 254 to be yes
+  expect gc.color_or([1, 2, 3], "#ff0000").g to be 2
+  expect gc.color_or([1], "#ff0000") to be {r: 255, g: 0, b: 0, a: 1}
+  expect gc.color_or(nothing, "also bad") to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "TUI ANSI sequences and swatches"
+  import gui_color as gc
+  expect gc.ansi_bg("#2b6cb0") to be "\u001b[48;2;43;108;176m"
+  expect gc.ansi_fg("#ff0000") to be "\u001b[38;2;255;0;0m"
+  expect gc.ansi_reset() to be "\u001b[0m"
+  expect gc.tui_swatch("#ff0000", 3) to be "\u001b[48;2;255;0;0m   \u001b[0m"
+  expect gc.tui_swatch("#ff0000", 0) to be ""
+  expect gc.tui_swatch("#ff0000", -4) to be ""
+  expect gc.tui_swatch("#ff0000", "wide") to be ""
+  let huge = gc.tui_swatch("#ff0000", 1e308)
+  expect text.ends_with(huge, "\u001b[0m") to be yes
+  expect text.starts_with(huge, "\u001b[48;2;255;0;0m") to be yes
+  let cell = gc.tui_cell("#ffffff", "hi", 4)
+  expect cell to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0mhi  \u001b[0m"
+  expect gc.tui_cell("#ffffff", "hi", 0) to be ""
+  expect gc.tui_cell("#000000", "a\nb\tc", 4) to be "\u001b[48;2;0;0;0m\u001b[38;2;255;255;255ma b \u001b[0m"
+  let unicode_cell = gc.tui_cell("#ffffff", "é🙂xyz", 2)
+  expect text.contains(unicode_cell, "é ") to be yes
+  expect text.contains(unicode_cell, "🙂") to be no
+  expect text.contains(unicode_cell, "x") to be no
+  let long_label = gc.tui_cell("#000000", "abcdef", 3)
+  expect text.contains(long_label, "abc\u001b[0m") to be yes
+  let bad_label = gc.tui_cell("#000000", nothing, 2)
+  expect bad_label to be "\u001b[48;2;0;0;0m\u001b[38;2;255;255;255m  \u001b[0m"
+end
+
+test "TUI palette rendering and layout options"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff"]
+  let text_out = gc.render_tui(colors, {columns: 2, swatch_width: 2, gap: 1, show_labels: yes})
+  let rows = split(text_out, "\n")
+  expect length of rows to be 2
+  expect rows[0] to be gc.tui_swatch("#ff0000", 2) + " #ff0000 " + gc.tui_swatch("#00ff00", 2) + " #00ff00"
+  expect rows[1] to be gc.tui_swatch("#0000ff", 2) + " #0000ff"
+  let no_labels = gc.render_tui(colors, {columns: 3, swatch_width: 1, gap: 0, show_labels: no})
+  expect no_labels to be gc.tui_swatch("#ff0000", 1) + gc.tui_swatch("#00ff00", 1) + gc.tui_swatch("#0000ff", 1)
+  let alias = gc.render_tui_palette(colors, {columns: 2, swatch_width: 2, gap: 0, labels: no})
+  expect text.contains(alias, "\n") to be yes
+  expect text.contains(alias, "#ff0000") to be no
+  let with_alpha = gc.render_tui(["#ff000080"], {columns: 1, swatch_width: 1, gap: 0, show_labels: yes})
+  expect text.ends_with(with_alpha, " #ff000080") to be yes
+  expect gc.render_tui([], {width: 20}) to be ""
+  expect gc.render_tui(["zzz", nothing, 42], {width: 20}) to be ""
+  expect gc.render_tui("zzz", {width: 20}) to be ""
+  let defaults = gc.render_tui(["#ffffff"], nothing)
+  expect text.contains(defaults, gc.tui_swatch("#ffffff", 8)) to be yes
+  expect text.contains(defaults, "#ffffff") to be yes
+  let object_colors = gc.render_tui([{r: 255, g: 0, b: 0, a: 1}, [0, 255, 0, 1]], {columns: 2, swatch_width: 1, gap: 0, show_labels: no})
+  expect object_colors to be gc.tui_swatch("#ff0000", 1) + gc.tui_swatch("#00ff00", 1)
+end
+
+test "layout sanitization and defaults"
+  import gui_color as gc
+  let d = gc.sanitize_layout(nothing)
+  expect d.x to be 0
+  expect d.y to be 0
+  expect d.width to be 320
+  expect d.padding to be 2
+  expect d.gap to be 1
+  expect d.swatch_width to be 8
+  expect d.swatch_height to be 2
+  expect d.columns to be 8
+  expect d.show_labels to be yes
+  expect d.background to be "#101418"
+  expect d.text_color to be "#ffffff"
+  let over = gc.sanitize_layout({x: 1e308, y: -1e308, width: 1e308, padding: -3, gap: 1000, swatch_width: 9999, swatch_height: 5000, columns: 0, show_labels: no, background: "zzz", text_color: 99})
+  expect over.x to be 1000000
+  expect over.y to be -1000000
+  expect over.width to be 4096
+  expect over.padding to be 0
+  expect over.gap to be 64
+  expect over.swatch_width to be 256
+  expect over.swatch_height to be 256
+  expect over.columns to be 1
+  expect over.show_labels to be no
+  expect over.background to be "#101418"
+  expect over.text_color to be "#ffffff"
+  let frac = gc.sanitize_layout({x: 2.9, y: -2.9, width: 20.8, padding: 1.9, gap: 0, swatch_width: 0, swatch_height: 0, columns: 3.9, labels: no, background: "#112233", text_color: "#445566"})
+  expect frac.x to be 2
+  expect frac.y to be -3
+  expect frac.width to be 20
+  expect frac.padding to be 1
+  expect frac.gap to be 0
+  expect frac.swatch_width to be 0
+  expect frac.swatch_height to be 0
+  expect frac.columns to be 3
+  expect frac.show_labels to be no
+  expect frac.background to be "#112233"
+  expect frac.text_color to be "#445566"
+  let bad_colors = gc.sanitize_layout({background: "#zzz", text_color: nothing})
+  expect bad_colors.background to be "#101418"
+  expect bad_colors.text_color to be "#ffffff"
+end
+
+test "palette collection filters and bounds"
+  import gui_color as gc
+  let mixed = gc.palette_colors(["#ff0000", "zzz", {r: 0, g: 255, b: 0, a: 1}, gc.hsl(240, 1, 0.5), [1, 2, 3], [1], nothing, 42, {a: 1}])
+  expect length of mixed to be 4
+  expect gc.to_hex(mixed[0]) to be "#ff0000"
+  expect gc.to_hex(mixed[1]) to be "#00ff00"
+  expect (gc.abs_diff(mixed[2].b, 255) < 0.001) to be yes
+  expect mixed[3].r to be 1
+  expect gc.palette_colors(nothing) to be []
+  expect gc.palette_colors("zzz") to be []
+  expect gc.palette_colors({}) to be []
+  let long = gc.ramp("#000000", "#ffffff", 256)
+  let many = []
+  let i = 0
+  while i < 300
+    set many to push(many, "#ff0000")
+    set i to i + 1
+  end
+  expect length of gc.palette_colors(long) to be 256
+  expect length of gc.palette_colors(many) to be 256
+  expect gc.palette_colors(many)[255].r to be 255
+end
+
+test "rbos framebuffer palette commands"
+  import gui_color as gc
+  let layout = {x: 5, y: 6, width: 100, padding: 2, gap: 1, swatch_width: 10, swatch_height: 4, columns: 2, show_labels: yes}
+  let frame = gc.render_rbos_fb(["#ff0000", "#00ff0080", "zzz"], layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 100
+  expect frame.height to be 8
+  expect frame.count to be 2
+  expect frame.total to be 2
+  expect frame.visible_count to be 2
+  let cmds = frame.commands
+  expect length of cmds to be 7
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 5
+  expect cmds[0].y to be 6
+  expect cmds[0].width to be 100
+  expect cmds[0].height to be 8
+  expect cmds[0].color to be "#101418"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[1].x to be 5
+  expect cmds[1].width to be 100
+  expect cmds[1].height to be 8
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[2].x to be 7
+  expect cmds[2].y to be 8
+  expect cmds[2].width to be 10
+  expect cmds[2].height to be 4
+  expect cmds[2].color to be "#ff0000"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].x to be 7
+  expect cmds[3].y to be 8
+  expect cmds[3].width to be 10
+  expect cmds[3].height to be 4
+  expect cmds[3].text to be "#ff0000   "
+  expect cmds[3].color to be "#000000"
+  expect cmds[4].op to be "fill_rect"
+  expect cmds[4].x to be 18
+  expect cmds[4].y to be 8
+  expect cmds[4].color to be "#00ff0080"
+  expect cmds[5].op to be "draw_text"
+  expect cmds[5].x to be 18
+  expect cmds[5].text to be "#00ff0080 "
+  expect cmds[5].color to be "#000000"
+  expect cmds[6].op to be "pop_clip"
+end
+
+test "framebuffer layout wrapping labels and aliases"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff"]
+  let frame = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 80, padding: 1, gap: 1, swatch_width: 6, swatch_height: 2, columns: 2, show_labels: no})
+  expect frame.height to be 2 * 2 + 1 * 1 + 2
+  expect length of frame.commands to be 6
+  expect frame.commands[2].x to be 1
+  expect frame.commands[2].y to be 1
+  expect frame.commands[3].x to be 8
+  expect frame.commands[4].x to be 1
+  expect frame.commands[4].y to be 4
+  expect gc.fb_frame(colors, {width: 20}).target to be "rbos-fb"
+  let wasm = gc.render_wasm(colors, {width: 80, columns: 2, swatch_width: 6, swatch_height: 2, show_labels: no})
+  expect wasm.target to be "wasm"
+  expect length of wasm.commands to be 6
+  expect gc.wasm_frame(colors, {width: 20}).target to be "wasm"
+  let with_labels = gc.render_wasm(["#ff0000"], {width: 40, swatch_width: 4, swatch_height: 1, show_labels: yes})
+  expect length of with_labels.commands to be 5
+  expect with_labels.commands[3].op to be "draw_text"
+  expect with_labels.commands[3].text to be "#ff0"
+end
+
+test "zero size empty and malformed framebuffer layouts"
+  import gui_color as gc
+  let zero_w = gc.render_rbos_fb(["#ff0000"], {width: 0})
+  expect zero_w.width to be 0
+  expect length of zero_w.commands to be 0
+  expect zero_w.count to be 1
+  expect zero_w.total to be 1
+  expect zero_w.visible_count to be 0
+  let negative = gc.render_wasm(["#ff0000"], {width: -20})
+  expect negative.width to be 0
+  expect length of negative.commands to be 0
+  expect negative.visible_count to be 0
+  let empty = gc.render_rbos_fb([], {width: 40, padding: 2})
+  expect empty.count to be 0
+  expect empty.total to be 0
+  expect empty.visible_count to be 0
+  expect empty.height to be 4
+  expect length of empty.commands to be 3
+  expect empty.commands[0].op to be "fill_rect"
+  expect empty.commands[1].op to be "push_clip"
+  expect empty.commands[2].op to be "pop_clip"
+  let bad_colors = gc.render_wasm("zzz", {width: 40})
+  expect bad_colors.count to be 0
+  expect bad_colors.total to be 0
+  expect bad_colors.visible_count to be 0
+  expect length of bad_colors.commands to be 3
+  let zero_swatch = gc.render_rbos_fb(["#ff0000"], {width: 40, swatch_width: 0, swatch_height: 4})
+  expect zero_swatch.count to be 1
+  expect zero_swatch.total to be 1
+  expect zero_swatch.visible_count to be 0
+  expect length of zero_swatch.commands to be 3
+  let zero_height = gc.render_rbos_fb(["#ff0000"], {width: 40, swatch_width: 4, swatch_height: 0})
+  expect zero_height.visible_count to be 0
+  expect length of zero_height.commands to be 3
+  let defaulted = gc.render_rbos_fb(["#ff0000"], nothing)
+  expect defaulted.width to be 320
+  expect defaulted.height to be 6
+  expect defaulted.visible_count to be 1
+  expect length of defaulted.commands to be 5
+  let bad_layout = gc.render_wasm(["#ff0000"], "not a record")
+  expect bad_layout.target to be "wasm"
+  expect bad_layout.width to be 320
+  expect bad_layout.visible_count to be 1
+  expect length of bad_layout.commands to be 5
+end
+
+test "aliasing and mutation isolation"
+  import gui_color as gc
+  let original = {r: 43, g: 108, b: 176, a: 1}
+  let snapshot = {r: 43, g: 108, b: 176, a: 1}
+  let faded = gc.with_alpha(original, 0.5)
+  let blended = gc.blend(faded, gc.rgb(255, 255, 255))
+  let lightened = gc.lighten(original, 0.2)
+  expect original to be snapshot
+  expect faded.a to be 0.5
+  expect original.a to be 1
+  expect blended.a to be 1
+  expect lightened.r > original.r to be yes
+  let colors = ["#ff0000", "#00ff00"]
+  let colors_snapshot = ["#ff0000", "#00ff00"]
+  let layout = {width: 60, padding: 2, swatch_width: 8, columns: 2}
+  let layout_snapshot = {width: 60, padding: 2, swatch_width: 8, columns: 2}
+  let frame = gc.render_rbos_fb(colors, layout)
+  let tui = gc.render_tui(colors, layout)
+  let wasm = gc.render_wasm(colors, layout)
+  expect colors to be colors_snapshot
+  expect layout to be layout_snapshot
+  expect length of frame.commands to be 7
+  expect length of wasm.commands to be 7
+  expect text.grapheme_count(tui) > 0 to be yes
+  let raw = [1, 2, 3, 1]
+  let sanitized = gc.sanitize_color(raw)
+  set sanitized.r to 99
+  expect raw to be [1, 2, 3, 1]
+end
+
+test "UTF-8 safe labels and text helpers"
+  import gui_color as gc
+  expect gc.fit_cell_text("é🙂中x", 3) to be "é🙂"
+  expect text.grapheme_count(gc.fit_cell_text("é🙂中x", 3)) to be 2
+  expect gc.fit_cell_text("é", 3) to be "é  "
+end
+
+test "clamp fallback invariants and finite modulo edges"
+  import gui_color as gc
+  expect gc.is_finite_number(1.5e308) to be yes
+  expect gc.is_finite_number(1.7976931348623157e308) to be yes
+  expect gc.clamp_channel(1.5e308, 0) to be 255
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -5) to be 0
+  expect gc.clamp_alpha("x", 999) to be 1
+  expect gc.clamp_alpha("x", -5) to be 0
+  expect gc.clamp_float("x", 999, -10, 10) to be 10
+  expect gc.clamp_float("x", -999, -10, 10) to be -10
+  expect gc.clamp_whole("x", -5, 0, 10) to be 0
+  expect gc.clamp_whole("x", 999, 0, 10) to be 10
+  expect gc.clamp_whole("x", "bad", 0, 10) to be 0
+  expect gc.clamp_float(3, 1, 10, 0) to be 3
+  expect gc.clamp_float("x", 1.7976931348623157e308, 0, 255) to be 255
+  expect gc.clamp_whole("x", 1.7976931348623157e308, 0, 255) to be 255
+  expect gc.clamp_whole(5, 1.7976931348623157e308, 0, 255) to be 5
+  expect gc.wrap_hue(1000000001) to be 281
+  expect gc.wrap_hue(-1000000001) to be 79
+  expect gc.wrap_hue(360000001) to be 1
+  let huge_hue = gc.wrap_hue(1.5e308)
+  expect huge_hue >= 0 to be yes
+  expect huge_hue < 360 to be yes
+end
+
+test "control character safe TUI sanitization and bounded display cells"
+  import gui_color as gc
+  let clean = gc.sanitize_line("a\u001b[31mb\u0000c\u007fd\u009be\u202ef")
+  expect text.contains(clean, "\u001b") to be no
+  expect text.contains(clean, "\u0000") to be no
+  expect text.contains(clean, "\u202e") to be no
+  expect clean to be "a [31mb c d ef"
+  let cell = gc.tui_cell("#ffffff", "x\u001b[31m", 4)
+  expect cell to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0mx [3\u001b[0m"
+  expect gc.fit_cell_text("中中", 3) to be "中 "
+  expect gc.fit_cell_text("🙂🙂", 3) to be "🙂 "
+  expect gc.fit_cell_text("a\u0301b", 2) to be "a\u0301b"
+  let huge_label = gc.fit_cell_text("a" + "\u001b" + "xxxxxxxx", 3)
+  expect huge_label to be "a x"
+  let long_payload = "#" + "000000000000000000000000000000000000000000000000000000000000000000000000"
+  expect gc.try_parse_hex(long_payload).ok to be no
+  expect gc.is_valid_hex(long_payload) to be no
+  expect gc.parse_hex(long_payload) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.parse_hex("   #ff0000   ") to be {r: 255, g: 0, b: 0, a: 1}
+  let giant = "#" + gc.fit_cell_text("", 256)
+  expect gc.is_valid_hex(giant) to be no
+end
+
+test "composited alpha contrast and layout transparency"
+  import gui_color as gc
+  let low_dark = {r: 0, g: 0, b: 0, a: 0.1}
+  let flat_dark = gc.blend(low_dark, gc.rgb(0, 0, 0))
+  let fg_on_dark = gc.readable_foreground(low_dark)
+  expect gc.contrast(fg_on_dark, flat_dark) >= 4.5 to be yes
+  let low_light = {r: 255, g: 255, b: 255, a: 0.1}
+  let flat_light_base = gc.blend(low_light, gc.rgb(0, 0, 0))
+  let fg_on_light_base = gc.readable_foreground(low_light)
+  expect gc.contrast(fg_on_light_base, flat_light_base) >= 4.5 to be yes
+  let frame = gc.render_rbos_fb(["#00000019"], {x: 0, y: 0, width: 40, padding: 2, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: yes, background: "#ffffff"})
+  expect frame.commands[0].color to be "#ffffff"
+  expect frame.commands[2].color to be "#00000019"
+  expect frame.commands[3].color to be "#000000"
+  let dark_layout = gc.render_rbos_fb(["#ffffff19"], {x: 0, y: 0, width: 40, padding: 2, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: yes, background: "#000000"})
+  expect dark_layout.commands[2].color to be "#ffffff19"
+  expect dark_layout.commands[3].color to be "#ffffff"
+  let semi_layout = gc.sanitize_layout({background: "#11223380", text_color: "#44556640"})
+  expect semi_layout.background to be "#11223380"
+  expect semi_layout.text_color to be "#44556640"
+  let semi_frame = gc.render_rbos_fb(["#ff0000"], {background: "#ffffff80"})
+  expect semi_frame.commands[0].color to be "#ffffff80"
+end
+
+test "visibility clipping metadata for narrow viewports"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
+  let narrow = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 5, padding: 1, gap: 1, swatch_width: 4, swatch_height: 2, columns: 2, show_labels: yes})
+  expect narrow.count to be 4
+  expect narrow.total to be 4
+  expect narrow.visible_count to be 2
+  expect length of narrow.commands to be 7
+  expect narrow.commands[2].color to be "#ff0000"
+  expect narrow.commands[4].color to be "#0000ff"
+  let none = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 1, padding: 2, gap: 1, swatch_width: 4, swatch_height: 2, columns: 2, show_labels: yes})
+  expect none.visible_count to be 0
+  expect length of none.commands to be 3
+  let empty_visible = gc.render_rbos_fb([], {width: 40})
+  expect empty_visible.visible_count to be 0
+end
+
+test "strict color shapes reject mixed and malformed records"
+  import gui_color as gc
+  let mixed = {r: 255, g: 0, b: 0, a: 1, h: 120, s: 1, l: 0.5}
+  expect gc.is_color(mixed) to be no
+  expect gc.palette_colors([mixed]) to be []
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(mixed, "#112233") to be {r: 17, g: 34, b: 51, a: 1}
+  let partial = {r: 255, g: 0}
+  expect gc.palette_colors([partial]) to be []
+  expect gc.normalize_color(partial) to be {r: 0, g: 0, b: 0, a: 1}
+  let partial_hsl = {h: 120, s: 1}
+  expect gc.palette_colors([partial_hsl]) to be []
+  let mixed_partial = {r: 255, h: 120, s: 1, l: 0.5}
+  expect gc.palette_colors([mixed_partial]) to be []
+  expect gc.color_or(mixed_partial, "#abcdef") to be {r: 171, g: 205, b: 239, a: 1}
+  expect gc.palette_colors([[1, "x", 3]]) to be []
+  expect gc.color_or([1, "x", 3], "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.normalize_color([1, 2]) to be {r: 0, g: 0, b: 0, a: 1}
+  let bad_alpha = {r: 1, g: 2, b: 3, a: "half"}
+  expect gc.normalize_color(bad_alpha) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "color equality tolerance and malformed input rejection"
+  import gui_color as gc
+  expect gc.color_eq("zzz", nothing) to be no
+  expect gc.color_eq("#000000", "zzz") to be no
+  expect gc.color_eq(nothing, {r: 0, g: 0, b: 0, a: 1}) to be no
+  expect gc.color_eq({r: 255, g: 0, b: 0, a: 1}, {r: 254.9999, g: 0, b: 0, a: 1}) to be yes
+  expect gc.color_eq("#2b6cb0", gc.hsla_to_rgba(gc.rgba_to_hsla("#2b6cb0"))) to be yes
+  expect gc.color_eq("#ff0000", {r: 255, g: 0, b: 0, a: 0.5}) to be no
+  expect gc.color_eq([255, 0, 0, 1], "#ff0000") to be yes
+  expect gc.color_eq([255, 0], "#ff0000") to be no
+end
+
+test "large values and malformed API inputs do not crash"
+  import gui_color as gc
+  expect gc.rgba(1e308, -1e308, "x", nothing) to be {r: 255, g: 0, b: 0, a: 1}
+  expect gc.hsla(1e308, 1e308, -1e308, nothing).a to be 1
+  expect gc.with_alpha("#ff0000", 1e308).a to be 1
+  expect gc.with_alpha("#ff0000", -1e308).a to be 0
+  expect gc.mix("#000000", "#ffffff", 1e308).r to be 255
+  expect gc.contrast("#000000", "zzz") > 0 to be yes
+  expect gc.contrast(nothing, 42) to be 1
+  expect gc.blend("#fff", nothing).a to be 1
+  expect gc.complement("zzz") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.grayscale(nothing) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.invert("zzz") to be {r: 255, g: 255, b: 255, a: 1}
+  let frame = gc.render_rbos_fb(["#ff0000"], {x: 1e308, y: -1e308, width: 1e308, padding: 1e308, gap: 1e308, swatch_width: 1e308, swatch_height: 1e308, columns: 1e308})
+  expect frame.width to be 4096
+  expect frame.commands[0].x to be 1000000
+  expect frame.commands[0].y to be -1000000
+  expect frame.commands[2].width to be 256
+  expect frame.commands[2].height to be 256
+end
+
+test "full pipeline palette theme and contrast"
+  import gui_color as gc
+  let bg = gc.parse_hex("#101418")
+  let fg = gc.readable_foreground(bg)
+  expect gc.contrast(fg, bg) >= 4.5 to be yes
+  let accent = gc.parse_hex("#2b6cb0")
+  let accent_fg = gc.readable_foreground(accent)
+  expect gc.contrast(accent_fg, accent) >= 4.5 to be yes
+  let hover = gc.lighten(accent, 0.1)
+  let pressed = gc.darken(accent, 0.1)
+  expect gc.relative_luminance(hover) > gc.relative_luminance(accent) to be yes
+  expect gc.relative_luminance(pressed) < gc.relative_luminance(accent) to be yes
+  let disabled = gc.with_alpha(gc.to_hex(accent), 0.4)
+  let over_bg = gc.blend(disabled, bg)
+  expect over_bg.a to be 1
+  expect gc.contrast(over_bg, bg) < gc.contrast(accent, bg) to be yes
+  let theme = [bg, fg, accent, accent_fg, hover, pressed]
+  let tui = gc.render_tui(theme, {columns: 3, swatch_width: 4, gap: 1, show_labels: yes})
+  expect length of split(tui, "\n") to be 2
+  let fb = gc.render_rbos_fb(theme, {x: 2, y: 3, width: 120, padding: 4, gap: 2, swatch_width: 16, swatch_height: 3, columns: 3})
+  expect fb.count to be 6
+  expect fb.width to be 120
+  expect fb.height to be 4 * 2 + 2 * 3 + 2
+  expect length of fb.commands to be 2 + 6 * 2 + 1
+  let wasm = gc.render_wasm(theme, {width: 120, columns: 3, swatch_width: 16, swatch_height: 3})
+  expect wasm.target to be "wasm"
+  expect wasm.count to be 6
+end
+
+test "adversarial fallback and fractional bound invariants"
+  import gui_color as gc
+  expect gc.clamp_whole(0.2, 0.2, 1.5, 5.5) to be 2
+  expect gc.clamp_whole(9, 9, 1.5, 5.5) to be 5
+  expect gc.clamp_whole("x", 2.9, 1.5, 5.5) to be 2
+  expect gc.clamp_whole("x", "x", 1.5, 5.5) to be 2
+  expect gc.clamp_whole("x", 999, 1.5, 5.5) to be 5
+  expect gc.clamp_float("x", 1.5e308, 0, 255) to be 255
+  expect gc.clamp_float("x", 0 - 1.5e308, 0, 255) to be 0
+  expect gc.clamp_float("x", "x", 1.5, 5.5) to be 1.5
+  expect gc.clamp_channel("x", 1.7976931348623157e308) to be 255
+  expect gc.clamp_alpha("x", 0 - 1.7976931348623157e308) to be 0
+  expect gc.hex_digit(1e308) to be "f"
+  expect gc.hex_digit(0 - 1e308) to be "0"
+end
+
+test "semi-transparent swatches use flattened background contrast"
+  import gui_color as gc
+  let colors = ["#00000008", "#0000001a", "#00000033", "#ffffff08", "#ffffff1a"]
+  let lights = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 60, padding: 1, gap: 1, swatch_width: 10, swatch_height: 2, columns: 5, show_labels: yes, background: "#ffffff"})
+  expect lights.visible_count to be 5
+  let i = 0
+  while i < length of colors
+    let swatch = gc.parse_hex(colors[i])
+    let flat = gc.blend(swatch, gc.parse_hex("#ffffff"))
+    let label_color = lights.commands[3 + i * 2].color
+    expect gc.contrast(gc.parse_hex(label_color), flat) >= 4.5 to be yes
+    set i to i + 1
+  end
+  let darks = gc.render_rbos_fb(["#ffffff08", "#ffffff33", "#00000008"], {x: 0, y: 0, width: 40, padding: 1, gap: 1, swatch_width: 10, swatch_height: 2, columns: 3, show_labels: yes, background: "#000000"})
+  expect darks.visible_count to be 3
+  let j = 0
+  let dark_colors = ["#ffffff08", "#ffffff33", "#00000008"]
+  while j < length of dark_colors
+    let flat_dark = gc.blend(gc.parse_hex(dark_colors[j]), gc.parse_hex("#000000"))
+    let fg_dark = darks.commands[3 + j * 2].color
+    expect gc.contrast(gc.parse_hex(fg_dark), flat_dark) >= 4.5 to be yes
+    set j to j + 1
+  end
+end
+
+test "visibility clipping respects offsets partial cells and large column counts"
+  import gui_color as gc
+  let palette = []
+  let i = 0
+  while i < 20
+    set palette to push(palette, "#224466")
+    set i to i + 1
+  end
+  let wide = gc.render_rbos_fb(palette, {x: 10, y: 20, width: 30, padding: 2, gap: 1, swatch_width: 8, swatch_height: 2, columns: 8, show_labels: no})
+  expect wide.count to be 20
+  expect wide.total to be 20
+  expect wide.visible_count to be 12
+  expect length of wide.commands to be 15
+  expect wide.commands[2].x to be 12
+  expect wide.commands[5].x to be 39
+  let narrow = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 4, padding: 4, gap: 1, swatch_width: 8, swatch_height: 2, columns: 4, show_labels: yes})
+  expect narrow.visible_count to be 0
+  expect length of narrow.commands to be 3
+end
+
+test "adversarial mixed records conflicting alpha aliases and shape rejection"
+  import gui_color as gc
+  let mixed_alpha = {r: 10, g: 20, b: 30, a: 0.5, h: 200, s: 1, l: 0.5, alpha: 0.25}
+  expect gc.is_color(mixed_alpha) to be no
+  expect gc.palette_colors([mixed_alpha]) to be []
+  expect gc.normalize_color(mixed_alpha) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(mixed_alpha, "#123456") to be {r: 18, g: 52, b: 86, a: 1}
+  let conflicting_alias = {r: 10, g: 20, b: 30, a: 0.5, alpha: 0.25}
+  expect gc.palette_colors([conflicting_alias]) to be []
+  expect gc.normalize_color(conflicting_alias) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(conflicting_alias, "#abcdef") to be {r: 171, g: 205, b: 239, a: 1}
+  let consistent_alias = {r: 10, g: 20, b: 30, a: 0.5, alpha: 0.5}
+  expect gc.palette_colors([consistent_alias])[0].a to be 0.5
+  let bad_hsl_alpha = {h: 120, s: 1, l: 0.5, alpha: "none"}
+  expect gc.palette_colors([bad_hsl_alpha]) to be []
+  let bad_rgb_alpha = {r: 10, g: 20, b: 30, a: "half"}
+  expect gc.palette_colors([bad_rgb_alpha]) to be []
+  let mixed_missing_hsl = {r: 10, g: 20, b: 30, h: 120}
+  expect gc.palette_colors([mixed_missing_hsl]) to be []
+  let huge_mixed = {r: 1e308, g: 0, b: 0, a: 1, h: 1e308, s: 1, l: 0.5}
+  expect gc.palette_colors([huge_mixed]) to be []
+  expect gc.color_eq(conflicting_alias, nothing) to be no
+end
+
+test "layout color fields preserve alpha from strict color shapes"
+  import gui_color as gc
+  let from_record = gc.sanitize_layout({background: {r: 17, g: 34, b: 51, a: 0.5}})
+  expect from_record.background to be "#11223380"
+  let alias = gc.sanitize_layout({background: {r: 17, g: 34, b: 51, alpha: 0.25}, text_color: {r: 68, g: 85, b: 102, alpha: 0.75}})
+  expect alias.background to be "#11223340"
+  expect alias.text_color to be "#445566bf"
+  let conflicted = gc.sanitize_layout({background: {r: 17, g: 34, b: 51, a: 0.5, alpha: 0.25}, text_color: {r: 1, g: 2, b: 3, a: 0.1, alpha: 0.9}})
+  expect conflicted.background to be "#101418"
+  expect conflicted.text_color to be "#ffffff"
+  let from_list = gc.sanitize_layout({text_color: [68, 85, 102, 0.25]})
+  expect from_list.text_color to be "#44556640"
+  let from_hsl = gc.sanitize_layout({background: {h: 240, s: 1, l: 0.5, a: 0.5}})
+  expect from_hsl.background to be "#0000ff80"
+  expect gc.sanitize_layout({background: {r: 1, g: 2, b: 3, a: 0.5, h: 1}}).background to be "#101418"
+end
+
+test "terminal escape and bidi injection in framed labels"
+  import gui_color as gc
+  let dirty = gc.tui_cell("#ffffff", "A\u001b]0;pwn\u0007\u202e\u200bB", 6)
+  expect dirty to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0mA ]0;p\u001b[0m"
+  expect text.contains(dirty, "\u001b]") to be no
+  expect text.contains(dirty, "\u0007") to be no
+  expect text.contains(dirty, "\u202e") to be no
+  let wide_cell = gc.tui_cell("#ffffff", "中a\u0301中", 3)
+  expect wide_cell to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0m中a\u0301\u001b[0m"
+  let wide_padded = gc.tui_cell("#ffffff", "中a\u0301中", 4)
+  expect wide_padded to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0m中a\u0301 \u001b[0m"
+  let huge_hex = "#" + gc.fit_cell_text("a", 256) + "00000000"
+  expect gc.try_parse_hex(huge_hex).ok to be no
+  expect gc.parse_hex(huge_hex) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "hardening sanitize line formats, strict list widths, and partial visibility"
+  import gui_color as gc
+  let formats = gc.sanitize_line("a\u200cb\u200dc\u2060d\u206fe\u2028f\u2029g")
+  expect formats to be "abcde f g"
+  let mixed = gc.sanitize_line("\u001b]8;;http://x\u0007click\u202e")
+  expect mixed to be " ]8;;http://x click"
+  expect text.contains(mixed, "\u001b") to be no
+  expect text.contains(mixed, "\u0007") to be no
+  expect gc.palette_colors([[1, 2, 3, 1, 99]]) to be []
+  expect gc.normalize_color([1, 2, 3, 1, 99]) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or([1, 2, 3, 1, 99], "#102030") to be {r: 16, g: 32, b: 48, a: 1}
+  expect gc.color_eq([1, 2, 3, 1, 99], {r: 1, g: 2, b: 3, a: 1}) to be no
+  let palette = []
+  let i = 0
+  while i < 6
+    set palette to push(palette, "#ff0000")
+    set i to i + 1
+  end
+  let partial = gc.render_rbos_fb(palette, {x: -10, y: 5, width: 12, padding: 1, gap: 0, swatch_width: 4, swatch_height: 2, columns: 6, show_labels: no})
+  expect partial.visible_count to be 3
+  expect length of partial.commands to be 6
+  let zero_w = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 10, padding: 1, gap: 0, swatch_width: 0, swatch_height: 2, columns: 6, show_labels: no})
+  expect zero_w.visible_count to be 0
+  expect length of zero_w.commands to be 3
+end
+
+test "alpha quantization tolerance and ambiguous alias thresholds"
+  import gui_color as gc
+  expect gc.color_eq({r: 10, g: 20, b: 30, a: 0.5}, "#0a141e80") to be yes
+  expect gc.color_eq("#0a141e80", {r: 10, g: 20, b: 30, a: 128 / 255}) to be yes
+  expect gc.color_eq("#ff0000", "#ff0000fe") to be no
+  expect gc.color_eq("#ff0000", "#ff0001") to be no
+  expect gc.color_eq({r: 10, g: 20, b: 30, a: 0.5}, {r: 10, g: 20, b: 30, a: 0.502}) to be yes
+  expect gc.color_eq({r: 10, g: 20, b: 30, a: 0.5}, {r: 10, g: 20, b: 30, a: 0.51}) to be no
+  let near_alias = {r: 10, g: 20, b: 30, a: 0.5, alpha: 128 / 255}
+  expect gc.palette_colors([near_alias])[0].a to be 0.5
+  let byte_conflict = {r: 10, g: 20, b: 30, a: 0.5, alpha: 129 / 255}
+  expect gc.palette_colors([byte_conflict]) to be []
+  expect gc.color_or(byte_conflict, "#123456") to be {r: 18, g: 52, b: 86, a: 1}
+  let nothing_a = {r: 10, g: 20, b: 30, a: nothing, alpha: 0.5}
+  expect gc.palette_colors([nothing_a])[0].a to be 0.5
+end
+
+test "large bounded hex payloads and prefix handling"
+  import gui_color as gc
+  let chunk = "#" + gc.fit_cell_text("0", 256)
+  let big_payload = ""
+  let i = 0
+  while i < 20
+    set big_payload to big_payload + chunk
+    set i to i + 1
+  end
+  expect length of big_payload > 4096 to be yes
+  expect gc.try_parse_hex(big_payload).ok to be no
+  expect gc.is_valid_hex(big_payload) to be no
+  expect gc.parse_hex(big_payload) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.parse_hex("  0xfFf  ") to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.parse_hex("  0xAbCdEf  ") to be {r: 171, g: 205, b: 239, a: 1}
+  expect gc.parse_hex("  #AbCdEf  ") to be {r: 171, g: 205, b: 239, a: 1}
+  expect gc.parse_hex("###abc") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.try_parse_hex("#0000000000000000").ok to be no
+end
+
+test "display width and control sanitization edge cases"
+  import gui_color as gc
+  expect gc.sanitize_line("a\u00adb\u180ec\ufff9d\ufffbe") to be "abcde"
+  expect gc.fit_cell_text("\u200b\u200b", 2) to be "  "
+  expect gc.fit_cell_text("中a", 1) to be " "
+  expect gc.fit_cell_text("中", 2) to be "中"
+  expect gc.fit_cell_text("中", 1) to be " "
+  let cell = gc.tui_cell("#000000", "x\u00ad\u202a\u001b[2Jy", 4)
+  expect cell to be "\u001b[48;2;0;0;0m\u001b[38;2;255;255;255mx [2\u001b[0m"
+  expect text.contains(cell, "\u001b[2J") to be no
+  expect text.contains(cell, "\u202a") to be no
+  expect text.contains(cell, "\u00ad") to be no
+end
+
+test "clip boundary cells and partial row visibility"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
+  let exact = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 3, show_labels: no})
+  expect exact.count to be 4
+  expect exact.visible_count to be 3
+  expect length of exact.commands to be 6
+  expect exact.commands[2].x to be 0
+  expect exact.commands[3].x to be 5
+  expect exact.commands[4].y to be 2
+  let shifted = gc.render_rbos_fb(colors, {x: 10, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 3, show_labels: no})
+  expect shifted.visible_count to be 3
+  expect shifted.commands[2].x to be 10
+  expect shifted.commands[3].x to be 15
+end
+
+test "flattened semi-transparent layout contrast across swatch alphas"
+  import gui_color as gc
+  let colors = ["#00000008", "#0000001a", "#00000033", "#ffffff08", "#ffffff1a"]
+  let layout = {x: 0, y: 0, width: 60, padding: 1, gap: 1, swatch_width: 10, swatch_height: 2, columns: 5, show_labels: yes, background: "#ffffff"}
+  let frame = gc.render_rbos_fb(colors, layout)
+  expect frame.visible_count to be 5
+  let i = 0
+  while i < length of colors
+    let swatch = gc.parse_hex(colors[i])
+    let flat = gc.blend(swatch, gc.parse_hex(layout.background))
+    let label = gc.parse_hex(frame.commands[3 + i * 2].color)
+    expect gc.contrast(label, flat) >= 4.5 to be yes
+    set i to i + 1
+  end
+  let tinted = gc.render_rbos_fb(["#00000019", "#ffffff19"], {width: 40, swatch_width: 10, swatch_height: 2, columns: 2, show_labels: yes, background: "#eeeeee80"})
+  expect tinted.commands[0].color to be "#eeeeee80"
+  expect tinted.visible_count to be 2
+  let dark_swatches = ["#00000019", "#ffffff19"]
+  let j = 0
+  while j < length of dark_swatches
+    let flat_tinted = gc.blend(gc.blend(gc.parse_hex(dark_swatches[j]), gc.parse_hex("#eeeeee80")), gc.rgb(0, 0, 0))
+    let label_tinted = gc.parse_hex(tinted.commands[3 + j * 2].color)
+    expect gc.contrast(label_tinted, flat_tinted) >= 4.5 to be yes
+    set j to j + 1
+  end
+end
+
+test "finite numeric congruence and clamp fallback invariants"
+  import gui_color as gc
+  expect gc.is_finite_number(1.7976931348623157e308) to be yes
+  expect gc.clamp_channel(1.7976931348623157e308, 999) to be 255
+  expect gc.clamp_alpha(1.7976931348623157e308, 999) to be 1
+  expect gc.clamp_float("x", 1.7976931348623157e308, -10, 10) to be 10
+  expect gc.clamp_whole("x", 0 - 1.7976931348623157e308, 0, 10) to be 0
+  expect gc.wrap_hue(360 * 1000000000 + 7) to be 7
+  expect gc.wrap_hue(0 - (360 * 1000000000 + 7)) to be 353
+  expect gc.wrap_hue(1.7976931348623157e308) >= 0 to be yes
+  expect gc.wrap_hue(1.7976931348623157e308) < 360 to be yes
+end
+
+test "fallback normalization and strict shape rejection in color_or"
+  import gui_color as gc
+  expect gc.color_or({r: 1, g: 2, b: 3, h: 4, s: 1, l: 0.5}, {h: 240, s: 1, l: 0.5, a: 1}) to be {r: 0, g: 0, b: 255, a: 1}
+  expect gc.color_or(nothing, {r: 12, g: 34, b: 56, alpha: 0.5}).a to be 0.5
+  expect gc.color_or("zzz", {r: 1, g: 2, b: 3, a: 0.5, h: 1}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or("zzz", [1, 2, 3, 1, 99]) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "vertical clipping boundary and combined clip metadata"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
+  let clipped = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 40, padding: 1, gap: 0, swatch_width: 4, swatch_height: 2, columns: 4, show_labels: no})
+  expect clipped.visible_count to be 4
+  expect length of clipped.commands to be 7
+  let zero_width = gc.render_rbos_fb(colors, {x: 0, y: 0, width: -1, padding: 1, swatch_width: 4, swatch_height: 2, columns: 4})
+  expect zero_width.width to be 0
+  expect zero_width.visible_count to be 0
+  expect zero_width.count to be 4
+  expect length of zero_width.commands to be 0
+end
+
+test "control and bidi sanitization across all dangerous ranges"
+  import gui_color as gc
+  let all_c0 = "\u0000\u0001\u001b\u007f\u0080\u009f"
+  let clean = gc.sanitize_line("a" + all_c0 + "b")
+  expect clean to be "a      b"
+  let fmt = gc.sanitize_line("a\u061c\u180e\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\ufeff\ufff9\ufffa\ufffbb")
+  expect fmt to be "ab"
+  expect gc.sanitize_line(nothing) to be ""
+end
+
+test "clamp fallback invariants under reversed and extreme bounds"
+  import gui_color as gc
+  expect gc.clamp_float(500, "x", 10, 0) to be 10
+  expect gc.clamp_float("x", 500, 10, 0) to be 10
+  expect gc.clamp_float("x", -500, 10, 0) to be 0
+  expect gc.clamp_whole("x", -999, 10, 0) to be 0
+  expect gc.clamp_whole("x", 999, 10, 0) to be 10
+  expect gc.clamp_whole(500, "x", 10, 0) to be 10
+  expect gc.clamp_channel(1.7976931348623157e308, "bad") to be 255
+  expect gc.clamp_channel(0 - 1.7976931348623157e308, "bad") to be 0
+  expect gc.clamp_alpha(1.7976931348623157e308, "bad") to be 1
+  expect gc.clamp_alpha(0 - 1.7976931348623157e308, "bad") to be 0
+  expect gc.clamp_unit("x", 1.7976931348623157e308) to be 1
+  expect gc.wrap_hue(3600000000000000 + 17) to be 17
+  expect gc.wrap_hue(0 - (3600000000000000 + 17)) to be 343
+  let huge_pos = gc.wrap_hue(1.7976931348623157e308)
+  expect huge_pos >= 0 to be yes
+  expect huge_pos < 360 to be yes
+  let huge_neg = gc.wrap_hue(0 - 1.7976931348623157e308)
+  expect huge_neg >= 0 to be yes
+  expect huge_neg < 360 to be yes
+end
+
+test "fully transparent swatches flatten over layout background before contrast"
+  import gui_color as gc
+  let clear = {r: 0, g: 0, b: 0, a: 0}
+  expect gc.readable_foreground(clear) to be {r: 255, g: 255, b: 255, a: 1}
+  let over_white = gc.render_rbos_fb(["#00000000", "#00000019", "#ffffff00"], {x: 0, y: 0, width: 40, padding: 1, gap: 1, swatch_width: 10, swatch_height: 2, columns: 3, show_labels: yes, background: "#ffffff"})
+  expect over_white.visible_count to be 3
+  expect over_white.commands[3].color to be "#000000"
+  expect over_white.commands[5].color to be "#000000"
+  expect over_white.commands[7].color to be "#000000"
+  let over_black = gc.render_rbos_fb(["#00000000", "#ffffff00", "#ffffff19"], {x: 0, y: 0, width: 40, padding: 1, gap: 1, swatch_width: 10, swatch_height: 2, columns: 3, show_labels: yes, background: "#000000"})
+  expect over_black.commands[3].color to be "#ffffff"
+  expect over_black.commands[5].color to be "#ffffff"
+  expect over_black.commands[7].color to be "#ffffff"
+  let tui_transparent = gc.tui_cell("#00000019", "AB", 4)
+  expect text.contains(tui_transparent, "\u001b[38;2;255;255;255m") to be yes
+end
+
+test "large column visibility suppresses offscreen draw commands"
+  import gui_color as gc
+  let palette = []
+  let i = 0
+  while i < 40
+    set palette to push(palette, "#112233")
+    set i to i + 1
+  end
+  let big = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 30, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 32, show_labels: no})
+  expect big.count to be 40
+  expect big.total to be 40
+  expect big.visible_count to be 12
+  expect length of big.commands to be 15
+  let partial_cell = gc.render_rbos_fb(["#ff0000", "#00ff00", "#0000ff"], {x: 0, y: 0, width: 7, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 3, show_labels: no})
+  expect partial_cell.visible_count to be 2
+  expect length of partial_cell.commands to be 5
+  let off_right = gc.render_rbos_fb(["#ff0000", "#00ff00", "#0000ff", "#ffffff"], {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 4, swatch_height: 2, columns: 4, show_labels: no})
+  expect off_right.count to be 4
+  expect off_right.visible_count to be 3
+  expect length of off_right.commands to be 6
+  let padded_offscreen = gc.render_rbos_fb(["#ff0000"], {x: 0, y: 0, width: 10, padding: 20, swatch_width: 4, swatch_height: 2})
+  expect padded_offscreen.visible_count to be 0
+  expect length of padded_offscreen.commands to be 3
+end
+
+test "strict shapes reject fully finite mixed records and conflicting alpha aliases"
+  import gui_color as gc
+  let all_mixed = {r: 255, g: 0, b: 0, a: 1, h: 0, s: 1, l: 0.5}
+  expect gc.is_color(all_mixed) to be no
+  expect gc.palette_colors([all_mixed]) to be []
+  expect gc.normalize_color(all_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(all_mixed, "#123456") to be {r: 18, g: 52, b: 86, a: 1}
+  let bad_hsl_mixed = {h: 0, s: 1, l: 0.5, a: 1, r: 255, g: 0, b: 0}
+  expect gc.palette_colors([bad_hsl_mixed]) to be []
+  let conflicting_alpha = {r: 10, g: 20, b: 30, a: 0.5, alpha: 0.9}
+  expect gc.palette_colors([conflicting_alpha]) to be []
+  expect gc.color_eq(conflicting_alpha, nothing) to be no
+  let consistent_alpha = {h: 120, s: 1, l: 0.5, a: 0.5, alpha: 128 / 255}
+  expect gc.palette_colors([consistent_alpha])[0].a to be 0.5
+  let partial_rgb = {r: 10, g: 20, b: nothing, a: 1}
+  expect gc.palette_colors([partial_rgb]) to be []
+  expect gc.normalize_color(partial_rgb) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "combining marks and wide glyphs respect display cell width"
+  import gui_color as gc
+  expect gc.fit_cell_text("\u0301\u0301a", 2) to be "\u0301\u0301a "
+  expect gc.fit_cell_text("中中中", 5) to be "中中 "
+  expect gc.fit_cell_text("🙂中a", 4) to be "🙂中"
+  expect gc.fit_cell_text("a\u0301🙂", 2) to be "a\u0301 "
+  expect gc.fit_cell_text(nothing, 3) to be "   "
+  let many_emoji = "🙂"
+  let k = 0
+  while k < 600
+    set many_emoji to many_emoji + "🙂"
+    set k to k + 1
+  end
+  expect text.grapheme_count(gc.fit_cell_text(many_emoji, 8)) to be 4
+  expect text.grapheme_count(gc.fit_cell_text(many_emoji, 4)) to be 2
+end
+
+test "bounded hex parser rejects prefixed and whitespace padded payloads"
+  import gui_color as gc
+  let chunk = "0" + "1" + "2" + "3" + "4" + "5" + "6" + "7"
+  let payload = "#" + chunk
+  let i = 0
+  while i < 600
+    set payload to payload + chunk
+    set i to i + 1
+  end
+  expect gc.try_parse_hex(payload).ok to be no
+  expect gc.try_parse_hex("   " + payload).ok to be no
+  expect gc.try_parse_hex("0x" + payload).ok to be no
+  expect gc.try_parse_hex("  #ffffff  ").color.r to be 255
+  expect gc.try_parse_hex("\u001b#ffffff").ok to be no
+  expect gc.parse_hex("\u001b#ffffff") to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "layout color fields preserve alpha and color equality tolerates paths"
+  import gui_color as gc
+  expect gc.sanitize_layout({background: "#11223380"}).background to be "#11223380"
+  expect gc.sanitize_layout({text_color: "#44556640"}).text_color to be "#44556640"
+  expect gc.sanitize_layout({background: {r: 255, g: 0, b: 0, a: 0.25}}).background to be "#ff000040"
+  expect gc.sanitize_layout({text_color: [0, 0, 255, 0.75]}).text_color to be "#0000ffbf"
+  expect gc.color_eq(gc.hsl(0, 1, 0.5), "#ff0000") to be yes
+  expect gc.color_eq("#0a141e80", {r: 10, g: 20, b: 30, a: 128 / 255}) to be yes
+  expect gc.color_eq("#ff0000", "#ff000080") to be no
+  expect gc.color_eq("zzz", "nope") to be no
+end
+
+test "zero width label flooding and nonfinite abs diff stay bounded"
+  import gui_color as gc
+  expect gc.abs_diff("x", 5) to be 5
+  expect gc.abs_diff(nothing, nothing) to be 0
+  expect gc.abs_diff(1e308, 0 - 1e308) <= 1.7976931348623157e308 to be yes
+  expect gc.abs_diff(1e308, 0 - 1e308) > 0 to be yes
+  let marks = ""
+  let i = 0
+  while i < 300
+    set marks to marks + "\u0301"
+    set i to i + 1
+  end
+  let fitted = gc.fit_cell_text(marks + "ab", 2)
+  expect text.grapheme_count(fitted) <= 4 to be yes
+  expect gc.fit_cell_text(marks, 2) to be "  "
+end
+
+test "bounded label preprocessing and sanitize line cap"
+  import gui_color as gc
+  let prefix = "#ff0000\u001b[31m"
+  let payload = prefix
+  let i = 0
+  while i < 200
+    set payload to payload + "0123456789"
+    set i to i + 1
+  end
+  expect length of payload > 2000 to be yes
+  let wide_cell = gc.tui_cell("#ffffff", payload, 10)
+  expect wide_cell to be gc.tui_cell("#ffffff", prefix, 10)
+  expect text.contains(wide_cell, "\u001b[31m") to be no
+  expect text.contains(wide_cell, "\u001b[48;2;255;255;255m") to be yes
+  let huge_line = ""
+  set i to 0
+  while i < 500
+    set huge_line to huge_line + "abcdefghij"
+    set i to i + 1
+  end
+  let cleaned = gc.sanitize_line(huge_line)
+  expect length of cleaned to be 4096
+  expect cleaned to be text.slice(huge_line, 0, 4096)
+end
+
+test "composited foreground selects contrast against explicit base"
+  import gui_color as gc
+  let low_dark = {r: 0, g: 0, b: 0, a: 0.05}
+  let white = gc.rgb(255, 255, 255)
+  let black = gc.rgb(0, 0, 0)
+  let fg_white = gc.readable_foreground_on(low_dark, white)
+  expect fg_white to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.contrast(fg_white, gc.blend(low_dark, white)) >= 4.5 to be yes
+  let fg_black = gc.readable_foreground_on(low_dark, black)
+  expect fg_black to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.contrast(fg_black, gc.blend(low_dark, black)) >= 4.5 to be yes
+  let clear = {r: 0, g: 0, b: 0, a: 0}
+  expect gc.readable_foreground_on(clear, white) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.readable_foreground_on(clear, black) to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.tui_cell_on(low_dark, "AB", 4, white) to be "\u001b[48;2;0;0;0m\u001b[38;2;0;0;0mAB  \u001b[0m"
+  expect gc.tui_cell_on(low_dark, "AB", 4, black) to be "\u001b[48;2;0;0;0m\u001b[38;2;255;255;255mAB  \u001b[0m"
+  expect gc.tui_cell_on(low_dark, "AB", 0, white) to be ""
+  expect gc.tui_cell_on("#ffffff", "hi", 4, black) to be gc.tui_cell("#ffffff", "hi", 4)
+end
+
+test "extreme clip columns and strict shape fallbacks"
+  import gui_color as gc
+  let palette = []
+  let i = 0
+  while i < 40
+    set palette to push(palette, "#336699")
+    set i to i + 1
+  end
+  let huge_cols = gc.render_rbos_fb(palette, {x: -50, y: 0, width: 20, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 32, show_labels: no})
+  expect huge_cols.count to be 40
+  expect huge_cols.total to be 40
+  expect huge_cols.visible_count to be 8
+  expect length of huge_cols.commands to be 11
+  expect huge_cols.commands[2].x to be -50
+  expect huge_cols.commands[6].x to be -50
+  expect huge_cols.commands[6].y to be 2
+  let zero_height = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 400, padding: 0, gap: 0, swatch_width: 5, swatch_height: 0, columns: 8})
+  expect zero_height.visible_count to be 0
+  expect length of zero_height.commands to be 0
+  let bad_rgb = {r: 255, g: 0, b: "bad", a: 1}
+  expect gc.palette_colors([bad_rgb, {r: 1, g: 2, b: 3, a: 1}]) to be [{r: 1, g: 2, b: 3, a: 1}]
+  expect gc.color_or(bad_rgb, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.clamp_whole("x", 7.9, 1.5, 5.5) to be 5
+  expect gc.clamp_float("x", 0 - 1.7976931348623157e308, -5, 5) to be -5
+end
+
+test "bounded hex and display width adversarial combinations"
+  import gui_color as gc
+  let payload = "#"
+  let i = 0
+  while i < 900
+    set payload to payload + "f"
+    set i to i + 1
+  end
+  expect gc.try_parse_hex(payload).ok to be no
+  expect gc.try_parse_hex("   " + payload + "   ").ok to be no
+  expect gc.parse_hex("#fFfFfFfF") to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.fit_cell_text("🙂", 1) to be " "
+  expect gc.fit_cell_text("中", 1) to be " "
+  expect gc.fit_cell_text("é", 1) to be "é"
+  expect gc.tui_cell("#ffffff", "\u001b[31m中🙂", 3) to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0m [3\u001b[0m"
+end
+
+test "final edge-case hardening for clamps alpha contrast shapes and widths"
+  import gui_color as gc
+  expect gc.clamp_whole("x", -5, 0, 10) to be 0
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_unit("x", -5) to be 0
+  expect gc.clamp_float(5, 999, 0, 10) to be 5
+  expect gc.clamp_float("x", 999, 0, 10) to be 10
+  expect gc.color_or({r: 255, g: 0, b: 0, a: 1, h: 0}, "#102030") to be {r: 16, g: 32, b: 48, a: 1}
+  expect gc.normalize_color({h: 0, s: 1, l: 0.5, r: 255}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.palette_colors([{r: 1, g: 2, b: 3, a: 1, alpha: 0.5}]) to be []
+  expect gc.color_eq({r: 10, g: 20, b: 30, a: 0.5, alpha: 0.9}, {r: 10, g: 20, b: 30, a: 0.5}) to be no
+  expect gc.sanitize_layout({background: {r: 0, g: 0, b: 0, a: 0.05}}).background to be "#0000000d"
+  expect gc.fit_cell_text("🙂中", 3) to be "🙂 "
+  expect gc.readable_foreground_on({r: 255, g: 255, b: 255, a: 0.02}, gc.rgb(255, 255, 255)) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "clamp fallbacks honor reversed fractional and extreme bounds"
+  import gui_color as gc
+  expect gc.clamp_float("x", 7.25, 5.5, 1.5) to be 5.5
+  expect gc.clamp_float("x", -7.25, 5.5, 1.5) to be 1.5
+  expect gc.clamp_float("x", 3.75, 5.5, 1.5) to be 3.75
+  expect gc.clamp_float("x", "nope", 2, 2) to be 2
+  expect gc.clamp_whole("x", 3.75, 1.5, 5.5) to be 3
+  expect gc.clamp_whole("x", 1.5, 1.5, 5.5) to be 2
+  expect gc.clamp_whole("x", 5.5, 1.5, 5.5) to be 5
+  expect gc.clamp_whole("x", 100, 1.5, 5.5) to be 5
+  expect gc.clamp_whole("x", -100, 1.5, 5.5) to be 2
+  expect gc.clamp_whole("x", "nope", 2.5, 2.5) to be 2
+  expect gc.clamp_channel("x", 1e308) to be 255
+  expect gc.clamp_alpha("x", 0 - 1e308) to be 0
+  expect gc.clamp_unit(1e308, 0.5) to be 1
+  expect gc.clamp_unit(0 - 1e308, 0.5) to be 0
+end
+
+test "finite saturation and exact hue modulo congruence"
+  import gui_color as gc
+  expect gc.is_finite_number(1.5e308) to be yes
+  expect gc.is_finite_number(0 - 1.5e308) to be yes
+  expect gc.clamp_channel(1.5e308, 0) to be 255
+  expect gc.clamp_channel(0 - 1.5e308, 0) to be 0
+  expect gc.clamp_alpha(1.5e308, 0) to be 1
+  expect gc.wrap_hue(360 * 1000000000000 + 123) to be 123
+  expect gc.wrap_hue(0 - (360 * 1000000000000 + 123)) to be 237
+  expect gc.wrap_hue(360 * 1000000000000) to be 0
+  expect gc.abs_diff(1.5e308, 0 - 1.5e308) <= 1.7976931348623157e308 to be yes
+  expect gc.abs_diff(1.5e308, 0 - 1.5e308) > 0 to be yes
+end
+
+test "control and OSC sequences cannot escape TUI entry points"
+  import gui_color as gc
+  let payload = "A\u001b[31;1mB\u0007C\u001b]0;title\u0007D\u202eE\u200fF\ufeffG"
+  expect gc.sanitize_line(payload) to be "A [31;1mB C ]0;title DEFG"
+  let cell = gc.tui_cell("#ffffff", payload, 6)
+  expect cell to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0mA [31;\u001b[0m"
+  expect text.contains(cell, "\u001b]") to be no
+  expect text.contains(cell, "\u0007") to be no
+  expect text.contains(cell, "\u202e") to be no
+  let on_cell = gc.tui_cell_on("#000000", "z\u001bP1$rX\u001b\\y", 5, gc.rgb(255, 255, 255))
+  expect text.contains(on_cell, "\u001bP") to be no
+  expect text.contains(on_cell, "\u001b\\") to be no
+  expect on_cell to be "\u001b[48;2;0;0;0m\u001b[38;2;255;255;255mz P1$\u001b[0m"
+  let c1 = gc.sanitize_line("\u0080\u0085\u009b\u009f")
+  expect c1 to be "    "
+end
+
+test "display width cell fitting for wide narrow combining and zero graphemes"
+  import gui_color as gc
+  expect gc.fit_cell_text("a\u0301b", 1) to be "a\u0301"
+  expect gc.fit_cell_text("a\u0301b", 2) to be "a\u0301b"
+  expect gc.fit_cell_text("a\u0301b", 3) to be "a\u0301b "
+  expect gc.fit_cell_text("中x", 3) to be "中x"
+  expect gc.fit_cell_text("中x中", 3) to be "中x"
+  expect gc.fit_cell_text("🙂🙂", 5) to be "🙂🙂 "
+  expect gc.fit_cell_text("éé", 1) to be "é"
+  expect gc.fit_cell_text("\u200b", 0) to be ""
+  expect gc.fit_cell_text(42, 2) to be "  "
+  expect gc.tui_cell("#000000", "中x中", 3) to be "\u001b[48;2;0;0;0m\u001b[38;2;255;255;255m中x\u001b[0m"
+  expect gc.tui_cell_on("#ffffff", "🙂中", 2, gc.rgb(0, 0, 0)) to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0m🙂\u001b[0m"
+end
+
+test "hex parser early length rejection and strict digit alphabet"
+  import gui_color as gc
+  let long_hex = "#"
+  let i = 0
+  while i < 1000
+    set long_hex to long_hex + "f"
+    set i to i + 1
+  end
+  expect gc.try_parse_hex(long_hex).ok to be no
+  expect gc.try_parse_hex("   " + long_hex + "   ").ok to be no
+  expect gc.try_parse_hex("0x" + long_hex).ok to be no
+  expect gc.try_parse_hex("  #ffffff  ") to be {ok: yes, color: {r: 255, g: 255, b: 255, a: 1}}
+  expect gc.try_parse_hex("!" + "#ffffff").ok to be no
+  expect gc.try_parse_hex("#ffffff\u0000").ok to be no
+  expect gc.try_parse_hex("#ＦＦＦＦＦＦ").ok to be no
+  expect gc.try_parse_hex("0xffffffff") to be {ok: yes, color: {r: 255, g: 255, b: 255, a: 1}}
+  expect gc.parse_hex("#00000000") to be {r: 0, g: 0, b: 0, a: 0}
+  expect gc.is_valid_hex(42) to be no
+end
+
+test "composited foreground contrast across alpha sweep"
+  import gui_color as gc
+  let swatches = ["#00000005", "#00000010", "#00000040", "#00000080", "#000000cc", "#ffffff05", "#ffffff10", "#ffffff40", "#ffffff80", "#ffffffcc"]
+  let light = gc.render_rbos_fb(swatches, {x: 0, y: 0, width: 100, padding: 1, gap: 0, swatch_width: 8, swatch_height: 2, columns: 10, show_labels: yes, background: "#f0f0f0"})
+  expect light.visible_count to be 10
+  expect length of light.commands to be 23
+  let i = 0
+  while i < length of swatches
+    let flat = gc.blend(gc.parse_hex(swatches[i]), gc.parse_hex("#f0f0f0"))
+    let label = gc.parse_hex(light.commands[3 + i * 2].color)
+    expect gc.contrast(label, flat) >= 4.5 to be yes
+    set i to i + 1
+  end
+  let semi = gc.render_rbos_fb(swatches, {x: 0, y: 0, width: 100, padding: 1, gap: 0, swatch_width: 8, swatch_height: 2, columns: 10, show_labels: yes, background: "#f0f0f080"})
+  expect semi.visible_count to be 10
+  let base = gc.blend(gc.parse_hex("#f0f0f080"), gc.rgb(0, 0, 0))
+  let j = 0
+  while j < length of swatches
+    let flat_semi = gc.blend(gc.blend(gc.parse_hex(swatches[j]), gc.parse_hex("#f0f0f080")), gc.rgb(0, 0, 0))
+    let label_semi = gc.parse_hex(semi.commands[3 + j * 2].color)
+    expect gc.contrast(label_semi, flat_semi) >= 4.5 to be yes
+    expect gc.contrast(label_semi, base) >= 1 to be yes
+    set j to j + 1
+  end
+end
+
+test "visibility metadata matches emitted commands under offsets and clipping"
+  import gui_color as gc
+  let palette = []
+  let i = 0
+  while i < 32
+    set palette to push(palette, "#336699")
+    set i to i + 1
+  end
+  let offset = gc.render_rbos_fb(palette, {x: 7, y: -3, width: 19, padding: 1, gap: 0, swatch_width: 5, swatch_height: 3, columns: 8, show_labels: yes})
+  expect offset.count to be 32
+  expect offset.total to be 32
+  expect offset.visible_count to be 16
+  expect length of offset.commands to be 35
+  let padded = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 6, padding: 8, gap: 0, swatch_width: 4, swatch_height: 2, columns: 4, show_labels: no})
+  expect padded.visible_count to be 0
+  expect length of padded.commands to be 3
+  let exact_touch = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 4, show_labels: no})
+  expect exact_touch.visible_count to be 16
+  expect length of exact_touch.commands to be 19
+  let flat_cells = gc.render_rbos_fb(palette, {x: 0, y: 0, width: 40, padding: 2, gap: 0, swatch_width: 5, swatch_height: 0, columns: 4})
+  expect flat_cells.visible_count to be 0
+  expect length of flat_cells.commands to be 3
+end
+
+test "strict shape validation and HSL aware sanitization"
+  import gui_color as gc
+  let mixed = {r: 10, g: 20, b: 30, a: 0.5, h: 200, s: 1, l: 0.5}
+  expect gc.is_color(mixed) to be no
+  expect gc.palette_colors([mixed, "#010203"]) to be [{r: 1, g: 2, b: 3, a: 1}]
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(mixed, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.color_eq(mixed, "#0a141e80") to be no
+  let conflict = {r: 10, g: 20, b: 30, a: 0.2, alpha: 0.8}
+  expect gc.palette_colors([conflict]) to be []
+  expect gc.color_eq(conflict, {r: 10, g: 20, b: 30, a: 0.2}) to be no
+  expect gc.normalize_color({h: 0, s: 1, l: 0.5, r: 255}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.palette_colors([[1, "2", 3, 1]]) to be []
+  expect gc.color_or([1, "2", 3, 1], "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.sanitize_color({h: 120, s: 1, l: 0.5, a: 0.5}) to be {r: 0, g: 255, b: 0, a: 0.5}
+  expect gc.sanitize_color({h: 240, s: 1, l: 0.5}) to be {r: 0, g: 0, b: 255, a: 1}
+  // Mixed RGB+HSL records are ambiguous: reject to avoid nondeterministic interpretation.
+  expect gc.sanitize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color({r: 10, g: 20, b: 30, h: 120}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color({r: 10, g: 20, b: 30, a: 0.2, alpha: 0.8}) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "layout color field fallbacks and equality across conversion paths"
+  import gui_color as gc
+  expect gc.sanitize_layout({background: "not-a-color"}).background to be "#101418"
+  expect gc.sanitize_layout({text_color: 999}).text_color to be "#ffffff"
+  expect gc.color_eq("#11223380", gc.sanitize_layout({background: {r: 17, g: 34, b: 51, a: 0.5}}).background) to be yes
+  expect gc.sanitize_layout({background: {h: 0, s: 1, l: 0.5, a: 0.25}}).background to be "#ff000040"
+  expect gc.color_label({r: 255, g: 0, b: 0, a: 0.99}) to be "#ff0000fc"
+  expect gc.color_eq(gc.hsl(240, 1, 0.5), "#0000ff") to be yes
+  expect gc.color_eq(gc.rgba_to_hsla("#2b6cb0"), "#2b6cb0") to be yes
+  expect gc.color_eq(gc.invert(gc.invert("#123456")), "#123456") to be yes
+  expect gc.color_eq("#000000", "zzz") to be no
+  expect gc.color_eq({r: 255, g: 0, b: 0, a: 1}, {r: 255, g: 0, b: 0, a: 0.99}) to be no
+end
+
+test "adversarial shape rejection composited labels and partial clipping"
+  import gui_color as gc
+  let malformed_mixed = {r: 1, g: 2, b: 3, a: 1, h: "bad"}
+  expect gc.is_color(malformed_mixed) to be no
+  expect gc.palette_colors([malformed_mixed]) to be []
+  expect gc.normalize_color(malformed_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(malformed_mixed, "#102030") to be {r: 16, g: 32, b: 48, a: 1}
+  let hsl_mixed = {h: 120, s: 1, l: 0.5, r: 10}
+  expect gc.is_color(hsl_mixed) to be no
+  expect gc.palette_colors([hsl_mixed]) to be []
+  expect gc.normalize_color(hsl_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  let zero_conflict = {r: 1, g: 2, b: 3, a: 0, alpha: 1}
+  expect gc.palette_colors([zero_conflict]) to be []
+  expect gc.color_or(zero_conflict, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  let tinted = gc.render_rbos_fb(["#00000000", "#00000019"], {x: 0, y: 0, width: 40, padding: 1, gap: 1, swatch_width: 10, swatch_height: 2, columns: 2, show_labels: yes, background: "#ffffff80"})
+  expect tinted.visible_count to be 2
+  let base = gc.blend(gc.parse_hex("#ffffff80"), gc.rgb(0, 0, 0))
+  let i = 0
+  while i < 2
+    let swatch = gc.parse_hex(["#00000000", "#00000019"][i])
+    let flat = gc.blend(gc.blend(swatch, gc.parse_hex("#ffffff80")), gc.rgb(0, 0, 0))
+    let label = gc.parse_hex(tinted.commands[3 + i * 2].color)
+    expect gc.contrast(label, flat) >= 4.5 to be yes
+    expect gc.contrast(label, base) >= 1 to be yes
+    set i to i + 1
+  end
+  let partial_right = gc.render_rbos_fb(["#ff0000", "#00ff00", "#0000ff"], {x: 0, y: 0, width: 10, padding: 1, gap: 3, swatch_width: 4, swatch_height: 2, columns: 3, show_labels: no})
+  expect partial_right.count to be 3
+  expect partial_right.visible_count to be 2
+  expect length of partial_right.commands to be 5
+  let clipped_bottom = gc.render_rbos_fb(["#ff0000", "#00ff00", "#0000ff", "#ffffff"], {x: 0, y: 0, width: 20, padding: 0, gap: 0, swatch_width: 5, swatch_height: 3, columns: 2, show_labels: no})
+  expect clipped_bottom.count to be 4
+  expect clipped_bottom.visible_count to be 4
+  expect length of clipped_bottom.commands to be 7
+end
+
+test "negative fractional bounds, max-width fitting, and long prefixed hex payloads"
+  import gui_color as gc
+  expect gc.clamp_whole("x", -99, -5.5, -1.5) to be -5
+  expect gc.clamp_whole("x", 99, -5.5, -1.5) to be -2
+  expect gc.clamp_float("x", -99, -5.5, -1.5) to be -5.5
+  expect gc.clamp_float("x", 99, -5.5, -1.5) to be -1.5
+  let wide = ""
+  let i = 0
+  while i < 400
+    set wide to wide + "中"
+    set i to i + 1
+  end
+  expect text.grapheme_count(gc.fit_cell_text(wide, 256)) to be 128
+  expect gc.fit_cell_text("中", 256) to be "中" + gc.fit_cell_text("", 254)
+  let hex_payload = "#"
+  set i to 0
+  while i < 400
+    set hex_payload to hex_payload + "a"
+    set i to i + 1
+  end
+  expect gc.try_parse_hex("  0x" + hex_payload + "  ").ok to be no
+  expect gc.parse_hex("  0x" + hex_payload + "  ") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.wrap_hue(360 * 1000000000000 - 360) to be 0
+end
+
+test "composited bright translucent contrast, negative x clipping, and Unicode control neutralization"
+  import gui_color as gc
+  let bright = {r: 255, g: 255, b: 255, a: 0.02}
+  let white_base = gc.rgb(255, 255, 255)
+  let black_base = gc.rgb(0, 0, 0)
+  let fg_on_white = gc.readable_foreground_on(bright, white_base)
+  expect fg_on_white to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.contrast(fg_on_white, gc.blend(bright, white_base)) >= 4.5 to be yes
+  let fg_on_black = gc.readable_foreground_on(bright, black_base)
+  expect fg_on_black to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.contrast(fg_on_black, gc.blend(bright, black_base)) >= 4.5 to be yes
+  expect gc.contrast_on({r: 255, g: 255, b: 255, a: 0}, {r: 255, g: 255, b: 255, a: 0}) >= 1 to be yes
+  expect gc.contrast_on({r: 255, g: 255, b: 255, a: 0.5}, {r: 0, g: 0, b: 0, a: 0.5}) <= 21 to be yes
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff", "#112233", "#445566"]
+  let shifted = gc.render_rbos_fb(colors, {x: -2, y: 0, width: 8, padding: 0, gap: 0, swatch_width: 5, swatch_height: 2, columns: 3, show_labels: no})
+  expect shifted.count to be 6
+  expect shifted.visible_count to be 4
+  expect length of shifted.commands to be 7
+  expect shifted.commands[2].x to be -2
+  expect shifted.commands[3].x to be 3
+  expect shifted.commands[4].y to be 2
+  let clean = gc.tui_cell("#ffffff", "A\ufdd0\ufff0\u2066B\u2069", 4)
+  expect clean to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0mAB  \u001b[0m"
+end
+
+test "strict HSL alpha aliases, canonical color checks, and nonfinite-safe hue"
+  import gui_color as gc
+  let hsl_conflict = {h: 120, s: 1, l: 0.5, a: 0.5, alpha: 0.9}
+  expect gc.palette_colors([hsl_conflict]) to be []
+  expect gc.normalize_color(hsl_conflict) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(hsl_conflict, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  let hsl_consistent = {h: 120, s: 1, l: 0.5, a: 0.5, alpha: 128 / 255}
+  expect gc.palette_colors([hsl_consistent])[0].a to be 0.5
+  expect gc.is_color({r: 1, g: 2, b: 3, alpha: 0.5}) to be no
+  expect gc.is_color({r: 1, g: 2, b: 3, a: 0.5, h: 1}) to be no
+  expect gc.is_color({r: 1, g: 2, b: 3, a: 1}) to be yes
+  expect gc.wrap_hue("bad") to be 0
+  expect gc.wrap_hue(nothing) to be 0
+end
+
+test "strict color range validation and transparent default foreground"
+  import gui_color as gc
+  expect gc.color_eq("#000000", {r: -1, g: -1, b: -1, a: 1}) to be no
+  expect gc.color_eq("#ff0000", {r: 300, g: 0, b: 0, a: 1}) to be no
+  expect gc.color_eq("#ff0000", {r: 255, g: 0, b: 0, a: 1.5}) to be no
+  expect gc.color_eq("#ff0000", {r: 255, g: 0, b: 0, a: 0.5, alpha: 1.5}) to be no
+  expect gc.color_eq("#00ff00", {h: 120, s: 2, l: 0.5, a: 1}) to be no
+  expect gc.color_eq("#808080", {h: 0, s: 0, l: -0.5, a: 1}) to be no
+  expect gc.color_eq("#ff0000", {h: 0, s: 1, l: 0.5, a: 2}) to be no
+  expect gc.sanitize_layout({background: {r: -1, g: -1, b: -1, a: 1}}).background to be "#101418"
+  expect gc.sanitize_layout({text_color: {h: 120, s: 2, l: 0.5, a: 1}}).text_color to be "#ffffff"
+  expect gc.readable_foreground({r: 255, g: 255, b: 255, a: 0.02}) to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.readable_foreground({r: 0, g: 0, b: 0, a: 0}) to be {r: 255, g: 255, b: 255, a: 1}
+  let exact_clip = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: 0, y: 0, width: 4, padding: 0, gap: 0, swatch_width: 4, swatch_height: 2, columns: 2, show_labels: no})
+  expect exact_clip.visible_count to be 1
+  let past_clip = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: 0, y: 0, width: 4, padding: 0, gap: 4, swatch_width: 4, swatch_height: 2, columns: 2, show_labels: no})
+  expect past_clip.visible_count to be 1
+  expect length of past_clip.commands to be 4
+end
+
+test "strict list color ranges eliminate coercion equality and preserve fallbacks"
+  import gui_color as gc
+  expect gc.color_eq([300, 0, 0], "#ff0000") to be no
+  expect gc.color_eq([0, -1, 0], "#000000") to be no
+  expect gc.color_eq([0, 0, 255.5], "#0000ff") to be no
+  expect gc.color_eq([0, 0, 0, 1.5], "#000000") to be no
+  expect gc.color_eq([0, 0, 0, -0.01], "#00000000") to be no
+  expect gc.color_eq([0, 0, 0, 0], "#00000000") to be yes
+  expect gc.color_eq([255, 0, 0, 1], {r: 255, g: 0, b: 0, a: 1}) to be yes
+  expect gc.color_field([300, 0, 0, 2], "#010203") to be "#010203"
+  expect gc.color_field([300, 0, 0, 2], {r: 1, g: 2, b: 3, a: 0.5}) to be "#01020380"
+  expect gc.color_field([0, 68, 170, 0.5], "#ffffff") to be "#0044aa80"
+  let lay = gc.sanitize_layout({background: [300, 0, 0, 2], text_color: "#ff000080"})
+  expect lay.background to be "#101418"
+  expect lay.text_color to be "#ff000080"
+  expect gc.palette_colors([[300, 0, 0, 2]]) to be [{r: 255, g: 0, b: 0, a: 1}]
+  expect gc.normalize_color([300, 0, 0]) to be {r: 255, g: 0, b: 0, a: 1}
+  expect gc.color_or([300, 0, 0], "#010203") to be {r: 255, g: 0, b: 0, a: 1}
+  expect gc.is_color([255, 0, 0, 1]) to be no
+end
+
+test "extreme finite fallbacks, composited alpha contrast, and escape safe labels"
+  import gui_color as gc
+  expect gc.clamp_float("x", 1e308, 0, 10) to be 10
+  expect gc.clamp_float("x", -1e308, -10, 0) to be -10
+  expect gc.clamp_float(1.5e308, 0, 0, 255) to be 255
+  expect gc.clamp_whole("x", 1e308, -10, 10) to be 10
+  expect gc.clamp_whole("x", -1e308, -10, 10) to be -10
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -999) to be 0
+  expect gc.clamp_alpha("x", 9) to be 1
+  expect gc.clamp_alpha("x", -9) to be 0
+  expect gc.clamp_unit("x", 42) to be 1
+  expect gc.wrap_hue(360 * 1000000000 + 123) to be 123
+  expect gc.wrap_hue(0 - (360 * 1000000000 + 123)) to be 237
+  expect gc.wrap_hue(-1.5e308) >= 0 to be yes
+  expect gc.wrap_hue(-1.5e308) < 360 to be yes
+  expect gc.abs_diff(1.5e308, -1.5e308) <= 1.7976931348623157e308 to be yes
+  let alphas = [0, 0.02, 0.1, 0.25, 0.5, 0.75, 0.9, 1]
+  let i = 0
+  while i < length of alphas
+    let dark = {r: 0, g: 0, b: 0, a: alphas[i]}
+    let light_base = "#f8f8f8"
+    let frame = gc.render_rbos_fb([dark], {x: 0, y: 0, width: 24, padding: 1, gap: 0, swatch_width: 8, swatch_height: 2, columns: 1, show_labels: yes, background: light_base})
+    let flattened = gc.blend(dark, gc.parse_hex(light_base))
+    let fg = gc.parse_hex(frame.commands[3].color)
+    expect gc.contrast(fg, flattened) >= 4.5 to be yes
+    set i to i + 1
+  end
+  let labeled = gc.render_rbos_fb(["#ff0000"], {x: 0, y: 0, width: 8, padding: 0, gap: 0, swatch_width: 4, swatch_height: 2, columns: 1, show_labels: yes})
+  expect labeled.visible_count to be 1
+  expect labeled.commands[3].text to be "#ff0"
+  expect labeled.commands[3].width to be 4
+  let dangerous = gc.tui_cell_on("#ffffff", "\u001b]0;pwn\u0007中\u202e\u007f", 6, gc.rgb(0, 0, 0))
+  expect dangerous to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0m ]0;pw\u001b[0m"
+end
+
+test "metadata invariants for clipped zero size and oversized column layouts"
+  import gui_color as gc
+  let layouts = [
+    {x: -10, y: 0, width: 12, padding: 0, gap: 1, swatch_width: 4, swatch_height: 2, columns: 16, show_labels: yes},
+    {x: 3, y: 3, width: 7, padding: 1, gap: 0, swatch_width: 0, swatch_height: 2, columns: 3, show_labels: yes},
+    {x: 0, y: 0, width: 40, padding: 0, gap: 0, swatch_width: 5, swatch_height: 0, columns: 4, show_labels: no},
+    {x: 100, y: 0, width: 8, padding: 0, gap: 0, swatch_width: 4, swatch_height: 2, columns: 2, show_labels: no}
+  ]
+  let colors = ["#111111", "#222222", "#333333", "#444444", "#555555", "#666666"]
+  let k = 0
+  while k < length of layouts
+    let frame = gc.render_rbos_fb(colors, layouts[k])
+    let swatch_rects = 0
+    let labels = 0
+    let j = 2
+    while j < length of frame.commands
+      let cmd = frame.commands[j]
+      if cmd.op == "fill_rect" then
+        set swatch_rects to swatch_rects + 1
+      end
+      if cmd.op == "draw_text" then
+        set labels to labels + 1
+      end
+      set j to j + 1
+    end
+    expect frame.count to be 6
+    expect frame.total to be 6
+    expect frame.visible_count to be swatch_rects
+    expect frame.visible_count <= frame.count to be yes
+    if layouts[k].show_labels then
+      expect labels to be frame.visible_count
+    else
+      expect labels to be 0
+    end
+    set k to k + 1
+  end
+end
+
+test "remaining clamp bound normalization and zero-height multirow metadata"
+  import gui_color as gc
+  expect gc.clamp_float("x", 5, nothing, 10) to be 5
+  expect gc.clamp_float("x", 5, 2, nothing) to be 2
+  expect gc.clamp_float("x", 9, 5, 2) to be 5
+  expect gc.clamp_whole("x", 9, 5, 2) to be 5
+  expect gc.clamp_whole("x", -9, 2, 5) to be 2
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
+  let zero_h = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 40, padding: 1, gap: 2, swatch_width: 4, swatch_height: 0, columns: 2, show_labels: yes})
+  expect zero_h.count to be 4
+  expect zero_h.total to be 4
+  expect zero_h.visible_count to be 0
+  expect length of zero_h.commands to be 3
+  expect gc.color_field({r: 1, g: 2, b: 3, a: 0.5}, "#000000") to be "#01020380"
+  expect gc.color_eq({r: 1, g: 2, b: 3, a: 0.5}, "#01020380") to be yes
+end
+
+test "strict color paths reject mixed RGB HSL and conflicting alpha records"
+  import gui_color as gc
+  let mixed = {r: 255, g: 0, b: 0, a: 1, h: 120, s: 1, l: 0.5}
+  let partial = {r: 255, h: 120, s: 1, l: 0.5}
+  let hsl_dominant = {h: 120, s: 1, l: 0.5, r: 255, g: 0, b: 0}
+  let conflict = {r: 10, g: 20, b: 30, a: 0.25, alpha: 0.75}
+  expect gc.is_color(mixed) to be no
+  expect gc.is_color(partial) to be no
+  expect gc.is_color(hsl_dominant) to be no
+  expect gc.palette_colors([mixed, partial, hsl_dominant, conflict]) to be []
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(hsl_dominant) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(partial, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.color_or(conflict, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.color_eq(mixed, "#ff0000") to be no
+  expect gc.color_eq(hsl_dominant, "#00ff00") to be no
+  expect gc.color_field(mixed, "#01020380") to be "#01020380"
+  expect gc.sanitize_layout({background: mixed, text_color: conflict}).background to be "#101418"
+  expect gc.sanitize_layout({background: mixed, text_color: conflict}).text_color to be "#ffffff"
+end
+
+test "bounded hex prefixes and control safe TUI entry points"
+  import gui_color as gc
+  import text
+  let huge = "#"
+  let i = 0
+  while i < 2000
+    set huge to huge + "ffffffffff"
+    set i to i + 1
+  end
+  expect length of huge > 20000 to be yes
+  expect gc.is_valid_hex(huge) to be no
+  expect gc.try_parse_hex(huge).ok to be no
+  expect gc.parse_hex("  " + huge + "  ") to be {r: 0, g: 0, b: 0, a: 1}
+  let payload = "\u001b]0;pwn\u0007\u001b[2J\u0000\u001f\u007f\u0085\u009b\u2028\u2029\u00ad\u061c\u200b\u202e\u2066\ufeff\ufdd0\ufff0"
+  let cell = gc.tui_cell("#ffffff", payload, 8)
+  expect text.contains(cell, "\u001b]") to be no
+  expect text.contains(cell, "\u001b[2J") to be no
+  expect text.contains(cell, "\u0007") to be no
+  expect text.contains(cell, "\u0000") to be no
+  expect text.contains(cell, "\u202e") to be no
+  expect text.contains(cell, "\u2066") to be no
+  let rendered = gc.render_tui(["#ffffff"], {columns: 1, swatch_width: 4, show_labels: no})
+  expect text.contains(rendered, "\u001b]") to be no
+  let frame = gc.render_rbos_fb(["#ffffff"], {x: 0, y: 0, width: 8, padding: 0, gap: 0, swatch_width: 8, swatch_height: 2, columns: 1, show_labels: yes})
+  expect text.contains(frame.commands[3].text, "\u001b") to be no
+  expect text.contains(frame.commands[3].text, "#ffffff") to be yes
+end
+
+test "composited label contrast and exact visible command counts"
+  import gui_color as gc
+  let bg = "#f0f0f080"
+  let swatches = ["#00000000", "#00000010", "#00000080", "#ffffff20", "#ffffff80", "#101010ff"]
+  let i = 0
+  while i < length of swatches
+    let frame = gc.render_rbos_fb([swatches[i]], {x: 0, y: 0, width: 24, padding: 1, gap: 0, swatch_width: 8, swatch_height: 2, columns: 1, show_labels: yes, background: bg})
+    let flat = gc.blend(gc.blend(gc.parse_hex(swatches[i]), gc.parse_hex(bg)), gc.rgb(0, 0, 0))
+    let fg = gc.parse_hex(frame.commands[3].color)
+    expect gc.contrast(fg, flat) >= 4.5 to be yes
+    expect frame.visible_count to be 1
+    expect length of frame.commands to be 5
+    set i to i + 1
+  end
+  let away = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: 0, y: 0, width: 2, padding: 3, gap: 0, swatch_width: 4, swatch_height: 2, columns: 2, show_labels: yes})
+  expect away.count to be 2
+  expect away.visible_count to be 0
+  expect length of away.commands to be 3
+  expect gc.clamp_whole("x", 999, 0.25, 0.75) to be 1
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_alpha("x", -5) to be 0
+  expect gc.wrap_hue(1.5e308) >= 0 to be yes
+  expect gc.wrap_hue(1.5e308) < 360 to be yes
+  expect gc.wrap_hue(0 - 1.5e308) >= 0 to be yes
+  expect gc.wrap_hue(0 - 1.5e308) < 360 to be yes
+  expect gc.adjust_hue("#336699", 360 * 1000000001 + 30) to be gc.adjust_hue("#336699", 30)
+  expect gc.adjust_hue("#336699", 0 - (360 * 1000000001 + 30)) to be gc.adjust_hue("#336699", -30)
+  expect gc.adjust_hue("#336699", 1.5e308) to be gc.adjust_hue("#336699", gc.wrap_hue(1.5e308))
+end
+
+test "channel quantization equality tolerates half step and rejects full step"
+  import gui_color as gc
+  expect gc.color_eq(gc.hsl(0, 0, 0.5), "#808080") to be yes
+  expect gc.color_eq({r: 127.5, g: 127.5, b: 127.5, a: 1}, "#808080") to be yes
+  expect gc.color_eq("#808080", "#7f7f7f") to be no
+  expect gc.color_eq({r: 254.5, g: 0, b: 0, a: 1}, "#ff0000") to be yes
+  expect gc.color_eq({r: 254, g: 0, b: 0, a: 1}, "#ff0000") to be no
+  expect gc.color_eq({r: 255, g: 0, b: 0, a: 0.5}, "#ff000080") to be yes
+  expect gc.color_eq({r: 255, g: 0, b: 0, a: 0.5}, "#ff0000fe") to be no
+  let semi = gc.sanitize_layout({background: {r: 0, g: 0, b: 0, a: 0.5}, text_color: "#ffffff80"})
+  expect gc.color_eq(semi.background, "#00000080") to be yes
+  expect gc.color_eq(semi.text_color, "#ffffff80") to be yes
+end
+
+test "transparent swatch contrast is composited over layout background"
+  import gui_color as gc
+  let frame = gc.render_rbos_fb(["#00000010"], {x: 0, y: 0, width: 40, padding: 2, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: yes, background: "#ffffff"})
+  expect frame.commands[3].color to be "#000000"
+  let frame2 = gc.render_rbos_fb(["#ffffff10"], {x: 0, y: 0, width: 40, padding: 2, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: yes, background: "#000000"})
+  expect frame2.commands[3].color to be "#ffffff"
+  let cell = gc.tui_cell_on("#00000010", "x", 1, "#ffffff")
+  expect text.contains(cell, "\u001b[38;2;0;0;0m") to be yes
+end
+
+test "mixed and malformed color records are rejected"
+  import gui_color as gc
+  let mixed = {r: 255, g: 0, b: 0, h: 120, s: 1, l: 0.5, a: 1}
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(mixed, "#00ff00") to be {r: 0, g: 255, b: 0, a: 1}
+  let pal = gc.palette_colors([mixed, {r: 1, g: 2, b: 3, a: 1}, {h: 0, s: 1, l: 0.5, a: 1}, [1,2,3,0.5]])
+  expect length of pal to be 3
+  expect pal[0].r to be 1
+  expect pal[1].r to be 255
+  expect pal[2].a to be 0.5
+  let bad = {r: 1, g: 2}
+  expect gc.palette_colors([bad]) to be []
+  expect gc.color_or(bad, "#112233") to be {r: 17, g: 34, b: 51, a: 1}
+end
+
+test "visibility count excludes clipped swatches"
+  import gui_color as gc
+  let frame = gc.render_rbos_fb(["#ff0000", "#00ff00", "#0000ff"], {x: 0, y: 0, width: 10, padding: 1, gap: 1, swatch_width: 6, swatch_height: 2, columns: 3, show_labels: no})
+  expect frame.count to be 3
+  expect frame.visible_count to be 2
+  expect length of frame.commands to be 5
+  let frame2 = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: 0, y: 0, width: 2, padding: 5, gap: 1, swatch_width: 6, swatch_height: 2, columns: 1, show_labels: no})
+  expect frame2.count to be 2
+  expect frame2.visible_count to be 0
+  expect length of frame2.commands to be 3
+  let fully_offscreen = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: 0, y: 0, width: 20, padding: 30, gap: 1, swatch_width: 6, swatch_height: 2, columns: 2, show_labels: no})
+  expect fully_offscreen.count to be 2
+  expect fully_offscreen.visible_count to be 0
+  expect length of fully_offscreen.commands to be 3
+end
+
+test "extended Unicode format controls and partial color record hardening"
+  import gui_color as gc
+  let formats = "؀܏𝅳󠀁"
+  expect gc.sanitize_line("a" + formats + "b") to be "ab"
+  expect gc.tui_cell("#ffffff", "a" + formats + "b", 2) to be "\u001b[48;2;255;255;255m\u001b[38;2;0;0;0mab\u001b[0m"
+  expect gc.sanitize_color({r: 10, g: 20}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color({h: 120, s: 1}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color({a: 0.5}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color([1, 2, 3, 1, 99]) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.sanitize_color([1, 2, 3]) to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.sanitize_color([1, 2, 3, 0.5]) to be {r: 1, g: 2, b: 3, a: 0.5}
+  expect gc.sanitize_color({r: 1, g: 2, b: [], a: -5}) to be {r: 1, g: 2, b: 0, a: 0}
+end
+
+test "clamp fallbacks are validated to range"
+  import gui_color as gc
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -5) to be 0
+  expect gc.clamp_alpha("x", 999) to be 1
+  expect gc.clamp_alpha("x", -5) to be 0
+  expect gc.clamp_whole("x", 999, 0, 10) to be 10
+  expect gc.clamp_whole("x", -5, 0, 10) to be 0
+  expect gc.clamp_float("x", 999, 0, 10) to be 10
+  expect gc.clamp_float("x", -5, 0, 10) to be 0
+  expect gc.clamp_whole("x", 1e308, 0, 10) to be 10
+  expect gc.clamp_float("x", "bad", -3, 3) to be -3
+end
+
+test "semi-transparent contrast uses composited color over background"
+  import gui_color as gc
+  let dark_overlay = {r: 0, g: 0, b: 0, a: 0.1}
+  let fg = gc.readable_foreground_on(dark_overlay, "#ffffff")
+  expect fg to be {r: 0, g: 0, b: 0, a: 1}
+  // 10% black over white is very light; contrast vs white is low, vs black is high.
+  expect gc.contrast_on(dark_overlay, "#ffffff") > 1 to be yes
+  expect gc.contrast_on(dark_overlay, "#ffffff") < 2 to be yes
+  expect gc.contrast_on({r: 0, g: 0, b: 0, a: 0.1}, "#000000") < 1.1 to be yes
+  // A dark semi-transparent swatch on a light background should pick dark text.
+  let frame = gc.build_frame("rbos-fb", [dark_overlay], {width: 80, swatch_width: 20, swatch_height: 2, columns: 1, show_labels: yes, padding: 0, gap: 0, background: "#ffffff"})
+  let cmds = frame.commands
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].color to be "#000000"
+  // Light semi-transparent swatch on dark background should pick light text.
+  let frame_dark = gc.build_frame("rbos-fb", [{r: 255, g: 255, b: 255, a: 0.1}], {width: 80, swatch_width: 20, swatch_height: 2, columns: 1, show_labels: yes, padding: 0, gap: 0, background: "#000000"})
+  expect frame_dark.commands[3].color to be "#ffffff"
+  // Fully opaque dark on light still picks light text.
+  let frame_opaque = gc.build_frame("rbos-fb", ["#000000"], {width: 80, swatch_width: 20, swatch_height: 2, columns: 1, show_labels: yes, padding: 0, gap: 0, background: "#ffffff"})
+  expect frame_opaque.commands[3].color to be "#ffffff"
+end
+
+test "build_frame visibility clips offscreen swatches and reports visible_count"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
+  // Width 10 with 8px swatches, 2 columns: col0 at x=0 (visible), col1 at x=8 (partially visible).
+  // Both rows fit in height (2 rows * 1px = 2).
+  let narrow = gc.build_frame("rbos-fb", colors, {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 8, swatch_height: 1, columns: 2, show_labels: no})
+  expect narrow.total to be 4
+  expect narrow.count to be 4
+  expect narrow.visible_count to be 4
+  // Width 8 means col1 starts exactly at clip right edge (x=8) and is clipped.
+  let narrow_clip = gc.build_frame("rbos-fb", colors, {x: 0, y: 0, width: 8, padding: 0, gap: 0, swatch_width: 8, swatch_height: 1, columns: 2, show_labels: no})
+  expect narrow_clip.visible_count to be 2
+  let draw_count = 0
+  let i = 0
+  while i < length of narrow_clip.commands
+    let cmd = narrow_clip.commands[i]
+    if cmd.op == "fill_rect" and cmd.width == 8 and cmd.height == 1 then
+      set draw_count to draw_count + 1
+    end
+    set i to i + 1
+  end
+  expect draw_count to be 2
+  // Vertical clipping: height fits only first row.
+  let yclip = gc.build_frame("rbos-fb", ["#111111", "#222222", "#333333", "#444444"], {x: 0, y: 0, width: 40, padding: 0, gap: 0, swatch_width: 10, swatch_height: 2, columns: 2, show_labels: no})
+  expect yclip.visible_count to be 4
+  // Swatch starts at clip right edge (x == clip_right) -> not visible
+  let at_edge = gc.build_frame("rbos-fb", ["#111111", "#222222"], {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 10, swatch_height: 2, columns: 2, show_labels: no})
+  expect at_edge.visible_count to be 1
+  // Padding pushes content outside narrow frame width.
+  let padded_out = gc.build_frame("rbos-fb", ["#111111", "#222222"], {x: 0, y: 0, width: 12, padding: 10, gap: 0, swatch_width: 10, swatch_height: 2, columns: 2, show_labels: no})
+  expect padded_out.visible_count to be 1
+  // Zero-width frame shows nothing.
+  let zero_w = gc.build_frame("rbos-fb", ["#111111"], {x: 0, y: 0, width: 0, padding: 0, gap: 0, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: no})
+  expect zero_w.visible_count to be 0
+  expect length of zero_w.commands to be 0
+end
+
+test "strict color shape validation rejects ambiguous mixed records and bad lists"
+  import gui_color as gc
+  let mixed = {r: 255, g: 0, b: 0, h: 120, s: 1, l: 0.5}
+  expect gc.try_parse_hex(mixed).ok to be no
+  expect gc.is_color(mixed) to be no
+  expect gc.sanitize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(mixed, "#00ff00") to be {r: 0, g: 255, b: 0, a: 1}
+  let pal = gc.palette_colors([mixed, "#ff0000", {r: 0, g: 0, b: 255}, {h: 120, s: 1, l: 0.5}])
+  expect length of pal to be 3
+  expect pal[0].r to be 255
+  expect pal[1].b to be 255
+  expect pal[2].g to be 255
+  let ambiguous_alpha = {r: 10, g: 20, b: 30, a: 0.2, alpha: 0.8}
+  expect gc.is_color(ambiguous_alpha) to be no
+  expect gc.sanitize_color(ambiguous_alpha) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color({h: 120, s: 1, l: 0.5, a: 0.5}).a to be 0.5
+  expect gc.normalize_color([1, 2]) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color([1, 2, 3, 4, 5]) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or("not-a-color", mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or("not-a-color", "#123456").r to be 18
+end
+
+test "color_field preserves alpha and sanitizes invalid layout colors"
+  import gui_color as gc
+  let lay = gc.sanitize_layout({background: "#11223380", text_color: {r: 10, g: 20, b: 30, a: 0.5}, width: 100})
+  expect lay.background to be "#11223380"
+  expect lay.text_color to be "#0a141e80"
+  let bad = gc.sanitize_layout({background: "nope", text_color: {r: 1, g: 2, b: 3, h: 4, s: 1, l: 0.5}})
+  expect bad.background to be "#101418"
+  expect bad.text_color to be "#ffffff"
+end
+
+test "color equality tolerates quantized conversions but rejects distinct values"
+  import gui_color as gc
+  let a = {r: 10, g: 20, b: 30, a: 0.5}
+  let b = gc.parse_hex(gc.to_hex_alpha(a))
+  expect gc.color_eq(a, b) to be yes
+  expect gc.color_eq("#ffffff", "#fffffe") to be no
+  expect gc.color_eq("#000000", "#000001") to be no
+  expect gc.color_eq("not-a-color", "#000000") to be no
+  expect gc.color_eq("not-a-color", "also-bad") to be no
+  expect gc.colors_equal(gc.rgb(1, 2, 3), gc.rgb(1, 2, 3)) to be yes
+end
+
+test "TUI sanitization strips control chars and respects display width"
+  import gui_color as gc
+  let cell = gc.tui_cell("#336699", "A\nB\tC", 6)
+  expect (text.contains(cell, "\n")) to be no
+  expect (text.contains(cell, "\t")) to be no
+  let fitted = gc.tui_cell("#336699", "🙂🙂ok", 5)
+  expect (text.grapheme_count(fitted) > 0) to be yes
+  let swatch = gc.tui_swatch("#336699", 4)
+  expect (text.contains(swatch, "\u001b[48;2;51;102;153m")) to be yes
+  let narrow = gc.render_tui(["#ff0000", "#00ff00"], {swatch_width: 2, show_labels: no, columns: 2, gap: 0})
+  expect (text.contains(narrow, "\n")) to be no
+end
+
+test "hex parsing rejects overlong input early and handles bounded values"
+  import gui_color as gc
+  let long_text = "#ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  let longer = long_text + long_text + long_text + long_text + long_text
+  let very_long = longer + longer + longer + longer + longer
+  expect gc.is_valid_hex(very_long) to be no
+  expect gc.try_parse_hex(very_long).ok to be no
+  expect gc.parse_hex(very_long) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.is_valid_hex("   #ABCDEF   ") to be yes
+  expect gc.is_valid_hex("0xabcdef") to be yes
+  expect gc.is_valid_hex("0xabcdeg") to be no
+end
+
+test "adjust_hue uses finite modulo and keeps alpha"
+  import gui_color as gc
+  let c = gc.rgba(255, 0, 0, 0.25)
+  expect gc.adjust_hue(c, 360).a to be 0.25
+  expect gc.adjust_hue(c, 720).r to be 255
+  expect gc.adjust_hue(c, -360).r to be 255
+  let big = gc.adjust_hue(c, 1e308)
+  expect big.a to be 0.25
+  expect big.r >= 0 to be yes
+  expect big.r <= 255 to be yes
+end
+
+test "sanitize_hsla rejects mixed RGB keys and conflicting alpha aliases"
+  import gui_color as gc
+  let mixed = {r: 255, g: 0, b: 0, h: 120, s: 1, l: 0.5, a: 1}
+  expect gc.sanitize_hsla(mixed) to be {h: 0, s: 0, l: 0, a: 1}
+  expect gc.hsla_to_rgba(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  let conflicting = {h: 120, s: 1, l: 0.5, a: 0.5, alpha: 0.9}
+  expect gc.sanitize_hsla(conflicting) to be {h: 0, s: 0, l: 0, a: 1}
+  expect gc.sanitize_hsla({h: 120, s: 1, l: 0.5, a: 0.5, alpha: 0.5}).h to be 120
+  expect gc.sanitize_hsla({h: 120, s: 1, l: 0.5}).a to be 1
+end
+
+test "review regressions clamp fallback bounds and transparent foreground"
+  import gui_color as gc
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -5) to be 0
+  expect gc.clamp_whole("x", -5, 0, 10) to be 0
+  expect gc.clamp_whole("x", 999, 0, 10) to be 10
+  expect gc.clamp_float("x", 999, 0, 10) to be 10
+  expect gc.clamp_float("x", -5, 0, 10) to be 0
+  expect gc.clamp_float("x", "bad", 0, 10) to be 0
+  expect gc.clamp_whole("x", "bad", 0, 10) to be 0
+  let dark_semi = {r: 0, g: 0, b: 0, a: 0.1}
+  let fg = gc.readable_foreground_on(dark_semi, "#ffffff")
+  expect gc.contrast(fg, gc.blend(dark_semi, "#ffffff")) >= 4.5 to be yes
+  let fg_dark_base = gc.readable_foreground_on({r: 255, g: 255, b: 255, a: 0.1}, "#000000")
+  expect gc.contrast(fg_dark_base, gc.blend({r: 255, g: 255, b: 255, a: 0.1}, "#000000")) >= 4.5 to be yes
+  let frame = gc.render_rbos_fb(["#00000019"], {width: 20, padding: 1, swatch_width: 8, swatch_height: 2, columns: 1, show_labels: yes, background: "#ffffff"})
+  expect frame.visible_count to be 1
+  expect frame.commands[3].color to be "#000000"
+  let semi_layout = {width: 20, padding: 1, swatch_width: 8, swatch_height: 2, columns: 1, show_labels: yes, background: "#ffffff", text_color: "#00000080"}
+  let frame_text = gc.render_rbos_fb(["#ffffff"], semi_layout)
+  expect frame_text.visible_count to be 1
+  expect frame_text.commands[3].color to be "#000000"
+end
+
+test "review regressions visibility clipping and strict mixed shapes"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff"]
+  let clipped = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 4, swatch_height: 2, columns: 4, show_labels: no})
+  expect clipped.count to be 4
+  expect clipped.total to be 4
+  expect clipped.visible_count to be 3
+  expect length of clipped.commands to be 6
+  expect clipped.commands[2].color to be "#ff0000"
+  expect clipped.commands[3].color to be "#00ff00"
+  expect clipped.commands[4].color to be "#0000ff"
+  let none = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 2, padding: 2, gap: 0, swatch_width: 4, swatch_height: 2, columns: 4, show_labels: no})
+  expect none.visible_count to be 0
+  expect length of none.commands to be 3
+  let mixed = {r: 255, g: 0, b: 0, h: 120, s: 1, l: 0.5}
+  expect gc.palette_colors([mixed, "#00ff00"]) to be [{r: 0, g: 255, b: 0, a: 1}]
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(mixed, "#112233") to be {r: 17, g: 34, b: 51, a: 1}
+  expect gc.parse_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or("#zzzzzz", mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  let partial = {r: 255, b: 0}
+  expect gc.palette_colors([partial]) to be []
+  expect gc.normalize_color(partial) to be {r: 0, g: 0, b: 0, a: 1}
+  let bad_list = [10, 20]
+  expect gc.palette_colors([bad_list, [1, 2, 3]]) to be [{r: 1, g: 2, b: 3, a: 1}]
+  expect gc.normalize_color(bad_list) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(bad_list, [4, 5, 6, 0.5]) to be {r: 4, g: 5, b: 6, a: 0.5}
+  expect gc.color_eq("zzz", "zzz") to be no
+  expect gc.color_eq({r: 0, g: 0, b: 0, a: 1}, "zzz") to be no
+  let ambiguous_alpha = {r: 1, g: 2, b: 3, a: 0.1, alpha: 0.9}
+  expect gc.palette_colors([ambiguous_alpha]) to be []
+  expect gc.normalize_color(ambiguous_alpha) to be {r: 0, g: 0, b: 0, a: 1}
+end
+
+test "review regressions color field preserves alpha and parse bounds"
+  import gui_color as gc
+  let layout = gc.sanitize_layout({background: "#11223380", text_color: {r: 10, g: 20, b: 30, alpha: 0.5}})
+  expect layout.background to be "#11223380"
+  expect layout.text_color to be "#0a141e80"
+  let long_hex = "#" + "0123456789abcdef0123456789abcdef0123456789abcdef"
+  expect gc.is_valid_hex(long_hex) to be no
+  expect gc.try_parse_hex(long_hex).ok to be no
+  expect gc.parse_hex(long_hex) to be {r: 0, g: 0, b: 0, a: 1}
+  let dirty = gc.sanitize_line("ok\u001b[31m\u0007\u202ebad")
+  expect dirty to be "ok [31m bad"
+  expect gc.fit_cell_text("🙂a", 2) to be "🙂"
+  expect gc.fit_cell_text("中a", 2) to be "中"
+end
+
+test "alpha alias ranges and partial mixed shapes stay strict"
+  import gui_color as gc
+  let near_invalid = {r: 10, g: 20, b: 30, a: 1, alpha: 1.001}
+  expect gc.is_color(near_invalid) to be no
+  expect gc.palette_colors([near_invalid]) to be []
+  expect gc.normalize_color(near_invalid) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(near_invalid, "#102030") to be {r: 16, g: 32, b: 48, a: 1}
+  expect gc.sanitize_color(near_invalid) to be {r: 0, g: 0, b: 0, a: 1}
+  let negative_invalid = {r: 10, g: 20, b: 30, a: 0, alpha: -0.001}
+  expect gc.palette_colors([negative_invalid]) to be []
+  expect gc.color_eq(negative_invalid, "#0a141e00") to be no
+  let hsl_invalid = {h: 120, s: 1, l: 0.5, a: 1, alpha: 1.001}
+  expect gc.palette_colors([hsl_invalid]) to be []
+  expect gc.sanitize_hsla(hsl_invalid) to be {h: 0, s: 0, l: 0, a: 1}
+  let partial_mixed = {r: 255, g: 0, b: 0, h: 200}
+  expect gc.is_color(partial_mixed) to be no
+  expect gc.palette_colors([partial_mixed]) to be []
+  expect gc.normalize_color(partial_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  let only_alpha = {r: 10, g: 20, b: 30, a: nothing, alpha: 0.25}
+  expect gc.palette_colors([only_alpha])[0].a to be 0.25
+  expect gc.is_color(only_alpha) to be no
+end
+
+test "clamp fallback bounds, composited contrast, and clipped visibility edges"
+  import gui_color as gc
+  expect gc.clamp_float("x", 1.5e308, -2, 2) to be 2
+  expect gc.clamp_float("x", 0 - 1.5e308, -2, 2) to be -2
+  expect gc.clamp_whole("x", 42, 3, 2) to be 3
+  expect gc.clamp_whole("x", -42, 2, 3) to be 2
+  expect gc.clamp_whole("x", nothing, 0, 10) to be 0
+  let dark = {r: 0, g: 0, b: 0, a: 0.05}
+  expect gc.readable_foreground_on(dark, "#ffffff") to be {r: 0, g: 0, b: 0, a: 1}
+  let light = {r: 255, g: 255, b: 255, a: 0.05}
+  expect gc.readable_foreground_on(light, "#000000") to be {r: 255, g: 255, b: 255, a: 1}
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffffff", "#112233"]
+  let edge = gc.render_rbos_fb(colors, {x: -4, y: 0, width: 4, padding: 0, gap: 0, swatch_width: 4, swatch_height: 1, columns: 5, show_labels: no})
+  expect edge.count to be 5
+  expect edge.visible_count to be 1
+  expect length of edge.commands to be 4
+  expect edge.commands[2].color to be "#ff0000"
+  let none = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 4, padding: 5, gap: 0, swatch_width: 4, swatch_height: 1, columns: 5, show_labels: yes})
+  expect none.visible_count to be 0
+  expect length of none.commands to be 3
+end
+
+test "adversarial clamp fallbacks are always in range"
+  import gui_color as gc
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -999) to be 0
+  expect gc.clamp_channel("x", 1.5e308) to be 255
+  expect gc.clamp_alpha("x", 999) to be 1
+  expect gc.clamp_alpha("x", -999) to be 0
+  expect gc.clamp_unit("x", 999) to be 1
+  expect gc.clamp_unit("x", -999) to be 0
+  expect gc.clamp_float("x", 999, 0, 10) to be 10
+  expect gc.clamp_float("x", -999, 0, 10) to be 0
+  expect gc.clamp_float(nothing, 999, 0, 10) to be 10
+  expect gc.clamp_whole("x", 999, 0, 10) to be 10
+  expect gc.clamp_whole("x", -5, 0, 10) to be 0
+  expect gc.clamp_whole("x", 1.5e308, 0, 255) to be 255
+  expect gc.clamp_whole(nothing, -5, 0, 10) to be 0
+  expect gc.clamp_whole(5.9, 999, 0, 10) to be 5
+  expect gc.clamp_float(nothing, 999, 0, 10) to be 10
+  expect gc.clamp_whole(nothing, -5, 0, 10) to be 0
+  expect gc.clamp_channel(nothing, 999) to be 255
+end
+
+test "semi-transparent swatch contrast uses composited background"
+  import gui_color as gc
+  let dark_sw = {r: 0, g: 0, b: 0, a: 0.05}
+  let frame = gc.render_rbos_fb([dark_sw], {x: 0, y: 0, width: 40, padding: 2, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: yes, background: "#ffffff"})
+  expect frame.commands[3].color to be "#000000"
+  let light_sw = {r: 255, g: 255, b: 255, a: 0.05}
+  let frame2 = gc.render_rbos_fb([light_sw], {x: 0, y: 0, width: 40, padding: 2, swatch_width: 10, swatch_height: 2, columns: 1, show_labels: yes, background: "#000000"})
+  expect frame2.commands[3].color to be "#ffffff"
+  let mid = {r: 0, g: 0, b: 0, a: 0.5}
+  let fg = gc.readable_foreground_on(mid, "#ffffff")
+  let composited = gc.blend(mid, "#ffffff")
+  expect gc.contrast(fg, composited) >= gc.contrast({r: 255, g: 255, b: 255, a: 1}, composited) to be yes
+  expect gc.readable_foreground_on(mid, "#000000") to be {r: 255, g: 255, b: 255, a: 1}
+end
+
+test "visibility metadata excludes clipped offscreen swatches"
+  import gui_color as gc
+  let colors = ["#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff", "#ff00ff"]
+  let frame = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 40, padding: 2, gap: 1, swatch_width: 8, swatch_height: 2, columns: 2, show_labels: yes})
+  expect frame.total to be 6
+  expect frame.count to be 6
+  expect frame.visible_count to be 6
+  // width 11, padding 2: col0 x=2 right=10 visible, col1 x=11 right=19 clipped (x < clip_right is false)
+  let narrow = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 11, padding: 2, gap: 1, swatch_width: 8, swatch_height: 2, columns: 2, show_labels: yes})
+  expect narrow.total to be 6
+  expect narrow.count to be 6
+  expect narrow.visible_count to be 3
+  expect length of narrow.commands to be 2 + narrow.visible_count * 2 + 1
+  // width 5, padding 5: col0 x=5 == clip_right, fully clipped
+  let tiny = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 5, padding: 5, gap: 1, swatch_width: 8, swatch_height: 2, columns: 2, show_labels: no})
+  expect tiny.visible_count to be 0
+  expect length of tiny.commands to be 3
+  let yclip = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 100, padding: 1, gap: 0, swatch_width: 8, swatch_height: 2, columns: 3, show_labels: no})
+  expect yclip.visible_count to be 6
+  let ytiny = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 100, padding: 1, gap: 0, swatch_width: 8, swatch_height: 0, columns: 3, show_labels: no})
+  expect ytiny.visible_count to be 0
+  // swatch placed entirely left of clip (negative position relative to clip)
+  let offx = gc.render_rbos_fb(["#ff0000"], {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 8, swatch_height: 2, columns: 1, show_labels: no})
+  expect offx.visible_count to be 1
+end
+
+test "mixed and malformed color shapes rejected deterministically"
+  import gui_color as gc
+  let mixed = {r: 10, g: 20, b: 30, h: 120, s: 1, l: 0.5, a: 1}
+  expect gc.is_color(mixed) to be no
+  expect gc.normalize_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.parse_color(mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.palette_colors([mixed, "#aabbcc"]) to be [{r: 170, g: 187, b: 204, a: 1}]
+  expect gc.color_or(mixed, "#112233") to be {r: 17, g: 34, b: 51, a: 1}
+  expect gc.color_or(mixed, mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  let partial_rgb = {r: 10, g: 20}
+  expect gc.normalize_color(partial_rgb) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.palette_colors([partial_rgb]) to be []
+  let partial_hsl = {h: 10, s: 1}
+  expect gc.normalize_color(partial_hsl) to be {r: 0, g: 0, b: 0, a: 1}
+  let mixed_alpha = {r: 10, g: 20, b: 30, a: 0.1, alpha: 0.9}
+  expect gc.normalize_color(mixed_alpha) to be {r: 0, g: 0, b: 0, a: 1}
+  let bad_list = [1, "x", 3]
+  expect gc.palette_colors([bad_list]) to be []
+  expect gc.normalize_color(bad_list) to be {r: 0, g: 0, b: 0, a: 1}
+  let short = [1, 2]
+  expect gc.normalize_color(short) to be {r: 0, g: 0, b: 0, a: 1}
+  let bad_alpha_nan = {r: 1, g: 2, b: 3, a: "nan"}
+  expect gc.normalize_color(bad_alpha_nan) to be {r: 0, g: 0, b: 0, a: 1}
+  let bad_hsl = {h: "nan", s: 1, l: 0.5}
+  expect gc.normalize_color(bad_hsl) to be {r: 0, g: 0, b: 0, a: 1}
+  let huge = {r: 999999999999999999999999999999999999999, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(huge) to be {r: 255, g: 0, b: 0, a: 1}
+end
+
+test "color field preserves alpha and layout sanitization keeps alpha"
+  import gui_color as gc
+  expect gc.color_field({r: 1, g: 2, b: 3, a: 0.5}, "#000000") to be "#01020380"
+  expect gc.color_field("#11223380", "#000000") to be "#11223380"
+  expect gc.color_field("not-a-color", "#11223340") to be "#11223340"
+  let lay = gc.sanitize_layout({background: "#ffffff80", text_color: "#00000040"})
+  expect lay.background to be "#ffffff80"
+  expect lay.text_color to be "#00000040"
+  let bad = gc.sanitize_layout({background: "nope", text_color: 5})
+  expect bad.background to be "#101418"
+  expect bad.text_color to be "#ffffff"
+end
+
+test "bounded hex parsing and control-char sanitization"
+  import gui_color as gc
+  expect gc.try_parse_hex("#ffffffffffffffffffffffffffffffffffffffff").ok to be no
+  expect gc.try_parse_hex("0x123456789abcdef0123456789").ok to be no
+  expect gc.is_valid_hex("#12") to be no
+  expect gc.is_valid_hex("#12345") to be no
+  expect gc.parse_hex("#fff") to be {r: 255, g: 255, b: 255, a: 1}
+  expect gc.parse_hex("  #0f08  ") to be {r: 0, g: 255, b: 0, a: 0.5333333333333333}
+  expect gc.sanitize_line("ok\u0001\u0002\u001b[2Jbad") to be "ok   [2Jbad"
+  let rendered = gc.render_tui(["#000000"], {columns: 1, swatch_width: 2, gap: 0, show_labels: yes})
+  expect text.contains(rendered, "#000000") to be yes
+  let c = gc.tui_cell("#112233", "A\u0007B\tC\nD", 8)
+  expect text.contains(c, "\u0007") to be no
+  expect text.contains(c, "\n") to be no
+  expect text.contains(c, "\t") to be no
+end
+
+test "numeric edge cases finite and modulo safe"
+  import gui_color as gc
+  expect gc.is_finite_number(1.5e308) to be yes
+  expect gc.wrap_hue(-1) to be 359
+  expect gc.wrap_hue(721) to be 1
+  expect gc.wrap_hue(1000000001) to be 281
+  expect gc.wrap_hue(-1000000001) to be 79
+  expect gc.clamp_whole(1e30, 0, 0, 10) to be 10
+  expect gc.clamp_whole(-1e30, 0, 0, 10) to be 0
+  expect gc.clamp_float(1.5e308, 0, 0, 255) to be 255
+  expect gc.clamp_float(-1.5e308, 0, 0, 255) to be 0
+  expect gc.clamp_channel(1.5e308, 0) to be 255
+  expect gc.clamp_alpha(1.5e308, 1) to be 1
+end
+
+test "review edge hardening clamp and finite numeric invariants"
+  import gui_color as gc
+  expect gc.clamp_channel("x", 999) to be 255
+  expect gc.clamp_channel("x", -999) to be 0
+  expect gc.clamp_alpha("x", 999) to be 1
+  expect gc.clamp_alpha("x", -999) to be 0
+  expect gc.clamp_unit("x", 1.5e308) to be 1
+  expect gc.clamp_unit("x", -1.5e308) to be 0
+  expect gc.clamp_float("x", 999, -10, 10) to be 10
+  expect gc.clamp_float("x", -999, -10, 10) to be -10
+  expect gc.clamp_float("x", 10, 5, 1) to be 5
+  expect gc.clamp_float("x", 0, 5, 1) to be 1
+  expect gc.clamp_whole("x", 999, 0, 10) to be 10
+  expect gc.clamp_whole("x", -999, 0, 10) to be 0
+  expect gc.clamp_whole("x", 4.9, 0, 10) to be 4
+  expect gc.clamp_whole("x", -0.1, 0, 10) to be 0
+  expect gc.is_finite_number(1.7976931348623157e308) to be yes
+  expect gc.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gc.is_finite_number("nan") to be no
+  expect gc.wrap_hue(360 * 1000000001 + 359) to be 359
+  expect gc.wrap_hue(0 - (360 * 1000000001 + 1)) to be 359
+  expect gc.wrap_hue(1.5e308) >= 0 to be yes
+  expect gc.wrap_hue(1.5e308) < 360 to be yes
+  expect gc.wrap_hue(-1.5e308) >= 0 to be yes
+  expect gc.wrap_hue(-1.5e308) < 360 to be yes
+  expect gc.abs_diff(1.5e308, -1.5e308) > 0 to be yes
+  expect gc.abs_diff(1.5e308, -1.5e308) <= 1.7976931348623157e308 to be yes
+end
+
+test "review edge hardening composited contrast over translucent layout"
+  import gui_color as gc
+  let backgrounds = ["#ffffff", "#000000", "#ffffff80", "#00000080", "#808080"]
+  let swatches = ["#00000000", "#00000019", "#00000080", "#ffffff19", "#ffffff80", "#336699", "#ff0000"]
+  let b = 0
+  while b < length of backgrounds
+    let background = backgrounds[b]
+    let colors = gc.palette_colors(swatches)
+    let frame = gc.render_rbos_fb(colors, {x: 0, y: 0, width: 200, padding: 1, gap: 0, swatch_width: 8, swatch_height: 2, columns: 10, show_labels: yes, background: background})
+    expect frame.visible_count to be length of colors
+    let i = 0
+    while i < length of colors
+      let flattened = gc.blend(gc.blend(colors[i], gc.parse_hex(background)), gc.rgb(0, 0, 0))
+      let label_color = gc.parse_hex(frame.commands[3 + i * 2].color)
+      expect gc.contrast(label_color, flattened) >= 4.5 to be yes
+      set i to i + 1
+    end
+    set b to b + 1
+  end
+  let low = {r: 0, g: 0, b: 0, a: 0.02}
+  expect gc.readable_foreground_on(low, "#ffffff") to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.readable_foreground_on(low, "#000000") to be {r: 255, g: 255, b: 255, a: 1}
+  let on_white = gc.tui_cell_on(low, "AB", 4, "#ffffff")
+  expect text.contains(on_white, "\u001b[38;2;0;0;0m") to be yes
+  expect on_white to be "\u001b[48;2;0;0;0m\u001b[38;2;0;0;0mAB  \u001b[0m"
+end
+
+test "review edge hardening visibility metadata and emitted clips"
+  import gui_color as gc
+  let palette = []
+  let i = 0
+  while i < 64
+    set palette to push(palette, "#123456")
+    set i to i + 1
+  end
+  let wide = gc.render_rbos_fb(palette, {x: -3, y: 2, width: 17, padding: 1, gap: 1, swatch_width: 5, swatch_height: 2, columns: 32, show_labels: yes})
+  expect wide.total to be 64
+  expect wide.count to be 64
+  expect wide.visible_count > 0 to be yes
+  expect wide.visible_count < 64 to be yes
+  let rects = 0
+  let labels = 0
+  let j = 2
+  let clip_left = wide.commands[1].x
+  let clip_top = wide.commands[1].y
+  let clip_right = clip_left + wide.commands[1].width
+  let clip_bottom = clip_top + wide.commands[1].height
+  let command_count = length of wide.commands
+  while j < command_count - 1
+    let cmd = wide.commands[j]
+    if cmd.op == "fill_rect" then
+      set rects to rects + 1
+      expect cmd.x < clip_right and cmd.x + cmd.width > clip_left to be yes
+      expect cmd.y < clip_bottom and cmd.y + cmd.height > clip_top to be yes
+    end
+    if cmd.op == "draw_text" then
+      set labels to labels + 1
+    end
+    set j to j + 1
+  end
+  expect rects to be wide.visible_count
+  expect labels to be wide.visible_count
+  expect length of wide.commands to be 2 + wide.visible_count * 2 + 1
+  let none = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: 10, y: 10, width: 4, padding: 5, gap: 1, swatch_width: 8, swatch_height: 2, columns: 2, show_labels: yes})
+  expect none.visible_count to be 0
+  expect length of none.commands to be 3
+  let zero = gc.render_rbos_fb(["#ff0000"], {x: 0, y: 0, width: 40, padding: 0, swatch_width: 4, swatch_height: 0, columns: 1, show_labels: yes})
+  expect zero.visible_count to be 0
+  expect length of zero.commands to be 0
+end
+
+test "review edge hardening strict shapes field alpha and equality"
+  import gui_color as gc
+  let all_mixed = {r: 10, g: 20, b: 30, a: 1, h: 120, s: 1, l: 0.5}
+  let partial_mixed = {h: 120, s: 1, l: 0.5, r: 10}
+  let hsl_partial = {r: 10, g: 20, b: 30, h: 120}
+  let alias_conflict = {r: 10, g: 20, b: 30, a: 0.25, alpha: 0.75}
+  let alias_bad = {r: 10, g: 20, b: 30, a: 0.25, alpha: 2}
+  expect gc.palette_colors([all_mixed, partial_mixed, hsl_partial, alias_conflict, alias_bad]) to be []
+  expect gc.normalize_color(all_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(partial_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(hsl_partial) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(alias_conflict) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(all_mixed, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.color_or(alias_conflict, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  let valid_alias = {r: 1, g: 2, b: 3, a: 0.5, alpha: 0.5}
+  expect gc.palette_colors([valid_alias]) to be [{r: 1, g: 2, b: 3, a: 0.5}]
+  expect gc.is_color(valid_alias) to be yes
+  expect gc.color_field(valid_alias, "#000000") to be "#01020380"
+  expect gc.color_field(alias_conflict, "#01020340") to be "#01020340"
+  expect gc.sanitize_layout({background: alias_conflict, text_color: "#ffffff80"}).background to be "#101418"
+  expect gc.color_eq(valid_alias, "#01020380") to be yes
+  expect gc.color_eq(alias_conflict, "#01020380") to be no
+  expect gc.color_eq({r: 1, g: 2, b: 3, a: 0.5}, {r: 1.4, g: 2.4, b: 3.4, a: 0.502}) to be yes
+  expect gc.color_eq({r: 1, g: 2, b: 3, a: 0.5}, {r: 1.6, g: 2, b: 3, a: 0.5}) to be no
+end
+
+test "review edge hardening text sanitization display width and bounded hex"
+  import gui_color as gc
+  import text
+  let payload = "A\u0000\u0001\u001b[31mB\u0007\u007f\u0085\u009bC\u202e\u200b\u2028\u2029\ufeff\ufdd0\ufff0\u2066D"
+  let clean = gc.sanitize_line(payload)
+  expect clean to be "A   [31mB    C  D"
+  expect text.contains(clean, "\u001b") to be no
+  expect text.contains(clean, "\u202e") to be no
+  expect text.contains(clean, "\u2066") to be no
+  expect gc.fit_cell_text("中中中", 5) to be "中中 "
+  expect gc.fit_cell_text("a\u0301🙂中", 3) to be "a\u0301🙂"
+  expect gc.fit_cell_text("🙂a", 2) to be "🙂"
+  expect gc.fit_cell_text("x", 0) to be ""
+  let huge = "#"
+  let i = 0
+  while i < 500
+    set huge to huge + "ffffffff"
+    set i to i + 1
+  end
+  expect gc.try_parse_hex(huge).ok to be no
+  expect gc.is_valid_hex("  #aBcDeF  ") to be yes
+  expect gc.parse_hex("  0xAbCdEf  ") to be {r: 171, g: 205, b: 239, a: 1}
+  expect gc.try_parse_hex(" #abcd ").ok to be yes
+  expect gc.try_parse_hex(" #abcde ").ok to be no
+end
+
+test "gui-002 final regression clamps fallbacks modulo and strict shapes"
+  import gui_color as gc
+  expect gc.clamp_channel("x", 1e308) to be 255
+  expect gc.clamp_channel("x", -1e308) to be 0
+  expect gc.clamp_whole("x", 1.5e308, 0, 10) to be 10
+  expect gc.clamp_whole("x", -1.5e308, 0, 10) to be 0
+  expect gc.clamp_float("x", 1.5e308, 0, 10) to be 10
+  expect gc.clamp_float("x", -1.5e308, 0, 10) to be 0
+  expect gc.clamp_whole("x", 8, 10, 0) to be 8
+  expect gc.wrap_hue(1e12) to be gc.wrap_hue(1e12 + 360)
+  let all_mixed = {r: 1, g: 2, b: 3, h: 120, s: 1, l: 0.5, a: 1}
+  expect gc.parse_color(all_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.normalize_color(all_mixed) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.color_or(all_mixed, "#010203") to be {r: 1, g: 2, b: 3, a: 1}
+  expect gc.palette_colors([all_mixed]) to be []
+  expect gc.color_eq(all_mixed, "#010203") to be no
+  expect gc.parse_color({r: 1, g: 2, b: 3, a: 0.1, alpha: 0.9}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.parse_color({h: 120, s: 1, l: "x"}) to be {r: 0, g: 0, b: 0, a: 1}
+  expect gc.parse_color({h: 120, s: 1, l: 0.5, a: 0.25}) to be gc.hsla_to_rgba({h: 120, s: 1, l: 0.5, a: 0.25})
+end
+
+test "gui-002 final regression composited contrast clipped visibility and bounded labels"
+  import gui_color as gc
+  import text
+  let dark_low = {r: 0, g: 0, b: 0, a: 0.02}
+  expect gc.readable_foreground_on(dark_low, "#ffffff") to be {r: 0, g: 0, b: 0, a: 1}
+  let translucent_bg_frame = gc.render_rbos_fb([dark_low], {width: 40, background: "#ffffffe0", swatch_width: 6, swatch_height: 1, show_labels: yes, padding: 0, gap: 0, columns: 1})
+  expect translucent_bg_frame.commands[3].op to be "draw_text"
+  expect translucent_bg_frame.commands[3].color to be "#000000"
+  let boundary = gc.render_rbos_fb(["#ff0000", "#00ff00", "#0000ff"], {x: 0, y: 0, width: 10, padding: 0, gap: 0, swatch_width: 5, swatch_height: 1, columns: 3, show_labels: no})
+  expect boundary.total to be 3
+  expect boundary.visible_count to be 2
+  expect length of boundary.commands to be 5
+  expect boundary.commands[3].color to be "#00ff00"
+  let left_edge = gc.render_rbos_fb(["#ff0000", "#00ff00"], {x: -5, y: 0, width: 5, padding: 0, gap: 0, swatch_width: 5, swatch_height: 1, columns: 2, show_labels: no})
+  expect left_edge.total to be 2
+  expect left_edge.visible_count to be 1
+  expect length of left_edge.commands to be 4
+  expect left_edge.commands[2].color to be "#ff0000"
+  let injected = gc.tui_cell("#000000", "A\u001b]0;pwn\u0007\u0085B\u202eC", 8)
+  expect text.contains(injected, "\u001b]") to be no
+  expect text.contains(injected, "\u0007") to be no
+  expect text.contains(injected, "\u202e") to be no
+  expect text.contains(injected, "A ") to be yes
+  let huge_prefix = "#"
+  let huge_hex = "0x"
+  let k = 0
+  while k < 3000
+    set huge_prefix to huge_prefix + "f"
+    set huge_hex to huge_hex + "F"
+    set k to k + 1
+  end
+  expect gc.try_parse_hex(huge_prefix).ok to be no
+  expect gc.try_parse_hex(huge_hex).ok to be no
+  expect gc.parse_hex(huge_prefix) to be {r: 0, g: 0, b: 0, a: 1}
+end
