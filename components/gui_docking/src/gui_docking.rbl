@@ -1,0 +1,2861 @@
+import text
+import json
+
+module gui_docking
+  export max_depth_limit
+  export max_nodes_limit
+  export max_safe_text_length_value
+  export max_fb_dimension_value
+  export max_fb_pixels_value
+  export sanitize_color
+  export is_color
+  export default_pane_min_width
+  export default_pane_min_height
+  export default_divider
+  export is_finite_number
+  export safe_text
+  export sanitize_line
+  export text_width
+  export truncate_text
+  export fit_text
+  export spaces
+  export clamp_whole
+  export clamp_float
+  export min_value
+  export max_value
+  export normalize_orientation
+  export pane
+  export pane_with
+  export split
+  export split_with
+  export split_horizontal
+  export split_vertical
+  export default_layout
+  export normalize_node
+  export normalize_tree
+  export node_kind
+  export node_children
+  export find_node
+  export find_pane
+  export find_split
+  export node_ids
+  export pane_ids
+  export split_ids
+  export pane_count
+  export split_count
+  export node_count
+  export node_min_width
+  export node_min_height
+  export min_size
+  export fits_rect
+  export set_ratio
+  export set_divider
+  export set_orientation
+  export set_min_size
+  export set_title
+  export swap_children
+  export sanitize_rect
+  export split_sizes
+  export compute_layout
+  export pane_rect
+  export splitter_rect
+  export pane_at
+  export splitter_at
+  export hit_test
+  export resize_by_splitter
+  export drag_splitter
+  export resize_splitter_to
+  export serialize_layout
+  export parse_layout
+  export deserialize_layout
+  export sanitize_tui_options
+  export tui_frame
+  export tui_lines
+  export render_tui
+  export render_tui_with
+  export sanitize_render_options
+  export render_rbos_fb
+  export fb_frame
+  export render_wasm
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds, numeric guards, and text helpers
+  // ---------------------------------------------------------------------------
+
+  to max_depth_limit()
+    give 32
+  end
+
+  to max_nodes_limit()
+    give 512
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_extent_value()
+    give 1000000
+  end
+
+  to max_min_size_value()
+    give 100000
+  end
+
+  to max_divider_value()
+    give 8
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_title_length_value()
+    give 128
+  end
+
+  to max_id_length_value()
+    give 64
+  end
+
+  to max_safe_text_length_value()
+    give 4096
+  end
+
+  to max_fb_dimension_value()
+    give 4096
+  end
+
+  to max_fb_pixels_value()
+    give 1000000
+  end
+
+  to max_json_length_value()
+    give 200000
+  end
+
+  to clamp_int_strict(gd_v, gd_fb, gd_lo, gd_hi)
+    if not (is_finite_number(gd_v)) then
+      give gd_fb
+    end
+    if gd_v != floor(gd_v) then
+      give gd_fb
+    end
+    if gd_v < gd_lo or gd_v > gd_hi then
+      give gd_fb
+    end
+    give gd_v
+  end
+
+  to validate_rect_strict(gd_r)
+    if not (is_record(gd_r)) then
+      give nothing
+    end
+    let gd_x = clamp_int_strict(gd_r.x, 0 - 1, 0 - max_coord_value(), max_coord_value())
+    let gd_y = clamp_int_strict(gd_r.y, 0 - 1, 0 - max_coord_value(), max_coord_value())
+    let gd_w = clamp_int_strict(gd_r.width, 0 - 1, 0, max_extent_value())
+    let gd_h = clamp_int_strict(gd_r.height, 0 - 1, 0, max_extent_value())
+    if not (is_finite_number(gd_r.x)) or gd_r.x != floor(gd_r.x) or gd_r.x < 0 - max_coord_value() or gd_r.x > max_coord_value() then
+      give nothing
+    end
+    if not (is_finite_number(gd_r.y)) or gd_r.y != floor(gd_r.y) or gd_r.y < 0 - max_coord_value() or gd_r.y > max_coord_value() then
+      give nothing
+    end
+    if not (is_finite_number(gd_r.width)) or gd_r.width != floor(gd_r.width) or gd_r.width < 0 or gd_r.width > max_extent_value() then
+      give nothing
+    end
+    if not (is_finite_number(gd_r.height)) or gd_r.height != floor(gd_r.height) or gd_r.height < 0 or gd_r.height > max_extent_value() then
+      give nothing
+    end
+    give {x: gd_r.x, y: gd_r.y, width: gd_r.width, height: gd_r.height}
+  end
+
+  to validate_layout_shape(gd_layout)
+    if not (is_record(gd_layout)) then
+      give nothing
+    end
+    if not (is_list(gd_layout.panes)) or not (is_list(gd_layout.splitters)) then
+      give nothing
+    end
+    if (length of gd_layout.panes) > max_nodes_limit() * 2 + 16 then
+      give nothing
+    end
+    if (length of gd_layout.splitters) > max_nodes_limit() * 2 + 16 then
+      give nothing
+    end
+    let gd_panes = []
+    let gd_i = 0
+    while gd_i < length of gd_layout.panes
+      let gd_e = validate_layout_entry(gd_layout.panes[gd_i], "pane")
+      if gd_e is nothing then
+        give nothing
+      end
+      set gd_panes to push(gd_panes, gd_e)
+      set gd_i to gd_i + 1
+    end
+    let gd_splitters = []
+    let gd_j = 0
+    while gd_j < length of gd_layout.splitters
+      let gd_s = validate_layout_entry(gd_layout.splitters[gd_j], "splitter")
+      if gd_s is nothing then
+        give nothing
+      end
+      set gd_splitters to push(gd_splitters, gd_s)
+      set gd_j to gd_j + 1
+    end
+    give {panes: gd_panes, splitters: gd_splitters}
+  end
+
+
+  to max_tui_columns_value()
+    give 160
+  end
+
+  to max_tui_rows_value()
+    give 80
+  end
+
+  to default_pane_min_width()
+    give 4
+  end
+
+  to default_pane_min_height()
+    give 2
+  end
+
+  to default_divider()
+    give 1
+  end
+
+  to is_finite_number(gd_16_value)
+    if not (is_number(gd_16_value)) then
+      give no
+    end
+    if gd_16_value != gd_16_value then
+      give no
+    end
+    if gd_16_value < 0 - 1e308 then
+      give no
+    end
+    if gd_16_value > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_whole(gd_17_value, gd_17_fallback, gd_17_least, gd_17_most)
+    let gd_17_fb = gd_17_fallback
+    if not (is_finite_number(gd_17_fb)) then
+      set gd_17_fb to 0
+    end
+    set gd_17_fb to floor(gd_17_fb)
+    let gd_17_lo = gd_17_least
+    let gd_17_hi = gd_17_most
+    if not (is_finite_number(gd_17_lo)) or not (is_finite_number(gd_17_hi)) then
+      give gd_17_fb
+    end
+    if gd_17_lo > gd_17_hi then
+      give gd_17_fb
+    end
+    set gd_17_lo to floor(gd_17_lo)
+    set gd_17_hi to floor(gd_17_hi)
+    if gd_17_lo > gd_17_hi then
+      give gd_17_fb
+    end
+    if gd_17_fb < gd_17_lo then
+      set gd_17_fb to gd_17_lo
+    end
+    if gd_17_fb > gd_17_hi then
+      set gd_17_fb to gd_17_hi
+    end
+    if not (is_finite_number(gd_17_value)) then
+      give gd_17_fb
+    end
+    if gd_17_value < gd_17_lo then
+      give gd_17_lo
+    end
+    if gd_17_value > gd_17_hi then
+      give gd_17_hi
+    end
+    give floor(gd_17_value)
+  end
+
+  to clamp_float(gd_18_value, gd_18_fallback, gd_18_least, gd_18_most)
+    let gd_18_fb = gd_18_fallback
+    if not (is_finite_number(gd_18_fb)) then
+      set gd_18_fb to 0
+    end
+    if not (is_finite_number(gd_18_least)) or not (is_finite_number(gd_18_most)) then
+      give gd_18_fb
+    end
+    if gd_18_least > gd_18_most then
+      give gd_18_fb
+    end
+    if gd_18_fb < gd_18_least then
+      set gd_18_fb to gd_18_least
+    end
+    if gd_18_fb > gd_18_most then
+      set gd_18_fb to gd_18_most
+    end
+    if not (is_finite_number(gd_18_value)) then
+      give gd_18_fb
+    end
+    if gd_18_value < gd_18_least then
+      give gd_18_least
+    end
+    if gd_18_value > gd_18_most then
+      give gd_18_most
+    end
+    give gd_18_value
+  end
+
+  to min_value(gd_19_a, gd_19_b)
+    let gd_19_aok = is_finite_number(gd_19_a)
+    let gd_19_bok = is_finite_number(gd_19_b)
+    if gd_19_aok and gd_19_bok then
+      if gd_19_a <= gd_19_b then
+        give gd_19_a
+      end
+      give gd_19_b
+    end
+    if gd_19_aok then
+      give gd_19_a
+    end
+    if gd_19_bok then
+      give gd_19_b
+    end
+    give 0
+  end
+
+  to max_value(gd_20_a, gd_20_b)
+    let gd_20_aok = is_finite_number(gd_20_a)
+    let gd_20_bok = is_finite_number(gd_20_b)
+    if gd_20_aok and gd_20_bok then
+      if gd_20_a >= gd_20_b then
+        give gd_20_a
+      end
+      give gd_20_b
+    end
+    if gd_20_aok then
+      give gd_20_a
+    end
+    if gd_20_bok then
+      give gd_20_b
+    end
+    give 0
+  end
+
+  to safe_text(gd_21_value)
+    if gd_21_value is nothing then
+      give ""
+    end
+    let gd_21_text = ""
+    let gd_21_is_primitive = no
+    if is_text(gd_21_value) then
+      set gd_21_text to gd_21_value
+      set gd_21_is_primitive to yes
+    else
+      if is_finite_number(gd_21_value) then
+        set gd_21_text to to_text(gd_21_value)
+        set gd_21_is_primitive to yes
+      else
+        let gd_21_kind = type_of(gd_21_value)
+        if gd_21_kind == "yes/no" then
+          set gd_21_text to to_text(gd_21_value)
+          set gd_21_is_primitive to yes
+        end
+      end
+    end
+    if not gd_21_is_primitive then
+      give ""
+    end
+    if (length of gd_21_text) > max_safe_text_length_value() then
+      give text.slice(gd_21_text, 0, max_safe_text_length_value())
+    end
+    give gd_21_text
+  end
+
+  to is_ansi_final_char(gd_ch)
+    let gd_finals = "@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~"
+    if text.index_of(gd_finals, gd_ch) is nothing then
+      give no
+    end
+    give yes
+  end
+
+  to sanitize_line(gd_22_value)
+    let gd_22_capped = safe_text(gd_22_value)
+    if length of gd_22_capped > max_safe_text_length_value() then
+      set gd_22_capped to text.slice(gd_22_capped, 0, max_safe_text_length_value())
+    end
+    let gd_22_forbidden = "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000b\u000c\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f\u0080\u0081\u0082\u0083\u0084\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00ad\u061c\u180e\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\u2061\u2062\u2063\u2064\u2065\u2066\u2067\u2068\u2069\u206a\u206b\u206c\u206d\u206e\u206f\ufeff"
+    set gd_22_capped to text.replace(gd_22_capped, "\r\n", "\n")
+    set gd_22_capped to text.replace(gd_22_capped, "\r", "\n")
+    let gd_22_gs = text.graphemes(gd_22_capped)
+    let gd_22_out = ""
+    let gd_22_state = 0
+    let gd_22_i = 0
+    while gd_22_i < length of gd_22_gs
+      let gd_22_ch = gd_22_gs[gd_22_i]
+      if gd_22_state == 0 then
+        if gd_22_ch == "\u001b" then
+          set gd_22_state to 1
+        else
+          if gd_22_ch == "\u009b" then
+            set gd_22_state to 2
+          else
+            if gd_22_ch == "\u009d" or gd_22_ch == "\u0090" or gd_22_ch == "\u0098" or gd_22_ch == "\u009e" or gd_22_ch == "\u009f" then
+              set gd_22_state to 3
+            else
+              if gd_22_ch == "\r" or gd_22_ch == "\n" or gd_22_ch == "\t" or gd_22_ch == "\u0085" or gd_22_ch == "\u2028" or gd_22_ch == "\u2029" then
+                set gd_22_out to gd_22_out + " "
+              else
+                if text.index_of(gd_22_forbidden, gd_22_ch) is nothing then
+                  set gd_22_out to gd_22_out + gd_22_ch
+                end
+              end
+            end
+          end
+        end
+      else
+        if gd_22_state == 1 then
+          if gd_22_ch == "[" then
+            set gd_22_state to 2
+          else
+            if gd_22_ch == "]" or gd_22_ch == "P" or gd_22_ch == "X" or gd_22_ch == "^" or gd_22_ch == "_" then
+              set gd_22_state to 3
+            else
+              if gd_22_ch == "\u001b" then
+                set gd_22_state to 1
+              else
+                if gd_22_ch == "\u009b" then
+                  set gd_22_state to 2
+                else
+                  set gd_22_state to 0
+                end
+              end
+            end
+          end
+        else
+          if gd_22_state == 2 then
+            if gd_22_ch == "\u001b" then
+              set gd_22_state to 1
+            else
+              if gd_22_ch == "\u009b" then
+                set gd_22_state to 2
+              else
+                if gd_22_ch == "\u009c" or gd_22_ch == "\u0007" then
+                  set gd_22_state to 0
+                else
+                  if gd_22_ch == "\u009d" or gd_22_ch == "\u0090" or gd_22_ch == "\u0098" or gd_22_ch == "\u009e" or gd_22_ch == "\u009f" then
+                    set gd_22_state to 3
+                  else
+                    if is_ansi_final_char(gd_22_ch) then
+                      set gd_22_state to 0
+                    end
+                  end
+                end
+              end
+            end
+          else
+            if gd_22_state == 3 then
+              if gd_22_ch == "\u0007" or gd_22_ch == "\u009c" then
+                set gd_22_state to 0
+              else
+                if gd_22_ch == "\u001b" then
+                  set gd_22_state to 4
+                end
+              end
+            else
+              if gd_22_ch == "\\" or gd_22_ch == "\u009c" then
+                set gd_22_state to 0
+              else
+                if gd_22_ch != "\u001b" then
+                  set gd_22_state to 3
+                end
+              end
+            end
+          end
+        end
+      end
+      set gd_22_i to gd_22_i + 1
+    end
+    let gd_22_clean = gd_22_out
+    set gd_22_clean to text.replace(gd_22_clean, "\u00ad", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u061c", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u180e", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u200b", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u200c", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u200d", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u200e", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u200f", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u202a", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u202b", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u202c", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u202d", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u202e", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2060", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2061", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2062", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2063", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2064", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2065", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2066", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2067", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2068", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u2069", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u206a", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u206b", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u206c", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u206d", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u206e", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\u206f", "")
+    set gd_22_clean to text.replace(gd_22_clean, "\ufeff", "")
+    give gd_22_clean
+  end
+
+  to spaces(gd_23_count)
+    let gd_23_n = clamp_whole(gd_23_count, 0, 0, max_text_width_value())
+    let gd_23_out = ""
+    let gd_23_i = 0
+    while gd_23_i < gd_23_n
+      set gd_23_out to gd_23_out + " "
+      set gd_23_i to gd_23_i + 1
+    end
+    give gd_23_out
+  end
+
+  to text_width(gd_24_value)
+    give text.grapheme_count(sanitize_line(gd_24_value))
+  end
+
+  to truncate_text(gd_25_value, gd_25_width)
+    let gd_25_w = clamp_whole(gd_25_width, 0, 0, max_text_width_value())
+    if gd_25_w == 0 then
+      give ""
+    end
+    let gd_25_clean = sanitize_line(gd_25_value)
+    let gd_25_clusters = text.graphemes(gd_25_clean)
+    if length of gd_25_clusters <= gd_25_w then
+      give gd_25_clean
+    end
+    give join(take(gd_25_clusters, gd_25_w), "")
+  end
+
+  to fit_text(gd_26_value, gd_26_width)
+    let gd_26_w = clamp_whole(gd_26_width, 0, 0, max_text_width_value())
+    if gd_26_w == 0 then
+      give ""
+    end
+    let gd_26_body = truncate_text(gd_26_value, gd_26_w)
+    let gd_26_used = text.grapheme_count(gd_26_body)
+    let gd_26_pad = gd_26_w - gd_26_used
+    if gd_26_pad > 0 then
+      give gd_26_body + spaces(gd_26_pad)
+    end
+    give gd_26_body
+  end
+
+  to normalize_orientation(gd_27_value)
+    if not (is_text(gd_27_value)) then
+      give "horizontal"
+    end
+    if (length of gd_27_value) > 64 then
+      give "horizontal"
+    end
+    let gd_27_allowed = " \t\r\nabcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let gd_27_ing = text.graphemes(gd_27_value)
+    let gd_27_ci = 0
+    while gd_27_ci < length of gd_27_ing
+      if text.index_of(gd_27_allowed, gd_27_ing[gd_27_ci]) is nothing then
+        give "horizontal"
+      end
+      set gd_27_ci to gd_27_ci + 1
+    end
+    let gd_27_trimmed = text.trim(gd_27_value)
+    if (length of gd_27_trimmed) == 0 or (length of gd_27_trimmed) > 64 then
+      give "horizontal"
+    end
+    let gd_27_gs = text.graphemes(gd_27_trimmed)
+    let gd_27_lower = ""
+    let gd_27_i = 0
+    while gd_27_i < length of gd_27_gs
+      let gd_27_ch = gd_27_gs[gd_27_i]
+      if gd_27_ch == "A" then
+        set gd_27_lower to gd_27_lower + "a"
+      else
+        if gd_27_ch == "B" then
+          set gd_27_lower to gd_27_lower + "b"
+        else
+          if gd_27_ch == "C" then
+            set gd_27_lower to gd_27_lower + "c"
+          else
+            if gd_27_ch == "D" then
+              set gd_27_lower to gd_27_lower + "d"
+            else
+              if gd_27_ch == "E" then
+                set gd_27_lower to gd_27_lower + "e"
+              else
+                if gd_27_ch == "F" then
+                  set gd_27_lower to gd_27_lower + "f"
+                else
+                  if gd_27_ch == "G" then
+                    set gd_27_lower to gd_27_lower + "g"
+                  else
+                    if gd_27_ch == "H" then
+                      set gd_27_lower to gd_27_lower + "h"
+                    else
+                      if gd_27_ch == "I" then
+                        set gd_27_lower to gd_27_lower + "i"
+                      else
+                        if gd_27_ch == "J" then
+                          set gd_27_lower to gd_27_lower + "j"
+                        else
+                          if gd_27_ch == "K" then
+                            set gd_27_lower to gd_27_lower + "k"
+                          else
+                            if gd_27_ch == "L" then
+                              set gd_27_lower to gd_27_lower + "l"
+                            else
+                              if gd_27_ch == "M" then
+                                set gd_27_lower to gd_27_lower + "m"
+                              else
+                                if gd_27_ch == "N" then
+                                  set gd_27_lower to gd_27_lower + "n"
+                                else
+                                  if gd_27_ch == "O" then
+                                    set gd_27_lower to gd_27_lower + "o"
+                                  else
+                                    if gd_27_ch == "P" then
+                                      set gd_27_lower to gd_27_lower + "p"
+                                    else
+                                      if gd_27_ch == "Q" then
+                                        set gd_27_lower to gd_27_lower + "q"
+                                      else
+                                        if gd_27_ch == "R" then
+                                          set gd_27_lower to gd_27_lower + "r"
+                                        else
+                                          if gd_27_ch == "S" then
+                                            set gd_27_lower to gd_27_lower + "s"
+                                          else
+                                            if gd_27_ch == "T" then
+                                              set gd_27_lower to gd_27_lower + "t"
+                                            else
+                                              if gd_27_ch == "U" then
+                                                set gd_27_lower to gd_27_lower + "u"
+                                              else
+                                                if gd_27_ch == "V" then
+                                                  set gd_27_lower to gd_27_lower + "v"
+                                                else
+                                                  if gd_27_ch == "W" then
+                                                    set gd_27_lower to gd_27_lower + "w"
+                                                  else
+                                                    if gd_27_ch == "X" then
+                                                      set gd_27_lower to gd_27_lower + "x"
+                                                    else
+                                                      if gd_27_ch == "Y" then
+                                                        set gd_27_lower to gd_27_lower + "y"
+                                                      else
+                                                        if gd_27_ch == "Z" then
+                                                          set gd_27_lower to gd_27_lower + "z"
+                                                        else
+                                                          set gd_27_lower to gd_27_lower + gd_27_ch
+                                                        end
+                                                      end
+                                                    end
+                                                  end
+                                                end
+                                              end
+                                            end
+                                          end
+                                        end
+                                      end
+                                    end
+                                  end
+                                end
+                              end
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      set gd_27_i to gd_27_i + 1
+    end
+    if gd_27_lower == "horizontal" or gd_27_lower == "row" or gd_27_lower == "h" or gd_27_lower == "x" then
+      give "horizontal"
+    end
+    if gd_27_lower == "vertical" or gd_27_lower == "column" or gd_27_lower == "col" or gd_27_lower == "v" or gd_27_lower == "y" then
+      give "vertical"
+    end
+    give "horizontal"
+  end
+
+  // ---------------------------------------------------------------------------
+  // Node normalization and unique identifiers
+  // ---------------------------------------------------------------------------
+
+  to sanitize_id(gd_28_value, gd_28_fallback)
+    let gd_28_raw = gd_28_value
+    if not (is_text(gd_28_raw)) then
+      set gd_28_raw to gd_28_fallback
+    end
+    if not (is_text(gd_28_raw)) then
+      set gd_28_raw to "node"
+    end
+    let gd_28_clean = sanitize_line(gd_28_raw)
+    if text.grapheme_count(gd_28_clean) == 0 then
+      let gd_28_fb = gd_28_fallback
+      if not (is_text(gd_28_fb)) then
+        set gd_28_fb to "node"
+      end
+      set gd_28_clean to sanitize_line(gd_28_fb)
+    end
+    if text.grapheme_count(gd_28_clean) == 0 then
+      set gd_28_clean to "node"
+    end
+    give truncate_text(gd_28_clean, max_id_length_value())
+  end
+
+  to sanitize_title(gd_29_value, gd_29_fallback)
+    let gd_29_raw = gd_29_value
+    if gd_29_raw is nothing then
+      set gd_29_raw to gd_29_fallback
+    end
+    let gd_29_clean = sanitize_line(gd_29_raw)
+    give truncate_text(gd_29_clean, max_title_length_value())
+  end
+
+  to id_in_list(gd_30_ids, gd_30_candidate)
+    let gd_30_i = 0
+    while gd_30_i < length of gd_30_ids
+      if gd_30_ids[gd_30_i] == gd_30_candidate then
+        give yes
+      end
+      set gd_30_i to gd_30_i + 1
+    end
+    give no
+  end
+
+  to parse_index_suffix(gd_31_rest)
+    if not (is_text(gd_31_rest)) then
+      give 0
+    end
+    if gd_31_rest == "" then
+      give 0
+    end
+    let gd_31_num = 0
+    let gd_31_bad = no
+    try
+      set gd_31_num to to_number(gd_31_rest)
+    catch e
+      set gd_31_bad to yes
+    end
+    if gd_31_bad then
+      give 0
+    end
+    if not (is_finite_number(gd_31_num)) then
+      give 0
+    end
+    if gd_31_num < 2 or gd_31_num != floor(gd_31_num) then
+      give 0
+    end
+    if to_text(gd_31_num) != gd_31_rest then
+      give 0
+    end
+    give gd_31_num
+  end
+
+  to suffix_index(gd_31_id, gd_31_prefix)
+    if not (is_text(gd_31_id)) then
+      give 0
+    end
+    if not (text.starts_with(gd_31_id, gd_31_prefix)) then
+      give 0
+    end
+    let gd_31_plen = length of gd_31_prefix
+    let gd_31_ilen = length of gd_31_id
+    if gd_31_ilen <= gd_31_plen then
+      give 0
+    end
+    let gd_31_rest = text.slice(gd_31_id, gd_31_plen, gd_31_ilen - gd_31_plen)
+    give parse_index_suffix(gd_31_rest)
+  end
+
+  to unique_id(gd_31_base, gd_31_used)
+    let gd_31_stem = sanitize_id(gd_31_base, "node")
+    if not (id_in_list(gd_31_used, gd_31_stem)) then
+      give gd_31_stem
+    end
+    set gd_31_stem to truncate_text(gd_31_stem, max_id_length_value() - 8)
+    let gd_31_prefix = gd_31_stem + "-"
+    let gd_31_cap = max_nodes_limit() + 2
+    let gd_31_plen = length of gd_31_prefix
+    let gd_31_max = 1
+    let gd_31_seen = []
+    let gd_31_seen_x = []
+    let gd_31_scan_i = 0
+    while gd_31_scan_i < length of gd_31_used
+      let gd_31_used_id = gd_31_used[gd_31_scan_i]
+      if is_text(gd_31_used_id) and text.starts_with(gd_31_used_id, gd_31_prefix) then
+        let gd_31_ilen = length of gd_31_used_id
+        if gd_31_ilen > gd_31_plen then
+          let gd_31_rest = text.slice(gd_31_used_id, gd_31_plen, gd_31_ilen - gd_31_plen)
+          let gd_31_n = parse_index_suffix(gd_31_rest)
+          if gd_31_n > gd_31_max then
+            set gd_31_max to gd_31_n
+          end
+          if gd_31_n >= 2 and gd_31_n <= gd_31_cap then
+            set gd_31_seen to push(gd_31_seen, gd_31_n)
+          end
+          if text.ends_with(gd_31_rest, "x") and length of gd_31_rest > 1 then
+            let gd_31_xbody = text.slice(gd_31_rest, 0, (length of gd_31_rest) - 1)
+            let gd_31_xn = parse_index_suffix(gd_31_xbody)
+            if gd_31_xn >= 2 and gd_31_xn <= gd_31_cap then
+              set gd_31_seen_x to push(gd_31_seen_x, gd_31_xn)
+            end
+          end
+        end
+      end
+      set gd_31_scan_i to gd_31_scan_i + 1
+    end
+    if gd_31_max + 1 <= gd_31_cap then
+      give gd_31_prefix + to_text(gd_31_max + 1)
+    end
+    let gd_31_sorted = sort(gd_31_seen)
+    let gd_31_next = 2
+    let gd_31_si = 0
+    while gd_31_si < length of gd_31_sorted and gd_31_next <= gd_31_cap
+      let gd_31_seen_val = gd_31_sorted[gd_31_si]
+      if gd_31_seen_val == gd_31_next then
+        set gd_31_next to gd_31_next + 1
+      end
+      set gd_31_si to gd_31_si + 1
+    end
+    if gd_31_next <= gd_31_cap then
+      give gd_31_stem + "-" + to_text(gd_31_next)
+    end
+    let gd_31_fallback = gd_31_stem + "-x"
+    if not (id_in_list(gd_31_used, gd_31_fallback)) then
+      give gd_31_fallback
+    end
+    let gd_31_sorted_x = sort(gd_31_seen_x)
+    let gd_31_next_x = 2
+    let gd_31_sxi = 0
+    while gd_31_sxi < length of gd_31_sorted_x and gd_31_next_x <= gd_31_cap
+      let gd_31_seen_xval = gd_31_sorted_x[gd_31_sxi]
+      if gd_31_seen_xval == gd_31_next_x then
+        set gd_31_next_x to gd_31_next_x + 1
+      end
+      set gd_31_sxi to gd_31_sxi + 1
+    end
+    if gd_31_next_x <= gd_31_cap then
+      give gd_31_stem + "-" + to_text(gd_31_next_x) + "x"
+    end
+    let gd_31_xx = gd_31_stem + "-xx"
+    if not (id_in_list(gd_31_used, gd_31_xx)) then
+      give gd_31_xx
+    end
+    let gd_31_extra = 2
+    let gd_31_extra_cap = gd_31_cap + length of gd_31_used + 8
+    while gd_31_extra <= gd_31_extra_cap
+      let gd_31_extra_id = gd_31_xx + to_text(gd_31_extra)
+      if not (id_in_list(gd_31_used, gd_31_extra_id)) then
+        give gd_31_extra_id
+      end
+      set gd_31_extra to gd_31_extra + 1
+    end
+    let gd_31_fb_prefix = gd_31_stem + "-f"
+    let gd_31_fb_i = 2
+    let gd_31_fb_cap = gd_31_extra_cap + length of gd_31_used + 8
+    while gd_31_fb_i <= gd_31_fb_cap
+      let gd_31_fb_id = gd_31_fb_prefix + to_text(gd_31_fb_i)
+      if not (id_in_list(gd_31_used, gd_31_fb_id)) then
+        give gd_31_fb_id
+      end
+      set gd_31_fb_i to gd_31_fb_i + 1
+    end
+    give gd_31_fb_prefix + to_text(gd_31_fb_cap + 1)
+  end
+
+  to append_id(gd_32_ids, gd_32_value)
+    let gd_32_out = []
+    let gd_32_i = 0
+    while gd_32_i < length of gd_32_ids
+      set gd_32_out to push(gd_32_out, gd_32_ids[gd_32_i])
+      set gd_32_i to gd_32_i + 1
+    end
+    set gd_32_out to push(gd_32_out, gd_32_value)
+    give gd_32_out
+  end
+
+  to pack_pane(gd_33_id, gd_33_title, gd_33_min_width, gd_33_min_height)
+    give {kind: "pane", id: gd_33_id, title: gd_33_title, min_width: gd_33_min_width, min_height: gd_33_min_height}
+  end
+
+  to pack_split(gd_34_id, gd_34_orientation, gd_34_ratio, gd_34_divider, gd_34_children)
+    give {kind: "split", id: gd_34_id, orientation: gd_34_orientation, ratio: gd_34_ratio, divider: gd_34_divider, children: gd_34_children}
+  end
+
+  to normalize_bounded(gd_35_raw, gd_35_depth, gd_35_remaining, gd_35_used)
+    let gd_35_used_ids = gd_35_used
+    let gd_35_stack = [{op: "visit", raw: gd_35_raw, depth: gd_35_depth, budget: gd_35_remaining}]
+    let gd_35_results = []
+    let gd_35_steps = 0
+    let gd_35_step_cap = max_nodes_limit() * 4 + 16
+    while length of gd_35_stack > 0 and gd_35_steps < gd_35_step_cap
+      set gd_35_steps to gd_35_steps + 1
+      let gd_35_top_i = (length of gd_35_stack) - 1
+      let gd_35_frame = gd_35_stack[gd_35_top_i]
+      set gd_35_stack to take(gd_35_stack, gd_35_top_i)
+      if gd_35_frame.op == "after_first" then
+        let gd_35_ra_i = (length of gd_35_results) - 1
+        let gd_35_ra = gd_35_results[gd_35_ra_i]
+        set gd_35_results to take(gd_35_results, gd_35_ra_i)
+        let gd_35_budget_b = gd_35_ra.remaining + 1
+        let gd_35_after2 = {op: "after_second", id: gd_35_frame.id, orientation: gd_35_frame.orientation, ratio: gd_35_frame.ratio, divider: gd_35_frame.divider, result_a: gd_35_ra}
+        set gd_35_stack to push(gd_35_stack, gd_35_after2)
+        let gd_35_visit_b = {op: "visit", raw: gd_35_frame.child_b, depth: gd_35_frame.depth + 1, budget: gd_35_budget_b}
+        set gd_35_stack to push(gd_35_stack, gd_35_visit_b)
+      else
+        if gd_35_frame.op == "after_second" then
+          let gd_35_rb_i = (length of gd_35_results) - 1
+          let gd_35_rb = gd_35_results[gd_35_rb_i]
+          set gd_35_results to take(gd_35_results, gd_35_rb_i)
+          let gd_35_split_node = pack_split(gd_35_frame.id, gd_35_frame.orientation, gd_35_frame.ratio, gd_35_frame.divider, [gd_35_frame.result_a.node, gd_35_rb.node])
+          let gd_35_split_res = {node: gd_35_split_node, remaining: gd_35_rb.remaining}
+          set gd_35_results to push(gd_35_results, gd_35_split_res)
+        else
+          let gd_35_rw = gd_35_frame.raw
+          let gd_35_dp = gd_35_frame.depth
+          let gd_35_bd = gd_35_frame.budget
+          if gd_35_bd <= 0 then
+            let gd_35_fid = unique_id("pane", gd_35_used_ids)
+            set gd_35_used_ids to append_id(gd_35_used_ids, gd_35_fid)
+            let gd_35_fres = {node: pack_pane(gd_35_fid, "Pane", default_pane_min_width(), default_pane_min_height()), remaining: 0}
+            set gd_35_results to push(gd_35_results, gd_35_fres)
+          else
+            if is_record(gd_35_rw) then
+              let gd_35_is_split = no
+              if is_text(gd_35_rw.kind) then
+                if gd_35_rw.kind == "split" then
+                  set gd_35_is_split to yes
+                end
+              end
+              if gd_35_is_split and gd_35_dp < max_depth_limit() and gd_35_bd >= 3 then
+                let gd_35_sbase = "split"
+                if is_text(gd_35_rw.id) then
+                  if text.grapheme_count(gd_35_rw.id) > 0 then
+                    set gd_35_sbase to gd_35_rw.id
+                  end
+                end
+                let gd_35_sid = unique_id(gd_35_sbase, gd_35_used_ids)
+                set gd_35_used_ids to append_id(gd_35_used_ids, gd_35_sid)
+                let gd_35_orient = normalize_orientation(gd_35_rw.orientation)
+                let gd_35_rt = clamp_float(gd_35_rw.ratio, 0.5, 0.0, 1.0)
+                let gd_35_dv = clamp_whole(gd_35_rw.divider, default_divider(), 0, max_divider_value())
+                let gd_35_ca = nothing
+                let gd_35_cb = nothing
+                if is_list(gd_35_rw.children) then
+                  if length of gd_35_rw.children >= 1 then
+                    set gd_35_ca to gd_35_rw.children[0]
+                  end
+                  if length of gd_35_rw.children >= 2 then
+                    set gd_35_cb to gd_35_rw.children[1]
+                  end
+                end
+                let gd_35_after1 = {op: "after_first", id: gd_35_sid, orientation: gd_35_orient, ratio: gd_35_rt, divider: gd_35_dv, depth: gd_35_dp, child_b: gd_35_cb}
+                set gd_35_stack to push(gd_35_stack, gd_35_after1)
+                let gd_35_visit_a = {op: "visit", raw: gd_35_ca, depth: gd_35_dp + 1, budget: gd_35_bd - 2}
+                set gd_35_stack to push(gd_35_stack, gd_35_visit_a)
+              else
+                let gd_35_pbase = "pane"
+                if is_text(gd_35_rw.id) then
+                  if text.grapheme_count(gd_35_rw.id) > 0 then
+                    set gd_35_pbase to gd_35_rw.id
+                  end
+                end
+                let gd_35_pid = unique_id(gd_35_pbase, gd_35_used_ids)
+                set gd_35_used_ids to append_id(gd_35_used_ids, gd_35_pid)
+                let gd_35_ptitle = sanitize_title(gd_35_rw.title, gd_35_pid)
+                let gd_35_pmw = clamp_whole(gd_35_rw.min_width, default_pane_min_width(), 0, max_min_size_value())
+                let gd_35_pmh = clamp_whole(gd_35_rw.min_height, default_pane_min_height(), 0, max_min_size_value())
+                let gd_35_pres = {node: pack_pane(gd_35_pid, gd_35_ptitle, gd_35_pmw, gd_35_pmh), remaining: gd_35_bd - 1}
+                set gd_35_results to push(gd_35_results, gd_35_pres)
+              end
+            else
+              let gd_35_npid = unique_id("pane", gd_35_used_ids)
+              set gd_35_used_ids to append_id(gd_35_used_ids, gd_35_npid)
+              let gd_35_npres = {node: pack_pane(gd_35_npid, "Pane", default_pane_min_width(), default_pane_min_height()), remaining: gd_35_bd - 1}
+              set gd_35_results to push(gd_35_results, gd_35_npres)
+            end
+          end
+        end
+      end
+    end
+    if length of gd_35_stack > 0 or length of gd_35_results != 1 then
+      let gd_35_fail_node = pack_pane("pane", "Pane", default_pane_min_width(), default_pane_min_height())
+      give {node: gd_35_fail_node, remaining: 0, used: ["pane"]}
+    end
+    let gd_35_final = gd_35_results[0]
+    give {node: gd_35_final.node, remaining: gd_35_final.remaining, used: gd_35_used_ids}
+  end
+
+  to normalize_node(gd_36_raw)
+    let gd_36_res = normalize_bounded(gd_36_raw, 0, max_nodes_limit(), [])
+    give gd_36_res.node
+  end
+
+  to normalize_tree(gd_37_raw)
+    give normalize_node(gd_37_raw)
+  end
+
+  to pane_with(gd_38_id, gd_38_title, gd_38_options)
+    let gd_38_opts = gd_38_options
+    if not (is_record(gd_38_opts)) then
+      set gd_38_opts to {}
+    end
+    let gd_38_mw = clamp_whole(gd_38_opts.min_width, default_pane_min_width(), 0, max_min_size_value())
+    let gd_38_mh = clamp_whole(gd_38_opts.min_height, default_pane_min_height(), 0, max_min_size_value())
+    let gd_38_raw = {kind: "pane", id: gd_38_id, title: gd_38_title, min_width: gd_38_mw, min_height: gd_38_mh}
+    give normalize_node(gd_38_raw)
+  end
+
+  to pane(gd_39_id, gd_39_title)
+    give pane_with(gd_39_id, gd_39_title, {})
+  end
+
+  to split_with(gd_40_id, gd_40_orientation, gd_40_ratio, gd_40_divider, gd_40_first, gd_40_second)
+    let gd_40_raw = {kind: "split", id: gd_40_id, orientation: gd_40_orientation, ratio: gd_40_ratio, divider: gd_40_divider, children: [gd_40_first, gd_40_second]}
+    give normalize_node(gd_40_raw)
+  end
+
+  to split(gd_41_id, gd_41_orientation, gd_41_ratio, gd_41_first, gd_41_second)
+    give split_with(gd_41_id, gd_41_orientation, gd_41_ratio, default_divider(), gd_41_first, gd_41_second)
+  end
+
+  to split_horizontal(gd_42_id, gd_42_ratio, gd_42_first, gd_42_second)
+    give split_with(gd_42_id, "horizontal", gd_42_ratio, default_divider(), gd_42_first, gd_42_second)
+  end
+
+  to split_vertical(gd_43_id, gd_43_ratio, gd_43_first, gd_43_second)
+    give split_with(gd_43_id, "vertical", gd_43_ratio, default_divider(), gd_43_first, gd_43_second)
+  end
+
+  to default_layout()
+    give pane("main", "Main")
+  end
+
+  // ---------------------------------------------------------------------------
+  // Tree queries and immutable updates
+  // ---------------------------------------------------------------------------
+
+  to node_kind(gd_45_node)
+    let gd_45_n = normalize_node(gd_45_node)
+    give gd_45_n.kind
+  end
+
+  to node_children(gd_46_node)
+    let gd_46_n = normalize_node(gd_46_node)
+    if gd_46_n.kind == "split" then
+      let gd_46_out = []
+      let gd_46_i = 0
+      while gd_46_i < length of gd_46_n.children
+        set gd_46_out to push(gd_46_out, gd_46_n.children[gd_46_i])
+        set gd_46_i to gd_46_i + 1
+      end
+      give gd_46_out
+    end
+    give []
+  end
+
+  to find_node_in(gd_36_node, gd_36_target, gd_36_depth)
+    let gd_36_stack = [gd_36_node]
+    let gd_36_steps = 0
+    let gd_36_cap = max_nodes_limit() * 2 + 16
+    while length of gd_36_stack > 0 and gd_36_steps < gd_36_cap
+      set gd_36_steps to gd_36_steps + 1
+      let gd_36_top_i = (length of gd_36_stack) - 1
+      let gd_36_cur = gd_36_stack[gd_36_top_i]
+      set gd_36_stack to take(gd_36_stack, gd_36_top_i)
+      if gd_36_cur.id == gd_36_target then
+        give gd_36_cur
+      end
+      if gd_36_cur.kind == "split" then
+        set gd_36_stack to push(gd_36_stack, gd_36_cur.children[1])
+        set gd_36_stack to push(gd_36_stack, gd_36_cur.children[0])
+      end
+    end
+    give nothing
+  end
+
+  to find_node(gd_48_root, gd_48_target)
+    if not (is_text(gd_48_target)) then
+      give nothing
+    end
+    let gd_48_n = normalize_node(gd_48_root)
+    give find_node_in(gd_48_n, gd_48_target, 0)
+  end
+
+  to find_pane(gd_49_root, gd_49_target)
+    let gd_49_hit = find_node(gd_49_root, gd_49_target)
+    if gd_49_hit is nothing then
+      give nothing
+    end
+    if gd_49_hit.kind == "pane" then
+      give gd_49_hit
+    end
+    give nothing
+  end
+
+  to find_split(gd_50_root, gd_50_target)
+    let gd_50_hit = find_node(gd_50_root, gd_50_target)
+    if gd_50_hit is nothing then
+      give nothing
+    end
+    if gd_50_hit.kind == "split" then
+      give gd_50_hit
+    end
+    give nothing
+  end
+
+  to collect_ids_in(gd_37_node, gd_37_ids, gd_37_depth)
+    let gd_37_out = gd_37_ids
+    let gd_37_stack = [gd_37_node]
+    let gd_37_steps = 0
+    let gd_37_cap = max_nodes_limit() * 2 + 16
+    while length of gd_37_stack > 0 and gd_37_steps < gd_37_cap
+      set gd_37_steps to gd_37_steps + 1
+      let gd_37_top_i = (length of gd_37_stack) - 1
+      let gd_37_cur = gd_37_stack[gd_37_top_i]
+      set gd_37_stack to take(gd_37_stack, gd_37_top_i)
+      set gd_37_out to append_id(gd_37_out, gd_37_cur.id)
+      if gd_37_cur.kind == "split" then
+        set gd_37_stack to push(gd_37_stack, gd_37_cur.children[1])
+        set gd_37_stack to push(gd_37_stack, gd_37_cur.children[0])
+      end
+    end
+    give gd_37_out
+  end
+
+  to node_ids(gd_52_root)
+    let gd_52_n = normalize_node(gd_52_root)
+    give collect_ids_in(gd_52_n, [], 0)
+  end
+
+  to collect_kind_ids(gd_38_node, gd_38_wanted, gd_38_ids, gd_38_depth)
+    let gd_38_out = gd_38_ids
+    let gd_38_stack = [gd_38_node]
+    let gd_38_steps = 0
+    let gd_38_cap = max_nodes_limit() * 2 + 16
+    while length of gd_38_stack > 0 and gd_38_steps < gd_38_cap
+      set gd_38_steps to gd_38_steps + 1
+      let gd_38_top_i = (length of gd_38_stack) - 1
+      let gd_38_cur = gd_38_stack[gd_38_top_i]
+      set gd_38_stack to take(gd_38_stack, gd_38_top_i)
+      if gd_38_cur.kind == gd_38_wanted then
+        set gd_38_out to append_id(gd_38_out, gd_38_cur.id)
+      end
+      if gd_38_cur.kind == "split" then
+        set gd_38_stack to push(gd_38_stack, gd_38_cur.children[1])
+        set gd_38_stack to push(gd_38_stack, gd_38_cur.children[0])
+      end
+    end
+    give gd_38_out
+  end
+
+  to pane_ids(gd_54_root)
+    let gd_54_n = normalize_node(gd_54_root)
+    give collect_kind_ids(gd_54_n, "pane", [], 0)
+  end
+
+  to split_ids(gd_55_root)
+    let gd_55_n = normalize_node(gd_55_root)
+    give collect_kind_ids(gd_55_n, "split", [], 0)
+  end
+
+  to count_kind(gd_39_node, gd_39_wanted, gd_39_depth)
+    let gd_39_total = 0
+    let gd_39_stack = [gd_39_node]
+    let gd_39_steps = 0
+    let gd_39_cap = max_nodes_limit() * 2 + 16
+    while length of gd_39_stack > 0 and gd_39_steps < gd_39_cap
+      set gd_39_steps to gd_39_steps + 1
+      let gd_39_top_i = (length of gd_39_stack) - 1
+      let gd_39_cur = gd_39_stack[gd_39_top_i]
+      set gd_39_stack to take(gd_39_stack, gd_39_top_i)
+      if gd_39_cur.kind == gd_39_wanted then
+        set gd_39_total to gd_39_total + 1
+      end
+      if gd_39_cur.kind == "split" then
+        set gd_39_stack to push(gd_39_stack, gd_39_cur.children[1])
+        set gd_39_stack to push(gd_39_stack, gd_39_cur.children[0])
+      end
+    end
+    give gd_39_total
+  end
+
+  to pane_count(gd_57_root)
+    give count_kind(normalize_node(gd_57_root), "pane", 0)
+  end
+
+  to split_count(gd_58_root)
+    give count_kind(normalize_node(gd_58_root), "split", 0)
+  end
+
+  to node_count(gd_59_root)
+    let gd_59_n = normalize_node(gd_59_root)
+    give (count_kind(gd_59_n, "pane", 0) + count_kind(gd_59_n, "split", 0))
+  end
+
+  to min_width_in(gd_40_node)
+    let gd_40_stack = [{node: gd_40_node, phase: 0}]
+    let gd_40_vals = []
+    let gd_40_steps = 0
+    let gd_40_cap = max_nodes_limit() * 6 + 32
+    while length of gd_40_stack > 0 and gd_40_steps < gd_40_cap
+      set gd_40_steps to gd_40_steps + 1
+      let gd_40_top_i = (length of gd_40_stack) - 1
+      let gd_40_frame = gd_40_stack[gd_40_top_i]
+      set gd_40_stack to take(gd_40_stack, gd_40_top_i)
+      let gd_40_n = gd_40_frame.node
+      if gd_40_n.kind == "pane" then
+        set gd_40_vals to push(gd_40_vals, gd_40_n.min_width)
+      else
+        if gd_40_frame.phase == 0 then
+          set gd_40_stack to push(gd_40_stack, {node: gd_40_n, phase: 1})
+          set gd_40_stack to push(gd_40_stack, {node: gd_40_n.children[1], phase: 0})
+          set gd_40_stack to push(gd_40_stack, {node: gd_40_n.children[0], phase: 0})
+        else
+          let gd_40_rb_i = (length of gd_40_vals) - 1
+          let gd_40_vb = gd_40_vals[gd_40_rb_i]
+          set gd_40_vals to take(gd_40_vals, gd_40_rb_i)
+          let gd_40_ra_i = (length of gd_40_vals) - 1
+          let gd_40_va = gd_40_vals[gd_40_ra_i]
+          set gd_40_vals to take(gd_40_vals, gd_40_ra_i)
+          let gd_40_comb = max_value(gd_40_va, gd_40_vb)
+          if gd_40_n.orientation == "horizontal" then
+            set gd_40_comb to gd_40_va + gd_40_vb + gd_40_n.divider
+          end
+          set gd_40_vals to push(gd_40_vals, gd_40_comb)
+        end
+      end
+    end
+    if length of gd_40_vals > 0 then
+      give gd_40_vals[(length of gd_40_vals) - 1]
+    end
+    give 0
+  end
+
+  to min_height_in(gd_41_node)
+    let gd_41_stack = [{node: gd_41_node, phase: 0}]
+    let gd_41_vals = []
+    let gd_41_steps = 0
+    let gd_41_cap = max_nodes_limit() * 6 + 32
+    while length of gd_41_stack > 0 and gd_41_steps < gd_41_cap
+      set gd_41_steps to gd_41_steps + 1
+      let gd_41_top_i = (length of gd_41_stack) - 1
+      let gd_41_frame = gd_41_stack[gd_41_top_i]
+      set gd_41_stack to take(gd_41_stack, gd_41_top_i)
+      let gd_41_n = gd_41_frame.node
+      if gd_41_n.kind == "pane" then
+        set gd_41_vals to push(gd_41_vals, gd_41_n.min_height)
+      else
+        if gd_41_frame.phase == 0 then
+          set gd_41_stack to push(gd_41_stack, {node: gd_41_n, phase: 1})
+          set gd_41_stack to push(gd_41_stack, {node: gd_41_n.children[1], phase: 0})
+          set gd_41_stack to push(gd_41_stack, {node: gd_41_n.children[0], phase: 0})
+        else
+          let gd_41_rb_i = (length of gd_41_vals) - 1
+          let gd_41_vb = gd_41_vals[gd_41_rb_i]
+          set gd_41_vals to take(gd_41_vals, gd_41_rb_i)
+          let gd_41_ra_i = (length of gd_41_vals) - 1
+          let gd_41_va = gd_41_vals[gd_41_ra_i]
+          set gd_41_vals to take(gd_41_vals, gd_41_ra_i)
+          let gd_41_comb = max_value(gd_41_va, gd_41_vb)
+          if gd_41_n.orientation == "vertical" then
+            set gd_41_comb to gd_41_va + gd_41_vb + gd_41_n.divider
+          end
+          set gd_41_vals to push(gd_41_vals, gd_41_comb)
+        end
+      end
+    end
+    if length of gd_41_vals > 0 then
+      give gd_41_vals[(length of gd_41_vals) - 1]
+    end
+    give 0
+  end
+
+  to annotate_sizes(gd_64_node)
+    let gd_64_stack = [{node: gd_64_node, phase: 0}]
+    let gd_64_results = []
+    let gd_64_steps = 0
+    let gd_64_cap = max_nodes_limit() * 6 + 32
+    while length of gd_64_stack > 0 and gd_64_steps < gd_64_cap
+      set gd_64_steps to gd_64_steps + 1
+      let gd_64_top_i = (length of gd_64_stack) - 1
+      let gd_64_frame = gd_64_stack[gd_64_top_i]
+      set gd_64_stack to take(gd_64_stack, gd_64_top_i)
+      let gd_64_n = gd_64_frame.node
+      if gd_64_frame.phase == 0 then
+        if gd_64_n.kind == "pane" then
+          let gd_64_p = {kind: "pane", id: gd_64_n.id, title: gd_64_n.title, min_width: gd_64_n.min_width, min_height: gd_64_n.min_height, _mw: gd_64_n.min_width, _mh: gd_64_n.min_height}
+          set gd_64_results to push(gd_64_results, gd_64_p)
+        else
+          set gd_64_stack to push(gd_64_stack, {node: gd_64_n, phase: 1})
+          set gd_64_stack to push(gd_64_stack, {node: gd_64_n.children[1], phase: 0})
+          set gd_64_stack to push(gd_64_stack, {node: gd_64_n.children[0], phase: 0})
+        end
+      else
+        let gd_64_rb_i = (length of gd_64_results) - 1
+        let gd_64_rb = gd_64_results[gd_64_rb_i]
+        set gd_64_results to take(gd_64_results, gd_64_rb_i)
+        let gd_64_ra_i = (length of gd_64_results) - 1
+        let gd_64_ra = gd_64_results[gd_64_ra_i]
+        set gd_64_results to take(gd_64_results, gd_64_ra_i)
+        let gd_64_mw = max_value(gd_64_ra._mw, gd_64_rb._mw)
+        let gd_64_mh = max_value(gd_64_ra._mh, gd_64_rb._mh)
+        if gd_64_n.orientation == "horizontal" then
+          set gd_64_mw to gd_64_ra._mw + gd_64_rb._mw + gd_64_n.divider
+        end
+        if gd_64_n.orientation == "vertical" then
+          set gd_64_mh to gd_64_ra._mh + gd_64_rb._mh + gd_64_n.divider
+        end
+        let gd_64_s = {kind: "split", id: gd_64_n.id, orientation: gd_64_n.orientation, ratio: gd_64_n.ratio, divider: gd_64_n.divider, children: [gd_64_ra, gd_64_rb], _mw: gd_64_mw, _mh: gd_64_mh}
+        set gd_64_results to push(gd_64_results, gd_64_s)
+      end
+    end
+    if length of gd_64_stack == 0 and length of gd_64_results == 1 then
+      give gd_64_results[0]
+    end
+    give gd_64_node
+  end
+
+  to node_min_width(gd_62_node)
+    give min_width_in(normalize_node(gd_62_node))
+  end
+
+  to node_min_height(gd_63_node)
+    give min_height_in(normalize_node(gd_63_node))
+  end
+
+  to min_size(gd_64_root)
+    let gd_64_n = normalize_node(gd_64_root)
+    let gd_64_a = annotate_sizes(gd_64_n)
+    give {width: gd_64_a._mw, height: gd_64_a._mh}
+  end
+
+  to sanitize_rect(gd_73_rect)
+    let gd_73_src = gd_73_rect
+    if not (is_record(gd_73_src)) then
+      set gd_73_src to {}
+    end
+    let gd_73_x = clamp_whole(gd_73_src.x, 0, 0 - max_coord_value(), max_coord_value())
+    let gd_73_y = clamp_whole(gd_73_src.y, 0, 0 - max_coord_value(), max_coord_value())
+    let gd_73_width = clamp_whole(gd_73_src.width, 0, 0, max_extent_value())
+    let gd_73_height = clamp_whole(gd_73_src.height, 0, 0, max_extent_value())
+    give {x: gd_73_x, y: gd_73_y, width: gd_73_width, height: gd_73_height}
+  end
+
+  to fits_rect(gd_65_root, gd_65_rect)
+    let gd_65_r = sanitize_rect(gd_65_rect)
+    let gd_65_m = min_size(gd_65_root)
+    if gd_65_r.width < gd_65_m.width or gd_65_r.height < gd_65_m.height then
+      give no
+    end
+    give yes
+  end
+
+  to clone_node(gd_cn_node)
+    let gd_cn_stack = [{op: "visit", node: gd_cn_node}]
+    let gd_cn_results = []
+    let gd_cn_steps = 0
+    let gd_cn_cap = max_nodes_limit() * 4 + 32
+    while length of gd_cn_stack > 0 and gd_cn_steps < gd_cn_cap
+      set gd_cn_steps to gd_cn_steps + 1
+      let gd_cn_top_i = (length of gd_cn_stack) - 1
+      let gd_cn_frame = gd_cn_stack[gd_cn_top_i]
+      set gd_cn_stack to take(gd_cn_stack, gd_cn_top_i)
+      if gd_cn_frame.op == "build" then
+        let gd_cn_rb_i = (length of gd_cn_results) - 1
+        let gd_cn_right = gd_cn_results[gd_cn_rb_i]
+        set gd_cn_results to take(gd_cn_results, gd_cn_rb_i)
+        let gd_cn_ra_i = (length of gd_cn_results) - 1
+        let gd_cn_left = gd_cn_results[gd_cn_ra_i]
+        set gd_cn_results to take(gd_cn_results, gd_cn_ra_i)
+        set gd_cn_results to push(gd_cn_results, pack_split(gd_cn_frame.id, gd_cn_frame.orientation, gd_cn_frame.ratio, gd_cn_frame.divider, [gd_cn_left, gd_cn_right]))
+      else
+        let gd_cn_n = gd_cn_frame.node
+        if gd_cn_n.kind == "pane" then
+          set gd_cn_results to push(gd_cn_results, pack_pane(gd_cn_n.id, gd_cn_n.title, gd_cn_n.min_width, gd_cn_n.min_height))
+        else
+          set gd_cn_stack to push(gd_cn_stack, {op: "build", id: gd_cn_n.id, orientation: gd_cn_n.orientation, ratio: gd_cn_n.ratio, divider: gd_cn_n.divider})
+          set gd_cn_stack to push(gd_cn_stack, {op: "visit", node: gd_cn_n.children[1]})
+          set gd_cn_stack to push(gd_cn_stack, {op: "visit", node: gd_cn_n.children[0]})
+        end
+      end
+    end
+    if length of gd_cn_stack == 0 and length of gd_cn_results == 1 then
+      give gd_cn_results[0]
+    end
+    give gd_cn_node
+  end
+
+  to update_node_in(gd_42_node, gd_42_target, gd_42_replacement, gd_42_depth)
+    let gd_42_stack = [{node: gd_42_node, path: []}]
+    let gd_42_found = no
+    let gd_42_found_path = []
+    let gd_42_steps = 0
+    let gd_42_cap = max_nodes_limit() * 2 + 16
+    while length of gd_42_stack > 0 and gd_42_steps < gd_42_cap and not gd_42_found
+      set gd_42_steps to gd_42_steps + 1
+      let gd_42_top_i = (length of gd_42_stack) - 1
+      let gd_42_frame = gd_42_stack[gd_42_top_i]
+      set gd_42_stack to take(gd_42_stack, gd_42_top_i)
+      let gd_42_cur = gd_42_frame.node
+      if gd_42_cur.id == gd_42_target then
+        set gd_42_found to yes
+        set gd_42_found_path to gd_42_frame.path
+      else
+        if gd_42_cur.kind == "split" then
+          let gd_42_path_a = push(gd_42_frame.path, {node: gd_42_cur, branch: 0})
+          let gd_42_path_b = push(gd_42_frame.path, {node: gd_42_cur, branch: 1})
+          set gd_42_stack to push(gd_42_stack, {node: gd_42_cur.children[1], path: gd_42_path_b})
+          set gd_42_stack to push(gd_42_stack, {node: gd_42_cur.children[0], path: gd_42_path_a})
+        end
+      end
+    end
+    if not gd_42_found then
+      give clone_node(gd_42_node)
+    end
+    let gd_42_rebuilt = clone_node(gd_42_replacement)
+    let gd_42_idx = (length of gd_42_found_path) - 1
+    while gd_42_idx >= 0
+      let gd_42_pframe = gd_42_found_path[gd_42_idx]
+      let gd_42_parent = gd_42_pframe.node
+      if gd_42_pframe.branch == 0 then
+        set gd_42_rebuilt to pack_split(gd_42_parent.id, gd_42_parent.orientation, gd_42_parent.ratio, gd_42_parent.divider, [gd_42_rebuilt, clone_node(gd_42_parent.children[1])])
+      else
+        set gd_42_rebuilt to pack_split(gd_42_parent.id, gd_42_parent.orientation, gd_42_parent.ratio, gd_42_parent.divider, [clone_node(gd_42_parent.children[0]), gd_42_rebuilt])
+      end
+      set gd_42_idx to gd_42_idx - 1
+    end
+    give gd_42_rebuilt
+  end
+
+  to set_ratio(gd_67_root, gd_67_split_id, gd_67_ratio)
+    let gd_67_n = normalize_node(gd_67_root)
+    if not (is_text(gd_67_split_id)) then
+      give gd_67_n
+    end
+    let gd_67_hit = find_node_in(gd_67_n, gd_67_split_id, 0)
+    if gd_67_hit is nothing then
+      give gd_67_n
+    end
+    if gd_67_hit.kind != "split" then
+      give gd_67_n
+    end
+    let gd_67_next_ratio = clamp_float(gd_67_ratio, gd_67_hit.ratio, 0.0, 1.0)
+    let gd_67_updated = pack_split(gd_67_hit.id, gd_67_hit.orientation, gd_67_next_ratio, gd_67_hit.divider, gd_67_hit.children)
+    give update_node_in(gd_67_n, gd_67_split_id, gd_67_updated, 0)
+  end
+
+  to set_divider(gd_68_root, gd_68_split_id, gd_68_divider)
+    let gd_68_n = normalize_node(gd_68_root)
+    if not (is_text(gd_68_split_id)) then
+      give gd_68_n
+    end
+    let gd_68_hit = find_node_in(gd_68_n, gd_68_split_id, 0)
+    if gd_68_hit is nothing then
+      give gd_68_n
+    end
+    if gd_68_hit.kind != "split" then
+      give gd_68_n
+    end
+    let gd_68_next_divider = clamp_whole(gd_68_divider, gd_68_hit.divider, 0, max_divider_value())
+    let gd_68_updated = pack_split(gd_68_hit.id, gd_68_hit.orientation, gd_68_hit.ratio, gd_68_next_divider, gd_68_hit.children)
+    give update_node_in(gd_68_n, gd_68_split_id, gd_68_updated, 0)
+  end
+
+  to set_orientation(gd_69_root, gd_69_split_id, gd_69_orientation)
+    let gd_69_n = normalize_node(gd_69_root)
+    if not (is_text(gd_69_split_id)) then
+      give gd_69_n
+    end
+    let gd_69_hit = find_node_in(gd_69_n, gd_69_split_id, 0)
+    if gd_69_hit is nothing then
+      give gd_69_n
+    end
+    if gd_69_hit.kind != "split" then
+      give gd_69_n
+    end
+    let gd_69_updated = pack_split(gd_69_hit.id, normalize_orientation(gd_69_orientation), gd_69_hit.ratio, gd_69_hit.divider, gd_69_hit.children)
+    give update_node_in(gd_69_n, gd_69_split_id, gd_69_updated, 0)
+  end
+
+  to set_min_size(gd_70_root, gd_70_pane_id, gd_70_min_width, gd_70_min_height)
+    let gd_70_n = normalize_node(gd_70_root)
+    if not (is_text(gd_70_pane_id)) then
+      give gd_70_n
+    end
+    let gd_70_hit = find_node_in(gd_70_n, gd_70_pane_id, 0)
+    if gd_70_hit is nothing then
+      give gd_70_n
+    end
+    if gd_70_hit.kind != "pane" then
+      give gd_70_n
+    end
+    let gd_70_mw = clamp_whole(gd_70_min_width, gd_70_hit.min_width, 0, max_min_size_value())
+    let gd_70_mh = clamp_whole(gd_70_min_height, gd_70_hit.min_height, 0, max_min_size_value())
+    let gd_70_updated = pack_pane(gd_70_hit.id, gd_70_hit.title, gd_70_mw, gd_70_mh)
+    give update_node_in(gd_70_n, gd_70_pane_id, gd_70_updated, 0)
+  end
+
+  to set_title(gd_71_root, gd_71_pane_id, gd_71_title)
+    let gd_71_n = normalize_node(gd_71_root)
+    if not (is_text(gd_71_pane_id)) then
+      give gd_71_n
+    end
+    let gd_71_hit = find_node_in(gd_71_n, gd_71_pane_id, 0)
+    if gd_71_hit is nothing then
+      give gd_71_n
+    end
+    if gd_71_hit.kind != "pane" then
+      give gd_71_n
+    end
+    let gd_71_updated = pack_pane(gd_71_hit.id, sanitize_title(gd_71_title, gd_71_hit.title), gd_71_hit.min_width, gd_71_hit.min_height)
+    give update_node_in(gd_71_n, gd_71_pane_id, gd_71_updated, 0)
+  end
+
+  to swap_children(gd_72_root, gd_72_split_id)
+    let gd_72_n = normalize_node(gd_72_root)
+    if not (is_text(gd_72_split_id)) then
+      give gd_72_n
+    end
+    let gd_72_hit = find_node_in(gd_72_n, gd_72_split_id, 0)
+    if gd_72_hit is nothing then
+      give gd_72_n
+    end
+    if gd_72_hit.kind != "split" then
+      give gd_72_n
+    end
+    let gd_72_updated = pack_split(gd_72_hit.id, gd_72_hit.orientation, gd_72_hit.ratio, gd_72_hit.divider, [gd_72_hit.children[1], gd_72_hit.children[0]])
+    give update_node_in(gd_72_n, gd_72_split_id, gd_72_updated, 0)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Geometry and layout allocation
+  // ---------------------------------------------------------------------------
+
+  to split_sizes(gd_74_available, gd_74_ratio, gd_74_min_first, gd_74_min_second)
+    let gd_74_avail = clamp_whole(gd_74_available, 0, 0, max_extent_value())
+    if gd_74_avail <= 0 then
+      give {first: 0, second: 0, span: 0}
+    end
+    let gd_74_m1 = clamp_whole(gd_74_min_first, 0, 0, gd_74_avail)
+    let gd_74_m2 = clamp_whole(gd_74_min_second, 0, 0, gd_74_avail)
+    let gd_74_r = clamp_float(gd_74_ratio, 0.5, 0.0, 1.0)
+    let gd_74_first = 0
+    if gd_74_m1 + gd_74_m2 <= gd_74_avail then
+      let gd_74_desired = floor(gd_74_avail * gd_74_r)
+      let gd_74_lo = gd_74_m1
+      let gd_74_hi = gd_74_avail - gd_74_m2
+      set gd_74_first to gd_74_desired
+      if gd_74_first < gd_74_lo then
+        set gd_74_first to gd_74_lo
+      end
+      if gd_74_first > gd_74_hi then
+        set gd_74_first to gd_74_hi
+      end
+    else
+      let gd_74_sum = gd_74_m1 + gd_74_m2
+      if gd_74_sum <= 0 then
+        set gd_74_first to floor(gd_74_avail * gd_74_r)
+      else
+        set gd_74_first to floor((gd_74_avail * gd_74_m1) / gd_74_sum)
+      end
+      if gd_74_first < 0 then
+        set gd_74_first to 0
+      end
+      if gd_74_first > gd_74_avail then
+        set gd_74_first to gd_74_avail
+      end
+    end
+    give {first: gd_74_first, second: gd_74_avail - gd_74_first, span: gd_74_avail}
+  end
+
+  to effective_divider(gd_75_divider, gd_75_extent)
+    if gd_75_extent <= 0 then
+      give 0
+    end
+    let gd_75_d = clamp_whole(gd_75_divider, 0, 0, max_divider_value())
+    give min_value(gd_75_d, gd_75_extent)
+  end
+
+  to append_layout_parts(gd_76_panes_a, gd_76_splitters_a, gd_76_panes_b, gd_76_splitters_b)
+    let gd_76_panes = []
+    let gd_76_i = 0
+    while gd_76_i < length of gd_76_panes_a
+      set gd_76_panes to push(gd_76_panes, gd_76_panes_a[gd_76_i])
+      set gd_76_i to gd_76_i + 1
+    end
+    let gd_76_j = 0
+    while gd_76_j < length of gd_76_panes_b
+      set gd_76_panes to push(gd_76_panes, gd_76_panes_b[gd_76_j])
+      set gd_76_j to gd_76_j + 1
+    end
+    let gd_76_splitters = []
+    let gd_76_k = 0
+    while gd_76_k < length of gd_76_splitters_a
+      set gd_76_splitters to push(gd_76_splitters, gd_76_splitters_a[gd_76_k])
+      set gd_76_k to gd_76_k + 1
+    end
+    let gd_76_m = 0
+    while gd_76_m < length of gd_76_splitters_b
+      set gd_76_splitters to push(gd_76_splitters, gd_76_splitters_b[gd_76_m])
+      set gd_76_m to gd_76_m + 1
+    end
+    give {panes: gd_76_panes, splitters: gd_76_splitters}
+  end
+
+  to prepend_splitter(gd_77_splitter, gd_77_splitters)
+    let gd_77_out = [gd_77_splitter]
+    let gd_77_i = 0
+    while gd_77_i < length of gd_77_splitters
+      set gd_77_out to push(gd_77_out, gd_77_splitters[gd_77_i])
+      set gd_77_i to gd_77_i + 1
+    end
+    give gd_77_out
+  end
+
+  to cached_min_width(gd_43_node)
+    if is_record(gd_43_node) and is_finite_number(gd_43_node._mw) then
+      give gd_43_node._mw
+    end
+    give min_width_in(gd_43_node)
+  end
+
+  to cached_min_height(gd_43_node)
+    if is_record(gd_43_node) and is_finite_number(gd_43_node._mh) then
+      give gd_43_node._mh
+    end
+    give min_height_in(gd_43_node)
+  end
+
+  to layout_node_in(gd_43_node, gd_43_x, gd_43_y, gd_43_width, gd_43_height, gd_43_depth)
+    let gd_43_panes = []
+    let gd_43_splitters = []
+    let gd_43_stack = [{node: gd_43_node, x: gd_43_x, y: gd_43_y, width: gd_43_width, height: gd_43_height, depth: gd_43_depth}]
+    let gd_43_steps = 0
+    let gd_43_cap = max_nodes_limit() * 2 + 32
+    while length of gd_43_stack > 0 and gd_43_steps < gd_43_cap
+      set gd_43_steps to gd_43_steps + 1
+      let gd_43_top_i = (length of gd_43_stack) - 1
+      let gd_43_frame = gd_43_stack[gd_43_top_i]
+      set gd_43_stack to take(gd_43_stack, gd_43_top_i)
+      let gd_43_n = gd_43_frame.node
+      let gd_43_fx = gd_43_frame.x
+      let gd_43_fy = gd_43_frame.y
+      let gd_43_fw = gd_43_frame.width
+      let gd_43_fh = gd_43_frame.height
+      let gd_43_fd = gd_43_frame.depth
+      if gd_43_fd <= max_depth_limit() then
+        if gd_43_n.kind == "pane" then
+          let gd_43_entry = {kind: "pane", id: gd_43_n.id, title: gd_43_n.title, min_width: gd_43_n.min_width, min_height: gd_43_n.min_height, x: gd_43_fx, y: gd_43_fy, width: gd_43_fw, height: gd_43_fh, depth: gd_43_fd}
+          set gd_43_panes to push(gd_43_panes, gd_43_entry)
+        else
+          let gd_43_orient = gd_43_n.orientation
+          if gd_43_orient == "horizontal" then
+            let gd_43_div = effective_divider(gd_43_n.divider, gd_43_fw)
+            let gd_43_span = gd_43_fw - gd_43_div
+            if gd_43_span < 0 then
+              set gd_43_span to 0
+            end
+            let gd_43_m1 = cached_min_width(gd_43_n.children[0])
+            let gd_43_m2 = cached_min_width(gd_43_n.children[1])
+            let gd_43_sizes = split_sizes(gd_43_span, gd_43_n.ratio, gd_43_m1, gd_43_m2)
+            let gd_43_sx = gd_43_fx + gd_43_sizes.first
+            let gd_43_sp = {id: gd_43_n.id, split_id: gd_43_n.id, orientation: gd_43_orient, axis: "x", x: gd_43_sx, y: gd_43_fy, width: gd_43_div, height: gd_43_fh, divider: gd_43_div, ratio: gd_43_n.ratio, span: gd_43_span, first_extent: gd_43_sizes.first, second_extent: gd_43_sizes.second, min_first: gd_43_m1, min_second: gd_43_m2, depth: gd_43_fd}
+            set gd_43_splitters to push(gd_43_splitters, gd_43_sp)
+            let gd_43_frame_b = {node: gd_43_n.children[1], x: gd_43_sx + gd_43_div, y: gd_43_fy, width: gd_43_sizes.second, height: gd_43_fh, depth: gd_43_fd + 1}
+            let gd_43_frame_a = {node: gd_43_n.children[0], x: gd_43_fx, y: gd_43_fy, width: gd_43_sizes.first, height: gd_43_fh, depth: gd_43_fd + 1}
+            set gd_43_stack to push(gd_43_stack, gd_43_frame_b)
+            set gd_43_stack to push(gd_43_stack, gd_43_frame_a)
+          else
+            let gd_43_div = effective_divider(gd_43_n.divider, gd_43_fh)
+            let gd_43_span = gd_43_fh - gd_43_div
+            if gd_43_span < 0 then
+              set gd_43_span to 0
+            end
+            let gd_43_m1 = cached_min_height(gd_43_n.children[0])
+            let gd_43_m2 = cached_min_height(gd_43_n.children[1])
+            let gd_43_sizes = split_sizes(gd_43_span, gd_43_n.ratio, gd_43_m1, gd_43_m2)
+            let gd_43_sy = gd_43_fy + gd_43_sizes.first
+            let gd_43_sp = {id: gd_43_n.id, split_id: gd_43_n.id, orientation: gd_43_orient, axis: "y", x: gd_43_fx, y: gd_43_sy, width: gd_43_fw, height: gd_43_div, divider: gd_43_div, ratio: gd_43_n.ratio, span: gd_43_span, first_extent: gd_43_sizes.first, second_extent: gd_43_sizes.second, min_first: gd_43_m1, min_second: gd_43_m2, depth: gd_43_fd}
+            set gd_43_splitters to push(gd_43_splitters, gd_43_sp)
+            let gd_43_frame_b = {node: gd_43_n.children[1], x: gd_43_fx, y: gd_43_sy + gd_43_div, width: gd_43_fw, height: gd_43_sizes.second, depth: gd_43_fd + 1}
+            let gd_43_frame_a = {node: gd_43_n.children[0], x: gd_43_fx, y: gd_43_fy, width: gd_43_fw, height: gd_43_sizes.first, depth: gd_43_fd + 1}
+            set gd_43_stack to push(gd_43_stack, gd_43_frame_b)
+            set gd_43_stack to push(gd_43_stack, gd_43_frame_a)
+          end
+        end
+      end
+    end
+    give {panes: gd_43_panes, splitters: gd_43_splitters}
+  end
+
+  to compute_layout(gd_79_root, gd_79_rect)
+    let gd_79_n = normalize_node(gd_79_root)
+    let gd_79_r = sanitize_rect(gd_79_rect)
+    let gd_79_a = annotate_sizes(gd_79_n)
+    let gd_79_parts = layout_node_in(gd_79_a, gd_79_r.x, gd_79_r.y, gd_79_r.width, gd_79_r.height, 0)
+    give {ok: yes, root: gd_79_n, x: gd_79_r.x, y: gd_79_r.y, width: gd_79_r.width, height: gd_79_r.height, panes: gd_79_parts.panes, splitters: gd_79_parts.splitters, pane_count: length of gd_79_parts.panes, splitter_count: length of gd_79_parts.splitters, min_width: gd_79_a._mw, min_height: gd_79_a._mh}
+  end
+
+  to validate_layout_entry(gd_80_entry, gd_80_kind)
+    if not (is_record(gd_80_entry)) then
+      give nothing
+    end
+    if not (is_text(gd_80_entry.id)) then
+      give nothing
+    end
+    let gd_80_id = sanitize_line(gd_80_entry.id)
+    if gd_80_id == "" or gd_80_id != gd_80_entry.id then
+      give nothing
+    end
+    if text.grapheme_count(gd_80_id) > max_id_length_value() then
+      give nothing
+    end
+    if (length of gd_80_id) > max_id_length_value() * 4 then
+      give nothing
+    end
+    if gd_80_kind == "splitter" then
+      if not (is_text(gd_80_entry.orientation)) then
+        give nothing
+      end
+      if gd_80_entry.orientation != "horizontal" and gd_80_entry.orientation != "vertical" then
+        give nothing
+      end
+    end
+    let gd_80_x = gd_80_entry.x
+    let gd_80_y = gd_80_entry.y
+    let gd_80_w = gd_80_entry.width
+    let gd_80_h = gd_80_entry.height
+    if not (is_finite_number(gd_80_x)) or not (is_finite_number(gd_80_y)) then
+      give nothing
+    end
+    if not (is_finite_number(gd_80_w)) or not (is_finite_number(gd_80_h)) then
+      give nothing
+    end
+    if gd_80_x != floor(gd_80_x) or gd_80_y != floor(gd_80_y) then
+      give nothing
+    end
+    if gd_80_w != floor(gd_80_w) or gd_80_h != floor(gd_80_h) then
+      give nothing
+    end
+    let gd_80_limit = max_coord_value() + max_extent_value()
+    if gd_80_x < 0 - gd_80_limit or gd_80_x > gd_80_limit then
+      give nothing
+    end
+    if gd_80_y < 0 - gd_80_limit or gd_80_y > gd_80_limit then
+      give nothing
+    end
+    if gd_80_w <= 0 or gd_80_h <= 0 then
+      give nothing
+    end
+    if gd_80_w > max_extent_value() or gd_80_h > max_extent_value() then
+      give nothing
+    end
+    give gd_80_entry
+  end
+
+  to rect_contains_point(gd_80_rect, gd_80_px, gd_80_py)
+    if gd_80_rect is nothing then
+      give no
+    end
+    if not (is_record(gd_80_rect)) then
+      give no
+    end
+    if not (is_finite_number(gd_80_px)) or not (is_finite_number(gd_80_py)) then
+      give no
+    end
+    let gd_80_x = gd_80_rect.x
+    let gd_80_y = gd_80_rect.y
+    let gd_80_w = gd_80_rect.width
+    let gd_80_h = gd_80_rect.height
+    if not (is_finite_number(gd_80_x)) or not (is_finite_number(gd_80_y)) then
+      give no
+    end
+    if not (is_finite_number(gd_80_w)) or not (is_finite_number(gd_80_h)) then
+      give no
+    end
+    if gd_80_w <= 0 or gd_80_h <= 0 then
+      give no
+    end
+    if gd_80_w > max_extent_value() or gd_80_h > max_extent_value() then
+      give no
+    end
+    let gd_80_limit = max_coord_value() + max_extent_value()
+    if gd_80_x < 0 - gd_80_limit or gd_80_x > gd_80_limit then
+      give no
+    end
+    if gd_80_y < 0 - gd_80_limit or gd_80_y > gd_80_limit then
+      give no
+    end
+    if gd_80_px < gd_80_x then
+      give no
+    end
+    if gd_80_py < gd_80_y then
+      give no
+    end
+    if gd_80_px >= gd_80_x + gd_80_w then
+      give no
+    end
+    if gd_80_py >= gd_80_y + gd_80_h then
+      give no
+    end
+    give yes
+  end
+
+  to pane_rect(gd_81_layout, gd_81_pane_id)
+    if not (is_record(gd_81_layout)) then
+      give nothing
+    end
+    if not (is_text(gd_81_pane_id)) then
+      give nothing
+    end
+    if (length of gd_81_pane_id) > max_id_length_value() * 4 then
+      give nothing
+    end
+    if text.grapheme_count(gd_81_pane_id) > max_id_length_value() then
+      give nothing
+    end
+    if sanitize_line(gd_81_pane_id) != gd_81_pane_id then
+      give nothing
+    end
+    if not (is_list(gd_81_layout.panes)) then
+      give nothing
+    end
+    if (length of gd_81_layout.panes) > max_nodes_limit() * 2 + 16 then
+      give nothing
+    end
+    let gd_81_i = 0
+    let gd_81_cap = min_value(length of gd_81_layout.panes, max_nodes_limit() * 2 + 16)
+    while gd_81_i < gd_81_cap
+      let gd_81_entry = validate_layout_entry(gd_81_layout.panes[gd_81_i], "pane")
+      if gd_81_entry is not nothing then
+        if gd_81_entry.id == gd_81_pane_id then
+          give gd_81_entry
+        end
+      end
+      set gd_81_i to gd_81_i + 1
+    end
+    give nothing
+  end
+
+  to splitter_rect(gd_82_layout, gd_82_split_id)
+    if not (is_record(gd_82_layout)) then
+      give nothing
+    end
+    if not (is_text(gd_82_split_id)) then
+      give nothing
+    end
+    if (length of gd_82_split_id) > max_id_length_value() * 4 then
+      give nothing
+    end
+    if text.grapheme_count(gd_82_split_id) > max_id_length_value() then
+      give nothing
+    end
+    if sanitize_line(gd_82_split_id) != gd_82_split_id then
+      give nothing
+    end
+    if not (is_list(gd_82_layout.splitters)) then
+      give nothing
+    end
+    if (length of gd_82_layout.splitters) > max_nodes_limit() * 2 + 16 then
+      give nothing
+    end
+    let gd_82_i = 0
+    let gd_82_cap = min_value(length of gd_82_layout.splitters, max_nodes_limit() * 2 + 16)
+    while gd_82_i < gd_82_cap
+      let gd_82_entry = validate_layout_entry(gd_82_layout.splitters[gd_82_i], "splitter")
+      if gd_82_entry is not nothing then
+        if gd_82_entry.id == gd_82_split_id then
+          give gd_82_entry
+        end
+      end
+      set gd_82_i to gd_82_i + 1
+    end
+    give nothing
+  end
+
+  to pane_at(gd_83_layout, gd_83_px, gd_83_py)
+    if not (is_record(gd_83_layout)) then
+      give nothing
+    end
+    if not (is_finite_number(gd_83_px)) or not (is_finite_number(gd_83_py)) then
+      give nothing
+    end
+    if not (is_list(gd_83_layout.panes)) then
+      give nothing
+    end
+    if (length of gd_83_layout.panes) > max_nodes_limit() * 2 + 16 then
+      give nothing
+    end
+    let gd_83_i = 0
+    let gd_83_cap = min_value(length of gd_83_layout.panes, max_nodes_limit() * 2 + 16)
+    while gd_83_i < gd_83_cap
+      let gd_83_entry = validate_layout_entry(gd_83_layout.panes[gd_83_i], "pane")
+      if gd_83_entry is not nothing then
+        if rect_contains_point(gd_83_entry, gd_83_px, gd_83_py) then
+          give gd_83_entry
+        end
+      end
+      set gd_83_i to gd_83_i + 1
+    end
+    give nothing
+  end
+
+  to splitter_at(gd_84_layout, gd_84_px, gd_84_py)
+    if not (is_record(gd_84_layout)) then
+      give nothing
+    end
+    if not (is_finite_number(gd_84_px)) or not (is_finite_number(gd_84_py)) then
+      give nothing
+    end
+    if not (is_list(gd_84_layout.splitters)) then
+      give nothing
+    end
+    if (length of gd_84_layout.splitters) > max_nodes_limit() * 2 + 16 then
+      give nothing
+    end
+    let gd_84_i = 0
+    let gd_84_cap = min_value(length of gd_84_layout.splitters, max_nodes_limit() * 2 + 16)
+    while gd_84_i < gd_84_cap
+      let gd_84_entry = validate_layout_entry(gd_84_layout.splitters[gd_84_i], "splitter")
+      if gd_84_entry is not nothing then
+        if rect_contains_point(gd_84_entry, gd_84_px, gd_84_py) then
+          give gd_84_entry
+        end
+      end
+      set gd_84_i to gd_84_i + 1
+    end
+    give nothing
+  end
+
+  to hit_test(gd_85_layout, gd_85_px, gd_85_py)
+    if not (is_record(gd_85_layout)) then
+      give {found: no, kind: "none", id: "", rect: nothing}
+    end
+    if not (is_list(gd_85_layout.panes)) or not (is_list(gd_85_layout.splitters)) then
+      give {found: no, kind: "none", id: "", rect: nothing}
+    end
+    if (length of gd_85_layout.panes) > max_nodes_limit() * 2 + 16 or (length of gd_85_layout.splitters) > max_nodes_limit() * 2 + 16 then
+      give {found: no, kind: "none", id: "", rect: nothing}
+    end
+    let gd_85_sp = splitter_at(gd_85_layout, gd_85_px, gd_85_py)
+    if gd_85_sp is not nothing then
+      give {found: yes, kind: "splitter", id: gd_85_sp.id, rect: gd_85_sp}
+    end
+    let gd_85_p = pane_at(gd_85_layout, gd_85_px, gd_85_py)
+    if gd_85_p is not nothing then
+      give {found: yes, kind: "pane", id: gd_85_p.id, rect: gd_85_p}
+    end
+    give {found: no, kind: "none", id: "", rect: nothing}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Splitter resizing with min-size constraints
+  // ---------------------------------------------------------------------------
+
+  to drag_splitter(gd_86_root, gd_86_rect, gd_86_split_id, gd_86_delta_x, gd_86_delta_y)
+    let gd_86_n = normalize_node(gd_86_root)
+    if not (is_text(gd_86_split_id)) then
+      give gd_86_n
+    end
+    let gd_86_lay = compute_layout(gd_86_n, gd_86_rect)
+    let gd_86_entry = splitter_rect(gd_86_lay, gd_86_split_id)
+    if gd_86_entry is nothing then
+      give gd_86_n
+    end
+    let gd_86_raw_delta = gd_86_delta_x
+    if gd_86_entry.axis == "y" then
+      set gd_86_raw_delta to gd_86_delta_y
+    end
+    if not (is_finite_number(gd_86_raw_delta)) then
+      give gd_86_n
+    end
+    let gd_86_delta = clamp_whole(gd_86_raw_delta, 0, 0 - max_extent_value(), max_extent_value())
+    let gd_86_span = gd_86_entry.span
+    if gd_86_span <= 0 then
+      give gd_86_n
+    end
+    let gd_86_desired = gd_86_entry.first_extent + gd_86_delta
+    let gd_86_lo = 0
+    let gd_86_hi = gd_86_span
+    if gd_86_span >= gd_86_entry.min_first + gd_86_entry.min_second then
+      set gd_86_lo to gd_86_entry.min_first
+      set gd_86_hi to gd_86_span - gd_86_entry.min_second
+    end
+    if gd_86_desired < gd_86_lo then
+      set gd_86_desired to gd_86_lo
+    end
+    if gd_86_desired > gd_86_hi then
+      set gd_86_desired to gd_86_hi
+    end
+    let gd_86_next_ratio = gd_86_desired / gd_86_span
+    give set_ratio(gd_86_n, gd_86_split_id, gd_86_next_ratio)
+  end
+
+  to resize_by_splitter(gd_87_root, gd_87_rect, gd_87_split_id, gd_87_delta)
+    give drag_splitter(gd_87_root, gd_87_rect, gd_87_split_id, gd_87_delta, gd_87_delta)
+  end
+
+  to resize_splitter_to(gd_88_root, gd_88_rect, gd_88_split_id, gd_88_first_extent)
+    let gd_88_n = normalize_node(gd_88_root)
+    if not (is_text(gd_88_split_id)) then
+      give gd_88_n
+    end
+    if not (is_finite_number(gd_88_first_extent)) then
+      give gd_88_n
+    end
+    let gd_88_lay = compute_layout(gd_88_n, gd_88_rect)
+    let gd_88_entry = splitter_rect(gd_88_lay, gd_88_split_id)
+    if gd_88_entry is nothing then
+      give gd_88_n
+    end
+    let gd_88_delta = clamp_whole(gd_88_first_extent, gd_88_entry.first_extent, 0 - max_extent_value(), max_extent_value()) - gd_88_entry.first_extent
+    give drag_splitter(gd_88_n, gd_88_rect, gd_88_split_id, gd_88_delta, gd_88_delta)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Deterministic JSON layout serialization
+  // ---------------------------------------------------------------------------
+
+  to encode_node(gd_44_node)
+    let gd_44_stack = [{op: "visit", node: gd_44_node}]
+    let gd_44_results = []
+    let gd_44_steps = 0
+    let gd_44_cap = max_nodes_limit() * 4 + 32
+    while length of gd_44_stack > 0 and gd_44_steps < gd_44_cap
+      set gd_44_steps to gd_44_steps + 1
+      let gd_44_top_i = (length of gd_44_stack) - 1
+      let gd_44_frame = gd_44_stack[gd_44_top_i]
+      set gd_44_stack to take(gd_44_stack, gd_44_top_i)
+      if gd_44_frame.op == "build" then
+        let gd_44_rb_i = (length of gd_44_results) - 1
+        let gd_44_right = gd_44_results[gd_44_rb_i]
+        set gd_44_results to take(gd_44_results, gd_44_rb_i)
+        let gd_44_ra_i = (length of gd_44_results) - 1
+        let gd_44_left = gd_44_results[gd_44_ra_i]
+        set gd_44_results to take(gd_44_results, gd_44_ra_i)
+        let gd_44_out = {kind: "split", id: gd_44_frame.id, orientation: gd_44_frame.orientation, ratio: gd_44_frame.ratio, divider: gd_44_frame.divider, children: [gd_44_left, gd_44_right]}
+        set gd_44_results to push(gd_44_results, gd_44_out)
+      else
+        let gd_44_n = gd_44_frame.node
+        if gd_44_n.kind == "pane" then
+          let gd_44_p = {kind: "pane", id: gd_44_n.id, title: gd_44_n.title, min_width: gd_44_n.min_width, min_height: gd_44_n.min_height}
+          set gd_44_results to push(gd_44_results, gd_44_p)
+        else
+          let gd_44_build = {op: "build", id: gd_44_n.id, orientation: gd_44_n.orientation, ratio: gd_44_n.ratio, divider: gd_44_n.divider}
+          set gd_44_stack to push(gd_44_stack, gd_44_build)
+          set gd_44_stack to push(gd_44_stack, {op: "visit", node: gd_44_n.children[1]})
+          set gd_44_stack to push(gd_44_stack, {op: "visit", node: gd_44_n.children[0]})
+        end
+      end
+    end
+    if length of gd_44_stack == 0 and length of gd_44_results == 1 then
+      give gd_44_results[0]
+    end
+    give {kind: "pane", id: "pane", title: "Pane", min_width: default_pane_min_width(), min_height: default_pane_min_height()}
+  end
+
+  to encode_json_node(gd_110_node)
+    let gd_110_stack = [{op: "visit", node: gd_110_node}]
+    let gd_110_parts = []
+    let gd_110_steps = 0
+    let gd_110_cap = max_nodes_limit() * 4 + 32
+    while length of gd_110_stack > 0 and gd_110_steps < gd_110_cap
+      set gd_110_steps to gd_110_steps + 1
+      let gd_110_top_i = (length of gd_110_stack) - 1
+      let gd_110_frame = gd_110_stack[gd_110_top_i]
+      set gd_110_stack to take(gd_110_stack, gd_110_top_i)
+      if gd_110_frame.op == "build" then
+        let gd_110_right_i = (length of gd_110_parts) - 1
+        let gd_110_right = gd_110_parts[gd_110_right_i]
+        set gd_110_parts to take(gd_110_parts, gd_110_right_i)
+        let gd_110_left_i = (length of gd_110_parts) - 1
+        let gd_110_left = gd_110_parts[gd_110_left_i]
+        set gd_110_parts to take(gd_110_parts, gd_110_left_i)
+        let gd_110_json = "{\"kind\":\"split\",\"id\":" + json.stringify(gd_110_frame.id) + ",\"orientation\":" + json.stringify(gd_110_frame.orientation) + ",\"ratio\":" + to_text(gd_110_frame.ratio) + ",\"divider\":" + to_text(gd_110_frame.divider) + ",\"children\":[" + gd_110_left + "," + gd_110_right + "]}"
+        set gd_110_parts to push(gd_110_parts, gd_110_json)
+      else
+        let gd_110_n = gd_110_frame.node
+        if gd_110_n.kind == "pane" then
+          let gd_110_p = "{\"kind\":\"pane\",\"id\":" + json.stringify(gd_110_n.id) + ",\"title\":" + json.stringify(gd_110_n.title) + ",\"min_width\":" + to_text(gd_110_n.min_width) + ",\"min_height\":" + to_text(gd_110_n.min_height) + "}"
+          set gd_110_parts to push(gd_110_parts, gd_110_p)
+        else
+          let gd_110_build = {op: "build", id: gd_110_n.id, orientation: gd_110_n.orientation, ratio: gd_110_n.ratio, divider: gd_110_n.divider}
+          set gd_110_stack to push(gd_110_stack, gd_110_build)
+          set gd_110_stack to push(gd_110_stack, {op: "visit", node: gd_110_n.children[1]})
+          set gd_110_stack to push(gd_110_stack, {op: "visit", node: gd_110_n.children[0]})
+        end
+      end
+    end
+    if length of gd_110_stack == 0 and length of gd_110_parts == 1 then
+      give gd_110_parts[0]
+    end
+    give "{\"kind\":\"pane\",\"id\":\"pane\",\"title\":\"Pane\",\"min_width\":4,\"min_height\":2}"
+  end
+
+  to serialize_layout(gd_90_root)
+    let gd_90_n = normalize_node(gd_90_root)
+    give "{\"version\":1,\"root\":" + encode_json_node(gd_90_n) + "}"
+  end
+
+  to decode_node(gd_45_raw, gd_45_depth, gd_45_budget)
+    let gd_45_stack = [{op: "visit", raw: gd_45_raw, depth: gd_45_depth, budget: gd_45_budget}]
+    let gd_45_results = []
+    let gd_45_failed = no
+    let gd_45_error = ""
+    let gd_45_steps = 0
+    let gd_45_cap = max_nodes_limit() * 4 + 32
+    while length of gd_45_stack > 0 and not gd_45_failed and gd_45_steps < gd_45_cap
+      set gd_45_steps to gd_45_steps + 1
+      let gd_45_top_i = (length of gd_45_stack) - 1
+      let gd_45_frame = gd_45_stack[gd_45_top_i]
+      set gd_45_stack to take(gd_45_stack, gd_45_top_i)
+      if gd_45_frame.op == "after_first" then
+        let gd_45_ra_i = (length of gd_45_results) - 1
+        let gd_45_ra = gd_45_results[gd_45_ra_i]
+        set gd_45_results to take(gd_45_results, gd_45_ra_i)
+        if not gd_45_ra.ok then
+          set gd_45_failed to yes
+          set gd_45_error to gd_45_ra.error
+        else
+          let gd_45_budget_b = gd_45_frame.budget - 1 - gd_45_ra.used
+          if gd_45_budget_b < 1 then
+            set gd_45_failed to yes
+            set gd_45_error to "layout node budget exceeded"
+          else
+            let gd_45_after2 = {op: "after_second", id: gd_45_frame.id, orientation: gd_45_frame.orientation, ratio: gd_45_frame.ratio, divider: gd_45_frame.divider, result_a: gd_45_ra}
+            set gd_45_stack to push(gd_45_stack, gd_45_after2)
+            set gd_45_stack to push(gd_45_stack, {op: "visit", raw: gd_45_frame.child_b, depth: gd_45_frame.depth + 1, budget: gd_45_budget_b})
+          end
+        end
+      else
+        if gd_45_frame.op == "after_second" then
+          let gd_45_rb_i = (length of gd_45_results) - 1
+          let gd_45_rb = gd_45_results[gd_45_rb_i]
+          set gd_45_results to take(gd_45_results, gd_45_rb_i)
+          if not gd_45_rb.ok then
+            set gd_45_failed to yes
+            set gd_45_error to gd_45_rb.error
+          else
+            let gd_45_node = {kind: "split", id: gd_45_frame.id, orientation: gd_45_frame.orientation, ratio: gd_45_frame.ratio, divider: gd_45_frame.divider, children: [gd_45_frame.result_a.node, gd_45_rb.node]}
+            let gd_45_res = {ok: yes, node: gd_45_node, used: 1 + gd_45_frame.result_a.used + gd_45_rb.used, error: ""}
+            set gd_45_results to push(gd_45_results, gd_45_res)
+          end
+        else
+          let gd_45_rw = gd_45_frame.raw
+          let gd_45_dp = gd_45_frame.depth
+          let gd_45_bd = gd_45_frame.budget
+          if gd_45_dp > max_depth_limit() then
+            set gd_45_failed to yes
+            set gd_45_error to "layout nesting exceeds maximum depth"
+          else
+            if gd_45_bd <= 0 then
+              set gd_45_failed to yes
+              set gd_45_error to "layout node budget exceeded"
+            else
+              if not (is_record(gd_45_rw)) then
+                set gd_45_failed to yes
+                set gd_45_error to "layout node must be an object"
+              else
+                let gd_45_kind = gd_45_rw.kind
+                if gd_45_kind == "pane" then
+                  set gd_45_results to push(gd_45_results, {ok: yes, node: gd_45_rw, used: 1, error: ""})
+                else
+                  if gd_45_kind != "split" then
+                    set gd_45_failed to yes
+                    set gd_45_error to "unknown layout node kind"
+                  else
+                    if not (is_list(gd_45_rw.children)) then
+                      set gd_45_failed to yes
+                      set gd_45_error to "split node requires children array"
+                    else
+                      if length of gd_45_rw.children != 2 then
+                        set gd_45_failed to yes
+                        set gd_45_error to "split node requires exactly two children"
+                      else
+                        if gd_45_bd < 3 then
+                          set gd_45_failed to yes
+                          set gd_45_error to "layout node budget exceeded"
+                        else
+                          let gd_45_after1 = {op: "after_first", id: gd_45_rw.id, orientation: gd_45_rw.orientation, ratio: gd_45_rw.ratio, divider: gd_45_rw.divider, depth: gd_45_dp, budget: gd_45_bd, child_b: gd_45_rw.children[1]}
+                          set gd_45_stack to push(gd_45_stack, gd_45_after1)
+                          set gd_45_stack to push(gd_45_stack, {op: "visit", raw: gd_45_rw.children[0], depth: gd_45_dp + 1, budget: gd_45_bd - 2})
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    if gd_45_failed then
+      give {ok: no, node: nothing, used: 0, error: gd_45_error}
+    end
+    if length of gd_45_stack > 0 then
+      give {ok: no, node: nothing, used: 0, error: "layout node budget exceeded"}
+    end
+    if length of gd_45_results != 1 then
+      give {ok: no, node: nothing, used: 0, error: "layout decode failed"}
+    end
+    give gd_45_results[0]
+  end
+
+  to json_nesting_within_budget(gd_91_encoded)
+    let gd_91_cap = max_depth_limit() * 8 + 16
+    let gd_91_depth = 0
+    let gd_91_in_string = no
+    let gd_91_escaped = no
+    let gd_91_gs = text.graphemes(gd_91_encoded)
+    let gd_91_i = 0
+    while gd_91_i < length of gd_91_gs
+      let gd_91_ch = gd_91_gs[gd_91_i]
+      if gd_91_in_string then
+        if gd_91_escaped then
+          set gd_91_escaped to no
+        else
+          if gd_91_ch == "\\" then
+            set gd_91_escaped to yes
+          else
+            if gd_91_ch == "\"" then
+              set gd_91_in_string to no
+            end
+          end
+        end
+      else
+        if gd_91_ch == "\"" then
+          set gd_91_in_string to yes
+        else
+          if gd_91_ch == "[" or gd_91_ch == "{" then
+            set gd_91_depth to gd_91_depth + 1
+            if gd_91_depth > gd_91_cap then
+              give no
+            end
+          else
+            if gd_91_ch == "]" or gd_91_ch == "}" then
+              set gd_91_depth to gd_91_depth - 1
+            end
+          end
+        end
+      end
+      set gd_91_i to gd_91_i + 1
+    end
+    give yes
+  end
+
+  to parse_layout(gd_92_encoded)
+    let gd_92_fallback = default_layout()
+    if not (is_text(gd_92_encoded)) then
+      give {ok: no, root: gd_92_fallback, error: "layout must be text"}
+    end
+    let gd_92_text_len = length of gd_92_encoded
+    if gd_92_text_len == 0 then
+      give {ok: no, root: gd_92_fallback, error: "layout text is empty"}
+    end
+    if gd_92_text_len > max_json_length_value() then
+      give {ok: no, root: gd_92_fallback, error: "layout text is too large"}
+    end
+    if not (json_nesting_within_budget(gd_92_encoded)) then
+      give {ok: no, root: gd_92_fallback, error: "layout JSON nesting exceeds maximum depth"}
+    end
+    let gd_92_parsed = nothing
+    let gd_92_failed = no
+    try
+      set gd_92_parsed to json.parse(gd_92_encoded)
+    catch e
+      set gd_92_failed to yes
+    end
+    if gd_92_failed then
+      give {ok: no, root: gd_92_fallback, error: "layout JSON is malformed"}
+    end
+    if not (is_record(gd_92_parsed)) then
+      give {ok: no, root: gd_92_fallback, error: "layout payload must be an object"}
+    end
+    if gd_92_parsed.version != 1 then
+      give {ok: no, root: gd_92_fallback, error: "unsupported layout version"}
+    end
+    if not (is_record(gd_92_parsed.root)) then
+      give {ok: no, root: gd_92_fallback, error: "layout payload is missing root"}
+    end
+    let gd_92_decoded = decode_node(gd_92_parsed.root, 0, max_nodes_limit())
+    if not gd_92_decoded.ok then
+      give {ok: no, root: gd_92_fallback, error: gd_92_decoded.error}
+    end
+    let gd_92_root = normalize_node(gd_92_decoded.node)
+    give {ok: yes, root: gd_92_root, error: ""}
+  end
+
+  to deserialize_layout(gd_93_encoded)
+    let gd_93_res = parse_layout(gd_93_encoded)
+    give gd_93_res.root
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI rendering
+  // ---------------------------------------------------------------------------
+
+  to sanitize_tui_options(gd_94_options)
+    let gd_94_opts = gd_94_options
+    if not (is_record(gd_94_opts)) then
+      set gd_94_opts to {}
+    end
+    let gd_94_show_titles = yes
+    if gd_94_opts.show_titles == no then
+      set gd_94_show_titles to no
+    end
+    let gd_94_borders = yes
+    if gd_94_opts.borders == no then
+      set gd_94_borders to no
+    end
+    give {show_titles: gd_94_show_titles, borders: gd_94_borders}
+  end
+
+  to pane_at_grapheme(gd_95_pane, gd_95_index)
+    if gd_95_index < 0 then
+      give nothing
+    end
+    let gd_95_clusters = gd_95_pane.title_clusters
+    if not (is_list(gd_95_clusters)) then
+      let gd_95_title = gd_95_pane.title
+      set gd_95_clusters to text.graphemes(gd_95_title)
+    end
+    if gd_95_index >= length of gd_95_clusters then
+      give nothing
+    end
+    give gd_95_clusters[gd_95_index]
+  end
+
+  to tui_cell(gd_96_layout, gd_96_opts, gd_96_gx, gd_96_gy)
+    let gd_96_sp = splitter_at(gd_96_layout, gd_96_gx, gd_96_gy)
+    if gd_96_sp is not nothing then
+      if gd_96_sp.orientation == "horizontal" then
+        give "|"
+      end
+      give "-"
+    end
+    let gd_96_p = pane_at(gd_96_layout, gd_96_gx, gd_96_gy)
+    if gd_96_p is nothing then
+      give " "
+    end
+    if gd_96_opts.borders then
+      if gd_96_p.width >= 2 and gd_96_p.height >= 2 then
+        if gd_96_gy == gd_96_p.y and gd_96_opts.show_titles then
+          if gd_96_gx > gd_96_p.x and gd_96_gx < gd_96_p.x + gd_96_p.width - 1 then
+            let gd_96_title_ch = pane_at_grapheme(gd_96_p, gd_96_gx - gd_96_p.x - 1)
+            if gd_96_title_ch is not nothing then
+              give gd_96_title_ch
+            end
+          end
+        end
+        if gd_96_gy == gd_96_p.y or gd_96_gy == gd_96_p.y + gd_96_p.height - 1 then
+          if gd_96_gx == gd_96_p.x or gd_96_gx == gd_96_p.x + gd_96_p.width - 1 then
+            give "+"
+          end
+          give "-"
+        end
+        if gd_96_gx == gd_96_p.x or gd_96_gx == gd_96_p.x + gd_96_p.width - 1 then
+          give "|"
+        end
+        give " "
+      else
+        give "#"
+      end
+    end
+    if gd_96_opts.show_titles and gd_96_gy == gd_96_p.y then
+      let gd_96_title_ch = pane_at_grapheme(gd_96_p, gd_96_gx - gd_96_p.x)
+      if gd_96_title_ch is not nothing then
+        give gd_96_title_ch
+      end
+    end
+    give " "
+  end
+
+  to sort_entries_by_x(gd_97_entries)
+    let gd_97_sorted = []
+    let gd_97_ei = 0
+    while gd_97_ei < length of gd_97_entries
+      let gd_97_e = gd_97_entries[gd_97_ei]
+      let gd_97_placed = no
+      let gd_97_next = []
+      let gd_97_si = 0
+      while gd_97_si < length of gd_97_sorted
+        let gd_97_s = gd_97_sorted[gd_97_si]
+        if not gd_97_placed and gd_97_e.x < gd_97_s.x then
+          set gd_97_next to push(gd_97_next, gd_97_e)
+          set gd_97_placed to yes
+        end
+        set gd_97_next to push(gd_97_next, gd_97_s)
+        set gd_97_si to gd_97_si + 1
+      end
+      if not gd_97_placed then
+        set gd_97_next to push(gd_97_next, gd_97_e)
+      end
+      set gd_97_sorted to gd_97_next
+      set gd_97_ei to gd_97_ei + 1
+    end
+    give gd_97_sorted
+  end
+
+  to tui_pane_cell(gd_97_p, gd_97_opts, gd_97_gx, gd_97_gy)
+    if gd_97_opts.borders then
+      if gd_97_p.width >= 2 and gd_97_p.height >= 2 then
+        if gd_97_gy == gd_97_p.y and gd_97_opts.show_titles then
+          if gd_97_gx > gd_97_p.x and gd_97_gx < gd_97_p.x + gd_97_p.width - 1 then
+            let gd_97_title_ch = pane_at_grapheme(gd_97_p, gd_97_gx - gd_97_p.x - 1)
+            if gd_97_title_ch is not nothing then
+              give gd_97_title_ch
+            end
+          end
+        end
+        if gd_97_gy == gd_97_p.y or gd_97_gy == gd_97_p.y + gd_97_p.height - 1 then
+          if gd_97_gx == gd_97_p.x or gd_97_gx == gd_97_p.x + gd_97_p.width - 1 then
+            give "+"
+          end
+          give "-"
+        end
+        if gd_97_gx == gd_97_p.x or gd_97_gx == gd_97_p.x + gd_97_p.width - 1 then
+          give "|"
+        end
+        give " "
+      else
+        give "#"
+      end
+    end
+    if gd_97_opts.show_titles and gd_97_gy == gd_97_p.y then
+      let gd_97_title_ch = pane_at_grapheme(gd_97_p, gd_97_gx - gd_97_p.x)
+      if gd_97_title_ch is not nothing then
+        give gd_97_title_ch
+      end
+    end
+    give " "
+  end
+
+  to tui_cell_entries(gd_97_panes, gd_97_splitters, gd_97_opts, gd_97_gx, gd_97_gy)
+    let gd_97_i = 0
+    while gd_97_i < length of gd_97_splitters
+      let gd_97_sp = gd_97_splitters[gd_97_i]
+      if rect_contains_point(gd_97_sp, gd_97_gx, gd_97_gy) then
+        if gd_97_sp.orientation == "horizontal" then
+          give "|"
+        end
+        give "-"
+      end
+      set gd_97_i to gd_97_i + 1
+    end
+    let gd_97_j = 0
+    while gd_97_j < length of gd_97_panes
+      let gd_97_p = gd_97_panes[gd_97_j]
+      if rect_contains_point(gd_97_p, gd_97_gx, gd_97_gy) then
+        if gd_97_opts.borders then
+          if gd_97_p.width >= 2 and gd_97_p.height >= 2 then
+            if gd_97_gy == gd_97_p.y and gd_97_opts.show_titles then
+              if gd_97_gx > gd_97_p.x and gd_97_gx < gd_97_p.x + gd_97_p.width - 1 then
+                let gd_97_title_ch = pane_at_grapheme(gd_97_p, gd_97_gx - gd_97_p.x - 1)
+                if gd_97_title_ch is not nothing then
+                  give gd_97_title_ch
+                end
+              end
+            end
+            if gd_97_gy == gd_97_p.y or gd_97_gy == gd_97_p.y + gd_97_p.height - 1 then
+              if gd_97_gx == gd_97_p.x or gd_97_gx == gd_97_p.x + gd_97_p.width - 1 then
+                give "+"
+              end
+              give "-"
+            end
+            if gd_97_gx == gd_97_p.x or gd_97_gx == gd_97_p.x + gd_97_p.width - 1 then
+              give "|"
+            end
+            give " "
+          else
+            give "#"
+          end
+        end
+        if gd_97_opts.show_titles and gd_97_gy == gd_97_p.y then
+          let gd_97_title_ch = pane_at_grapheme(gd_97_p, gd_97_gx - gd_97_p.x)
+          if gd_97_title_ch is not nothing then
+            give gd_97_title_ch
+          end
+        end
+        give " "
+      end
+      set gd_97_j to gd_97_j + 1
+    end
+    give " "
+  end
+
+  to tui_frame(gd_97_root, gd_97_rect, gd_97_options)
+    let gd_97_lay = compute_layout(gd_97_root, gd_97_rect)
+    let gd_97_opts = sanitize_tui_options(gd_97_options)
+    let gd_97_canvas_w = min_value(gd_97_lay.width, max_tui_columns_value())
+    let gd_97_canvas_h = min_value(gd_97_lay.height, max_tui_rows_value())
+    let gd_97_lines = []
+    if gd_97_canvas_w <= 0 or gd_97_canvas_h <= 0 then
+      give {width: 0, height: 0, lines: [], layout: gd_97_lay}
+    end
+    let gd_97_panes = []
+    let gd_97_pi = 0
+    let gd_97_pcap = min_value(length of gd_97_lay.panes, max_nodes_limit() * 2 + 16)
+    while gd_97_pi < gd_97_pcap
+      let gd_97_src_p = gd_97_lay.panes[gd_97_pi]
+      let gd_97_cp = {kind: gd_97_src_p.kind, id: gd_97_src_p.id, title: gd_97_src_p.title, min_width: gd_97_src_p.min_width, min_height: gd_97_src_p.min_height, x: gd_97_src_p.x, y: gd_97_src_p.y, width: gd_97_src_p.width, height: gd_97_src_p.height, depth: gd_97_src_p.depth, title_clusters: text.graphemes(gd_97_src_p.title)}
+      set gd_97_panes to push(gd_97_panes, gd_97_cp)
+      set gd_97_pi to gd_97_pi + 1
+    end
+    let gd_97_panes = sort_entries_by_x(gd_97_panes)
+    let gd_97_splitters = []
+    let gd_97_si = 0
+    let gd_97_scap = min_value(length of gd_97_lay.splitters, max_nodes_limit() * 2 + 16)
+    while gd_97_si < gd_97_scap
+      set gd_97_splitters to push(gd_97_splitters, gd_97_lay.splitters[gd_97_si])
+      set gd_97_si to gd_97_si + 1
+    end
+    let gd_97_splitters = sort_entries_by_x(gd_97_splitters)
+    let gd_97_cy = 0
+    while gd_97_cy < gd_97_canvas_h
+      let gd_97_gy = gd_97_lay.y + gd_97_cy
+      let gd_97_row_panes = []
+      let gd_97_rpi = 0
+      while gd_97_rpi < length of gd_97_panes
+        let gd_97_cand_p = gd_97_panes[gd_97_rpi]
+        if gd_97_cand_p.width > 0 and gd_97_cand_p.height > 0 and gd_97_gy >= gd_97_cand_p.y and gd_97_gy < gd_97_cand_p.y + gd_97_cand_p.height then
+          set gd_97_row_panes to push(gd_97_row_panes, gd_97_cand_p)
+        end
+        set gd_97_rpi to gd_97_rpi + 1
+      end
+      let gd_97_row_splitters = []
+      let gd_97_rsi = 0
+      while gd_97_rsi < length of gd_97_splitters
+        let gd_97_cand_s = gd_97_splitters[gd_97_rsi]
+        if gd_97_cand_s.width > 0 and gd_97_cand_s.height > 0 and gd_97_gy >= gd_97_cand_s.y and gd_97_gy < gd_97_cand_s.y + gd_97_cand_s.height then
+          set gd_97_row_splitters to push(gd_97_row_splitters, gd_97_cand_s)
+        end
+        set gd_97_rsi to gd_97_rsi + 1
+      end
+      let gd_97_row = []
+      let gd_97_cx = 0
+      let gd_97_pcursor = 0
+      let gd_97_scursor = 0
+      while gd_97_cx < gd_97_canvas_w
+        let gd_97_gx = gd_97_lay.x + gd_97_cx
+        let gd_97_adv_s = yes
+        while gd_97_adv_s and gd_97_scursor < length of gd_97_row_splitters
+          let gd_97_cs_skip = gd_97_row_splitters[gd_97_scursor]
+          if gd_97_gx >= gd_97_cs_skip.x + gd_97_cs_skip.width then
+            set gd_97_scursor to gd_97_scursor + 1
+          else
+            set gd_97_adv_s to no
+          end
+        end
+        let gd_97_sp_hit = nothing
+        if gd_97_scursor < length of gd_97_row_splitters then
+          let gd_97_cs = gd_97_row_splitters[gd_97_scursor]
+          if gd_97_gx >= gd_97_cs.x and gd_97_gx < gd_97_cs.x + gd_97_cs.width then
+            set gd_97_sp_hit to gd_97_cs
+          end
+        end
+        let gd_97_cell = " "
+        if gd_97_sp_hit is not nothing then
+          if gd_97_sp_hit.orientation == "horizontal" then
+            set gd_97_cell to "|"
+          else
+            set gd_97_cell to "-"
+          end
+        else
+          let gd_97_adv_p = yes
+          while gd_97_adv_p and gd_97_pcursor < length of gd_97_row_panes
+            let gd_97_cp_skip = gd_97_row_panes[gd_97_pcursor]
+            if gd_97_gx >= gd_97_cp_skip.x + gd_97_cp_skip.width then
+              set gd_97_pcursor to gd_97_pcursor + 1
+            else
+              set gd_97_adv_p to no
+            end
+          end
+          if gd_97_pcursor < length of gd_97_row_panes then
+            let gd_97_cp = gd_97_row_panes[gd_97_pcursor]
+            if gd_97_gx >= gd_97_cp.x and gd_97_gx < gd_97_cp.x + gd_97_cp.width then
+              set gd_97_cell to tui_pane_cell(gd_97_cp, gd_97_opts, gd_97_gx, gd_97_gy)
+            end
+          end
+        end
+        set gd_97_row to push(gd_97_row, gd_97_cell)
+        set gd_97_cx to gd_97_cx + 1
+      end
+      set gd_97_lines to push(gd_97_lines, join(gd_97_row, ""))
+      set gd_97_cy to gd_97_cy + 1
+    end
+    give {width: gd_97_canvas_w, height: gd_97_canvas_h, lines: gd_97_lines, layout: gd_97_lay}
+  end
+
+  to tui_lines(gd_98_root, gd_98_rect, gd_98_options)
+    give tui_frame(gd_98_root, gd_98_rect, gd_98_options).lines
+  end
+
+  to render_tui_with(gd_100_root, gd_100_rect, gd_100_options)
+    let gd_100_lines = tui_lines(gd_100_root, gd_100_rect, gd_100_options)
+    if length of gd_100_lines == 0 then
+      give ""
+    end
+    give join(gd_100_lines, "\n")
+  end
+
+  to render_tui(gd_99_root, gd_99_rect)
+    give render_tui_with(gd_99_root, gd_99_rect, {})
+  end
+
+  // ---------------------------------------------------------------------------
+  // rbos framebuffer and WASM command streams
+  // ---------------------------------------------------------------------------
+
+  to normalize_hex_lower(gd_101_value)
+    let gd_101_out = gd_101_value
+    set gd_101_out to text.replace(gd_101_out, "A", "a")
+    set gd_101_out to text.replace(gd_101_out, "B", "b")
+    set gd_101_out to text.replace(gd_101_out, "C", "c")
+    set gd_101_out to text.replace(gd_101_out, "D", "d")
+    set gd_101_out to text.replace(gd_101_out, "E", "e")
+    set gd_101_out to text.replace(gd_101_out, "F", "f")
+    give gd_101_out
+  end
+
+  to is_hex_body(gd_101_body)
+    if text.grapheme_count(gd_101_body) == 0 then
+      give no
+    end
+    let gd_101_rest = gd_101_body
+    let gd_101_allowed = text.graphemes("0123456789abcdef")
+    let gd_101_i = 0
+    while gd_101_i < length of gd_101_allowed
+      set gd_101_rest to text.replace(gd_101_rest, gd_101_allowed[gd_101_i], "")
+      set gd_101_i to gd_101_i + 1
+    end
+    give text.grapheme_count(gd_101_rest) == 0
+  end
+
+  to sanitize_color(gd_101_value)
+    if gd_101_value is nothing then
+      give ""
+    end
+    if not (is_text(gd_101_value)) then
+      give ""
+    end
+    if (length of gd_101_value) > 32 then
+      give ""
+    end
+    let gd_101_allowed = " \t\r\n#0123456789abcdefABCDEFtrnspoTRNSPO"
+    let gd_101_ing = text.graphemes(gd_101_value)
+    let gd_101_ci = 0
+    while gd_101_ci < length of gd_101_ing
+      if text.index_of(gd_101_allowed, gd_101_ing[gd_101_ci]) is nothing then
+        give ""
+      end
+      set gd_101_ci to gd_101_ci + 1
+    end
+    let gd_101_low = normalize_hex_lower(text.trim(gd_101_value))
+    if gd_101_low == "" or gd_101_low == "transparent" or gd_101_low == "none" then
+      give ""
+    end
+    let gd_101_gs = text.graphemes(gd_101_low)
+    let gd_101_n = length of gd_101_gs
+    if gd_101_n == 4 then
+      if gd_101_gs[0] != "#" then
+        give ""
+      end
+      let gd_101_body = gd_101_gs[1] + gd_101_gs[2] + gd_101_gs[3]
+      if not (is_hex_body(gd_101_body)) then
+        give ""
+      end
+      give "#" + gd_101_gs[1] + gd_101_gs[1] + gd_101_gs[2] + gd_101_gs[2] + gd_101_gs[3] + gd_101_gs[3]
+    end
+    if gd_101_n == 7 then
+      if gd_101_gs[0] != "#" then
+        give ""
+      end
+      let gd_101_body = gd_101_gs[1] + gd_101_gs[2] + gd_101_gs[3] + gd_101_gs[4] + gd_101_gs[5] + gd_101_gs[6]
+      if not (is_hex_body(gd_101_body)) then
+        give ""
+      end
+      give gd_101_low
+    end
+    give ""
+  end
+
+  to is_color(gd_101_value)
+    give sanitize_color(gd_101_value) != ""
+  end
+
+  to color_or(gd_101_value, gd_101_fallback)
+    let gd_101_c = sanitize_color(gd_101_value)
+    if gd_101_c != "" then
+      give gd_101_c
+    end
+    let gd_101_fb = sanitize_color(gd_101_fallback)
+    if gd_101_fb != "" then
+      give gd_101_fb
+    end
+    give "#000000"
+  end
+
+  to sanitize_render_options(gd_102_options)
+    let gd_102_opts = gd_102_options
+    if not (is_record(gd_102_opts)) then
+      set gd_102_opts to {}
+    end
+    let gd_102_bg = color_or(gd_102_opts.background, "#101418")
+    let gd_102_pane_bg = color_or(gd_102_opts.pane_background, "#161c22")
+    let gd_102_alt_bg = color_or(gd_102_opts.alternate_background, "#1c232b")
+    let gd_102_border_color = color_or(gd_102_opts.border_color, "#2d3748")
+    let gd_102_splitter_color = color_or(gd_102_opts.splitter_color, "#4a5568")
+    let gd_102_title_color = color_or(gd_102_opts.title_color, "#e6edf3")
+    let gd_102_border_size = clamp_whole(gd_102_opts.border_size, 1, 0, 4)
+    let gd_102_title_padding = clamp_whole(gd_102_opts.title_padding, 1, 0, 8)
+    let gd_102_show_titles = yes
+    if gd_102_opts.show_titles == no then
+      set gd_102_show_titles to no
+    end
+    give {bg: gd_102_bg, pane_bg: gd_102_pane_bg, alt_bg: gd_102_alt_bg, border_color: gd_102_border_color, splitter_color: gd_102_splitter_color, title_color: gd_102_title_color, border_size: gd_102_border_size, title_padding: gd_102_title_padding, show_titles: gd_102_show_titles}
+  end
+
+  to command_rect(gd_103_color, gd_103_x, gd_103_y, gd_103_width, gd_103_height)
+    give {op: "fill_rect", x: gd_103_x, y: gd_103_y, width: gd_103_width, height: gd_103_height, color: gd_103_color}
+  end
+
+  to append_pane_commands(gd_104_commands, gd_104_pane, gd_104_pane_index, gd_104_opts)
+    let gd_104_out = gd_104_commands
+    if gd_104_pane.width <= 0 or gd_104_pane.height <= 0 then
+      give gd_104_out
+    end
+    let gd_104_fill = gd_104_opts.pane_bg
+    if (gd_104_pane_index mod 2) == 1 then
+      set gd_104_fill to gd_104_opts.alt_bg
+    end
+    set gd_104_out to push(gd_104_out, command_rect(gd_104_fill, gd_104_pane.x, gd_104_pane.y, gd_104_pane.width, gd_104_pane.height))
+    let gd_104_bs = gd_104_opts.border_size
+    if gd_104_bs > 0 then
+      let gd_104_bt = min_value(gd_104_bs, gd_104_pane.height)
+      set gd_104_out to push(gd_104_out, command_rect(gd_104_opts.border_color, gd_104_pane.x, gd_104_pane.y, gd_104_pane.width, gd_104_bt))
+      let gd_104_remaining_h = gd_104_pane.height - gd_104_bt
+      let gd_104_bb = min_value(gd_104_bt, gd_104_remaining_h)
+      if gd_104_bb > 0 then
+        set gd_104_out to push(gd_104_out, command_rect(gd_104_opts.border_color, gd_104_pane.x, gd_104_pane.y + gd_104_pane.height - gd_104_bb, gd_104_pane.width, gd_104_bb))
+      end
+      let gd_104_inner_h = gd_104_pane.height - gd_104_bt - gd_104_bb
+      if gd_104_inner_h > 0 then
+        let gd_104_bw = min_value(gd_104_bs, gd_104_pane.width)
+        let gd_104_left_w = gd_104_bw
+        let gd_104_right_w = min_value(gd_104_bs, gd_104_pane.width - gd_104_left_w)
+        if gd_104_left_w > 0 then
+          set gd_104_out to push(gd_104_out, command_rect(gd_104_opts.border_color, gd_104_pane.x, gd_104_pane.y + gd_104_bt, gd_104_left_w, gd_104_inner_h))
+        end
+        if gd_104_right_w > 0 then
+          set gd_104_out to push(gd_104_out, command_rect(gd_104_opts.border_color, gd_104_pane.x + gd_104_pane.width - gd_104_right_w, gd_104_pane.y + gd_104_bt, gd_104_right_w, gd_104_inner_h))
+        end
+      end
+    end
+    if gd_104_opts.show_titles and gd_104_pane.width > 0 and gd_104_pane.height > 0 then
+      let gd_104_title = sanitize_line(gd_104_pane.title)
+      if text.grapheme_count(gd_104_title) > 0 then
+        let gd_104_pad = gd_104_opts.title_padding
+        let gd_104_tx = gd_104_pane.x + gd_104_pad
+        let gd_104_available = gd_104_pane.width - gd_104_pad * 2
+        if gd_104_available < 1 then
+          set gd_104_tx to gd_104_pane.x
+          set gd_104_available to gd_104_pane.width
+        end
+        let gd_104_ty = gd_104_pane.y + gd_104_pad
+        if gd_104_ty >= gd_104_pane.y + gd_104_pane.height then
+          set gd_104_ty to gd_104_pane.y + gd_104_pane.height - 1
+        end
+        let gd_104_label = fit_text(gd_104_title, gd_104_available)
+        let gd_104_label_width = text.grapheme_count(gd_104_label)
+        set gd_104_out to push(gd_104_out, {op: "draw_text", x: gd_104_tx, y: gd_104_ty, width: gd_104_label_width, height: 1, text: gd_104_label, color: gd_104_opts.title_color})
+      end
+    end
+    give gd_104_out
+  end
+
+  to build_frame(gd_105_target, gd_105_layout, gd_105_options)
+    let gd_105_opts = sanitize_render_options(gd_105_options)
+    let gd_105_cmds = []
+    if gd_105_layout.width > 0 and gd_105_layout.height > 0 then
+      set gd_105_cmds to push(gd_105_cmds, command_rect(gd_105_opts.bg, gd_105_layout.x, gd_105_layout.y, gd_105_layout.width, gd_105_layout.height))
+      let gd_105_i = 0
+      while gd_105_i < length of gd_105_layout.panes
+        set gd_105_cmds to append_pane_commands(gd_105_cmds, gd_105_layout.panes[gd_105_i], gd_105_i, gd_105_opts)
+        set gd_105_i to gd_105_i + 1
+      end
+      let gd_105_j = 0
+      while gd_105_j < length of gd_105_layout.splitters
+        let gd_105_sp = gd_105_layout.splitters[gd_105_j]
+        if gd_105_sp.width > 0 and gd_105_sp.height > 0 then
+          set gd_105_cmds to push(gd_105_cmds, command_rect(gd_105_opts.splitter_color, gd_105_sp.x, gd_105_sp.y, gd_105_sp.width, gd_105_sp.height))
+        end
+        set gd_105_j to gd_105_j + 1
+      end
+    end
+    give {target: gd_105_target, x: gd_105_layout.x, y: gd_105_layout.y, width: gd_105_layout.width, height: gd_105_layout.height, pixel_count: gd_105_layout.width * gd_105_layout.height, pane_count: gd_105_layout.pane_count, splitter_count: gd_105_layout.splitter_count, command_count: length of gd_105_cmds, commands: gd_105_cmds, root: gd_105_layout.root, panes: gd_105_layout.panes, splitters: gd_105_layout.splitters}
+  end
+
+  to sanitize_fb_rect(gd_106_rect)
+    let gd_106_r = sanitize_rect(gd_106_rect)
+    let gd_106_w = min_value(gd_106_r.width, max_fb_dimension_value())
+    let gd_106_h = min_value(gd_106_r.height, max_fb_dimension_value())
+    if gd_106_w > 0 and gd_106_h > 0 and gd_106_w * gd_106_h > max_fb_pixels_value() then
+      if gd_106_w >= gd_106_h then
+        set gd_106_h to floor(max_fb_pixels_value() / gd_106_w)
+      else
+        set gd_106_w to floor(max_fb_pixels_value() / gd_106_h)
+      end
+    end
+    if gd_106_w < 0 then
+      set gd_106_w to 0
+    end
+    if gd_106_h < 0 then
+      set gd_106_h to 0
+    end
+    give {x: gd_106_r.x, y: gd_106_r.y, width: gd_106_w, height: gd_106_h}
+  end
+
+  to render_rbos_fb(gd_106_root, gd_106_rect, gd_106_options)
+    let gd_106_safe = sanitize_fb_rect(gd_106_rect)
+    let gd_106_lay = compute_layout(gd_106_root, gd_106_safe)
+    give build_frame("rbos-fb", gd_106_lay, gd_106_options)
+  end
+
+  to fb_frame(gd_107_root, gd_107_rect, gd_107_options)
+    give render_rbos_fb(gd_107_root, gd_107_rect, gd_107_options)
+  end
+
+  to render_wasm(gd_108_root, gd_108_rect, gd_108_options)
+    let gd_108_safe = sanitize_fb_rect(gd_108_rect)
+    let gd_108_lay = compute_layout(gd_108_root, gd_108_safe)
+    give build_frame("wasm", gd_108_lay, gd_108_options)
+  end
+
+  to wasm_frame(gd_109_root, gd_109_rect, gd_109_options)
+    give render_wasm(gd_109_root, gd_109_rect, gd_109_options)
+  end
+end

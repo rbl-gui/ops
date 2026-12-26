@@ -1,0 +1,111 @@
+test "orientation normalization lowercases and trims all supported aliases"
+  import gui_docking as gd
+  expect gd.normalize_orientation("Vertical") to be "vertical"
+  expect gd.normalize_orientation("COLUMN") to be "vertical"
+  expect gd.normalize_orientation(" vertical ") to be "vertical"
+  expect gd.normalize_orientation("  ROW  ") to be "horizontal"
+  expect gd.normalize_orientation(" Col ") to be "vertical"
+  expect gd.normalize_orientation("X") to be "horizontal"
+  expect gd.normalize_orientation("Y") to be "vertical"
+  let root = gd.split("s", "Vertical", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  expect root.orientation to be "vertical"
+  let lay = gd.compute_layout(root, {width: 20, height: 10})
+  expect lay.splitters[0].orientation to be "vertical"
+  expect lay.panes[0].height + lay.panes[1].height + lay.splitters[0].height to be 10
+end
+
+test "safe_text rejects records/lists and titles/ids stay bounded"
+  import gui_docking as gd
+  expect gd.safe_text({deep: {x: "y"}}) to be ""
+  expect gd.safe_text(["a", "b"]) to be ""
+  let p = gd.pane({id: "evil"}, ["Title"])
+  expect p.id to be "pane"
+  expect p.title to be ""
+  let p2 = gd.pane_with("ok", "ok", {min_width: 1, min_height: 1})
+  let t2 = gd.set_title(p2, "ok", {nested: "value"})
+  expect t2.title to be ""
+  expect gd.find_pane(t2, "ok").title to be ""
+end
+
+test "hit testing fails closed for malformed hostile layout objects"
+  import gui_docking as gd
+  let bad_layouts = [
+    nothing,
+    1,
+    "x",
+    [],
+    {panes: nothing, splitters: []},
+    {panes: [], splitters: nothing}
+  ]
+  let i = 0
+  while i < length of bad_layouts
+    let h = gd.hit_test(bad_layouts[i], 1, 1)
+    expect h.found to be no
+    expect h.kind to be "none"
+    set i to i + 1
+  end
+  let hostile = {panes: [{id: "ok", x: 0, y: 0, width: 5, height: 5}, {id: "bad\nid", x: 0, y: 0, width: 5, height: 5}, {id: "frac", x: 0, y: 0, width: 1.5, height: 5}, {id: "huge", x: 0, y: 0, width: 1000001, height: 5}], splitters: [{id: "s", orientation: "VERTICAL", x: 0, y: 0, width: 1, height: 1}]}
+  expect gd.hit_test(hostile, 1, 1).id to be "ok"
+  expect (gd.pane_at(hostile, 1, 1).id) to be "ok"
+  expect (gd.splitter_at(hostile, 0, 0) is nothing) to be yes
+end
+
+test "clamp bounds reject nan string and reversed/invalid bounds safely"
+  import gui_docking as gd
+  expect gd.clamp_whole("x", 7, 0, 10) to be 7
+  expect gd.clamp_whole("x", 99, 0, 10) to be 10
+  expect gd.clamp_whole("x", -9, 0, 10) to be 0
+  expect gd.clamp_whole(5, "x", 0, 10) to be 5
+  expect gd.clamp_whole(5, 7, 10, 1) to be 7
+  expect gd.clamp_whole(5, "x", 10, 1) to be 0
+  expect gd.clamp_float("x", 0.5, 0, 1) to be 0.5
+  expect gd.clamp_float("x", 2, 0, 1) to be 1
+  expect gd.clamp_float("x", -1, 0, 1) to be 0
+  expect gd.clamp_float(0.2, "x", 0, 1) to be 0.2
+  expect gd.clamp_float(0.2, 9, 1, 0) to be 9
+end
+
+test "immutable updates do not alias unchanged shared subtrees"
+  import gui_docking as gd
+  let shared = gd.pane("leaf", "Leaf")
+  let inner = gd.split_vertical("inner", 0.5, shared, shared)
+  let root = gd.split_horizontal("root", 0.5, inner, shared)
+  let changed = gd.set_title(root, "leaf-2", "Changed")
+  expect gd.find_pane(root, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(changed, "leaf-2").title to be "Changed"
+  let left = changed.children[0].children[0]
+  set left.title to "MUT"
+  expect gd.find_pane(changed, "leaf").title to be "Leaf"
+  expect gd.find_pane(root, "leaf").title to be "Leaf"
+end
+
+test "framebuffer pixel budget is capped exactly"
+  import gui_docking as gd
+  let frame = gd.render_rbos_fb(gd.default_layout(), {width: 5000, height: 5000}, {})
+  expect (frame.pixel_count <= gd.max_fb_pixels_value()) to be yes
+  expect frame.width <= gd.max_fb_dimension_value() to be yes
+  expect frame.height <= gd.max_fb_dimension_value() to be yes
+  expect frame.width * frame.height to be frame.pixel_count
+  let wasm = gd.render_wasm(gd.default_layout(), {width: 100000, height: 100000}, {})
+  expect (wasm.pixel_count <= gd.max_fb_pixels_value()) to be yes
+  expect wasm.width * wasm.height to be wasm.pixel_count
+end
+
+test "colors and control chars are validated fail-closed in render options"
+  import gui_docking as gd
+  expect gd.sanitize_color("#abc") to be "#aabbcc"
+  expect gd.sanitize_color("red") to be ""
+  expect gd.sanitize_color("#12") to be ""
+  expect gd.sanitize_color("\u001b[31m#fff") to be ""
+  expect gd.is_color("#aabbcc") to be yes
+  expect gd.is_color("bad") to be no
+  let frame = gd.render_rbos_fb(gd.pane("p", "P"), {width: 10, height: 4}, {background: "bad", pane_background: "\n#fff", border_color: "#12345", title_color: [1]})
+  let i = 0
+  while i < length of frame.commands
+    let c = frame.commands[i]
+    if c.op == "fill_rect" or c.op == "draw_text" then
+      expect gd.is_color(c.color) to be yes
+    end
+    set i to i + 1
+  end
+end

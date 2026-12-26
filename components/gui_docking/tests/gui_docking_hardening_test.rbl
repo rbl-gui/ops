@@ -1,0 +1,478 @@
+test "clamp fallbacks are clamped into validated bounds"
+  import gui_docking as gd
+  expect gd.clamp_whole("x", 999, 0, 10) to be 10
+  expect gd.clamp_whole("x", -5, 0, 10) to be 0
+  expect gd.clamp_whole(0 - 1e308, 7.9, 1.9, 5.5) to be 1
+  expect gd.clamp_whole("x", 1e308, 0, 10) to be 10
+  expect gd.clamp_whole(1e308, -1e308, -4, 4) to be 4
+  expect gd.clamp_whole(5, 7, 10, 1) to be 7
+  expect gd.clamp_whole(5, 99, "bad", 10) to be 99
+  expect gd.clamp_float("x", 99, 0, 1) to be 1
+  expect gd.clamp_float("x", -9, 0, 1) to be 0
+  expect gd.clamp_float(1e308, 0.5, 0.2, 0.8) to be 0.8
+  expect gd.clamp_float(0 - 1e308, 0.5, 0.2, 0.8) to be 0.2
+  expect gd.clamp_float(0.5, 7, 10, 1) to be 7
+  expect gd.clamp_float(0.5, 7, "bad", 1) to be 7
+end
+
+test "orientation case, whitespace, control, and length guards are exact"
+  import gui_docking as gd
+  expect gd.normalize_orientation(" Vertical ") to be "vertical"
+  expect gd.normalize_orientation("COLUMN") to be "vertical"
+  expect gd.normalize_orientation("\tCoLuMn\n") to be "vertical"
+  expect gd.normalize_orientation(" V ") to be "vertical"
+  expect gd.normalize_orientation("Y") to be "vertical"
+  expect gd.normalize_orientation(" ROW ") to be "horizontal"
+  expect gd.normalize_orientation("H") to be "horizontal"
+  expect gd.normalize_orientation("X") to be "horizontal"
+  expect gd.normalize_orientation("vertical\u0000") to be "horizontal"
+  expect gd.normalize_orientation("\u001b[31mvertical\u001b[0m") to be "horizontal"
+  expect gd.normalize_orientation("vertical\u202e") to be "horizontal"
+  expect gd.normalize_orientation({}) to be "horizontal"
+  expect gd.normalize_orientation([]) to be "horizontal"
+  expect gd.normalize_orientation(42) to be "horizontal"
+  let long = ""
+  let i = 0
+  while i < 65
+    set long to long + "v"
+    set i to i + 1
+  end
+  expect gd.normalize_orientation(long) to be "horizontal"
+  expect gd.normalize_orientation(" " + long + "vertical ") to be "horizontal"
+  let root = gd.split_with("s", " COLUMN ", 0.5, 1, gd.pane("a", "A"), gd.pane("b", "B"))
+  expect root.orientation to be "vertical"
+  expect gd.set_orientation(root, "s", "\tV\n").orientation to be "vertical"
+  expect gd.set_orientation(root, "s", "COLUMN\u0000").orientation to be "horizontal"
+end
+
+test "control, ANSI, bidi, and structural values are rejected in text and colors"
+  import gui_docking as gd
+  expect gd.safe_text(nothing) to be ""
+  expect gd.safe_text([1, 2, 3]) to be ""
+  expect gd.safe_text({kind: "pane", id: "x"}) to be ""
+  expect gd.safe_text(gd.pane("a", "A")) to be ""
+  expect gd.safe_text(12.5) to be "12.5"
+  expect gd.safe_text(yes) to be "yes"
+  let huge = "z"
+  let i = 0
+  while i < 14
+    set huge to huge + huge
+    set i to i + 1
+  end
+  expect (length of gd.safe_text(huge)) to be 4096
+  expect gd.sanitize_line(huge) to be gd.safe_text(huge)
+  expect gd.sanitize_line("a\u001b[38;5;196mB\u001b[0m\u001b]0;t\u0007C\u009b31mD\u009b0mE") to be "aBCDE"
+  expect gd.sanitize_line("A\u202e\u200f\u2066\u00ad\u180e\ufeffB\r\n\tC") to be "AB  C"
+  expect gd.sanitize_line("\u001bPignored\u001b\\ok\u009d0;q\u009c") to be "ok"
+  let dirty = gd.pane("id\u001b[31mX\u202e", "T\u0000\u0007\u001b[1mY\u009b0m")
+  expect dirty.id to be "idX"
+  expect dirty.title to be "TY"
+  expect gd.set_title(dirty, "idX", "\u001b]0;evil\u0007\u202eZ").title to be "Z"
+  expect gd.sanitize_color(" \t#AbC\r\n ") to be "#aabbcc"
+  expect gd.sanitize_color("#123456") to be "#123456"
+  expect gd.sanitize_color("#ABCDEF") to be "#abcdef"
+  expect gd.sanitize_color("none") to be ""
+  expect gd.sanitize_color(" TRANSPARENT ") to be ""
+  expect gd.sanitize_color("\u001b[31m#fff\u001b[0m") to be ""
+  expect gd.sanitize_color("#fff\u0000") to be ""
+  expect gd.sanitize_color("#12\n456") to be ""
+  expect gd.sanitize_color("#🙂🙂🙂") to be ""
+  expect gd.sanitize_color("#" + huge) to be ""
+  expect gd.is_color(42) to be no
+  expect gd.is_color({}) to be no
+end
+
+test "hostile handcrafted layout entries fail closed in hit testing"
+  import gui_docking as gd
+  let long_id = ""
+  let i = 0
+  while i < 70
+    set long_id to long_id + "q"
+    set i to i + 1
+  end
+  let hostile = {panes: [
+    "not a record",
+    {id: "nan", x: "NaN", y: 0, width: 10, height: 10},
+    {id: "inf", x: 0, y: 0, width: 1e308, height: 10},
+    {id: "frac", x: 0.5, y: 0, width: 10, height: 10},
+    {id: "neg", x: 0, y: 0, width: -3, height: 10},
+    {id: "zero", x: 0, y: 0, width: 0, height: 10},
+    {id: "ctrl\n", x: 0, y: 0, width: 10, height: 10},
+    {id: long_id, x: 0, y: 0, width: 10, height: 10},
+    {id: "valid", x: 10, y: 5, width: 10, height: 10}
+  ], splitters: [
+    {id: "bad_orient", orientation: "diagonal", x: 0, y: 0, width: 1, height: 10},
+    {id: "sp", orientation: "vertical", x: 20, y: 5, width: 1, height: 10}
+  ]}
+  expect (gd.pane_at(hostile, 0, 0) is nothing) to be yes
+  expect (gd.pane_at(hostile, 1, 1) is nothing) to be yes
+  expect gd.pane_at(hostile, 11, 6).id to be "valid"
+  expect (gd.splitter_at(hostile, 0, 6) is nothing) to be yes
+  expect gd.splitter_at(hostile, 20, 6).id to be "sp"
+  expect gd.hit_test(hostile, 11, 6).kind to be "pane"
+  expect gd.hit_test(hostile, 20, 6).kind to be "splitter"
+  expect gd.hit_test(hostile, 99, 99).found to be no
+  expect (gd.pane_rect(hostile, "nan") is nothing) to be yes
+  expect gd.pane_rect(hostile, "valid").width to be 10
+  expect (gd.splitter_rect(hostile, "bad_orient") is nothing) to be yes
+  expect (gd.pane_rect(hostile, long_id) is nothing) to be yes
+  expect gd.hit_test("bad", 1, 1).found to be no
+end
+
+test "exact node, depth, and JSON nesting caps fail closed"
+  import gui_docking as gd
+  let leaves = []
+  let i = 0
+  while i < 256
+    set leaves to push(leaves, "{\"kind\":\"pane\",\"id\":\"p" + to_text(i) + "\"}")
+    set i to i + 1
+  end
+  while length of leaves > 1
+    let next = []
+    let q = 0
+    while q < length of leaves
+      if q + 1 < length of leaves then
+        set next to push(next, "{\"kind\":\"split\",\"id\":\"r" + to_text(q) + "\",\"children\":[" + leaves[q] + "," + leaves[q + 1] + "]}")
+      else
+        set next to push(next, leaves[q])
+      end
+      set q to q + 2
+    end
+    set leaves to next
+  end
+  let at_cap = gd.parse_layout("{\"version\":1,\"root\":" + leaves[0] + "}")
+  expect at_cap.ok to be yes
+  expect gd.node_count(at_cap.root) to be 511
+  let over_leaves = []
+  set i to 0
+  while i < 257
+    set over_leaves to push(over_leaves, "{\"kind\":\"pane\",\"id\":\"p" + to_text(i) + "\"}")
+    set i to i + 1
+  end
+  while length of over_leaves > 1
+    let next2 = []
+    let q2 = 0
+    while q2 < length of over_leaves
+      if q2 + 1 < length of over_leaves then
+        set next2 to push(next2, "{\"kind\":\"split\",\"id\":\"r" + to_text(q2) + "\",\"children\":[" + over_leaves[q2] + "," + over_leaves[q2 + 1] + "]}")
+      else
+        set next2 to push(next2, over_leaves[q2])
+      end
+      set q2 to q2 + 2
+    end
+    set over_leaves to next2
+  end
+  let over_cap = gd.parse_layout("{\"version\":1,\"root\":" + over_leaves[0] + "}")
+  expect over_cap.ok to be no
+  expect over_cap.error to be "layout node budget exceeded"
+  expect over_cap.root.id to be "main"
+  let open_brackets = ""
+  let close_brackets = ""
+  set i to 0
+  while i < 272
+    set open_brackets to open_brackets + "["
+    set close_brackets to "]" + close_brackets
+    set i to i + 1
+  end
+  let at_nest = gd.parse_layout(open_brackets + close_brackets)
+  expect at_nest.ok to be no
+  let over_nest = gd.parse_layout("[" + open_brackets + close_brackets + "]")
+  expect over_nest.ok to be no
+  expect over_nest.error to be "layout JSON nesting exceeds maximum depth"
+  expect over_nest.root.id to be "main"
+  let quoted = "{\"version\":1,\"root\":{\"kind\":\"pane\",\"id\":\"" + open_brackets + close_brackets + "\"}}"
+  expect gd.parse_layout(quoted).ok to be yes
+end
+
+test "exact spaces and framebuffer pixel budgets are bounded"
+  import gui_docking as gd
+  let exact_spaces = " "
+  let i = 0
+  while i < 12
+    set exact_spaces to exact_spaces + exact_spaces
+    set i to i + 1
+  end
+  expect (length of exact_spaces) to be 4096
+  expect gd.spaces(1e308) to be exact_spaces
+  expect gd.spaces(4096) to be exact_spaces
+  expect gd.spaces(4097) to be exact_spaces
+  expect gd.spaces(0 - 1e308) to be ""
+  expect gd.spaces("x") to be ""
+  expect gd.spaces(0 - 1) to be ""
+  let root = gd.split_horizontal("main", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let square = gd.render_rbos_fb(root, {width: 2000, height: 2000}, {})
+  expect square.width to be 2000
+  expect square.height to be 500
+  expect square.pixel_count to be 1000000
+  let uneven = gd.render_wasm(root, {width: 1000, height: 1001}, {})
+  expect uneven.width to be 999
+  expect uneven.height to be 1001
+  expect uneven.pixel_count to be 999999
+  let capped = gd.render_rbos_fb(root, {width: 1e308, height: 1e308}, {})
+  expect capped.width to be 4096
+  expect capped.height to be 244
+  expect capped.pixel_count to be 999424
+  expect (capped.width * capped.height <= gd.max_fb_pixels_value()) to be yes
+  let j = 0
+  while j < capped.command_count
+    let c = capped.commands[j]
+    expect (c.x >= 0) to be yes
+    expect (c.y >= 0) to be yes
+    expect (c.x + c.width <= capped.width) to be yes
+    expect (c.y + c.height <= capped.height) to be yes
+    set j to j + 1
+  end
+end
+
+test "all setters preserve persistent sharing isolation"
+  import gui_docking as gd
+  let shared = {kind: "pane", id: "leaf", title: "Leaf", min_width: 5, min_height: 2}
+  let raw = {kind: "split", id: "outer", orientation: "horizontal", ratio: 0.5, divider: 1, children: [{kind: "split", id: "inner", orientation: "vertical", ratio: 0.5, divider: 1, children: [shared, shared]}, shared]}
+  let root = gd.normalize_node(raw)
+  let snap = gd.serialize_layout(root)
+  let r1 = gd.set_ratio(root, "inner", 0.25)
+  let r2 = gd.set_divider(root, "outer", 3)
+  let r3 = gd.set_orientation(root, "outer", "vertical")
+  let r4 = gd.set_min_size(root, "leaf-2", 8, 4)
+  let r5 = gd.set_title(root, "leaf-2", "Changed")
+  let r6 = gd.swap_children(root, "outer")
+  let raw_leaf = raw.children[0].children[0]
+  set raw_leaf.title to "Raw Mutated"
+  expect gd.serialize_layout(root) to be snap
+  let root_leaf = root.children[0].children[0]
+  set root_leaf.title to "Root Mutated"
+  expect gd.find_pane(r1, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(r2, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(r3, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(r4, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(r5, "leaf-2").title to be "Changed"
+  expect gd.find_pane(r6, "leaf-2").title to be "Leaf"
+  expect r1.children[0].ratio to be 0.25
+  expect root.children[0].ratio to be 0.5
+  expect r2.divider to be 3
+  expect root.divider to be 1
+  expect r3.orientation to be "vertical"
+  expect root.orientation to be "horizontal"
+  expect gd.find_pane(r4, "leaf-2").min_width to be 8
+  expect gd.find_pane(root, "leaf-2").min_width to be 5
+  expect r6.children[0].id to be "leaf-3"
+  expect root.children[0].id to be "inner"
+end
+
+test "sparse and dense identifier collisions stay unique and bounded"
+  import gui_docking as gd
+  let nodes = []
+  let i = 0
+  while i < 200
+    set nodes to push(nodes, {kind: "pane", id: "dup", title: "D"})
+    set i to i + 1
+  end
+  set nodes to push(nodes, {kind: "pane", id: "dup-999999999999999999", title: "Huge"})
+  set nodes to push(nodes, {kind: "pane", id: "dup-x", title: "X"})
+  while length of nodes > 1
+    let next = []
+    let q = 0
+    while q < length of nodes
+      if q + 1 < length of nodes then
+        set next to push(next, {kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [nodes[q], nodes[q + 1]]})
+      else
+        set next to push(next, nodes[q])
+      end
+      set q to q + 2
+    end
+    set nodes to next
+  end
+  let root = gd.normalize_node(nodes[0])
+  let ids = gd.node_ids(root)
+  expect (length of ids <= gd.max_nodes_limit()) to be yes
+  expect ids[0] to be "dup"
+  expect ids[1] to be "dup-2"
+  let duplicate = no
+  let a = 0
+  while a < length of ids and not duplicate
+    let b = a + 1
+    while b < length of ids
+      if ids[a] == ids[b] then
+        set duplicate to yes
+      end
+      set b to b + 1
+    end
+    set a to a + 1
+  end
+  expect duplicate to be no
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+end
+
+test "TUI bounds and sanitized rendering under hostile titles and options"
+  import gui_docking as gd
+  let root = gd.split_with("s", " Vertical ", 0.5, 1, gd.pane("left", "\u001b[31mLeft\u202e\u0000"), gd.pane("right", "R"))
+  let frame = gd.tui_frame(root, {x: -1000000, y: 1000000, width: 1e308, height: 1e308}, {borders: "bad", show_titles: 42})
+  expect frame.width to be 160
+  expect frame.height to be 80
+  expect (length of frame.lines) to be 80
+  let i = 0
+  while i < length of frame.lines
+    expect gd.text_width(frame.lines[i]) to be 160
+    expect gd.sanitize_line(frame.lines[i]) to be frame.lines[i]
+    set i to i + 1
+  end
+  let rlines = gd.tui_lines(root, {width: 21, height: 4}, {borders: no, show_titles: yes})
+  expect rlines[0] to be "Left                 "
+  expect rlines[2] to be "R                    "
+  expect gd.sanitize_line(rlines[0]) to be rlines[0]
+  let zero_lines = gd.tui_lines(root, {width: 0, height: 0}, {})
+  expect (length of zero_lines) to be 0
+end
+
+test "adversarial high-suffix collisions stay unique and bounded"
+  import gui_docking as gd
+  let root = gd.normalize_node({kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [
+    {kind: "pane", id: "dup-514", title: "High"},
+    {kind: "split", id: "dup", orientation: "vertical", ratio: 0.5, divider: 1, children: [
+      {kind: "pane", id: "dup", title: "Dup"},
+      {kind: "pane", id: "dup-2", title: "Two"}
+    ]}
+  ]})
+  let ids = gd.node_ids(root)
+  expect ids to be ["dup", "dup-514", "dup-2", "dup-3", "dup-2-2"]
+  let duplicate = no
+  let a = 0
+  while a < length of ids
+    let b = a + 1
+    while b < length of ids
+      if ids[a] == ids[b] then
+        set duplicate to yes
+      end
+      set b to b + 1
+    end
+    set a to a + 1
+  end
+  expect duplicate to be no
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+  let xroot = gd.normalize_node({kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [
+    {kind: "pane", id: "dup-2x", title: "X2"},
+    {kind: "pane", id: "dup-x", title: "X1"}
+  ]})
+  expect gd.node_ids(xroot) to be ["dup", "dup-2x", "dup-x"]
+  let long = ""
+  let i = 0
+  while i < 64
+    set long to long + "q"
+    set i to i + 1
+  end
+  let collisions = {kind: "split", id: long, orientation: "horizontal", ratio: 0.5, divider: 1, children: [
+    {kind: "pane", id: long, title: "A"},
+    {kind: "pane", id: long, title: "B"}
+  ]}
+  let croot = gd.normalize_node(collisions)
+  let cids = gd.node_ids(croot)
+  expect length of cids to be 3
+  expect (cids[0] == cids[1]) to be no
+  expect (cids[0] == cids[2]) to be no
+  expect (cids[1] == cids[2]) to be no
+  let j = 0
+  while j < length of cids
+    expect (length of cids[j] <= 64) to be yes
+    set j to j + 1
+  end
+  expect gd.parse_layout(gd.serialize_layout(croot)).ok to be yes
+end
+
+test "C1 controls, bidi, and fallback-like identifiers stay sanitized and unique"
+  import gui_docking as gd
+  expect gd.sanitize_line("A\u0085B\u007fC\u009b31mD\u009cE\u009d0;t\u009cF") to be "A BCDEF"
+  expect gd.sanitize_line("\u001b[31m\u202e\u2069\u200b\u0000X\tY\nZ") to be "X Y Z"
+  expect gd.sanitize_line("\u0098ignored\u009cok") to be "ok"
+  expect gd.sanitize_color("\u202e#fff\u202c") to be ""
+  expect gd.sanitize_color("#abc\u0000") to be ""
+  expect gd.sanitize_color("#aabbcc\u009b") to be ""
+  let mixed = gd.split_with("dup", "horizontal", 0.5, 1, gd.pane("dup-xx", "XX"), gd.pane("dup-x", "X"))
+  let root = gd.split_with("root", "horizontal", 0.5, 1, mixed, gd.pane("dup", "Dup"))
+  let ids = gd.node_ids(root)
+  expect length of ids to be 5
+  let i = 0
+  while i < length of ids
+    expect (length of ids[i] <= 64) to be yes
+    let j = i + 1
+    while j < length of ids
+      expect (ids[i] == ids[j]) to be no
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+end
+
+test "framebuffer and layout edge budgets fail closed exactly at boundaries"
+  import gui_docking as gd
+  let root = gd.default_layout()
+  let exact_fb = gd.render_rbos_fb(root, {width: 4096, height: 244}, {})
+  expect exact_fb.width to be 4096
+  expect exact_fb.height to be 244
+  expect exact_fb.pixel_count to be 999424
+  let over_fb = gd.render_rbos_fb(root, {width: 4096, height: 245}, {})
+  expect over_fb.width to be 4096
+  expect over_fb.height to be 244
+  expect over_fb.pixel_count to be 999424
+  let zero_fb = gd.render_rbos_fb(root, {width: 0, height: 4096}, {})
+  expect zero_fb.width to be 0
+  expect zero_fb.height to be 4096
+  expect zero_fb.pixel_count to be 0
+  let bad_options = gd.sanitize_render_options({border_size: "x", title_padding: 1e308, show_titles: no})
+  expect bad_options.border_size to be 1
+  expect bad_options.title_padding to be 8
+  expect bad_options.show_titles to be no
+end
+
+test "oversized hostile layout lists fail closed before hit testing"
+  import gui_docking as gd
+  let panes = [{id: "first", x: 0, y: 0, width: 10, height: 10}]
+  let splitters = [{id: "sp", orientation: "horizontal", x: 10, y: 0, width: 1, height: 10}]
+  let cap = gd.max_nodes_limit() * 2 + 16
+  let i = 1
+  while i < cap
+    set panes to push(panes, {id: "p" + to_text(i), x: 100, y: 100, width: 1, height: 1})
+    set splitters to push(splitters, {id: "s" + to_text(i), orientation: "horizontal", x: 200, y: 200, width: 1, height: 1})
+    set i to i + 1
+  end
+  let at_cap = {panes: panes, splitters: splitters}
+  expect gd.pane_at(at_cap, 1, 1).id to be "first"
+  expect gd.splitter_at(at_cap, 10, 1).id to be "sp"
+  expect gd.rect_contains_point({x: 0, y: 0, width: 10, height: 10}, 1, 1) to be yes
+  let over_panes = push(panes, {id: "last", x: 0, y: 0, width: 10, height: 10})
+  let over_splitters = push(splitters, {id: "slast", orientation: "vertical", x: 10, y: 0, width: 1, height: 10})
+  let over_p = {panes: over_panes, splitters: splitters}
+  let over_s = {panes: panes, splitters: over_splitters}
+  expect (gd.pane_at(over_p, 1, 1) is nothing) to be yes
+  expect (gd.pane_rect(over_p, "first") is nothing) to be yes
+  expect (gd.splitter_at(over_s, 10, 1) is nothing) to be yes
+  expect (gd.splitter_rect(over_s, "sp") is nothing) to be yes
+  expect gd.hit_test(over_p, 1, 1).found to be no
+  expect gd.hit_test(over_s, 10, 1).found to be no
+end
+
+test "exact valid JSON length boundary accepts 200000 and rejects 200001"
+  import gui_docking as gd
+  let base = "{\"version\":1,\"root\":{\"kind\":\"pane\",\"id\":\"p\"}}"
+  let pad = gd.max_json_length_value() - (length of base)
+  let exact = base + gd.spaces(0)
+  let chunk = gd.spaces(4096)
+  let remaining = pad
+  while remaining >= 4096
+    set exact to exact + chunk
+    set remaining to remaining - 4096
+  end
+  if remaining > 0 then
+    set exact to exact + gd.spaces(remaining)
+  end
+  expect length of exact to be gd.max_json_length_value()
+  let ok = gd.parse_layout(exact)
+  expect ok.ok to be yes
+  expect ok.root.id to be "p"
+  let too_long = gd.parse_layout(exact + " ")
+  expect too_long.ok to be no
+  expect too_long.error to be "layout text is too large"
+  expect too_long.root.id to be "main"
+  let overlong_query = gd.pane_rect({panes: [{id: "p", x: 0, y: 0, width: 10, height: 10}], splitters: []}, "p" + gd.spaces(64))
+  expect (overlong_query is nothing) to be yes
+end

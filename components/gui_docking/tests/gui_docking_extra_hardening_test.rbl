@@ -1,0 +1,69 @@
+test "nested and malformed ANSI sequences are fully stripped"
+  import gui_docking as gd
+  expect gd.sanitize_line("\u001b[31\u001b[0mX") to be "X"
+  expect gd.sanitize_line("\u001b[31\u009b0mY") to be "Y"
+  expect gd.sanitize_line("\u001b]0;t\u001b\u001b\\Z") to be "Z"
+  expect gd.sanitize_line("\u001b[31\u009cW") to be "W"
+  expect gd.sanitize_line("\u001b\u001b[32mV") to be "V"
+  expect gd.sanitize_line("\u001b[31") to be ""
+  expect gd.sanitize_line("\u001b]0;unterminated") to be ""
+  let p = gd.pane("p\u001b[1m\u001b[0m", "T\u001b[31\u001b[0mN")
+  expect p.id to be "p"
+  expect p.title to be "TN"
+  let lines = gd.tui_lines(gd.pane("p", "A\u001b[31\u001b[0mB"), {width: 7, height: 3}, {})
+  expect lines[0] to be "+AB---+"
+  expect gd.sanitize_line(lines[0]) to be lines[0]
+end
+
+test "control-only identifiers and titles fall back safely"
+  import gui_docking as gd
+  let p = gd.pane("\u0000\u001b[31m", "\u0000\u202e")
+  expect p.id to be "node"
+  expect p.title to be ""
+  let q = gd.pane("fallback-base", "T")
+  expect gd.set_title(q, "fallback-base", "\u001b[31m\u001b[0m").title to be ""
+  let changed = gd.set_title(q, "fallback-base", nothing)
+  expect changed.title to be "T"
+  let root = gd.split_with("dup-fallback", "vertical", 0.5, 1, gd.pane("dup-fallback", "A"), gd.pane("dup-fallback", "B"))
+  let ids = gd.node_ids(root)
+  expect length of ids to be 3
+  let i = 0
+  while i < length of ids
+    expect (length of ids[i] <= gd.max_id_length_value()) to be yes
+    let j = i + 1
+    while j < length of ids
+      expect (ids[i] == ids[j]) to be no
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+end
+
+test "orientation rejects ANSI, bidi, and C1-wrapped aliases"
+  import gui_docking as gd
+  expect gd.normalize_orientation("\u001b[32mVertical\u001b[0m") to be "horizontal"
+  expect gd.normalize_orientation("VERTICAL\u009b") to be "horizontal"
+  expect gd.normalize_orientation("COLUMN\u2060") to be "horizontal"
+  expect gd.normalize_orientation("vertical\u202e") to be "horizontal"
+  expect gd.normalize_orientation(" \t\r\nROW \t ") to be "horizontal"
+end
+
+test "hit testing rejects bidi ids, fractional geometry, and uppercase splitter orientation"
+  import gui_docking as gd
+  let layout = {panes: [
+    {id: "a\u202e", x: 0, y: 0, width: 1, height: 1},
+    {id: "b", x: 0, y: 0, width: 1, height: 1.5}
+  ], splitters: [
+    {id: "sp", orientation: "HORIZONTAL", x: 0, y: 0, width: 1, height: 1}
+  ]}
+  expect (gd.pane_at(layout, 0, 0) is nothing) to be yes
+  expect (gd.splitter_at(layout, 0, 0) is nothing) to be yes
+  expect gd.hit_test(layout, 0, 0).found to be no
+  expect (gd.pane_rect(layout, "a\u202e") is nothing) to be yes
+  expect (gd.pane_rect(layout, "b") is nothing) to be yes
+  expect (gd.splitter_rect(layout, "sp") is nothing) to be yes
+  let valid = {panes: [{id: "ok", x: 0, y: 0, width: 2, height: 2}], splitters: [{id: "s", orientation: "horizontal", x: 2, y: 0, width: 1, height: 2}]}
+  expect gd.pane_at(valid, 0, 0).id to be "ok"
+  expect gd.splitter_at(valid, 2, 0).id to be "s"
+end

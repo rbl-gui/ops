@@ -1,0 +1,61 @@
+ROUND=1
+
+### [MAJOR] `rect_contains_point` / `pane_at` / `splitter_at` / `hit_test` trust hostile layout records
+- `rect_contains_point` validates only `width`/`height` via `is_number` and `>0` (`src/gui_docking.rbl:1087-1114`); it never validates `x`/`y` are numbers/finite or that width/height are finite. Passing a handcrafted layout to exported `pane_at`/`splitter_at`/`hit_test` (`src/gui_docking.rbl:1163-1219`) allows non-numeric `x`/`y` type errors, `NaN`/infinite dimensions (comparisons fail open), and `x + width` overflow to infinity. Must sanitize/validate rects or reject malformed layouts rather than assuming trusted `compute_layout` output.
+
+### [MAJOR] Exported clamp helpers do not validate boundaries
+- `clamp_whole`/`clamp_float` validate only `value`, then compare against unvalidated `least`/`most` (`src/gui_docking.rbl:157-189`). `NaN`, non-numeric, or infinite bounds bypass clamping (e.g. `hi=NaN` falls through to `floor(value)` returning unbounded value) or throw on mixed-type comparisons. Only reversed numeric bounds are tested (`tests/gui_docking_test.rbl:771-781`). `min_value`/`max_value` similarly return arbitrary results with `NaN` (`src/gui_docking.rbl:191-203`).
+
+### [MAJOR] Pre-validation DoS in `parse_layout`
+- `parse_layout` calls `text.grapheme_count` on the complete untrusted string before enforcing the length cap (`src/gui_docking.rbl:1474-1483`). A very large payload forces full grapheme segmentation/scanning before rejection; there is no cheap early byte-length/OS-level input bound. The only large-input test is a ~512KiB string (`tests/gui_docking_test.rbl:443-451`), not a true resource-exhaustion case or exact 200000/200001 boundary.
+
+### [MAJOR] Algorithmic complexity / CPU-exhaustion paths
+- `unique_id` linearly scans `used` inside a loop up to `max_nodes_limit()+2` (`src/gui_docking.rbl:322-347`), called per node (`src/gui_docking.rbl:420,446`): adversarial 512-node trees with colliding IDs are O(n³).
+- `tui_cell` calls `pane_at_grapheme`, which re-runs `text.graphemes(pane.title)` for every title cell (`src/gui_docking.rbl:1536-1546,1564,1585`); full TUI render is O(W×H×N) (`src/gui_docking.rbl:1602-1615`), with up to 160×80 cells and 257 panes.
+- `layout_node_in` recomputes `min_width_in`/`min_height_in` for each split during traversal (`src/gui_docking.rbl:1047-1048,1063-1064`), adding O(N²) work on every layout. Memoize subtree sizes and precompute title grapheme arrays; bound candidate-ID lookup.
+
+### [MAJOR] Fail-open loop/decode caps
+- `decode_node` caps iterations at `max_nodes_limit()*4+32` (`src/gui_docking.rbl:1376-1377`) but exits the loop without checking whether the stack is empty or failed, returning the last partial result as success if present (`src/gui_docking.rbl:1463-1469`). `normalize_bounded` has the same pattern (`src/gui_docking.rbl:464-469`), as do `encode_node`/`encode_json_node` (`src/gui_docking.rbl:1321-1324,1359-1362`). Even if current budgets make cap exhaustion hard, the architecture fails open instead of reject-on-cap; a budget/depth change turns this into silent truncation accepted as `ok: yes`.
+
+### [MAJOR] Framebuffer render has no target pixel/command budget
+- `sanitize_rect` allows extents up to `1e6` (`src/gui_docking.rbl:93-103,770-780`) while `render_rbos_fb`/`render_wasm` emit a single backdrop `fill_rect` of up to 1e12 pixels (`src/gui_docking.rbl:1726-1746`). Unlike TUI's 160×80 clamp (`src/gui_docking.rbl:1596-1597`), framebuffer/WASM targets can be forced to allocate/render enormously; tests actually enshrine 1,000,000 extents (`tests/gui_docking_test.rbl:668-671`) with no pixel-budget assertion.
+
+### [MAJOR] Orientation normalization silently misclassifies
+- `normalize_orientation` assigns `gd_27_lower` but never lowercases/trims (`src/gui_docking.rbl:275-286`). `"Vertical"`, `"COLUMN"`, or `" vertical "` normalize to `"horizontal"`, silently flipping layout semantics. Tests only use lowercase aliases (`tests/gui_docking_test.rbl:31-53`).
+
+### [MAJOR] `safe_text` coerces arbitrary records/lists via `to_text`
+- `safe_text` recovers structure content with unconstrained `to_text` on records/lists (`src/gui_docking.rbl:205-223`). It is then used for titles/ids, allowing large/deep attacker JSON values to balloon string conversion before truncation (`sanitize_title` truncates only after `sanitize_line`, `src/gui_docking.rbl:313-320`). Should reject non-primitive types or cap bounded conversion.
+
+### Test-suite weaknesses (not fake, but blind)
+- No tests for control/ANSI/bidi characters in titles/ids/colors, malformed colors, hostile layouts passed to `pane_at`/`hit_test`, `NaN`/string clamp bounds, uppercase/whitespace orientations, shared-subtree mutation after `set_*`, fail-closed cap behavior, exact JSON length/depth boundaries, or collision-heavy `unique_id` inputs.
+- Weak assertions mask issues: `tests/gui_docking_test.rbl:780` compares `spaces(1e308)` to `spaces(4096)` rather than asserting exact bounded output; `tests/gui_docking_test.rbl:907-908` use loose `>1`/`<= 2*depth*100000` bounds rather than exact expected counts/sizes.
+
+NEEDS_MORE_SLICES: Add fail-closed input/output hardening slice: strict control/ANSI/color validation, safe-layout validation for hit-testing, validated clamp bounds, aliasing-free immutable updates (or documented persistent sharing contract with copy-on-write), bounded/memoized normalization/TUI/layout work, framebuffer pixel-budget cap, plus adversarial tests for all above.
+timestamp=2026-12-24T13:28:34.164Z level=INFO run=cb468a86 message="Sent HTTP response" http.span=71060 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T13:28:34.174Z level=INFO run=cb468a86 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T13:28:34.174Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=71195 role=server
+timestamp=2026-12-24T13:28:34.178Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T13:28:34.178Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T13:28:34.178Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T13:28:34.178Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T13:28:34.180Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:28:34.180Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:28:34.180Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:28:34.180Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:28:34.181Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/etc type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/ type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.191Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=71212 role=server
+timestamp=2026-12-24T13:28:34.192Z level=INFO run=cb468a86 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=71213 role=server

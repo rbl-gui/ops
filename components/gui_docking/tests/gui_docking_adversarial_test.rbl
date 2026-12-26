@@ -1,0 +1,248 @@
+test "orientation normalization is strict and case/whitespace aware"
+  import gui_docking as gd
+  expect gd.normalize_orientation("Vertical") to be "vertical"
+  expect gd.normalize_orientation("COLUMN") to be "vertical"
+  expect gd.normalize_orientation(" column ") to be "vertical"
+  expect gd.normalize_orientation("\tROW\n") to be "horizontal"
+  expect gd.normalize_orientation("H") to be "horizontal"
+  expect gd.normalize_orientation("V") to be "vertical"
+  expect gd.normalize_orientation("X") to be "horizontal"
+  expect gd.normalize_orientation("Y") to be "vertical"
+  expect gd.normalize_orientation("vertical\u0000") to be "horizontal"
+  expect gd.normalize_orientation("\u001b[2Jvertical") to be "horizontal"
+  expect gd.normalize_orientation("vertical\u202e") to be "horizontal"
+  expect gd.normalize_orientation("") to be "horizontal"
+  expect gd.normalize_orientation("   ") to be "horizontal"
+  let long = ""
+  let i = 0
+  while i < 80
+    set long to long + "v"
+    set i to i + 1
+  end
+  expect gd.normalize_orientation(long) to be "horizontal"
+end
+
+test "safe_text rejects non-primitives and bounds conversion"
+  import gui_docking as gd
+  expect gd.safe_text(nothing) to be ""
+  expect gd.safe_text({a: 1}) to be ""
+  expect gd.safe_text([1, 2]) to be ""
+  expect gd.safe_text(gd.pane("p", "P")) to be ""
+  expect gd.safe_text("ok") to be "ok"
+  expect gd.safe_text(12) to be "12"
+  expect gd.safe_text(yes) to be "yes"
+  let big = "x"
+  let i = 0
+  while i < 14
+    set big to big + big
+    set i to i + 1
+  end
+  let capped = gd.safe_text(big)
+  expect (length of capped) to be 4096
+  expect capped to be gd.truncate_text(big, 4096)
+end
+
+test "sanitize_line strips control ANSI and bidi and preserves visible text"
+  import gui_docking as gd
+  expect gd.sanitize_line("A\u0000B\u0007C") to be "ABC"
+  expect gd.sanitize_line("A\nB\rC\tD") to be "A B C D"
+  expect gd.sanitize_line("hi\u001b[31m!\u001b[0m") to be "hi!"
+  expect gd.sanitize_line("x\u001b]2;title\u0007y") to be "xy"
+  expect gd.sanitize_line("x\u009d2;title\u009cy") to be "xy"
+  expect gd.sanitize_line("x\u202eRTL\u202cy") to be "xRTLy"
+  expect gd.sanitize_line("x\u200b\u200d\ufeffy") to be "xy"
+  expect gd.sanitize_line("\u001b[1;2;3mZ") to be "Z"
+end
+
+test "colors are strict and reject malformed/control values"
+  import gui_docking as gd
+  expect gd.sanitize_color("#abc") to be "#aabbcc"
+  expect gd.sanitize_color("#A1B2C3") to be "#a1b2c3"
+  expect gd.sanitize_color("  #fff  ") to be "#ffffff"
+  expect gd.sanitize_color("transparent") to be ""
+  expect gd.sanitize_color("none") to be ""
+  expect gd.sanitize_color("#12") to be ""
+  expect gd.sanitize_color("#12345") to be ""
+  expect gd.sanitize_color("#1234567") to be ""
+  expect gd.sanitize_color("#ggg") to be ""
+  expect gd.sanitize_color("#ab\u0000cd") to be ""
+  expect gd.sanitize_color("#ab\ncd") to be ""
+  expect gd.sanitize_color("rgb(1,2,3)") to be ""
+  expect gd.sanitize_color(123) to be ""
+  expect gd.sanitize_color({}) to be ""
+  expect gd.is_color("#abcd") to be no
+  expect gd.is_color("#aabbcc") to be yes
+end
+
+test "hit testing fails closed for hostile layouts and invalid points"
+  import gui_docking as gd
+  let hostile = {
+    panes: [
+      {id: "ok", x: 0, y: 0, width: 10, height: 10},
+      {id: "nan", x: 0, y: 0, width: "NaN", height: 10},
+      {id: "big", x: 0, y: 0, width: 1000001, height: 10},
+      {id: "ctrl\u001b", x: 0, y: 0, width: 10, height: 10},
+      {id: "neg", x: -1, y: 0, width: 10, height: 10},
+      "junk"
+    ],
+    splitters: [
+      {id: "s1", orientation: "vertical", x: 10, y: 0, width: 1, height: 10},
+      {id: "s2", orientation: "diag", x: 11, y: 0, width: 1, height: 10},
+      {id: "s3", orientation: "horizontal", x: 0, y: 10, width: 10, height: "1"}
+    ]
+  }
+  expect gd.pane_at(hostile, 1, 1).id to be "ok"
+  expect (gd.pane_at(hostile, "1", 1) is nothing) to be yes
+  expect (gd.pane_at(hostile, 1, "1") is nothing) to be yes
+  expect (gd.pane_at(hostile, 0, 0) is nothing) to be no
+  expect gd.splitter_at(hostile, 10, 1).id to be "s1"
+  expect (gd.splitter_at(hostile, 11, 1) is nothing) to be yes
+  expect gd.hit_test(hostile, 10, 1).kind to be "splitter"
+  expect gd.hit_test(hostile, 2, 2).kind to be "pane"
+  expect gd.hit_test(hostile, 99, 99).found to be no
+  expect gd.hit_test({panes: "bad", splitters: []}, 0, 0).found to be no
+  expect gd.hit_test("bad", 0, 0).found to be no
+end
+
+test "layout validation rejects malformed ids and oversized collections"
+  import gui_docking as gd
+  let many = []
+  let i = 0
+  while i < 1100
+    set many to push(many, {id: "p" + to_text(i), x: 0, y: 0, width: 1, height: 1})
+    set i to i + 1
+  end
+  let hostile = {panes: many, splitters: []}
+  expect gd.hit_test(hostile, 0, 0).found to be no
+  expect (gd.pane_at(hostile, 0, 0) is nothing) to be yes
+  let bad_id = {panes: [{id: "a\nb", x: 0, y: 0, width: 1, height: 1}], splitters: []}
+  expect (gd.pane_at(bad_id, 0, 0) is nothing) to be yes
+  let long_id = ""
+  let j = 0
+  while j < 70
+    set long_id to long_id + "i"
+    set j to j + 1
+  end
+  let long_layout = {panes: [{id: long_id, x: 0, y: 0, width: 1, height: 1}], splitters: []}
+  expect (gd.pane_at(long_layout, 0, 0) is nothing) to be yes
+end
+
+test "clamp and bounds reject NaN/string/inf-like and keep fallback safe"
+  import gui_docking as gd
+  let nanv = nothing
+  let infv = nothing
+  try
+    set nanv to to_number("NaN")
+  catch e
+    set nanv to "NaN"
+  end
+  try
+    set infv to to_number("Infinity")
+  catch e
+    set infv to "Infinity"
+  end
+  expect gd.clamp_whole(nanv, 7, 0, 10) to be 7
+  expect gd.clamp_whole(infv, 7, 0, 10) to be 7
+  expect gd.clamp_whole("3", 7, 0, 10) to be 7
+  expect gd.clamp_whole(5, nanv, 0, 10) to be 5
+  expect gd.clamp_whole(5, 99, 0, 10) to be 5
+  expect gd.clamp_whole(5, -9, 0, 10) to be 5
+  expect gd.clamp_whole(nanv, 99, 0, 10) to be 10
+  expect gd.clamp_whole(nanv, -9, 0, 10) to be 0
+  expect gd.clamp_whole(nanv, nanv, 2, 10) to be 2
+  expect gd.clamp_whole(nanv, nanv, -5, 10) to be 0
+  expect gd.clamp_float(nanv, 0.5, 0, 1) to be 0.5
+  expect gd.clamp_float(infv, 0.5, 0, 1) to be 0.5
+  expect gd.clamp_float("0.2", 0.5, 0, 1) to be 0.5
+  expect gd.clamp_float(0.2, nanv, 0, 1) to be 0.2
+  expect gd.clamp_float(0.2, 2, 0, 1) to be 0.2
+  expect gd.clamp_float(nanv, 2, 0, 1) to be 1
+  expect gd.clamp_float(nanv, -1, 0, 1) to be 0
+  expect gd.clamp_float(nanv, nanv, 0.25, 1) to be 0.25
+  expect gd.clamp_float(nanv, nanv, -1, 1) to be 0
+  expect gd.is_finite_number(nanv) to be no
+  expect gd.is_finite_number(infv) to be no
+  expect gd.is_finite_number("1") to be no
+end
+
+test "immutable updates do not alias original subtrees"
+  import gui_docking as gd
+  let left = gd.pane("left", "Left")
+  let right = gd.pane("right", "Right")
+  let root = gd.split_horizontal("root", 0.5, left, right)
+  let renamed = gd.set_title(root, "left", "L2")
+  let resized = gd.set_min_size(root, "right", 9, 3)
+  let reratio = gd.set_ratio(root, "root", 0.25)
+  let swapped = gd.swap_children(root, "root")
+  expect gd.find_pane(root, "left").title to be "Left"
+  expect gd.find_pane(root, "right").min_width to be 4
+  expect root.ratio to be 0.5
+  expect root.children[0].id to be "left"
+  expect gd.find_pane(renamed, "left").title to be "L2"
+  expect gd.find_pane(resized, "right").min_width to be 9
+  expect gd.find_pane(resized, "right").min_height to be 3
+  expect reratio.ratio to be 0.25
+  expect swapped.children[0].id to be "right"
+  expect swapped.children[1].id to be "left"
+  expect gd.find_pane(root, "left").title to be "Left"
+end
+
+test "framebuffer clamps oversized pixel budgets"
+  import gui_docking as gd
+  let root = gd.split_horizontal("root", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let frame = gd.render_rbos_fb(root, {x: 0, y: 0, width: 5000, height: 5000}, {})
+  expect frame.width <= 4096 to be yes
+  expect frame.height <= 4096 to be yes
+  expect frame.pixel_count <= 1000000 to be yes
+  expect frame.width * frame.height to be frame.pixel_count
+  let wasm = gd.render_wasm(root, {x: 0, y: 0, width: 100000, height: 100000}, {})
+  expect wasm.pixel_count <= 1000000 to be yes
+  expect wasm.width <= 4096 to be yes
+  expect wasm.height <= 4096 to be yes
+end
+
+test "parse and render handle hostile inputs without crashing"
+  import gui_docking as gd
+  let bad = gd.parse_layout("{not json")
+  expect bad.ok to be no
+  expect bad.root.kind to be "pane"
+  let huge = "x"
+  let i = 0
+  while i < 18
+    set huge to huge + huge
+    set i to i + 1
+  end
+  let too_big = gd.parse_layout(huge)
+  expect too_big.ok to be no
+  let lines = gd.render_tui(gd.pane("p", "P\u001b[31m\nQ"), {x: 0, y: 0, width: 10, height: 3})
+  expect (length of lines) > 0 to be yes
+  let frame = gd.fb_frame(gd.pane("p", "P"), {x: 0, y: 0, width: "bad", height: -1}, {background: "#nope", pane_background: 1})
+  expect frame.width to be 0
+  expect frame.height to be 0
+end
+
+test "drag_splitter ignores non-finite deltas and hostile rects"
+  import gui_docking as gd
+  let root = gd.split_horizontal("root", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let rect = {x: 0, y: 0, width: 20, height: 6}
+  let nanv = "NaN"
+  let infv = "Infinity"
+  try
+    set nanv to to_number("NaN")
+  catch e
+    set nanv to "NaN"
+  end
+  try
+    set infv to to_number("Infinity")
+  catch e
+    set infv to "Infinity"
+  end
+  let same_nan = gd.drag_splitter(root, rect, "root", nanv, 0)
+  let same_inf = gd.drag_splitter(root, rect, "root", infv, 0)
+  let same_str = gd.drag_splitter(root, rect, "root", "1", 0)
+  expect same_nan.ratio to be 0.5
+  expect same_inf.ratio to be 0.5
+  expect same_str.ratio to be 0.5
+  let bad_rect = gd.drag_splitter(root, {x: 0, y: 0, width: "x", height: 6}, "root", 1, 0)
+  expect bad_rect.ratio to be 0.5
+end
