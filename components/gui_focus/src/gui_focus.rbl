@@ -1,0 +1,3033 @@
+import bytes
+import hex
+
+module gui_focus
+  export is_finite_number
+  export clamp_coord
+  export positive_number
+  export rect_is_valid
+  export make_focus_item
+  export make_focus_item_full
+  export make_focus_item_ex
+  export item_id
+  export item_order
+  export item_trap
+  export item_group
+  export item_x
+  export item_y
+  export item_w
+  export item_h
+  export item_focusable
+  export item_center
+  export item_bounds
+  export manager_items
+  export manager_focused
+  export manager_scope
+  export manager_traps
+  export manager_returns
+  export manager_history
+  export manager_wrap_tab
+  export manager_wrap_arrows
+  export manager_revision
+  export manager_focused_index
+  export active_trap
+  export trap_depth
+  export is_trapped
+  export new_focus_manager
+  export focus_manager_new
+  export create_focus_manager
+  export empty_focus_manager
+  export focus_order_items
+  export focus_order_ids
+  export focusable_count
+  export find_focus_item
+  export normalize_items
+  export focus
+  export blur
+  export clear_focus
+  export focus_first
+  export focus_last
+  export focus_next
+  export focus_prev
+  export focus_tab
+  export focus_move
+  export focus_back
+  export focus_history
+  export focus_direction
+  export focus_left
+  export focus_right
+  export focus_up
+  export focus_down
+  export push_trap
+  export pop_trap
+  export release_traps
+  export clear_traps
+  export set_scope
+  export set_scope_filter
+  export clear_scope
+  export clear_scope_filter
+  export scope_filter
+  export set_wrap
+  export set_wrap_tab
+  export set_wrap_arrows
+  export prune_trap_stack
+  export replace_items
+  export focus_snapshot
+  export state_snapshot
+  export handle_key
+  export handle_key_event
+  export safe_depth
+  export scoped_bounds
+  export focus_render_commands
+  export focus_commands
+  export tui_focus_commands
+  export rbos_focus_commands
+  export wasm_focus_commands
+  export command_text
+  export wasm_focus_stream
+  export tui_focus_status
+
+  // gui_focus - pure Redblue focus manager, tab order, focus traps and
+  // directional (arrow-key) spatial navigation for TUI, rbos framebuffer and
+  // WASM command-stream targets.
+  //
+  // The component is deliberately headless and value-semantic: every operation
+  // takes a manager record and returns a new manager record without mutating the
+  // caller's input or any of its lists.
+
+
+  // ---------------------------------------------------------------------------
+  // Numeric / text hardening helpers
+  // ---------------------------------------------------------------------------
+
+  to is_finite_number(is_finite_number__v)
+    if not is_number(is_finite_number__v) then
+      give no
+    end
+    // NaN fails self-inequality; infinities fail the IEEE-754 finite range
+    // bounds. Order the comparisons before subtraction so host-decoded
+    // non-finite values can never raise from arithmetic in this guard.
+    if is_finite_number__v is not is_finite_number__v then
+      give no
+    end
+    if is_finite_number__v > 1.7976931348623157e308 or is_finite_number__v < -1.7976931348623157e308 then
+      give no
+    end
+    if is_finite_number__v - is_finite_number__v is not 0 then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_coord(clamp_coord__v)
+    if not is_finite_number(clamp_coord__v) then
+      give 0
+    end
+    if clamp_coord__v > 1.0e140 then
+      give 1.0e140
+    end
+    if clamp_coord__v < -1.0e140 then
+      give -1.0e140
+    end
+    give clamp_coord__v
+  end
+
+  to flag_value(flag_value__v, flag_value__fallback)
+    if flag_value__v is yes then
+      give yes
+    end
+    if flag_value__v is no then
+      give no
+    end
+    give flag_value__fallback
+  end
+
+  to disabled_flag_is_set(disabled_flag_is_set__v)
+    if disabled_flag_is_set__v is yes then
+      give yes
+    end
+    if disabled_flag_is_set__v is no then
+      give no
+    end
+    if disabled_flag_is_set__v is nothing then
+      give no
+    end
+    // Fail closed for malformed flag values such as strings or numbers.
+    give yes
+  end
+
+  to is_nonempty_text(is_nonempty_text__v)
+    if not is_text(is_nonempty_text__v) then
+      give no
+    end
+    if length(trim(is_nonempty_text__v)) == 0 then
+      give no
+    end
+    give yes
+  end
+
+  to positive_number(positive_number__v)
+    if not is_finite_number(positive_number__v) then
+      give no
+    end
+    if positive_number__v <= 0 then
+      give no
+    end
+    give yes
+  end
+
+  to bool_bit(bool_bit__v)
+    if bool_bit__v is yes then
+      give "1"
+    end
+    give "0"
+  end
+
+  to bool_flag(bool_flag__v)
+    if bool_flag__v is yes then
+      give yes
+    end
+    give no
+  end
+
+  // Redblue string literals accept exactly four hex digits in \uXXXX escapes,
+  // so supplementary-plane format controls written as \uXXXXX in the table
+  // above cannot match the real code points. This byte-level pass complements
+  // the table by percent-encoding every remaining default-ignorable / format
+  // code point: U+034F, the Egyptian Hieroglyph format controls, U+110BD,
+  // U+110CD, U+1BCA0..1BCA3, U+1D173..1D17A and the entire U+E0000..U+E0FFF
+  // tag block (including unassigned tag characters).
+  to escape_byte_unsigned(escape_byte_unsigned__b)
+    set escape_byte_unsigned__v to escape_byte_unsigned__b
+    if not is_finite_number(escape_byte_unsigned__v) then
+      give 0
+    end
+    set escape_byte_unsigned__v to floor(escape_byte_unsigned__v)
+    while escape_byte_unsigned__v < 0
+      set escape_byte_unsigned__v to escape_byte_unsigned__v + 256
+    end
+    while escape_byte_unsigned__v > 255
+      set escape_byte_unsigned__v to escape_byte_unsigned__v - 256
+    end
+    give escape_byte_unsigned__v
+  end
+
+  to escape_forbidden_four_byte(escape_forbidden_four_byte__b0, escape_forbidden_four_byte__b1, escape_forbidden_four_byte__b2, escape_forbidden_four_byte__b3)
+    // U+110BD (F0 91 82 BD), U+110CD (F0 91 83 8D)
+    if escape_forbidden_four_byte__b0 == 240 and escape_forbidden_four_byte__b1 == 145 then
+      if escape_forbidden_four_byte__b2 == 130 and escape_forbidden_four_byte__b3 == 189 then
+        give yes
+      end
+      if escape_forbidden_four_byte__b2 == 131 and escape_forbidden_four_byte__b3 == 141 then
+        give yes
+      end
+    end
+    // U+13430..U+1345F (F0 93 90 B0 .. F0 93 91 9F)
+    if escape_forbidden_four_byte__b0 == 240 and escape_forbidden_four_byte__b1 == 147 then
+      if escape_forbidden_four_byte__b2 == 144 and escape_forbidden_four_byte__b3 >= 176 and escape_forbidden_four_byte__b3 <= 191 then
+        give yes
+      end
+      if escape_forbidden_four_byte__b2 == 145 and escape_forbidden_four_byte__b3 >= 128 and escape_forbidden_four_byte__b3 <= 159 then
+        give yes
+      end
+    end
+    // U+1BCA0..U+1BCA3 (F0 9B B2 A0..A3)
+    if escape_forbidden_four_byte__b0 == 240 and escape_forbidden_four_byte__b1 == 155 and escape_forbidden_four_byte__b2 == 178 then
+      if escape_forbidden_four_byte__b3 >= 160 and escape_forbidden_four_byte__b3 <= 163 then
+        give yes
+      end
+    end
+    // U+1D173..U+1D17A (F0 9D 85 B3..BA)
+    if escape_forbidden_four_byte__b0 == 240 and escape_forbidden_four_byte__b1 == 157 and escape_forbidden_four_byte__b2 == 133 then
+      if escape_forbidden_four_byte__b3 >= 179 and escape_forbidden_four_byte__b3 <= 186 then
+        give yes
+      end
+    end
+    // U+E0000..U+E0FFF (F3 A0 80 80 .. F3 A0 BF BF)
+    if escape_forbidden_four_byte__b0 == 243 and escape_forbidden_four_byte__b1 == 160 then
+      if escape_forbidden_four_byte__b2 >= 128 and escape_forbidden_four_byte__b2 <= 191 then
+        if escape_forbidden_four_byte__b3 >= 128 and escape_forbidden_four_byte__b3 <= 191 then
+          give yes
+        end
+      end
+    end
+    give no
+  end
+
+  to escape_reserved_utf8(escape_reserved_utf8__s)
+    set escape_reserved_utf8__bs to bytes.from_text(escape_reserved_utf8__s)
+    if not is_list(escape_reserved_utf8__bs) then
+      give escape_reserved_utf8__s
+    end
+    set escape_reserved_utf8__n to length(escape_reserved_utf8__bs)
+    set escape_reserved_utf8__out to []
+    set escape_reserved_utf8__i to 0
+    while escape_reserved_utf8__i < escape_reserved_utf8__n
+      set escape_reserved_utf8__b0 to escape_byte_unsigned(escape_reserved_utf8__bs[escape_reserved_utf8__i])
+      set escape_reserved_utf8__step to 1
+      set escape_reserved_utf8__forbidden to no
+      if escape_reserved_utf8__b0 >= 240 and escape_reserved_utf8__b0 <= 244 and escape_reserved_utf8__i + 3 < escape_reserved_utf8__n then
+        set escape_reserved_utf8__b1 to escape_byte_unsigned(escape_reserved_utf8__bs[escape_reserved_utf8__i + 1])
+        set escape_reserved_utf8__b2 to escape_byte_unsigned(escape_reserved_utf8__bs[escape_reserved_utf8__i + 2])
+        set escape_reserved_utf8__b3 to escape_byte_unsigned(escape_reserved_utf8__bs[escape_reserved_utf8__i + 3])
+        if escape_reserved_utf8__b1 >= 128 and escape_reserved_utf8__b1 <= 191 then
+          if escape_reserved_utf8__b2 >= 128 and escape_reserved_utf8__b2 <= 191 then
+            if escape_reserved_utf8__b3 >= 128 and escape_reserved_utf8__b3 <= 191 then
+              if escape_forbidden_four_byte(escape_reserved_utf8__b0, escape_reserved_utf8__b1, escape_reserved_utf8__b2, escape_reserved_utf8__b3) is yes then
+                set escape_reserved_utf8__step to 4
+                set escape_reserved_utf8__forbidden to yes
+              end
+            end
+          end
+        end
+      end
+      if escape_reserved_utf8__b0 == 205 and escape_reserved_utf8__i + 1 < escape_reserved_utf8__n then
+        set escape_reserved_utf8__b1 to escape_byte_unsigned(escape_reserved_utf8__bs[escape_reserved_utf8__i + 1])
+        if escape_reserved_utf8__b1 == 143 then
+          set escape_reserved_utf8__step to 2
+          set escape_reserved_utf8__forbidden to yes
+        end
+      end
+      if escape_reserved_utf8__forbidden is yes then
+        set escape_reserved_utf8__k to 0
+        while escape_reserved_utf8__k < escape_reserved_utf8__step
+          set escape_reserved_utf8__enc to "%" + uppercase(hex.encode([escape_byte_unsigned(escape_reserved_utf8__bs[escape_reserved_utf8__i + escape_reserved_utf8__k])]))
+          set escape_reserved_utf8__eb to bytes.from_text(escape_reserved_utf8__enc)
+          set escape_reserved_utf8__e to 0
+          while escape_reserved_utf8__e < length(escape_reserved_utf8__eb)
+            set escape_reserved_utf8__out to push(escape_reserved_utf8__out, escape_reserved_utf8__eb[escape_reserved_utf8__e])
+            set escape_reserved_utf8__e to escape_reserved_utf8__e + 1
+          end
+          set escape_reserved_utf8__k to escape_reserved_utf8__k + 1
+        end
+      else
+        set escape_reserved_utf8__out to push(escape_reserved_utf8__out, escape_reserved_utf8__bs[escape_reserved_utf8__i])
+      end
+      set escape_reserved_utf8__i to escape_reserved_utf8__i + escape_reserved_utf8__step
+    end
+    give bytes.text(escape_reserved_utf8__out)
+  end
+
+  to escape_controls(escape_controls__t)
+    if not is_text(escape_controls__t) then
+      give ""
+    end
+    set escape_controls__s to escape_controls__t
+    set escape_controls__pairs to [
+      ["\u0000", "%00"],
+      ["\u0001", "%01"],
+      ["\u0002", "%02"],
+      ["\u0003", "%03"],
+      ["\u0004", "%04"],
+      ["\u0005", "%05"],
+      ["\u0006", "%06"],
+      ["\u0007", "%07"],
+      ["\u0008", "%08"],
+      ["\t", "%09"],
+      ["\n", "%0A"],
+      ["\u000b", "%0B"],
+      ["\u000c", "%0C"],
+      ["\r", "%0D"],
+      ["\u000e", "%0E"],
+      ["\u000f", "%0F"],
+      ["\u0010", "%10"],
+      ["\u0011", "%11"],
+      ["\u0012", "%12"],
+      ["\u0013", "%13"],
+      ["\u0014", "%14"],
+      ["\u0015", "%15"],
+      ["\u0016", "%16"],
+      ["\u0017", "%17"],
+      ["\u0018", "%18"],
+      ["\u0019", "%19"],
+      ["\u001a", "%1A"],
+      ["\u001b", "%1B"],
+      ["\u001c", "%1C"],
+      ["\u001d", "%1D"],
+      ["\u001e", "%1E"],
+      ["\u001f", "%1F"],
+      ["\u007f", "%7F"],
+      ["\u2028", "%E2%80%A8"],
+      ["\u2029", "%E2%80%A9"],
+      ["\u0080", "%C2%80"],
+      ["\u0081", "%C2%81"],
+      ["\u0082", "%C2%82"],
+      ["\u0083", "%C2%83"],
+      ["\u0084", "%C2%84"],
+      ["\u0085", "%C2%85"],
+      ["\u0086", "%C2%86"],
+      ["\u0087", "%C2%87"],
+      ["\u0088", "%C2%88"],
+      ["\u0089", "%C2%89"],
+      ["\u008a", "%C2%8A"],
+      ["\u008b", "%C2%8B"],
+      ["\u008c", "%C2%8C"],
+      ["\u008d", "%C2%8D"],
+      ["\u008e", "%C2%8E"],
+      ["\u008f", "%C2%8F"],
+      ["\u0090", "%C2%90"],
+      ["\u0091", "%C2%91"],
+      ["\u0092", "%C2%92"],
+      ["\u0093", "%C2%93"],
+      ["\u0094", "%C2%94"],
+      ["\u0095", "%C2%95"],
+      ["\u0096", "%C2%96"],
+      ["\u0097", "%C2%97"],
+      ["\u0098", "%C2%98"],
+      ["\u0099", "%C2%99"],
+      ["\u009a", "%C2%9A"],
+      ["\u009b", "%C2%9B"],
+      ["\u009c", "%C2%9C"],
+      ["\u009d", "%C2%9D"],
+      ["\u009e", "%C2%9E"],
+      ["\u009f", "%C2%9F"],
+      ["\u200b", "%E2%80%8B"],
+      ["\u200c", "%E2%80%8C"],
+      ["\u200d", "%E2%80%8D"],
+      ["\u200e", "%E2%80%8E"],
+      ["\u200f", "%E2%80%8F"],
+      ["\u202a", "%E2%80%AA"],
+      ["\u202b", "%E2%80%AB"],
+      ["\u202c", "%E2%80%AC"],
+      ["\u202d", "%E2%80%AD"],
+      ["\u202e", "%E2%80%AE"],
+      ["\u2060", "%E2%81%A0"],
+      ["\u2061", "%E2%81%A1"],
+      ["\u2062", "%E2%81%A2"],
+      ["\u2063", "%E2%81%A3"],
+      ["\u2064", "%E2%81%A4"],
+      ["\u2065", "%E2%81%A5"],
+      ["\u2066", "%E2%81%A6"],
+      ["\u2067", "%E2%81%A7"],
+      ["\u2068", "%E2%81%A8"],
+      ["\u2069", "%E2%81%A9"],
+      ["\u206a", "%E2%81%AA"],
+      ["\u206b", "%E2%81%AB"],
+      ["\u206c", "%E2%81%AC"],
+      ["\u206d", "%E2%81%AD"],
+      ["\u206e", "%E2%81%AE"],
+      ["\u206f", "%E2%81%AF"],
+      ["\u00ad", "%C2%AD"],
+      ["\u061c", "%D8%9C"],
+      ["\u180e", "%E1%A0%8E"],
+      ["\u2000", "%E2%80%80"],
+      ["\u2001", "%E2%80%81"],
+      ["\u2002", "%E2%80%82"],
+      ["\u2003", "%E2%80%83"],
+      ["\u2004", "%E2%80%84"],
+      ["\u2005", "%E2%80%85"],
+      ["\u2006", "%E2%80%86"],
+      ["\u2007", "%E2%80%87"],
+      ["\u2008", "%E2%80%88"],
+      ["\u2009", "%E2%80%89"],
+      ["\u200a", "%E2%80%8A"],
+      ["\u00a0", "%C2%A0"],
+      ["\u1680", "%E1%9A%80"],
+      ["\u202f", "%E2%80%AF"],
+      ["\u205f", "%E2%81%9F"],
+      ["\u3000", "%E3%80%80"],
+      ["\ufff9", "%EF%BF%B9"],
+      ["\ufffa", "%EF%BF%BA"],
+      ["\ufffb", "%EF%BF%BB"],
+      ["\ufffe", "%EF%BF%BE"],
+      ["\uffff", "%EF%BF%BF"],
+      ["\ufeff", "%EF%BB%BF"],
+      ["\u0600", "%D8%80"],
+      ["\u0601", "%D8%81"],
+      ["\u0602", "%D8%82"],
+      ["\u0603", "%D8%83"],
+      ["\u0604", "%D8%84"],
+      ["\u0605", "%D8%85"],
+      ["\u06dd", "%DB%9D"],
+      ["\u070f", "%DC%8F"],
+      ["\u0890", "%E0%A2%90"],
+      ["\u0891", "%E0%A2%91"],
+      ["\u08e2", "%E0%A3%A2"],
+      ["\u110bd", "%F0%91%82%BD"],
+      ["\u110cd", "%F0%91%83%8D"],
+      ["\u1bca0", "%F0%9B%B2%A0"],
+      ["\u1bca1", "%F0%9B%B2%A1"],
+      ["\u1bca2", "%F0%9B%B2%A2"],
+      ["\u1bca3", "%F0%9B%B2%A3"],
+      ["\u1d173", "%F0%9D%85%B3"],
+      ["\u1d174", "%F0%9D%85%B4"],
+      ["\u1d175", "%F0%9D%85%B5"],
+      ["\u1d176", "%F0%9D%85%B6"],
+      ["\u1d177", "%F0%9D%85%B7"],
+      ["\u1d178", "%F0%9D%85%B8"],
+      ["\u1d179", "%F0%9D%85%B9"],
+      ["\u1d17a", "%F0%9D%85%BA"],
+      ["\ue0000", "%F3%A0%80%80"],
+      ["\ue0001", "%F3%A0%80%81"],
+      ["\u13430", "%F0%93%90%B0"],
+      ["\u13431", "%F0%93%90%B1"],
+      ["\u13432", "%F0%93%90%B2"],
+      ["\u13433", "%F0%93%90%B3"],
+      ["\u13434", "%F0%93%90%B4"],
+      ["\u13435", "%F0%93%90%B5"],
+      ["\u13436", "%F0%93%90%B6"],
+      ["\u13437", "%F0%93%90%B7"],
+      ["\u13438", "%F0%93%90%B8"],
+      ["\u13439", "%F0%93%90%B9"],
+      ["\u1343a", "%F0%93%90%BA"],
+      ["\u1343b", "%F0%93%90%BB"],
+      ["\u1343c", "%F0%93%90%BC"],
+      ["\u1343d", "%F0%93%90%BD"],
+      ["\u1343e", "%F0%93%90%BE"],
+      ["\u1343f", "%F0%93%90%BF"],
+      ["\ue0020", "%F3%A0%80%A0"],
+      ["\ue0021", "%F3%A0%80%A1"],
+      ["\ue0022", "%F3%A0%80%A2"],
+      ["\ue0023", "%F3%A0%80%A3"],
+      ["\ue0024", "%F3%A0%80%A4"],
+      ["\ue0025", "%F3%A0%80%A5"],
+      ["\ue0026", "%F3%A0%80%A6"],
+      ["\ue0027", "%F3%A0%80%A7"],
+      ["\ue0028", "%F3%A0%80%A8"],
+      ["\ue0029", "%F3%A0%80%A9"],
+      ["\ue002a", "%F3%A0%80%AA"],
+      ["\ue002b", "%F3%A0%80%AB"],
+      ["\ue002c", "%F3%A0%80%AC"],
+      ["\ue002d", "%F3%A0%80%AD"],
+      ["\ue002e", "%F3%A0%80%AE"],
+      ["\ue002f", "%F3%A0%80%AF"],
+      ["\ue0030", "%F3%A0%80%B0"],
+      ["\ue0031", "%F3%A0%80%B1"],
+      ["\ue0032", "%F3%A0%80%B2"],
+      ["\ue0033", "%F3%A0%80%B3"],
+      ["\ue0034", "%F3%A0%80%B4"],
+      ["\ue0035", "%F3%A0%80%B5"],
+      ["\ue0036", "%F3%A0%80%B6"],
+      ["\ue0037", "%F3%A0%80%B7"],
+      ["\ue0038", "%F3%A0%80%B8"],
+      ["\ue0039", "%F3%A0%80%B9"],
+      ["\ue003a", "%F3%A0%80%BA"],
+      ["\ue003b", "%F3%A0%80%BB"],
+      ["\ue003c", "%F3%A0%80%BC"],
+      ["\ue003d", "%F3%A0%80%BD"],
+      ["\ue003e", "%F3%A0%80%BE"],
+      ["\ue003f", "%F3%A0%80%BF"],
+      ["\ue0040", "%F3%A0%81%80"],
+      ["\ue0041", "%F3%A0%81%81"],
+      ["\ue0042", "%F3%A0%81%82"],
+      ["\ue0043", "%F3%A0%81%83"],
+      ["\ue0044", "%F3%A0%81%84"],
+      ["\ue0045", "%F3%A0%81%85"],
+      ["\ue0046", "%F3%A0%81%86"],
+      ["\ue0047", "%F3%A0%81%87"],
+      ["\ue0048", "%F3%A0%81%88"],
+      ["\ue0049", "%F3%A0%81%89"],
+      ["\ue004a", "%F3%A0%81%8A"],
+      ["\ue004b", "%F3%A0%81%8B"],
+      ["\ue004c", "%F3%A0%81%8C"],
+      ["\ue004d", "%F3%A0%81%8D"],
+      ["\ue004e", "%F3%A0%81%8E"],
+      ["\ue004f", "%F3%A0%81%8F"],
+      ["\ue0050", "%F3%A0%81%90"],
+      ["\ue0051", "%F3%A0%81%91"],
+      ["\ue0052", "%F3%A0%81%92"],
+      ["\ue0053", "%F3%A0%81%93"],
+      ["\ue0054", "%F3%A0%81%94"],
+      ["\ue0055", "%F3%A0%81%95"],
+      ["\ue0056", "%F3%A0%81%96"],
+      ["\ue0057", "%F3%A0%81%97"],
+      ["\ue0058", "%F3%A0%81%98"],
+      ["\ue0059", "%F3%A0%81%99"],
+      ["\ue005a", "%F3%A0%81%9A"],
+      ["\ue005b", "%F3%A0%81%9B"],
+      ["\ue005c", "%F3%A0%81%9C"],
+      ["\ue005d", "%F3%A0%81%9D"],
+      ["\ue005e", "%F3%A0%81%9E"],
+      ["\ue005f", "%F3%A0%81%9F"],
+      ["\ue0060", "%F3%A0%81%A0"],
+      ["\ue0061", "%F3%A0%81%A1"],
+      ["\ue0062", "%F3%A0%81%A2"],
+      ["\ue0063", "%F3%A0%81%A3"],
+      ["\ue0064", "%F3%A0%81%A4"],
+      ["\ue0065", "%F3%A0%81%A5"],
+      ["\ue0066", "%F3%A0%81%A6"],
+      ["\ue0067", "%F3%A0%81%A7"],
+      ["\ue0068", "%F3%A0%81%A8"],
+      ["\ue0069", "%F3%A0%81%A9"],
+      ["\ue006a", "%F3%A0%81%AA"],
+      ["\ue006b", "%F3%A0%81%AB"],
+      ["\ue006c", "%F3%A0%81%AC"],
+      ["\ue006d", "%F3%A0%81%AD"],
+      ["\ue006e", "%F3%A0%81%AE"],
+      ["\ue006f", "%F3%A0%81%AF"],
+      ["\ue0070", "%F3%A0%81%B0"],
+      ["\ue0071", "%F3%A0%81%B1"],
+      ["\ue0072", "%F3%A0%81%B2"],
+      ["\ue0073", "%F3%A0%81%B3"],
+      ["\ue0074", "%F3%A0%81%B4"],
+      ["\ue0075", "%F3%A0%81%B5"],
+      ["\ue0076", "%F3%A0%81%B6"],
+      ["\ue0077", "%F3%A0%81%B7"],
+      ["\ue0078", "%F3%A0%81%B8"],
+      ["\ue0079", "%F3%A0%81%B9"],
+      ["\ue007a", "%F3%A0%81%BA"],
+      ["\ue007b", "%F3%A0%81%BB"],
+      ["\ue007c", "%F3%A0%81%BC"],
+      ["\ue007d", "%F3%A0%81%BD"],
+      ["\ue007e", "%F3%A0%81%BE"],
+      ["\ue007f", "%F3%A0%81%BF"],
+      ["\u115f", "%E1%85%9F"],
+      ["\u1160", "%E1%85%A0"],
+      ["\u17b4", "%E1%9E%B4"],
+      ["\u17b5", "%E1%9E%B5"],
+      ["\u180b", "%E1%A0%8B"],
+      ["\u180c", "%E1%A0%8C"],
+      ["\u180d", "%E1%A0%8D"],
+      ["\u180f", "%E1%A0%8F"],
+      ["\u3164", "%E3%85%A4"],
+      ["\ufe00", "%EF%B8%80"],
+      ["\ufe01", "%EF%B8%81"],
+      ["\ufe02", "%EF%B8%82"],
+      ["\ufe03", "%EF%B8%83"],
+      ["\ufe04", "%EF%B8%84"],
+      ["\ufe05", "%EF%B8%85"],
+      ["\ufe06", "%EF%B8%86"],
+      ["\ufe07", "%EF%B8%87"],
+      ["\ufe08", "%EF%B8%88"],
+      ["\ufe09", "%EF%B8%89"],
+      ["\ufe0a", "%EF%B8%8A"],
+      ["\ufe0b", "%EF%B8%8B"],
+      ["\ufe0c", "%EF%B8%8C"],
+      ["\ufe0d", "%EF%B8%8D"],
+      ["\ufe0e", "%EF%B8%8E"],
+      ["\ufe0f", "%EF%B8%8F"],
+      ["\uffa0", "%EF%BE%A0"],
+      ["\u13440", "%F0%93%91%80"],
+      ["\u13441", "%F0%93%91%81"],
+      ["\u13442", "%F0%93%91%82"],
+      ["\u13443", "%F0%93%91%83"],
+      ["\u13444", "%F0%93%91%84"],
+      ["\u13445", "%F0%93%91%85"],
+      ["\u13446", "%F0%93%91%86"],
+      ["\u13447", "%F0%93%91%87"],
+      ["\u13448", "%F0%93%91%88"],
+      ["\u13449", "%F0%93%91%89"],
+      ["\u1344a", "%F0%93%91%8A"],
+      ["\u1344b", "%F0%93%91%8B"],
+      ["\u1344c", "%F0%93%91%8C"],
+      ["\u1344d", "%F0%93%91%8D"],
+      ["\u1344e", "%F0%93%91%8E"],
+      ["\u1344f", "%F0%93%91%8F"],
+      ["\u13450", "%F0%93%91%90"],
+      ["\u13451", "%F0%93%91%91"],
+      ["\u13452", "%F0%93%91%92"],
+      ["\u13453", "%F0%93%91%93"],
+      ["\u13454", "%F0%93%91%94"],
+      ["\u13455", "%F0%93%91%95"],
+      ["\ue0100", "%F3%A0%84%80"],
+      ["\ue0101", "%F3%A0%84%81"],
+      ["\ue0102", "%F3%A0%84%82"],
+      ["\ue0103", "%F3%A0%84%83"],
+      ["\ue0104", "%F3%A0%84%84"],
+      ["\ue0105", "%F3%A0%84%85"],
+      ["\ue0106", "%F3%A0%84%86"],
+      ["\ue0107", "%F3%A0%84%87"],
+      ["\ue0108", "%F3%A0%84%88"],
+      ["\ue0109", "%F3%A0%84%89"],
+      ["\ue010a", "%F3%A0%84%8A"],
+      ["\ue010b", "%F3%A0%84%8B"],
+      ["\ue010c", "%F3%A0%84%8C"],
+      ["\ue010d", "%F3%A0%84%8D"],
+      ["\ue010e", "%F3%A0%84%8E"],
+      ["\ue010f", "%F3%A0%84%8F"],
+      ["\ue0110", "%F3%A0%84%90"],
+      ["\ue0111", "%F3%A0%84%91"],
+      ["\ue0112", "%F3%A0%84%92"],
+      ["\ue0113", "%F3%A0%84%93"],
+      ["\ue0114", "%F3%A0%84%94"],
+      ["\ue0115", "%F3%A0%84%95"],
+      ["\ue0116", "%F3%A0%84%96"],
+      ["\ue0117", "%F3%A0%84%97"],
+      ["\ue0118", "%F3%A0%84%98"],
+      ["\ue0119", "%F3%A0%84%99"],
+      ["\ue011a", "%F3%A0%84%9A"],
+      ["\ue011b", "%F3%A0%84%9B"],
+      ["\ue011c", "%F3%A0%84%9C"],
+      ["\ue011d", "%F3%A0%84%9D"],
+      ["\ue011e", "%F3%A0%84%9E"],
+      ["\ue011f", "%F3%A0%84%9F"],
+      ["\ue0120", "%F3%A0%84%A0"],
+      ["\ue0121", "%F3%A0%84%A1"],
+      ["\ue0122", "%F3%A0%84%A2"],
+      ["\ue0123", "%F3%A0%84%A3"],
+      ["\ue0124", "%F3%A0%84%A4"],
+      ["\ue0125", "%F3%A0%84%A5"],
+      ["\ue0126", "%F3%A0%84%A6"],
+      ["\ue0127", "%F3%A0%84%A7"],
+      ["\ue0128", "%F3%A0%84%A8"],
+      ["\ue0129", "%F3%A0%84%A9"],
+      ["\ue012a", "%F3%A0%84%AA"],
+      ["\ue012b", "%F3%A0%84%AB"],
+      ["\ue012c", "%F3%A0%84%AC"],
+      ["\ue012d", "%F3%A0%84%AD"],
+      ["\ue012e", "%F3%A0%84%AE"],
+      ["\ue012f", "%F3%A0%84%AF"],
+      ["\ue0130", "%F3%A0%84%B0"],
+      ["\ue0131", "%F3%A0%84%B1"],
+      ["\ue0132", "%F3%A0%84%B2"],
+      ["\ue0133", "%F3%A0%84%B3"],
+      ["\ue0134", "%F3%A0%84%B4"],
+      ["\ue0135", "%F3%A0%84%B5"],
+      ["\ue0136", "%F3%A0%84%B6"],
+      ["\ue0137", "%F3%A0%84%B7"],
+      ["\ue0138", "%F3%A0%84%B8"],
+      ["\ue0139", "%F3%A0%84%B9"],
+      ["\ue013a", "%F3%A0%84%BA"],
+      ["\ue013b", "%F3%A0%84%BB"],
+      ["\ue013c", "%F3%A0%84%BC"],
+      ["\ue013d", "%F3%A0%84%BD"],
+      ["\ue013e", "%F3%A0%84%BE"],
+      ["\ue013f", "%F3%A0%84%BF"],
+      ["\ue0140", "%F3%A0%85%80"],
+      ["\ue0141", "%F3%A0%85%81"],
+      ["\ue0142", "%F3%A0%85%82"],
+      ["\ue0143", "%F3%A0%85%83"],
+      ["\ue0144", "%F3%A0%85%84"],
+      ["\ue0145", "%F3%A0%85%85"],
+      ["\ue0146", "%F3%A0%85%86"],
+      ["\ue0147", "%F3%A0%85%87"],
+      ["\ue0148", "%F3%A0%85%88"],
+      ["\ue0149", "%F3%A0%85%89"],
+      ["\ue014a", "%F3%A0%85%8A"],
+      ["\ue014b", "%F3%A0%85%8B"],
+      ["\ue014c", "%F3%A0%85%8C"],
+      ["\ue014d", "%F3%A0%85%8D"],
+      ["\ue014e", "%F3%A0%85%8E"],
+      ["\ue014f", "%F3%A0%85%8F"],
+      ["\ue0150", "%F3%A0%85%90"],
+      ["\ue0151", "%F3%A0%85%91"],
+      ["\ue0152", "%F3%A0%85%92"],
+      ["\ue0153", "%F3%A0%85%93"],
+      ["\ue0154", "%F3%A0%85%94"],
+      ["\ue0155", "%F3%A0%85%95"],
+      ["\ue0156", "%F3%A0%85%96"],
+      ["\ue0157", "%F3%A0%85%97"],
+      ["\ue0158", "%F3%A0%85%98"],
+      ["\ue0159", "%F3%A0%85%99"],
+      ["\ue015a", "%F3%A0%85%9A"],
+      ["\ue015b", "%F3%A0%85%9B"],
+      ["\ue015c", "%F3%A0%85%9C"],
+      ["\ue015d", "%F3%A0%85%9D"],
+      ["\ue015e", "%F3%A0%85%9E"],
+      ["\ue015f", "%F3%A0%85%9F"],
+      ["\ue0160", "%F3%A0%85%A0"],
+      ["\ue0161", "%F3%A0%85%A1"],
+      ["\ue0162", "%F3%A0%85%A2"],
+      ["\ue0163", "%F3%A0%85%A3"],
+      ["\ue0164", "%F3%A0%85%A4"],
+      ["\ue0165", "%F3%A0%85%A5"],
+      ["\ue0166", "%F3%A0%85%A6"],
+      ["\ue0167", "%F3%A0%85%A7"],
+      ["\ue0168", "%F3%A0%85%A8"],
+      ["\ue0169", "%F3%A0%85%A9"],
+      ["\ue016a", "%F3%A0%85%AA"],
+      ["\ue016b", "%F3%A0%85%AB"],
+      ["\ue016c", "%F3%A0%85%AC"],
+      ["\ue016d", "%F3%A0%85%AD"],
+      ["\ue016e", "%F3%A0%85%AE"],
+      ["\ue016f", "%F3%A0%85%AF"],
+      ["\ue0170", "%F3%A0%85%B0"],
+      ["\ue0171", "%F3%A0%85%B1"],
+      ["\ue0172", "%F3%A0%85%B2"],
+      ["\ue0173", "%F3%A0%85%B3"],
+      ["\ue0174", "%F3%A0%85%B4"],
+      ["\ue0175", "%F3%A0%85%B5"],
+      ["\ue0176", "%F3%A0%85%B6"],
+      ["\ue0177", "%F3%A0%85%B7"],
+      ["\ue0178", "%F3%A0%85%B8"],
+      ["\ue0179", "%F3%A0%85%B9"],
+      ["\ue017a", "%F3%A0%85%BA"],
+      ["\ue017b", "%F3%A0%85%BB"],
+      ["\ue017c", "%F3%A0%85%BC"],
+      ["\ue017d", "%F3%A0%85%BD"],
+      ["\ue017e", "%F3%A0%85%BE"],
+      ["\ue017f", "%F3%A0%85%BF"],
+      ["\ue0180", "%F3%A0%86%80"],
+      ["\ue0181", "%F3%A0%86%81"],
+      ["\ue0182", "%F3%A0%86%82"],
+      ["\ue0183", "%F3%A0%86%83"],
+      ["\ue0184", "%F3%A0%86%84"],
+      ["\ue0185", "%F3%A0%86%85"],
+      ["\ue0186", "%F3%A0%86%86"],
+      ["\ue0187", "%F3%A0%86%87"],
+      ["\ue0188", "%F3%A0%86%88"],
+      ["\ue0189", "%F3%A0%86%89"],
+      ["\ue018a", "%F3%A0%86%8A"],
+      ["\ue018b", "%F3%A0%86%8B"],
+      ["\ue018c", "%F3%A0%86%8C"],
+      ["\ue018d", "%F3%A0%86%8D"],
+      ["\ue018e", "%F3%A0%86%8E"],
+      ["\ue018f", "%F3%A0%86%8F"],
+      ["\ue0190", "%F3%A0%86%90"],
+      ["\ue0191", "%F3%A0%86%91"],
+      ["\ue0192", "%F3%A0%86%92"],
+      ["\ue0193", "%F3%A0%86%93"],
+      ["\ue0194", "%F3%A0%86%94"],
+      ["\ue0195", "%F3%A0%86%95"],
+      ["\ue0196", "%F3%A0%86%96"],
+      ["\ue0197", "%F3%A0%86%97"],
+      ["\ue0198", "%F3%A0%86%98"],
+      ["\ue0199", "%F3%A0%86%99"],
+      ["\ue019a", "%F3%A0%86%9A"],
+      ["\ue019b", "%F3%A0%86%9B"],
+      ["\ue019c", "%F3%A0%86%9C"],
+      ["\ue019d", "%F3%A0%86%9D"],
+      ["\ue019e", "%F3%A0%86%9E"],
+      ["\ue019f", "%F3%A0%86%9F"],
+      ["\ue01a0", "%F3%A0%86%A0"],
+      ["\ue01a1", "%F3%A0%86%A1"],
+      ["\ue01a2", "%F3%A0%86%A2"],
+      ["\ue01a3", "%F3%A0%86%A3"],
+      ["\ue01a4", "%F3%A0%86%A4"],
+      ["\ue01a5", "%F3%A0%86%A5"],
+      ["\ue01a6", "%F3%A0%86%A6"],
+      ["\ue01a7", "%F3%A0%86%A7"],
+      ["\ue01a8", "%F3%A0%86%A8"],
+      ["\ue01a9", "%F3%A0%86%A9"],
+      ["\ue01aa", "%F3%A0%86%AA"],
+      ["\ue01ab", "%F3%A0%86%AB"],
+      ["\ue01ac", "%F3%A0%86%AC"],
+      ["\ue01ad", "%F3%A0%86%AD"],
+      ["\ue01ae", "%F3%A0%86%AE"],
+      ["\ue01af", "%F3%A0%86%AF"],
+      ["\ue01b0", "%F3%A0%86%B0"],
+      ["\ue01b1", "%F3%A0%86%B1"],
+      ["\ue01b2", "%F3%A0%86%B2"],
+      ["\ue01b3", "%F3%A0%86%B3"],
+      ["\ue01b4", "%F3%A0%86%B4"],
+      ["\ue01b5", "%F3%A0%86%B5"],
+      ["\ue01b6", "%F3%A0%86%B6"],
+      ["\ue01b7", "%F3%A0%86%B7"],
+      ["\ue01b8", "%F3%A0%86%B8"],
+      ["\ue01b9", "%F3%A0%86%B9"],
+      ["\ue01ba", "%F3%A0%86%BA"],
+      ["\ue01bb", "%F3%A0%86%BB"],
+      ["\ue01bc", "%F3%A0%86%BC"],
+      ["\ue01bd", "%F3%A0%86%BD"],
+      ["\ue01be", "%F3%A0%86%BE"],
+      ["\ue01bf", "%F3%A0%86%BF"],
+      ["\ue01c0", "%F3%A0%87%80"],
+      ["\ue01c1", "%F3%A0%87%81"],
+      ["\ue01c2", "%F3%A0%87%82"],
+      ["\ue01c3", "%F3%A0%87%83"],
+      ["\ue01c4", "%F3%A0%87%84"],
+      ["\ue01c5", "%F3%A0%87%85"],
+      ["\ue01c6", "%F3%A0%87%86"],
+      ["\ue01c7", "%F3%A0%87%87"],
+      ["\ue01c8", "%F3%A0%87%88"],
+      ["\ue01c9", "%F3%A0%87%89"],
+      ["\ue01ca", "%F3%A0%87%8A"],
+      ["\ue01cb", "%F3%A0%87%8B"],
+      ["\ue01cc", "%F3%A0%87%8C"],
+      ["\ue01cd", "%F3%A0%87%8D"],
+      ["\ue01ce", "%F3%A0%87%8E"],
+      ["\ue01cf", "%F3%A0%87%8F"],
+      ["\ue01d0", "%F3%A0%87%90"],
+      ["\ue01d1", "%F3%A0%87%91"],
+      ["\ue01d2", "%F3%A0%87%92"],
+      ["\ue01d3", "%F3%A0%87%93"],
+      ["\ue01d4", "%F3%A0%87%94"],
+      ["\ue01d5", "%F3%A0%87%95"],
+      ["\ue01d6", "%F3%A0%87%96"],
+      ["\ue01d7", "%F3%A0%87%97"],
+      ["\ue01d8", "%F3%A0%87%98"],
+      ["\ue01d9", "%F3%A0%87%99"],
+      ["\ue01da", "%F3%A0%87%9A"],
+      ["\ue01db", "%F3%A0%87%9B"],
+      ["\ue01dc", "%F3%A0%87%9C"],
+      ["\ue01dd", "%F3%A0%87%9D"],
+      ["\ue01de", "%F3%A0%87%9E"],
+      ["\ue01df", "%F3%A0%87%9F"],
+      ["\ue01e0", "%F3%A0%87%A0"],
+      ["\ue01e1", "%F3%A0%87%A1"],
+      ["\ue01e2", "%F3%A0%87%A2"],
+      ["\ue01e3", "%F3%A0%87%A3"],
+      ["\ue01e4", "%F3%A0%87%A4"],
+      ["\ue01e5", "%F3%A0%87%A5"],
+      ["\ue01e6", "%F3%A0%87%A6"],
+      ["\ue01e7", "%F3%A0%87%A7"],
+      ["\ue01e8", "%F3%A0%87%A8"],
+      ["\ue01e9", "%F3%A0%87%A9"],
+      ["\ue01ea", "%F3%A0%87%AA"],
+      ["\ue01eb", "%F3%A0%87%AB"],
+      ["\ue01ec", "%F3%A0%87%AC"],
+      ["\ue01ed", "%F3%A0%87%AD"],
+      ["\ue01ee", "%F3%A0%87%AE"],
+      ["\ue01ef", "%F3%A0%87%AF"]
+    ]
+    set escape_controls__i to 0
+    while escape_controls__i < length(escape_controls__pairs)
+      // Skip absent characters before allocating a replaced copy of the string.
+      if contains(escape_controls__s, escape_controls__pairs[escape_controls__i][0]) then
+        set escape_controls__s to replace(escape_controls__s, escape_controls__pairs[escape_controls__i][0], escape_controls__pairs[escape_controls__i][1])
+      end
+      set escape_controls__i to escape_controls__i + 1
+    end
+    give escape_reserved_utf8(escape_controls__s)
+  end
+
+  to escape_token(escape_token__t)
+    if not is_text(escape_token__t) then
+      give ""
+    end
+    set escape_token__s to replace(escape_token__t, "%", "%25")
+    set escape_token__s to replace(escape_token__s, "|", "%7C")
+    set escape_token__s to escape_controls(escape_token__s)
+    set escape_token__s to replace(escape_token__s, " ", "%20")
+    give escape_token__s
+  end
+
+  to escape_status_label(escape_status_label__t)
+    if not is_text(escape_status_label__t) then
+      give ""
+    end
+    set escape_status_label__s to replace(escape_status_label__t, "%", "%25")
+    set escape_status_label__s to replace(escape_status_label__s, ";", "%3B")
+    set escape_status_label__s to replace(escape_status_label__s, "=", "%3D")
+    set escape_status_label__s to replace(escape_status_label__s, "|", "%7C")
+    set escape_status_label__s to escape_controls(escape_status_label__s)
+    set escape_status_label__s to replace(escape_status_label__s, " ", "%20")
+    give escape_status_label__s
+  end
+
+  to copy_list(copy_list__xs)
+    if not is_list(copy_list__xs) then
+      give []
+    end
+    set copy_list__out to []
+    set copy_list__i to 0
+    while copy_list__i < length(copy_list__xs)
+      set copy_list__out to push(copy_list__out, copy_list__xs[copy_list__i])
+      set copy_list__i to copy_list__i + 1
+    end
+    give copy_list__out
+  end
+
+  to remove_at(remove_at__xs, remove_at__idx)
+    if not is_list(remove_at__xs) then
+      give []
+    end
+    if remove_at__idx < 0 or remove_at__idx >= length(remove_at__xs) then
+      give copy_list(remove_at__xs)
+    end
+    set remove_at__out to []
+    set remove_at__i to 0
+    while remove_at__i < length(remove_at__xs)
+      if remove_at__i is not remove_at__idx then
+        set remove_at__out to push(remove_at__out, remove_at__xs[remove_at__i])
+      end
+      set remove_at__i to remove_at__i + 1
+    end
+    give remove_at__out
+  end
+
+  to drop_first(drop_first__xs)
+    if not is_list(drop_first__xs) then
+      give []
+    end
+    if length(drop_first__xs) <= 1 then
+      give []
+    end
+    set drop_first__out to []
+    set drop_first__i to 1
+    while drop_first__i < length(drop_first__xs)
+      set drop_first__out to push(drop_first__out, drop_first__xs[drop_first__i])
+      set drop_first__i to drop_first__i + 1
+    end
+    give drop_first__out
+  end
+
+  to max_history_length()
+    give 256
+  end
+
+  to max_trap_depth()
+    give 64
+  end
+
+  // Crafted or host-decoded trap stacks may contain thousands of stale entries.
+  // Only a bounded leading prefix is trusted so normalization stays linear in
+  // the number of items regardless of the raw stack length; stacks produced by
+  // push_trap never contain stale entries and never exceed max_trap_depth().
+  to max_trap_scan()
+    give max_trap_depth() * 16
+  end
+
+  to normalize_history(normalize_history__history)
+    if not is_list(normalize_history__history) then
+      give []
+    end
+    set normalize_history__total to length(normalize_history__history)
+    set normalize_history__start to normalize_history__total - max_history_length()
+    if normalize_history__start < 0 then
+      set normalize_history__start to 0
+    end
+    set normalize_history__out to []
+    set normalize_history__i to normalize_history__start
+    while normalize_history__i < normalize_history__total
+      set normalize_history__entry to normalize_history__history[normalize_history__i]
+      if is_nonempty_text(normalize_history__entry) then
+        set normalize_history__out to push(normalize_history__out, normalize_history__entry)
+      end
+      set normalize_history__i to normalize_history__i + 1
+    end
+    give normalize_history__out
+  end
+
+  to push_history(push_history__history, push_history__id)
+    set push_history__out to normalize_history(push_history__history)
+    if not is_nonempty_text(push_history__id) then
+      give push_history__out
+    end
+    if length(push_history__out) > 0 then
+      if push_history__out[length(push_history__out) - 1] is push_history__id then
+        give push_history__out
+      end
+    end
+    while length(push_history__out) > max_history_length() - 1
+      set push_history__out to drop_first(push_history__out)
+    end
+    set push_history__out to push(push_history__out, push_history__id)
+    give push_history__out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Item model
+  // ---------------------------------------------------------------------------
+
+  to make_focus_item(make_focus_item__id, make_focus_item__x, make_focus_item__y, make_focus_item__w, make_focus_item__h, make_focus_item__order, make_focus_item__trap)
+    give {
+      id: make_focus_item__id,
+      x: make_focus_item__x,
+      y: make_focus_item__y,
+      w: make_focus_item__w,
+      h: make_focus_item__h,
+      order: make_focus_item__order,
+      trap: make_focus_item__trap,
+      disabled: no,
+      hidden: no,
+      group: ""
+    }
+  end
+
+  to make_focus_item_full(make_focus_item_full__id, make_focus_item_full__x, make_focus_item_full__y, make_focus_item_full__w, make_focus_item_full__h, make_focus_item_full__order, make_focus_item_full__trap, make_focus_item_full__disabled, make_focus_item_full__hidden, make_focus_item_full__group)
+    give {
+      id: make_focus_item_full__id,
+      x: make_focus_item_full__x,
+      y: make_focus_item_full__y,
+      w: make_focus_item_full__w,
+      h: make_focus_item_full__h,
+      order: make_focus_item_full__order,
+      trap: make_focus_item_full__trap,
+      disabled: make_focus_item_full__disabled,
+      hidden: make_focus_item_full__hidden,
+      group: make_focus_item_full__group
+    }
+  end
+
+  to make_focus_item_ex(make_focus_item_ex__id, make_focus_item_ex__x, make_focus_item_ex__y, make_focus_item_ex__w, make_focus_item_ex__h, make_focus_item_ex__order, make_focus_item_ex__trap, make_focus_item_ex__disabled, make_focus_item_ex__hidden, make_focus_item_ex__group)
+    give make_focus_item_full(make_focus_item_ex__id, make_focus_item_ex__x, make_focus_item_ex__y, make_focus_item_ex__w, make_focus_item_ex__h, make_focus_item_ex__order, make_focus_item_ex__trap, make_focus_item_ex__disabled, make_focus_item_ex__hidden, make_focus_item_ex__group)
+  end
+
+  to item_id(item_id__item)
+    if not is_record(item_id__item) then
+      give ""
+    end
+    if not is_nonempty_text(item_id__item.id) then
+      give ""
+    end
+    give item_id__item.id
+  end
+
+  to item_order(item_order__item)
+    if not is_record(item_order__item) then
+      give 0
+    end
+    if is_finite_number(item_order__item.order) then
+      give clamp_coord(item_order__item.order)
+    end
+    give 0
+  end
+
+  to item_trap(item_trap__item)
+    if not is_record(item_trap__item) then
+      give ""
+    end
+    if is_nonempty_text(item_trap__item.trap) then
+      give item_trap__item.trap
+    end
+    give ""
+  end
+
+  to item_group(item_group__item)
+    if not is_record(item_group__item) then
+      give ""
+    end
+    if is_nonempty_text(item_group__item.group) then
+      give item_group__item.group
+    end
+    give ""
+  end
+
+  to item_x(item_x__item)
+    if not is_record(item_x__item) then
+      give 0
+    end
+    give clamp_coord(item_x__item.x)
+  end
+
+  to item_y(item_y__item)
+    if not is_record(item_y__item) then
+      give 0
+    end
+    give clamp_coord(item_y__item.y)
+  end
+
+  to item_w(item_w__item)
+    if not is_record(item_w__item) then
+      give 0
+    end
+    give clamp_coord(item_w__item.w)
+  end
+
+  to item_h(item_h__item)
+    if not is_record(item_h__item) then
+      give 0
+    end
+    give clamp_coord(item_h__item.h)
+  end
+
+  to active_item_order(active_item_order__item)
+    if not is_record(active_item_order__item) then
+      give 0
+    end
+    if is_finite_number(active_item_order__item.order) then
+      give clamp_coord(active_item_order__item.order)
+    end
+    give 0
+  end
+
+  to rect_is_valid(rect_is_valid__x, rect_is_valid__y, rect_is_valid__w, rect_is_valid__h)
+    if not is_finite_number(rect_is_valid__x) then
+      give no
+    end
+    if not is_finite_number(rect_is_valid__y) then
+      give no
+    end
+    if not is_finite_number(rect_is_valid__w) then
+      give no
+    end
+    if not is_finite_number(rect_is_valid__h) then
+      give no
+    end
+    if rect_is_valid__w <= 0 then
+      give no
+    end
+    if rect_is_valid__h <= 0 then
+      give no
+    end
+    give yes
+  end
+
+  to item_focusable(item_focusable__item)
+    if not is_record(item_focusable__item) then
+      give no
+    end
+    if not is_nonempty_text(item_id(item_focusable__item)) then
+      give no
+    end
+    if disabled_flag_is_set(item_focusable__item.disabled) is yes then
+      give no
+    end
+    if disabled_flag_is_set(item_focusable__item.hidden) is yes then
+      give no
+    end
+    if rect_is_valid(item_focusable__item.x, item_focusable__item.y, item_focusable__item.w, item_focusable__item.h) is no then
+      give no
+    end
+    give yes
+  end
+
+  to item_center(item_center__item)
+    set item_center__cx to item_x(item_center__item) + item_w(item_center__item) / 2
+    set item_center__cy to item_y(item_center__item) + item_h(item_center__item) / 2
+    give {x: clamp_coord(item_center__cx), y: clamp_coord(item_center__cy)}
+  end
+
+  to item_bounds(item_bounds__item)
+    set item_bounds__x1 to item_x(item_bounds__item)
+    set item_bounds__y1 to item_y(item_bounds__item)
+    give {
+      x1: item_bounds__x1,
+      y1: item_bounds__y1,
+      x2: clamp_coord(item_bounds__x1 + item_w(item_bounds__item)),
+      y2: clamp_coord(item_bounds__y1 + item_h(item_bounds__item))
+    }
+  end
+
+  // ---------------------------------------------------------------------------
+  // List / item lookup helpers
+  // ---------------------------------------------------------------------------
+
+  to id_in_items(id_in_items__items, id_in_items__id)
+    if not is_list(id_in_items__items) then
+      give no
+    end
+    set id_in_items__i to 0
+    while id_in_items__i < length(id_in_items__items)
+      if item_id(id_in_items__items[id_in_items__i]) is id_in_items__id then
+        give yes
+      end
+      set id_in_items__i to id_in_items__i + 1
+    end
+    give no
+  end
+
+  to find_item_by_id(find_item_by_id__items, find_item_by_id__id)
+    if not is_list(find_item_by_id__items) then
+      give nothing
+    end
+    // Empty/whitespace IDs never denote a real item; malformed records return
+    // item_id "" and must not be matched by an empty lookup key.
+    if not is_nonempty_text(find_item_by_id__id) then
+      give nothing
+    end
+    // Prefer the first focusable match; on unnormalized input a disabled or
+    // invalid duplicate must never shadow a later valid item with the same ID.
+    set find_item_by_id__fallback to nothing
+    set find_item_by_id__i to 0
+    while find_item_by_id__i < length(find_item_by_id__items)
+      if is_record(find_item_by_id__items[find_item_by_id__i]) then
+        if item_id(find_item_by_id__items[find_item_by_id__i]) is find_item_by_id__id then
+          if item_focusable(find_item_by_id__items[find_item_by_id__i]) is yes then
+            give find_item_by_id__items[find_item_by_id__i]
+          end
+          if find_item_by_id__fallback is nothing then
+            set find_item_by_id__fallback to find_item_by_id__items[find_item_by_id__i]
+          end
+        end
+      end
+      set find_item_by_id__i to find_item_by_id__i + 1
+    end
+    give find_item_by_id__fallback
+  end
+
+  to normalize_items(normalize_items__items)
+    if not is_list(normalize_items__items) then
+      give []
+    end
+    // Build one indexed entry per valid-ID record, then deduplicate by sorting
+    // on the ID (O(n log n)) instead of scanning the output for every item.
+    set normalize_items__entries to []
+    set normalize_items__i to 0
+    while normalize_items__i < length(normalize_items__items)
+      set normalize_items__item to normalize_items__items[normalize_items__i]
+      if is_record(normalize_items__item) then
+        set normalize_items__id to item_id(normalize_items__item)
+        if is_nonempty_text(normalize_items__id) then
+          set normalize_items__entries to push(normalize_items__entries, {
+            id: normalize_items__id,
+            idx: normalize_items__i,
+            valid: item_focusable(normalize_items__item),
+            item: normalize_items__item
+          })
+        end
+      end
+      set normalize_items__i to normalize_items__i + 1
+    end
+    if length(normalize_items__entries) == 0 then
+      give []
+    end
+    // sort is stable, so entries sharing an ID stay in original list order.
+    set normalize_items__sorted to sort(normalize_items__entries, "id")
+    set normalize_items__winners to []
+    set normalize_items__i to 0
+    while normalize_items__i < length(normalize_items__sorted)
+      set normalize_items__group_id to normalize_items__sorted[normalize_items__i].id
+      set normalize_items__pick to normalize_items__sorted[normalize_items__i]
+      set normalize_items__j to normalize_items__i
+      while normalize_items__j < length(normalize_items__sorted)
+        if normalize_items__sorted[normalize_items__j].id is not normalize_items__group_id then
+          break
+        end
+        // Prefer the first focusable duplicate; otherwise keep the first.
+        if normalize_items__pick.valid is no then
+          if normalize_items__sorted[normalize_items__j].valid is yes then
+            set normalize_items__pick to normalize_items__sorted[normalize_items__j]
+          end
+        end
+        set normalize_items__j to normalize_items__j + 1
+      end
+      set normalize_items__winners to push(normalize_items__winners, normalize_items__pick.idx)
+      set normalize_items__i to normalize_items__j
+    end
+    set normalize_items__winners to sort(normalize_items__winners)
+    set normalize_items__out to []
+    set normalize_items__w to 0
+    set normalize_items__k to 0
+    while normalize_items__k < length(normalize_items__entries)
+      if normalize_items__w < length(normalize_items__winners) then
+        if normalize_items__entries[normalize_items__k].idx is normalize_items__winners[normalize_items__w] then
+          set normalize_items__out to push(normalize_items__out, normalize_items__entries[normalize_items__k].item)
+          set normalize_items__w to normalize_items__w + 1
+        end
+      end
+      set normalize_items__k to normalize_items__k + 1
+    end
+    give normalize_items__out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Manager model and safe accessors
+  // ---------------------------------------------------------------------------
+
+  to manager_items(manager_items__m)
+    if not is_record(manager_items__m) then
+      give []
+    end
+    if is_list(manager_items__m.items) then
+      give manager_items__m.items
+    end
+    give []
+  end
+
+  to manager_focused(manager_focused__m)
+    if not is_record(manager_focused__m) then
+      give nothing
+    end
+    if is_nonempty_text(manager_focused__m.focused) then
+      give manager_focused__m.focused
+    end
+    give nothing
+  end
+
+  to item_matches_scope(item_matches_scope__item, item_matches_scope__scope)
+    if item_matches_scope__scope is nothing then
+      give yes
+    end
+    if item_group(item_matches_scope__item) is item_matches_scope__scope then
+      give yes
+    end
+    give no
+  end
+
+  to item_in_scope(item_in_scope__item, item_in_scope__trap_stack, item_in_scope__scope)
+    if item_focusable(item_in_scope__item) is no then
+      give no
+    end
+    if not item_matches_scope(item_in_scope__item, item_in_scope__scope) then
+      give no
+    end
+    if item_in_scope__trap_stack is not nothing then
+      if not is_list(item_in_scope__trap_stack) then
+        give no
+      end
+      if length(item_in_scope__trap_stack) > 0 then
+        set item_in_scope__top to item_in_scope__trap_stack[length(item_in_scope__trap_stack) - 1]
+        // A malformed top-of-stack entry must fail closed rather than
+        // silently disabling trap confinement for every item.
+        if not is_nonempty_text(item_in_scope__top) then
+          give no
+        end
+        if item_trap(item_in_scope__item) is not item_in_scope__top then
+          give no
+        end
+      end
+    end
+    give yes
+  end
+
+  to has_focusable_in_trap(has_focusable_in_trap__items, has_focusable_in_trap__trap_name, has_focusable_in_trap__scope)
+    if not is_list(has_focusable_in_trap__items) then
+      give no
+    end
+    set has_focusable_in_trap__i to 0
+    while has_focusable_in_trap__i < length(has_focusable_in_trap__items)
+      set has_focusable_in_trap__item to has_focusable_in_trap__items[has_focusable_in_trap__i]
+      if item_focusable(has_focusable_in_trap__item) is yes then
+        if item_trap(has_focusable_in_trap__item) is has_focusable_in_trap__trap_name then
+          if item_matches_scope(has_focusable_in_trap__item, has_focusable_in_trap__scope) is yes then
+            give yes
+          end
+        end
+      end
+      set has_focusable_in_trap__i to has_focusable_in_trap__i + 1
+    end
+    give no
+  end
+
+  to normalize_trap_state(normalize_trap_state__items, normalize_trap_state__scope, normalize_trap_state__stack, normalize_trap_state__returns)
+    set normalize_trap_state__raw_stack to []
+    if is_list(normalize_trap_state__stack) then
+      set normalize_trap_state__raw_stack to normalize_trap_state__stack
+    end
+    set normalize_trap_state__raw_returns to []
+    if is_list(normalize_trap_state__returns) then
+      set normalize_trap_state__raw_returns to normalize_trap_state__returns
+    end
+    set normalize_trap_state__out_stack to []
+    set normalize_trap_state__out_returns to []
+    set normalize_trap_state__i to 0
+    set normalize_trap_state__scanned to 0
+    while normalize_trap_state__i < length(normalize_trap_state__raw_stack) and normalize_trap_state__scanned < max_trap_scan() and length(normalize_trap_state__out_stack) < max_trap_depth()
+      set normalize_trap_state__scanned to normalize_trap_state__scanned + 1
+      set normalize_trap_state__name to normalize_trap_state__raw_stack[normalize_trap_state__i]
+      if is_nonempty_text(normalize_trap_state__name) then
+        if has_focusable_in_trap(normalize_trap_state__items, normalize_trap_state__name, normalize_trap_state__scope) is yes then
+          set normalize_trap_state__out_stack to push(normalize_trap_state__out_stack, normalize_trap_state__name)
+          // Keep returns index-aligned with the retained trap stack and reject
+          // malformed saved-focus values so snapshots never leak raw host state.
+          set normalize_trap_state__saved to nothing
+          if normalize_trap_state__i < length(normalize_trap_state__raw_returns) then
+            if is_nonempty_text(normalize_trap_state__raw_returns[normalize_trap_state__i]) then
+              set normalize_trap_state__saved to normalize_trap_state__raw_returns[normalize_trap_state__i]
+            end
+          end
+          set normalize_trap_state__out_returns to push(normalize_trap_state__out_returns, normalize_trap_state__saved)
+        end
+      end
+      set normalize_trap_state__i to normalize_trap_state__i + 1
+    end
+    set normalize_trap_state__fully_scanned to no
+    if normalize_trap_state__i >= length(normalize_trap_state__raw_stack) then
+      set normalize_trap_state__fully_scanned to yes
+    end
+    give {trap_stack: normalize_trap_state__out_stack, return_stack: normalize_trap_state__out_returns, fully_scanned: normalize_trap_state__fully_scanned}
+  end
+
+  to manager_scope(manager_scope__m)
+    if not is_record(manager_scope__m) then
+      give nothing
+    end
+    if is_nonempty_text(manager_scope__m.scope) then
+      give manager_scope__m.scope
+    end
+    give nothing
+  end
+
+  to raw_manager_traps(manager_traps__m)
+    if not is_record(manager_traps__m) then
+      give []
+    end
+    if is_list(manager_traps__m.trap_stack) then
+      give manager_traps__m.trap_stack
+    end
+    give []
+  end
+
+  to raw_manager_returns(manager_returns__m)
+    if not is_record(manager_returns__m) then
+      give []
+    end
+    if is_list(manager_returns__m.return_stack) then
+      give manager_returns__m.return_stack
+    end
+    give []
+  end
+
+  to manager_traps(manager_traps__m)
+    set manager_traps__state to normalize_trap_state(manager_items(manager_traps__m), manager_scope(manager_traps__m), raw_manager_traps(manager_traps__m), raw_manager_returns(manager_traps__m))
+    give manager_traps__state.trap_stack
+  end
+
+  to manager_returns(manager_returns__m)
+    set manager_returns__state to normalize_trap_state(manager_items(manager_returns__m), manager_scope(manager_returns__m), raw_manager_traps(manager_returns__m), raw_manager_returns(manager_returns__m))
+    give manager_returns__state.return_stack
+  end
+
+  to manager_history(manager_history__m)
+    if not is_record(manager_history__m) then
+      give []
+    end
+    give normalize_history(manager_history__m.history)
+  end
+
+  to manager_wrap_tab(manager_wrap_tab__m)
+    if not is_record(manager_wrap_tab__m) then
+      give yes
+    end
+    if manager_wrap_tab__m.wrap_tab is nothing then
+      give yes
+    end
+    give flag_value(manager_wrap_tab__m.wrap_tab, no)
+  end
+
+  to manager_wrap_arrows(manager_wrap_arrows__m)
+    if not is_record(manager_wrap_arrows__m) then
+      give yes
+    end
+    if manager_wrap_arrows__m.wrap_arrows is nothing then
+      give yes
+    end
+    give flag_value(manager_wrap_arrows__m.wrap_arrows, no)
+  end
+
+  to manager_revision(manager_revision__m)
+    if not is_record(manager_revision__m) then
+      give 0
+    end
+    set manager_revision__v to manager_revision__m.revision
+    if not is_finite_number(manager_revision__v) then
+      give 0
+    end
+    if manager_revision__v <= 0 then
+      give 0
+    end
+    if manager_revision__v > 9007199254740991 then
+      give 0
+    end
+    // Floor to keep revisions integer-valued and stable for arithmetic.
+    give floor(manager_revision__v)
+  end
+
+  to next_revision(next_revision__manager)
+    set next_revision__rev to manager_revision(next_revision__manager)
+    if next_revision__rev >= 9007199254740991 then
+      give 1
+    end
+    give next_revision__rev + 1
+  end
+
+  to manager_direction(manager_direction__m)
+    if not is_record(manager_direction__m) then
+      give "none"
+    end
+    if not is_text(manager_direction__m.direction) then
+      give "none"
+    end
+    set manager_direction__d to lowercase(trim(manager_direction__m.direction))
+    if manager_direction__d is "none" or manager_direction__d is "focus" or manager_direction__d is "blur" or manager_direction__d is "home" or manager_direction__d is "end" or manager_direction__d is "next" or manager_direction__d is "prev" or manager_direction__d is "back" or manager_direction__d is "left" or manager_direction__d is "right" or manager_direction__d is "up" or manager_direction__d is "down" or manager_direction__d is "trap_push" or manager_direction__d is "trap_pop" or manager_direction__d is "trap_release" or manager_direction__d is "items" or manager_direction__d is "scope" or manager_direction__d is "scope_clear" then
+      give manager_direction__d
+    end
+    give "none"
+  end
+
+  // Only a focusable, in-scope ID is a valid focus target. Crafted or decoded
+  // host state may carry a phantom focus value; normalize it before it reaches
+  // snapshots, history or saved-focus slots.
+  to valid_focused(valid_focused__manager)
+    set valid_focused__id to manager_focused(valid_focused__manager)
+    if valid_focused__id is nothing then
+      give nothing
+    end
+    set valid_focused__item to find_item_by_id(manager_items(valid_focused__manager), valid_focused__id)
+    if valid_focused__item is nothing then
+      give nothing
+    end
+    if item_in_scope(valid_focused__item, manager_traps(valid_focused__manager), manager_scope(valid_focused__manager)) is yes then
+      give valid_focused__id
+    end
+    give nothing
+  end
+
+  to clone_manager(clone_manager__m)
+    // Normalize the paired trap/return stacks once so they always stay index-
+    // aligned and bounded even for crafted or host-decoded manager state.
+    set clone_manager__traps to normalize_trap_state(manager_items(clone_manager__m), manager_scope(clone_manager__m), raw_manager_traps(clone_manager__m), raw_manager_returns(clone_manager__m))
+    give {
+      items: manager_items(clone_manager__m),
+      focused: valid_focused(clone_manager__m),
+      trap_stack: copy_list(clone_manager__traps.trap_stack),
+      return_stack: copy_list(clone_manager__traps.return_stack),
+      history: copy_list(manager_history(clone_manager__m)),
+      wrap_tab: manager_wrap_tab(clone_manager__m),
+      wrap_arrows: manager_wrap_arrows(clone_manager__m),
+      scope: manager_scope(clone_manager__m),
+      revision: manager_revision(clone_manager__m),
+      direction: manager_direction(clone_manager__m)
+    }
+  end
+
+  // ---------------------------------------------------------------------------
+  // Scope resolution and tab ordering
+  // ---------------------------------------------------------------------------
+
+  to active_trap(active_trap__manager)
+    set active_trap__stack to manager_traps(active_trap__manager)
+    if length(active_trap__stack) == 0 then
+      give nothing
+    end
+    set active_trap__top to active_trap__stack[length(active_trap__stack) - 1]
+    if is_nonempty_text(active_trap__top) then
+      give active_trap__top
+    end
+    give nothing
+  end
+
+  to trap_depth(trap_depth__manager)
+    if not is_record(trap_depth__manager) then
+      give 0
+    end
+    give length(manager_traps(trap_depth__manager))
+  end
+
+  to is_trapped(is_trapped__manager)
+    if trap_depth(is_trapped__manager) > 0 then
+      give yes
+    end
+    give no
+  end
+
+  to collect_scoped_items(collect_scoped_items__items, collect_scoped_items__trap_stack, collect_scoped_items__scope)
+    set collect_scoped_items__out to []
+    if not is_list(collect_scoped_items__items) then
+      give collect_scoped_items__out
+    end
+    set collect_scoped_items__candidates to []
+    set collect_scoped_items__i to 0
+    while collect_scoped_items__i < length(collect_scoped_items__items)
+      set collect_scoped_items__cand to collect_scoped_items__items[collect_scoped_items__i]
+      if item_in_scope(collect_scoped_items__cand, collect_scoped_items__trap_stack, collect_scoped_items__scope) is yes then
+        set collect_scoped_items__candidates to push(collect_scoped_items__candidates, collect_scoped_items__cand)
+      end
+      set collect_scoped_items__i to collect_scoped_items__i + 1
+    end
+    // Every candidate is focusable, so sort-based dedup keeps the first occurrence
+    // in O(n log n) without quadratic id_in_items scans.
+    give normalize_items(collect_scoped_items__candidates)
+  end
+
+  to item_before_on_tab(item_before_on_tab__a, item_before_on_tab__b)
+    set item_before_on_tab__ao to active_item_order(item_before_on_tab__a)
+    set item_before_on_tab__bo to active_item_order(item_before_on_tab__b)
+    if item_before_on_tab__ao < item_before_on_tab__bo then
+      give yes
+    end
+    if item_before_on_tab__ao > item_before_on_tab__bo then
+      give no
+    end
+    set item_before_on_tab__ay to item_y(item_before_on_tab__a)
+    set item_before_on_tab__by to item_y(item_before_on_tab__b)
+    if item_before_on_tab__ay < item_before_on_tab__by then
+      give yes
+    end
+    if item_before_on_tab__ay > item_before_on_tab__by then
+      give no
+    end
+    set item_before_on_tab__ax to item_x(item_before_on_tab__a)
+    set item_before_on_tab__bx to item_x(item_before_on_tab__b)
+    if item_before_on_tab__ax < item_before_on_tab__bx then
+      give yes
+    end
+    give no
+  end
+
+  to merge_item_runs(merge_item_runs__items, merge_item_runs__start, merge_item_runs__mid, merge_item_runs__end)
+    set merge_item_runs__out to []
+    set merge_item_runs__i to merge_item_runs__start
+    set merge_item_runs__j to merge_item_runs__mid
+    while merge_item_runs__i < merge_item_runs__mid and merge_item_runs__j < merge_item_runs__end
+      if item_before_on_tab(merge_item_runs__items[merge_item_runs__j], merge_item_runs__items[merge_item_runs__i]) is yes then
+        set merge_item_runs__out to push(merge_item_runs__out, merge_item_runs__items[merge_item_runs__j])
+        set merge_item_runs__j to merge_item_runs__j + 1
+      else
+        set merge_item_runs__out to push(merge_item_runs__out, merge_item_runs__items[merge_item_runs__i])
+        set merge_item_runs__i to merge_item_runs__i + 1
+      end
+    end
+    while merge_item_runs__i < merge_item_runs__mid
+      set merge_item_runs__out to push(merge_item_runs__out, merge_item_runs__items[merge_item_runs__i])
+      set merge_item_runs__i to merge_item_runs__i + 1
+    end
+    while merge_item_runs__j < merge_item_runs__end
+      set merge_item_runs__out to push(merge_item_runs__out, merge_item_runs__items[merge_item_runs__j])
+      set merge_item_runs__j to merge_item_runs__j + 1
+    end
+    give merge_item_runs__out
+  end
+
+  to sort_items_by_tab(sort_items_by_tab__items)
+    set sort_items_by_tab__sorted to copy_list(sort_items_by_tab__items)
+    set sort_items_by_tab__n to length(sort_items_by_tab__sorted)
+    set sort_items_by_tab__width to 1
+    while sort_items_by_tab__width < sort_items_by_tab__n
+      set sort_items_by_tab__merged to []
+      set sort_items_by_tab__start to 0
+      while sort_items_by_tab__start < sort_items_by_tab__n
+        set sort_items_by_tab__mid to sort_items_by_tab__start + sort_items_by_tab__width
+        if sort_items_by_tab__mid > sort_items_by_tab__n then
+          set sort_items_by_tab__mid to sort_items_by_tab__n
+        end
+        set sort_items_by_tab__end to sort_items_by_tab__start + sort_items_by_tab__width * 2
+        if sort_items_by_tab__end > sort_items_by_tab__n then
+          set sort_items_by_tab__end to sort_items_by_tab__n
+        end
+        if sort_items_by_tab__mid >= sort_items_by_tab__end then
+          set sort_items_by_tab__i to sort_items_by_tab__start
+          while sort_items_by_tab__i < sort_items_by_tab__end
+            set sort_items_by_tab__merged to push(sort_items_by_tab__merged, sort_items_by_tab__sorted[sort_items_by_tab__i])
+            set sort_items_by_tab__i to sort_items_by_tab__i + 1
+          end
+        else
+          set sort_items_by_tab__run to merge_item_runs(sort_items_by_tab__sorted, sort_items_by_tab__start, sort_items_by_tab__mid, sort_items_by_tab__end)
+          set sort_items_by_tab__i to 0
+          while sort_items_by_tab__i < length(sort_items_by_tab__run)
+            set sort_items_by_tab__merged to push(sort_items_by_tab__merged, sort_items_by_tab__run[sort_items_by_tab__i])
+            set sort_items_by_tab__i to sort_items_by_tab__i + 1
+          end
+        end
+        set sort_items_by_tab__start to sort_items_by_tab__end
+      end
+      set sort_items_by_tab__sorted to sort_items_by_tab__merged
+      set sort_items_by_tab__width to sort_items_by_tab__width * 2
+    end
+    give sort_items_by_tab__sorted
+  end
+
+  to sorted_scoped_items(sorted_scoped_items__manager)
+    set sorted_scoped_items__raw to collect_scoped_items(manager_items(sorted_scoped_items__manager), manager_traps(sorted_scoped_items__manager), manager_scope(sorted_scoped_items__manager))
+    give sort_items_by_tab(sorted_scoped_items__raw)
+  end
+
+  to sorted_scoped_items_for(sorted_scoped_items_for__manager, sorted_scoped_items_for__trap_stack, sorted_scoped_items_for__scope)
+    set sorted_scoped_items_for__raw to collect_scoped_items(manager_items(sorted_scoped_items_for__manager), sorted_scoped_items_for__trap_stack, sorted_scoped_items_for__scope)
+    give sort_items_by_tab(sorted_scoped_items_for__raw)
+  end
+
+  to first_scoped_id(first_scoped_id__items, first_scoped_id__trap_stack, first_scoped_id__scope)
+    set first_scoped_id__raw to collect_scoped_items(first_scoped_id__items, first_scoped_id__trap_stack, first_scoped_id__scope)
+    if length(first_scoped_id__raw) == 0 then
+      give nothing
+    end
+    set first_scoped_id__sorted to sort_items_by_tab(first_scoped_id__raw)
+    give first_scoped_id__sorted[0].id
+  end
+
+  to new_focus_manager(new_focus_manager__items)
+    set new_focus_manager__clean to normalize_items(new_focus_manager__items)
+    set new_focus_manager__m to {
+      items: new_focus_manager__clean,
+      focused: nothing,
+      trap_stack: [],
+      return_stack: [],
+      history: [],
+      wrap_tab: yes,
+      wrap_arrows: yes,
+      scope: nothing,
+      revision: 0,
+      direction: "none"
+    }
+    set new_focus_manager__first_id to first_scoped_id(new_focus_manager__clean, [], nothing)
+    if new_focus_manager__first_id is not nothing then
+      set new_focus_manager__m.focused to new_focus_manager__first_id
+      set new_focus_manager__m.revision to 1
+    end
+    give new_focus_manager__m
+  end
+
+  to focus_manager_new(focus_manager_new__items)
+    give new_focus_manager(focus_manager_new__items)
+  end
+
+  to create_focus_manager(create_focus_manager__items)
+    give new_focus_manager(create_focus_manager__items)
+  end
+
+  to empty_focus_manager()
+    give new_focus_manager([])
+  end
+
+  to focus_order_items(focus_order_items__manager)
+    give sorted_scoped_items(focus_order_items__manager)
+  end
+
+  to focus_order_ids(focus_order_ids__manager)
+    set focus_order_ids__sorted to sorted_scoped_items(focus_order_ids__manager)
+    set focus_order_ids__out to []
+    set focus_order_ids__i to 0
+    while focus_order_ids__i < length(focus_order_ids__sorted)
+      set focus_order_ids__out to push(focus_order_ids__out, focus_order_ids__sorted[focus_order_ids__i].id)
+      set focus_order_ids__i to focus_order_ids__i + 1
+    end
+    give focus_order_ids__out
+  end
+
+  to focusable_count(focusable_count__manager)
+    set focusable_count__all to manager_items(focusable_count__manager)
+    set focusable_count__count to 0
+    set focusable_count__i to 0
+    while focusable_count__i < length(focusable_count__all)
+      if item_focusable(focusable_count__all[focusable_count__i]) is yes then
+        set focusable_count__count to focusable_count__count + 1
+      end
+      set focusable_count__i to focusable_count__i + 1
+    end
+    give focusable_count__count
+  end
+
+  to find_focus_item(find_focus_item__manager, find_focus_item__id)
+    give find_item_by_id(manager_items(find_focus_item__manager), find_focus_item__id)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Focus mutation (value-semantic)
+  // ---------------------------------------------------------------------------
+
+  to apply_focus(apply_focus__manager, apply_focus__id, apply_focus__direction)
+    if not is_record(apply_focus__manager) then
+      give apply_focus__manager
+    end
+    set apply_focus__out to clone_manager(apply_focus__manager)
+    if not is_nonempty_text(apply_focus__id) then
+      give apply_focus__out
+    end
+    set apply_focus__item to find_item_by_id(manager_items(apply_focus__manager), apply_focus__id)
+    if apply_focus__item is nothing then
+      give apply_focus__out
+    end
+    if item_in_scope(apply_focus__item, manager_traps(apply_focus__manager), manager_scope(apply_focus__manager)) is no then
+      give apply_focus__out
+    end
+    set apply_focus__prev to valid_focused(apply_focus__manager)
+    if is_nonempty_text(apply_focus__prev) and apply_focus__prev is not apply_focus__id then
+      set apply_focus__out.history to push_history(manager_history(apply_focus__manager), apply_focus__prev)
+    end
+    set apply_focus__out.focused to apply_focus__id
+    set apply_focus__out.direction to manager_direction({direction: apply_focus__direction})
+    set apply_focus__out.revision to next_revision(apply_focus__manager)
+    give apply_focus__out
+  end
+
+  to focus(focus__manager, focus__id)
+    if not is_record(focus__manager) then
+      give focus__manager
+    end
+    if not is_nonempty_text(focus__id) then
+      give clone_manager(focus__manager)
+    end
+    set focus__item to find_item_by_id(manager_items(focus__manager), focus__id)
+    if focus__item is nothing then
+      give clone_manager(focus__manager)
+    end
+    if item_in_scope(focus__item, manager_traps(focus__manager), manager_scope(focus__manager)) is no then
+      give clone_manager(focus__manager)
+    end
+    if manager_focused(focus__manager) is focus__id then
+      give clone_manager(focus__manager)
+    end
+    give apply_focus(focus__manager, focus__id, "focus")
+  end
+
+  to blur(blur__manager)
+    if not is_record(blur__manager) then
+      give blur__manager
+    end
+    set blur__prev to valid_focused(blur__manager)
+    if blur__prev is nothing then
+      give clone_manager(blur__manager)
+    end
+    set blur__out to clone_manager(blur__manager)
+    set blur__out.history to push_history(manager_history(blur__manager), blur__prev)
+    set blur__out.focused to nothing
+    set blur__out.direction to "blur"
+    set blur__out.revision to next_revision(blur__manager)
+    give blur__out
+  end
+
+  to clear_focus(clear_focus__manager)
+    give blur(clear_focus__manager)
+  end
+
+  to can_wrap_tab(can_wrap_tab__manager)
+    if active_trap(can_wrap_tab__manager) is not nothing then
+      give yes
+    end
+    give manager_wrap_tab(can_wrap_tab__manager)
+  end
+
+  to focus_first(focus_first__manager)
+    if not is_record(focus_first__manager) then
+      give focus_first__manager
+    end
+    set focus_first__items to sorted_scoped_items(focus_first__manager)
+    if length(focus_first__items) == 0 then
+      give clone_manager(focus_first__manager)
+    end
+    set focus_first__target_id to focus_first__items[0].id
+    if manager_focused(focus_first__manager) is focus_first__target_id then
+      give clone_manager(focus_first__manager)
+    end
+    give apply_focus(focus_first__manager, focus_first__target_id, "home")
+  end
+
+  to focus_last(focus_last__manager)
+    if not is_record(focus_last__manager) then
+      give focus_last__manager
+    end
+    set focus_last__items to sorted_scoped_items(focus_last__manager)
+    if length(focus_last__items) == 0 then
+      give clone_manager(focus_last__manager)
+    end
+    set focus_last__target_id to focus_last__items[length(focus_last__items) - 1].id
+    if manager_focused(focus_last__manager) is focus_last__target_id then
+      give clone_manager(focus_last__manager)
+    end
+    give apply_focus(focus_last__manager, focus_last__target_id, "end")
+  end
+
+  to focus_next(focus_next__manager)
+    if not is_record(focus_next__manager) then
+      give focus_next__manager
+    end
+    set focus_next__items to sorted_scoped_items(focus_next__manager)
+    set focus_next__n to length(focus_next__items)
+    if focus_next__n == 0 then
+      give clone_manager(focus_next__manager)
+    end
+    set focus_next__current to manager_focused(focus_next__manager)
+    set focus_next__idx to -1
+    set focus_next__i to 0
+    while focus_next__i < focus_next__n
+      if focus_next__items[focus_next__i].id is focus_next__current then
+        set focus_next__idx to focus_next__i
+      end
+      set focus_next__i to focus_next__i + 1
+    end
+    if focus_next__idx < 0 then
+      give apply_focus(focus_next__manager, focus_next__items[0].id, "next")
+    end
+    set focus_next__next_idx to focus_next__idx + 1
+    if focus_next__next_idx >= focus_next__n then
+      if can_wrap_tab(focus_next__manager) is yes then
+        set focus_next__next_idx to 0
+      else
+        give clone_manager(focus_next__manager)
+      end
+    end
+    if focus_next__items[focus_next__next_idx].id is focus_next__current then
+      give clone_manager(focus_next__manager)
+    end
+    give apply_focus(focus_next__manager, focus_next__items[focus_next__next_idx].id, "next")
+  end
+
+  to focus_prev(focus_prev__manager)
+    if not is_record(focus_prev__manager) then
+      give focus_prev__manager
+    end
+    set focus_prev__items to sorted_scoped_items(focus_prev__manager)
+    set focus_prev__n to length(focus_prev__items)
+    if focus_prev__n == 0 then
+      give clone_manager(focus_prev__manager)
+    end
+    set focus_prev__current to manager_focused(focus_prev__manager)
+    set focus_prev__idx to -1
+    set focus_prev__i to 0
+    while focus_prev__i < focus_prev__n
+      if focus_prev__items[focus_prev__i].id is focus_prev__current then
+        set focus_prev__idx to focus_prev__i
+      end
+      set focus_prev__i to focus_prev__i + 1
+    end
+    if focus_prev__idx < 0 then
+      give apply_focus(focus_prev__manager, focus_prev__items[focus_prev__n - 1].id, "prev")
+    end
+    set focus_prev__prev_idx to focus_prev__idx - 1
+    if focus_prev__prev_idx < 0 then
+      if can_wrap_tab(focus_prev__manager) is yes then
+        set focus_prev__prev_idx to focus_prev__n - 1
+      else
+        give clone_manager(focus_prev__manager)
+      end
+    end
+    if focus_prev__items[focus_prev__prev_idx].id is focus_prev__current then
+      give clone_manager(focus_prev__manager)
+    end
+    give apply_focus(focus_prev__manager, focus_prev__items[focus_prev__prev_idx].id, "prev")
+  end
+
+  to focus_tab(focus_tab__manager, focus_tab__backwards)
+    if focus_tab__backwards is yes then
+      give focus_prev(focus_tab__manager)
+    end
+    give focus_next(focus_tab__manager)
+  end
+
+  to manager_focused_index(manager_focused_index__manager)
+    set manager_focused_index__items to focus_order_ids(manager_focused_index__manager)
+    set manager_focused_index__current to manager_focused(manager_focused_index__manager)
+    set manager_focused_index__i to 0
+    while manager_focused_index__i < length(manager_focused_index__items)
+      if manager_focused_index__items[manager_focused_index__i] is manager_focused_index__current then
+        give manager_focused_index__i
+      end
+      set manager_focused_index__i to manager_focused_index__i + 1
+    end
+    give -1
+  end
+
+  to focus_move(focus_move__manager, focus_move__delta)
+    if not is_record(focus_move__manager) then
+      give focus_move__manager
+    end
+    if not is_finite_number(focus_move__delta) then
+      give clone_manager(focus_move__manager)
+    end
+    // Truncate toward zero symmetrically so +0.5 and -0.5 both move zero steps.
+    set focus_move__steps to floor(abs(clamp_coord(focus_move__delta)))
+    if focus_move__steps <= 0 then
+      give clone_manager(focus_move__manager)
+    end
+    // Bound effective step count for compatibility with the previous 1024 cap.
+    if focus_move__steps > 1024 then
+      set focus_move__steps to 1024
+    end
+    set focus_move__items to sorted_scoped_items(focus_move__manager)
+    set focus_move__n to length(focus_move__items)
+    if focus_move__n == 0 then
+      give clone_manager(focus_move__manager)
+    end
+    set focus_move__current to manager_focused(focus_move__manager)
+    set focus_move__idx to -1
+    set focus_move__i to 0
+    while focus_move__i < focus_move__n
+      if focus_move__items[focus_move__i].id is focus_move__current then
+        set focus_move__idx to focus_move__i
+      end
+      set focus_move__i to focus_move__i + 1
+    end
+    set focus_move__forward to focus_move__delta >= 0
+    set focus_move__wrap to no
+    if focus_move__forward is yes then
+      if can_wrap_tab(focus_move__manager) is yes then
+        set focus_move__wrap to yes
+      end
+    else
+      if can_wrap_tab(focus_move__manager) is yes then
+        set focus_move__wrap to yes
+      end
+    end
+    if focus_move__idx < 0 then
+      if focus_move__forward is yes then
+        if focus_move__wrap is yes then
+          set focus_move__idx to (focus_move__steps - 1) mod focus_move__n
+        else
+          set focus_move__idx to focus_move__steps - 1
+          if focus_move__idx >= focus_move__n then
+            set focus_move__idx to focus_move__n - 1
+          end
+        end
+      else
+        if focus_move__wrap is yes then
+          set focus_move__idx to (focus_move__n - ((focus_move__steps - 1) mod focus_move__n) - 1)
+        else
+          set focus_move__idx to focus_move__n - focus_move__steps
+          if focus_move__idx < 0 then
+            set focus_move__idx to 0
+          end
+        end
+      end
+    else
+      if focus_move__forward is yes then
+        if focus_move__wrap is yes then
+          set focus_move__idx to (focus_move__idx + focus_move__steps) mod focus_move__n
+        else
+          set focus_move__idx to focus_move__idx + focus_move__steps
+          if focus_move__idx >= focus_move__n then
+            set focus_move__idx to focus_move__n - 1
+          end
+        end
+      else
+        if focus_move__wrap is yes then
+          set focus_move__idx to (focus_move__idx - (focus_move__steps mod focus_move__n) + focus_move__n) mod focus_move__n
+        else
+          set focus_move__idx to focus_move__idx - focus_move__steps
+          if focus_move__idx < 0 then
+            set focus_move__idx to 0
+          end
+        end
+      end
+    end
+    set focus_move__target to focus_move__items[focus_move__idx].id
+    if focus_move__target is focus_move__current then
+      give clone_manager(focus_move__manager)
+    end
+    if focus_move__forward is yes then
+      give apply_focus(focus_move__manager, focus_move__target, "next")
+    end
+    give apply_focus(focus_move__manager, focus_move__target, "prev")
+  end
+
+  to focus_back(focus_back__manager)
+    if not is_record(focus_back__manager) then
+      give focus_back__manager
+    end
+    set focus_back__h to manager_history(focus_back__manager)
+    set focus_back__orig_len to length(focus_back__h)
+    // Detect raw history that needed normalization (non-list, malformed entries,
+    // or truncation beyond the history bound) so shrinking it still bumps revision.
+    set focus_back__stale_history to no
+    set focus_back__raw_history to focus_back__manager.history
+    if focus_back__raw_history is not nothing then
+      if not is_list(focus_back__raw_history) then
+        set focus_back__stale_history to yes
+      else
+        if length(focus_back__raw_history) is not focus_back__orig_len then
+          set focus_back__stale_history to yes
+        else
+          set focus_back__raw_i to 0
+          while focus_back__raw_i < length(focus_back__raw_history)
+            if not is_nonempty_text(focus_back__raw_history[focus_back__raw_i]) then
+              set focus_back__stale_history to yes
+            end
+            set focus_back__raw_i to focus_back__raw_i + 1
+          end
+        end
+      end
+    end
+    set focus_back__items to manager_items(focus_back__manager)
+    set focus_back__traps to manager_traps(focus_back__manager)
+    set focus_back__scope to manager_scope(focus_back__manager)
+    set focus_back__target_id to nothing
+    set focus_back__i to focus_back__orig_len - 1
+    while focus_back__i >= 0 and focus_back__target_id is nothing
+      set focus_back__cand_id to focus_back__h[focus_back__i]
+      if is_nonempty_text(focus_back__cand_id) then
+        set focus_back__cand_item to find_item_by_id(focus_back__items, focus_back__cand_id)
+        if focus_back__cand_item is not nothing then
+          if item_in_scope(focus_back__cand_item, focus_back__traps, focus_back__scope) is yes then
+            set focus_back__target_id to focus_back__cand_id
+          end
+        end
+      end
+      set focus_back__i to focus_back__i - 1
+    end
+    set focus_back__kept to []
+    set focus_back__j to 0
+    while focus_back__j <= focus_back__i
+      set focus_back__kept to push(focus_back__kept, focus_back__h[focus_back__j])
+      set focus_back__j to focus_back__j + 1
+    end
+    set focus_back__shrunk to no
+    if focus_back__stale_history is yes then
+      set focus_back__shrunk to yes
+    end
+    if length(focus_back__kept) is not focus_back__orig_len then
+      set focus_back__shrunk to yes
+    end
+    set focus_back__out to clone_manager(focus_back__manager)
+    set focus_back__out.history to focus_back__kept
+    set focus_back__before_focus to valid_focused(focus_back__manager)
+    if focus_back__target_id is nothing then
+      if focus_back__shrunk is yes then
+        set focus_back__out.direction to "back"
+        set focus_back__out.revision to next_revision(focus_back__manager)
+      end
+      give focus_back__out
+    end
+    if focus_back__before_focus is focus_back__target_id then
+      if focus_back__shrunk is yes then
+        set focus_back__out.direction to "back"
+        set focus_back__out.revision to next_revision(focus_back__manager)
+      end
+      give focus_back__out
+    end
+    set focus_back__out.focused to focus_back__target_id
+    set focus_back__out.direction to "back"
+    set focus_back__out.revision to next_revision(focus_back__manager)
+    give focus_back__out
+  end
+
+  to focus_history(focus_history__manager)
+    give copy_list(manager_history(focus_history__manager))
+  end
+
+  // ---------------------------------------------------------------------------
+  // Arrow-key spatial navigation
+  // ---------------------------------------------------------------------------
+
+  to canonical_direction(canonical_direction__direction)
+    if not is_text(canonical_direction__direction) then
+      give ""
+    end
+    set canonical_direction__d to lowercase(trim(canonical_direction__direction))
+    if canonical_direction__d is "left" or canonical_direction__d is "arrowleft" or canonical_direction__d is "l" then
+      give "left"
+    end
+    if canonical_direction__d is "right" or canonical_direction__d is "arrowright" or canonical_direction__d is "r" then
+      give "right"
+    end
+    if canonical_direction__d is "up" or canonical_direction__d is "arrowup" or canonical_direction__d is "u" then
+      give "up"
+    end
+    if canonical_direction__d is "down" or canonical_direction__d is "arrowdown" or canonical_direction__d is "d" then
+      give "down"
+    end
+    give ""
+  end
+
+  to spatial_info(spatial_info__current, spatial_info__candidate, spatial_info__direction)
+    set spatial_info__cc to item_center(spatial_info__current)
+    set spatial_info__nc to item_center(spatial_info__candidate)
+    set spatial_info__dx to spatial_info__nc.x - spatial_info__cc.x
+    set spatial_info__dy to spatial_info__nc.y - spatial_info__cc.y
+    if spatial_info__direction is "right" then
+      if spatial_info__dx > 0 then
+        set spatial_info__primary to spatial_info__dx
+        set spatial_info__secondary to abs(spatial_info__dy)
+        if spatial_info__primary >= spatial_info__secondary then
+          give {valid: yes, score: spatial_info__primary + spatial_info__secondary * 2, primary: spatial_info__primary, secondary: spatial_info__secondary}
+        end
+      end
+    end
+    if spatial_info__direction is "left" then
+      if spatial_info__dx < 0 then
+        set spatial_info__primary to -spatial_info__dx
+        set spatial_info__secondary to abs(spatial_info__dy)
+        if spatial_info__primary >= spatial_info__secondary then
+          give {valid: yes, score: spatial_info__primary + spatial_info__secondary * 2, primary: spatial_info__primary, secondary: spatial_info__secondary}
+        end
+      end
+    end
+    if spatial_info__direction is "down" then
+      if spatial_info__dy > 0 then
+        set spatial_info__primary to spatial_info__dy
+        set spatial_info__secondary to abs(spatial_info__dx)
+        if spatial_info__primary >= spatial_info__secondary then
+          give {valid: yes, score: spatial_info__primary + spatial_info__secondary * 2, primary: spatial_info__primary, secondary: spatial_info__secondary}
+        end
+      end
+    end
+    if spatial_info__direction is "up" then
+      if spatial_info__dy < 0 then
+        set spatial_info__primary to -spatial_info__dy
+        set spatial_info__secondary to abs(spatial_info__dx)
+        if spatial_info__primary >= spatial_info__secondary then
+          give {valid: yes, score: spatial_info__primary + spatial_info__secondary * 2, primary: spatial_info__primary, secondary: spatial_info__secondary}
+        end
+      end
+    end
+    give {valid: no, score: 0, primary: 0, secondary: 0}
+  end
+
+  to spatial_better(spatial_better__info, spatial_better__best_info)
+    if spatial_better__info.score < spatial_better__best_info.score then
+      give yes
+    end
+    if spatial_better__info.score > spatial_better__best_info.score then
+      give no
+    end
+    if spatial_better__info.secondary < spatial_better__best_info.secondary then
+      give yes
+    end
+    if spatial_better__info.secondary > spatial_better__best_info.secondary then
+      give no
+    end
+    if spatial_better__info.primary < spatial_better__best_info.primary then
+      give yes
+    end
+    give no
+  end
+
+  to wrap_candidate(wrap_candidate__scoped, wrap_candidate__current, wrap_candidate__direction)
+    set wrap_candidate__cc to item_center(wrap_candidate__current)
+    set wrap_candidate__best to nothing
+    set wrap_candidate__best_primary to 0
+    set wrap_candidate__best_secondary to 0
+    set wrap_candidate__i to 0
+    while wrap_candidate__i < length(wrap_candidate__scoped)
+      set wrap_candidate__cand to wrap_candidate__scoped[wrap_candidate__i]
+      if wrap_candidate__cand.id is not wrap_candidate__current.id then
+        set wrap_candidate__nc to item_center(wrap_candidate__cand)
+        set wrap_candidate__ok to no
+        set wrap_candidate__primary to 0
+        set wrap_candidate__secondary to 0
+        if wrap_candidate__direction is "right" then
+          if wrap_candidate__nc.x < wrap_candidate__cc.x then
+            set wrap_candidate__ok to yes
+            set wrap_candidate__primary to wrap_candidate__cc.x - wrap_candidate__nc.x
+            set wrap_candidate__secondary to abs(wrap_candidate__nc.y - wrap_candidate__cc.y)
+          end
+        end
+        if wrap_candidate__direction is "left" then
+          if wrap_candidate__nc.x > wrap_candidate__cc.x then
+            set wrap_candidate__ok to yes
+            set wrap_candidate__primary to wrap_candidate__nc.x - wrap_candidate__cc.x
+            set wrap_candidate__secondary to abs(wrap_candidate__nc.y - wrap_candidate__cc.y)
+          end
+        end
+        if wrap_candidate__direction is "down" then
+          if wrap_candidate__nc.y < wrap_candidate__cc.y then
+            set wrap_candidate__ok to yes
+            set wrap_candidate__primary to wrap_candidate__cc.y - wrap_candidate__nc.y
+            set wrap_candidate__secondary to abs(wrap_candidate__nc.x - wrap_candidate__cc.x)
+          end
+        end
+        if wrap_candidate__direction is "up" then
+          if wrap_candidate__nc.y > wrap_candidate__cc.y then
+            set wrap_candidate__ok to yes
+            set wrap_candidate__primary to wrap_candidate__nc.y - wrap_candidate__cc.y
+            set wrap_candidate__secondary to abs(wrap_candidate__nc.x - wrap_candidate__cc.x)
+          end
+        end
+        if wrap_candidate__ok is yes then
+          if wrap_candidate__best is nothing then
+            set wrap_candidate__best to wrap_candidate__cand
+            set wrap_candidate__best_primary to wrap_candidate__primary
+            set wrap_candidate__best_secondary to wrap_candidate__secondary
+          else
+            if wrap_candidate__primary > wrap_candidate__best_primary then
+              set wrap_candidate__best to wrap_candidate__cand
+              set wrap_candidate__best_primary to wrap_candidate__primary
+              set wrap_candidate__best_secondary to wrap_candidate__secondary
+            else
+              if wrap_candidate__primary is wrap_candidate__best_primary and wrap_candidate__secondary < wrap_candidate__best_secondary then
+                set wrap_candidate__best to wrap_candidate__cand
+                set wrap_candidate__best_primary to wrap_candidate__primary
+                set wrap_candidate__best_secondary to wrap_candidate__secondary
+              end
+            end
+          end
+        end
+      end
+      set wrap_candidate__i to wrap_candidate__i + 1
+    end
+    give wrap_candidate__best
+  end
+
+  to focus_direction(focus_direction__manager, focus_direction__direction)
+    if not is_record(focus_direction__manager) then
+      give focus_direction__manager
+    end
+    set focus_direction__dir to canonical_direction(focus_direction__direction)
+    if focus_direction__dir is "" then
+      give clone_manager(focus_direction__manager)
+    end
+    set focus_direction__scoped to sorted_scoped_items(focus_direction__manager)
+    set focus_direction__n to length(focus_direction__scoped)
+    if focus_direction__n == 0 then
+      give clone_manager(focus_direction__manager)
+    end
+    set focus_direction__current_id to manager_focused(focus_direction__manager)
+    set focus_direction__current to nothing
+    set focus_direction__i to 0
+    while focus_direction__i < focus_direction__n
+      if focus_direction__scoped[focus_direction__i].id is focus_direction__current_id then
+        set focus_direction__current to focus_direction__scoped[focus_direction__i]
+      end
+      set focus_direction__i to focus_direction__i + 1
+    end
+    if focus_direction__current is nothing then
+      set focus_direction__target to focus_direction__scoped[0]
+      if focus_direction__dir is "left" or focus_direction__dir is "up" then
+        set focus_direction__target to focus_direction__scoped[focus_direction__n - 1]
+      end
+      if focus_direction__target.id is focus_direction__current_id then
+        give clone_manager(focus_direction__manager)
+      end
+      give apply_focus(focus_direction__manager, focus_direction__target.id, focus_direction__dir)
+    end
+    set focus_direction__best to nothing
+    set focus_direction__best_info to nothing
+    set focus_direction__i to 0
+    while focus_direction__i < focus_direction__n
+      set focus_direction__cand to focus_direction__scoped[focus_direction__i]
+      if focus_direction__cand.id is not focus_direction__current.id then
+        set focus_direction__info to spatial_info(focus_direction__current, focus_direction__cand, focus_direction__dir)
+        if focus_direction__info.valid is yes then
+          if focus_direction__best is nothing then
+            set focus_direction__best to focus_direction__cand
+            set focus_direction__best_info to focus_direction__info
+          else
+            if spatial_better(focus_direction__info, focus_direction__best_info) is yes then
+              set focus_direction__best to focus_direction__cand
+              set focus_direction__best_info to focus_direction__info
+            end
+          end
+        end
+      end
+      set focus_direction__i to focus_direction__i + 1
+    end
+    if focus_direction__best is nothing then
+      if manager_wrap_arrows(focus_direction__manager) is yes then
+        set focus_direction__best to wrap_candidate(focus_direction__scoped, focus_direction__current, focus_direction__dir)
+      end
+    end
+    if focus_direction__best is nothing then
+      give clone_manager(focus_direction__manager)
+    end
+    if focus_direction__best.id is focus_direction__current.id then
+      give clone_manager(focus_direction__manager)
+    end
+    give apply_focus(focus_direction__manager, focus_direction__best.id, focus_direction__dir)
+  end
+
+  to focus_left(focus_left__manager)
+    give focus_direction(focus_left__manager, "left")
+  end
+
+  to focus_right(focus_right__manager)
+    give focus_direction(focus_right__manager, "right")
+  end
+
+  to focus_up(focus_up__manager)
+    give focus_direction(focus_up__manager, "up")
+  end
+
+  to focus_down(focus_down__manager)
+    give focus_direction(focus_down__manager, "down")
+  end
+
+  // ---------------------------------------------------------------------------
+  // Focus traps
+  // ---------------------------------------------------------------------------
+
+  to push_trap(push_trap__manager, push_trap__trap_name)
+    if not is_record(push_trap__manager) then
+      give push_trap__manager
+    end
+    if not is_nonempty_text(push_trap__trap_name) then
+      give clone_manager(push_trap__manager)
+    end
+    set push_trap__items to manager_items(push_trap__manager)
+    set push_trap__scope to manager_scope(push_trap__manager)
+    if has_focusable_in_trap(push_trap__items, push_trap__trap_name, push_trap__scope) is no then
+      give clone_manager(push_trap__manager)
+    end
+    // Start from normalized manager state so a stale/malformed existing stack
+    // never carries forward as a shadowed depth with misaligned returns.
+    set push_trap__out to clone_manager(push_trap__manager)
+    set push_trap__stack to manager_traps(push_trap__out)
+    set push_trap__returns to manager_returns(push_trap__out)
+    // Keep nesting finite even if a caller pushes traps without popping them.
+    if length(push_trap__stack) >= max_trap_depth() then
+      give push_trap__out
+    end
+    // Capture current focus before mutating trap stack (valid_focused depends on trap scope).
+    set push_trap__current to valid_focused(push_trap__out)
+    set push_trap__new_stack to push(push_trap__stack, push_trap__trap_name)
+    set push_trap__out.trap_stack to push_trap__new_stack
+    set push_trap__out.return_stack to push(push_trap__returns, push_trap__current)
+    set push_trap__out.direction to "trap_push"
+    set push_trap__out.revision to next_revision(push_trap__out)
+    set push_trap__keep to no
+    if is_nonempty_text(push_trap__current) then
+      set push_trap__cur_item to find_item_by_id(push_trap__items, push_trap__current)
+      if push_trap__cur_item is not nothing then
+        if item_in_scope(push_trap__cur_item, push_trap__new_stack, push_trap__scope) is yes then
+          set push_trap__keep to yes
+        end
+      end
+    end
+    if push_trap__keep is no then
+      set push_trap__first_id to first_scoped_id(push_trap__items, push_trap__new_stack, push_trap__scope)
+      set push_trap__out.focused to push_trap__first_id
+      if push_trap__first_id is not nothing and is_nonempty_text(push_trap__current) then
+        set push_trap__out.history to push_history(manager_history(push_trap__out), push_trap__current)
+      end
+    end
+    give push_trap__out
+  end
+
+  to pop_trap(pop_trap__manager)
+    if not is_record(pop_trap__manager) then
+      give pop_trap__manager
+    end
+    // Normalize once so we pop the real active depth with index-aligned returns.
+    set pop_trap__out to clone_manager(pop_trap__manager)
+    set pop_trap__stack to manager_traps(pop_trap__out)
+    set pop_trap__returns to manager_returns(pop_trap__out)
+    set pop_trap__depth to length(pop_trap__stack)
+    if pop_trap__depth == 0 then
+      // Malformed/stale raw trap state that normalizes to empty is not an active
+      // trap pop; keep it a no-op for revision semantics.
+      give clone_manager(pop_trap__manager)
+    end
+    set pop_trap__items to manager_items(pop_trap__out)
+    set pop_trap__scope to manager_scope(pop_trap__out)
+    set pop_trap__saved to nothing
+    if length(pop_trap__returns) > 0 then
+      set pop_trap__saved to pop_trap__returns[length(pop_trap__returns) - 1]
+    end
+    set pop_trap__new_stack to remove_at(pop_trap__stack, pop_trap__depth - 1)
+    set pop_trap__new_returns to remove_at(pop_trap__returns, length(pop_trap__returns) - 1)
+    set pop_trap__out.trap_stack to pop_trap__new_stack
+    set pop_trap__out.return_stack to pop_trap__new_returns
+    set pop_trap__out.direction to "trap_pop"
+    set pop_trap__out.revision to next_revision(pop_trap__out)
+    set pop_trap__target_id to nothing
+    if is_nonempty_text(pop_trap__saved) then
+      set pop_trap__saved_item to find_item_by_id(pop_trap__items, pop_trap__saved)
+      if pop_trap__saved_item is not nothing then
+        if item_in_scope(pop_trap__saved_item, pop_trap__new_stack, pop_trap__scope) is yes then
+          set pop_trap__target_id to pop_trap__saved
+        end
+      end
+    end
+    if pop_trap__target_id is nothing then
+      set pop_trap__target_id to first_scoped_id(pop_trap__items, pop_trap__new_stack, pop_trap__scope)
+    end
+    set pop_trap__old to valid_focused(pop_trap__manager)
+    if pop_trap__target_id is nothing then
+      set pop_trap__out.focused to nothing
+      if is_nonempty_text(pop_trap__old) then
+        set pop_trap__out.history to push_history(manager_history(pop_trap__out), pop_trap__old)
+      end
+    else
+      set pop_trap__out.focused to pop_trap__target_id
+      if pop_trap__target_id is not pop_trap__old and is_nonempty_text(pop_trap__old) then
+        set pop_trap__out.history to push_history(manager_history(pop_trap__out), pop_trap__old)
+      end
+    end
+    give pop_trap__out
+  end
+
+  to release_traps(release_traps__manager)
+    if not is_record(release_traps__manager) then
+      give release_traps__manager
+    end
+    set release_traps__out to clone_manager(release_traps__manager)
+    set release_traps__raw to manager_traps(release_traps__out)
+    set release_traps__raw_stack to raw_manager_traps(release_traps__manager)
+    set release_traps__raw_returns to raw_manager_returns(release_traps__manager)
+    set release_traps__had_stale to no
+    if length(release_traps__raw_stack) is not length(release_traps__raw) then
+      set release_traps__had_stale to yes
+    end
+    if length(release_traps__raw_returns) is not length(manager_returns(release_traps__out)) then
+      set release_traps__had_stale to yes
+    end
+    if length(release_traps__raw) == 0 then
+      if release_traps__had_stale is yes then
+        set release_traps__out.trap_stack to []
+        set release_traps__out.return_stack to []
+        set release_traps__out.direction to "trap_release"
+        set release_traps__out.revision to next_revision(release_traps__out)
+      end
+      give release_traps__out
+    end
+    set release_traps__out.trap_stack to []
+    set release_traps__out.return_stack to []
+    set release_traps__out.direction to "trap_release"
+    set release_traps__out.revision to next_revision(release_traps__out)
+    set release_traps__current to valid_focused(release_traps__out)
+    set release_traps__keep to no
+    if is_nonempty_text(release_traps__current) then
+      set release_traps__cur_item to find_item_by_id(manager_items(release_traps__out), release_traps__current)
+      if release_traps__cur_item is not nothing then
+        if item_in_scope(release_traps__cur_item, [], manager_scope(release_traps__out)) is yes then
+          set release_traps__keep to yes
+        end
+      end
+    end
+    if release_traps__keep is no then
+      set release_traps__target_id to first_scoped_id(manager_items(release_traps__out), [], manager_scope(release_traps__out))
+      set release_traps__out.focused to release_traps__target_id
+      if is_nonempty_text(release_traps__current) and release_traps__target_id is not release_traps__current then
+        set release_traps__out.history to push_history(manager_history(release_traps__out), release_traps__current)
+      end
+    end
+    give release_traps__out
+  end
+
+  to clear_traps(clear_traps__manager)
+    give release_traps(clear_traps__manager)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Group scope filtering
+  // ---------------------------------------------------------------------------
+
+  to set_scope(set_scope__manager, set_scope__group)
+    if not is_record(set_scope__manager) then
+      give set_scope__manager
+    end
+    if not is_nonempty_text(set_scope__group) then
+      give clone_manager(set_scope__manager)
+    end
+    if manager_scope(set_scope__manager) is set_scope__group then
+      give clone_manager(set_scope__manager)
+    end
+    set set_scope__out to clone_manager(set_scope__manager)
+    set set_scope__out.scope to set_scope__group
+    // Re-normalize traps against the new scope to preserve the "active trap has
+    // focusable items" invariant when scope changes while trapped.
+    set set_scope__trap_state to normalize_trap_state(manager_items(set_scope__out), set_scope__group, raw_manager_traps(set_scope__out), raw_manager_returns(set_scope__out))
+    set set_scope__out.trap_stack to set_scope__trap_state.trap_stack
+    set set_scope__out.return_stack to set_scope__trap_state.return_stack
+    set set_scope__out.direction to "scope"
+    set set_scope__out.revision to next_revision(set_scope__out)
+    set set_scope__current to valid_focused(set_scope__out)
+    set set_scope__keep to no
+    if is_nonempty_text(set_scope__current) then
+      set set_scope__cur_item to find_item_by_id(manager_items(set_scope__out), set_scope__current)
+      if set_scope__cur_item is not nothing then
+        if item_in_scope(set_scope__cur_item, set_scope__trap_state.trap_stack, set_scope__group) is yes then
+          set set_scope__keep to yes
+        end
+      end
+    end
+    if set_scope__keep is no then
+      set set_scope__target_id to first_scoped_id(manager_items(set_scope__out), set_scope__trap_state.trap_stack, set_scope__group)
+      set set_scope__out.focused to set_scope__target_id
+      if is_nonempty_text(set_scope__current) and set_scope__target_id is not set_scope__current then
+        set set_scope__out.history to push_history(manager_history(set_scope__out), set_scope__current)
+      end
+    end
+    give set_scope__out
+  end
+
+  to set_scope_filter(set_scope_filter__manager, set_scope_filter__group)
+    give set_scope(set_scope_filter__manager, set_scope_filter__group)
+  end
+
+  to clear_scope(clear_scope__manager)
+    if not is_record(clear_scope__manager) then
+      give clear_scope__manager
+    end
+    if manager_scope(clear_scope__manager) is nothing then
+      give clone_manager(clear_scope__manager)
+    end
+    set clear_scope__out to clone_manager(clear_scope__manager)
+    set clear_scope__out.scope to nothing
+    // Re-normalize traps against the cleared scope so trapped state can't become
+    // empty/invalid just because scope changed.
+    set clear_scope__trap_state to normalize_trap_state(manager_items(clear_scope__out), nothing, raw_manager_traps(clear_scope__out), raw_manager_returns(clear_scope__out))
+    set clear_scope__out.trap_stack to clear_scope__trap_state.trap_stack
+    set clear_scope__out.return_stack to clear_scope__trap_state.return_stack
+    set clear_scope__out.direction to "scope_clear"
+    set clear_scope__out.revision to next_revision(clear_scope__out)
+    set clear_scope__current to valid_focused(clear_scope__out)
+    set clear_scope__keep to no
+    if is_nonempty_text(clear_scope__current) then
+      set clear_scope__cur_item to find_item_by_id(manager_items(clear_scope__out), clear_scope__current)
+      if clear_scope__cur_item is not nothing then
+        if item_in_scope(clear_scope__cur_item, clear_scope__trap_state.trap_stack, nothing) is yes then
+          set clear_scope__keep to yes
+        end
+      end
+    end
+    if clear_scope__keep is no then
+      set clear_scope__target_id to first_scoped_id(manager_items(clear_scope__out), clear_scope__trap_state.trap_stack, nothing)
+      set clear_scope__out.focused to clear_scope__target_id
+      if is_nonempty_text(clear_scope__current) and clear_scope__target_id is not clear_scope__current then
+        set clear_scope__out.history to push_history(manager_history(clear_scope__out), clear_scope__current)
+      end
+    end
+    give clear_scope__out
+  end
+
+  to clear_scope_filter(clear_scope_filter__manager)
+    give clear_scope(clear_scope_filter__manager)
+  end
+
+  to scope_filter(scope_filter__manager)
+    give manager_scope(scope_filter__manager)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Configuration and snapshots
+  // ---------------------------------------------------------------------------
+
+  to set_wrap(set_wrap__manager, set_wrap__tab_wrap, set_wrap__arrow_wrap)
+    if not is_record(set_wrap__manager) then
+      give set_wrap__manager
+    end
+    set set_wrap__new_tab to bool_flag(set_wrap__tab_wrap)
+    set set_wrap__new_arrow to bool_flag(set_wrap__arrow_wrap)
+    if manager_wrap_tab(set_wrap__manager) is set_wrap__new_tab and manager_wrap_arrows(set_wrap__manager) is set_wrap__new_arrow then
+      give clone_manager(set_wrap__manager)
+    end
+    set set_wrap__out to clone_manager(set_wrap__manager)
+    set set_wrap__out.wrap_tab to set_wrap__new_tab
+    set set_wrap__out.wrap_arrows to set_wrap__new_arrow
+    set set_wrap__out.revision to next_revision(set_wrap__manager)
+    give set_wrap__out
+  end
+
+  to set_wrap_tab(set_wrap_tab__manager, set_wrap_tab__flag)
+    give set_wrap(set_wrap_tab__manager, set_wrap_tab__flag, manager_wrap_arrows(set_wrap_tab__manager))
+  end
+
+  to set_wrap_arrows(set_wrap_arrows__manager, set_wrap_arrows__flag)
+    give set_wrap(set_wrap_arrows__manager, manager_wrap_tab(set_wrap_arrows__manager), set_wrap_arrows__flag)
+  end
+
+  to prune_trap_stack(prune_trap_stack__items, prune_trap_stack__scope, prune_trap_stack__stack)
+    give normalize_trap_state(prune_trap_stack__items, prune_trap_stack__scope, prune_trap_stack__stack, []).trap_stack
+  end
+
+  to replace_items(replace_items__manager, replace_items__items)
+    if not is_record(replace_items__manager) then
+      give replace_items__manager
+    end
+    set replace_items__clean to normalize_items(replace_items__items)
+    set replace_items__current to valid_focused(replace_items__manager)
+    set replace_items__out to clone_manager(replace_items__manager)
+    set replace_items__out.items to replace_items__clean
+    // Re-normalize trap/return pairs against the new item set so partial/stale
+    // updates cannot leave a trap paired with the wrong saved focus.
+    set replace_items__trap_state to normalize_trap_state(replace_items__clean, manager_scope(replace_items__out), raw_manager_traps(replace_items__out), raw_manager_returns(replace_items__out))
+    set replace_items__out.trap_stack to replace_items__trap_state.trap_stack
+    set replace_items__out.return_stack to replace_items__trap_state.return_stack
+    set replace_items__out.direction to "items"
+    set replace_items__out.revision to next_revision(replace_items__out)
+    set replace_items__keep to no
+    if is_nonempty_text(replace_items__current) then
+      set replace_items__cur_item to find_item_by_id(replace_items__clean, replace_items__current)
+      if replace_items__cur_item is not nothing then
+        if item_in_scope(replace_items__cur_item, replace_items__out.trap_stack, manager_scope(replace_items__out)) is yes then
+          set replace_items__keep to yes
+        end
+      end
+    end
+    if replace_items__keep is no then
+      set replace_items__target_id to first_scoped_id(replace_items__clean, replace_items__out.trap_stack, manager_scope(replace_items__out))
+      set replace_items__out.focused to replace_items__target_id
+      if is_nonempty_text(replace_items__current) and replace_items__target_id is not replace_items__current then
+        set replace_items__out.history to push_history(manager_history(replace_items__out), replace_items__current)
+      end
+    end
+    give replace_items__out
+  end
+
+  to focus_snapshot(focus_snapshot__manager)
+    give {
+      focused: valid_focused(focus_snapshot__manager),
+      active_trap: active_trap(focus_snapshot__manager),
+      trap_depth: trap_depth(focus_snapshot__manager),
+      trap_stack: copy_list(manager_traps(focus_snapshot__manager)),
+      return_stack: copy_list(manager_returns(focus_snapshot__manager)),
+      tab_order: focus_order_ids(focus_snapshot__manager),
+      wrap_tab: manager_wrap_tab(focus_snapshot__manager),
+      wrap_arrows: manager_wrap_arrows(focus_snapshot__manager),
+      scope: manager_scope(focus_snapshot__manager),
+      revision: manager_revision(focus_snapshot__manager),
+      direction: manager_direction(focus_snapshot__manager)
+    }
+  end
+
+  to state_snapshot(state_snapshot__manager)
+    give focus_snapshot(state_snapshot__manager)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Key handling (TUI / WASM input)
+  // ---------------------------------------------------------------------------
+
+  to key_result(key_result__manager, key_result__handled, key_result__action, key_result__changed)
+    give {
+      manager: key_result__manager,
+      handled: key_result__handled,
+      action: key_result__action,
+      changed: key_result__changed,
+      target: valid_focused(key_result__manager)
+    }
+  end
+
+  to handle_key(handle_key__manager, handle_key__key)
+    if not is_record(handle_key__manager) then
+      give key_result(handle_key__manager, no, "none", no)
+    end
+    if not is_text(handle_key__key) then
+      give key_result(handle_key__manager, no, "none", no)
+    end
+    set handle_key__k to lowercase(trim(handle_key__key))
+    // Trim would erase a bare space key, so detect activation before trimming.
+    set handle_key__space to no
+    if handle_key__key is " " or handle_key__k is "space" or handle_key__k is "spacebar" then
+      set handle_key__space to yes
+    end
+    set handle_key__new_mgr to clone_manager(handle_key__manager)
+    set handle_key__handled to yes
+    set handle_key__action to "none"
+    set handle_key__rev_before to manager_revision(handle_key__manager)
+    set handle_key__focus_before to valid_focused(handle_key__manager)
+    if handle_key__k is "tab" then
+      set handle_key__new_mgr to focus_next(handle_key__manager)
+      set handle_key__action to "next"
+    else
+      if handle_key__k is "shift+tab" or handle_key__k is "backtab" then
+        set handle_key__new_mgr to focus_prev(handle_key__manager)
+        set handle_key__action to "prev"
+      else
+        if handle_key__k is "left" or handle_key__k is "arrowleft" then
+          set handle_key__new_mgr to focus_direction(handle_key__manager, "left")
+          set handle_key__action to "left"
+        else
+          if handle_key__k is "right" or handle_key__k is "arrowright" then
+            set handle_key__new_mgr to focus_direction(handle_key__manager, "right")
+            set handle_key__action to "right"
+          else
+            if handle_key__k is "up" or handle_key__k is "arrowup" then
+              set handle_key__new_mgr to focus_direction(handle_key__manager, "up")
+              set handle_key__action to "up"
+            else
+              if handle_key__k is "down" or handle_key__k is "arrowdown" then
+                set handle_key__new_mgr to focus_direction(handle_key__manager, "down")
+                set handle_key__action to "down"
+              else
+                if handle_key__k is "home" then
+                  set handle_key__new_mgr to focus_first(handle_key__manager)
+                  set handle_key__action to "home"
+                else
+                  if handle_key__k is "end" then
+                    set handle_key__new_mgr to focus_last(handle_key__manager)
+                    set handle_key__action to "end"
+                  else
+                    if handle_key__k is "escape" or handle_key__k is "esc" then
+                      if trap_depth(handle_key__manager) > 0 then
+                        set handle_key__new_mgr to pop_trap(handle_key__manager)
+                        set handle_key__action to "pop_trap"
+                      else
+                        set handle_key__handled to no
+                      end
+                    else
+                      if handle_key__k is "enter" or handle_key__k is "return" or handle_key__space is yes then
+                        set handle_key__action to "activate"
+                      else
+                        set handle_key__handled to no
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    set handle_key__changed to no
+    if manager_revision(handle_key__new_mgr) is not handle_key__rev_before then
+      set handle_key__changed to yes
+    end
+    if manager_focused(handle_key__new_mgr) is not handle_key__focus_before then
+      set handle_key__changed to yes
+    end
+    give key_result(handle_key__new_mgr, handle_key__handled, handle_key__action, handle_key__changed)
+  end
+
+  to handle_key_event(handle_key_event__manager, handle_key_event__key)
+    give handle_key(handle_key_event__manager, handle_key_event__key)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Render command streams for TUI, rbos framebuffer and WASM targets
+  // ---------------------------------------------------------------------------
+
+  to target_is_valid(target_is_valid__target)
+    if not is_text(target_is_valid__target) then
+      give no
+    end
+    set target_is_valid__t to lowercase(trim(target_is_valid__target))
+    if target_is_valid__t is "tui" or target_is_valid__t is "rbos-fb" or target_is_valid__t is "wasm" then
+      give yes
+    end
+    give no
+  end
+
+  to normalized_target(normalized_target__target)
+    if not is_text(normalized_target__target) then
+      give ""
+    end
+    set normalized_target__t to lowercase(trim(normalized_target__target))
+    if normalized_target__t is "tui" or normalized_target__t is "rbos-fb" or normalized_target__t is "wasm" then
+      give normalized_target__t
+    end
+    give ""
+  end
+
+  to safe_depth(safe_depth__v)
+    if not is_finite_number(safe_depth__v) then
+      give 0
+    end
+    if safe_depth__v <= 0 then
+      give 0
+    end
+    if safe_depth__v > 1000000 then
+      give 1000000
+    end
+    give floor(safe_depth__v)
+  end
+
+  to make_command(make_command__target, make_command__op, make_command__id, make_command__x, make_command__y, make_command__w, make_command__h, make_command__order, make_command__trap, make_command__focused, make_command__depth)
+    set make_command__safe_id to ""
+    if is_text(make_command__id) then
+      set make_command__safe_id to make_command__id
+    end
+    set make_command__safe_trap to ""
+    if is_text(make_command__trap) then
+      set make_command__safe_trap to make_command__trap
+    end
+    give {
+      target: make_command__target,
+      op: make_command__op,
+      id: make_command__safe_id,
+      x: clamp_coord(make_command__x),
+      y: clamp_coord(make_command__y),
+      w: clamp_coord(make_command__w),
+      h: clamp_coord(make_command__h),
+      order: clamp_coord(make_command__order),
+      trap: make_command__safe_trap,
+      focused: flag_value(make_command__focused, no),
+      depth: safe_depth(make_command__depth)
+    }
+  end
+
+  to scoped_bounds(scoped_bounds__items)
+    if not is_list(scoped_bounds__items) then
+      give {x: 0, y: 0, w: 0, h: 0, empty: yes}
+    end
+    if length(scoped_bounds__items) == 0 then
+      give {x: 0, y: 0, w: 0, h: 0, empty: yes}
+    end
+    set scoped_bounds__minx to 0
+    set scoped_bounds__miny to 0
+    set scoped_bounds__maxx to 0
+    set scoped_bounds__maxy to 0
+    set scoped_bounds__seen to no
+    set scoped_bounds__i to 0
+    while scoped_bounds__i < length(scoped_bounds__items)
+      set scoped_bounds__item to scoped_bounds__items[scoped_bounds__i]
+      if is_record(scoped_bounds__item) then
+        if rect_is_valid(scoped_bounds__item.x, scoped_bounds__item.y, scoped_bounds__item.w, scoped_bounds__item.h) is yes then
+          set scoped_bounds__b to item_bounds(scoped_bounds__item)
+          if scoped_bounds__seen is no then
+            set scoped_bounds__minx to scoped_bounds__b.x1
+            set scoped_bounds__miny to scoped_bounds__b.y1
+            set scoped_bounds__maxx to scoped_bounds__b.x2
+            set scoped_bounds__maxy to scoped_bounds__b.y2
+            set scoped_bounds__seen to yes
+          else
+            if scoped_bounds__b.x1 < scoped_bounds__minx then
+              set scoped_bounds__minx to scoped_bounds__b.x1
+            end
+            if scoped_bounds__b.y1 < scoped_bounds__miny then
+              set scoped_bounds__miny to scoped_bounds__b.y1
+            end
+            if scoped_bounds__b.x2 > scoped_bounds__maxx then
+              set scoped_bounds__maxx to scoped_bounds__b.x2
+            end
+            if scoped_bounds__b.y2 > scoped_bounds__maxy then
+              set scoped_bounds__maxy to scoped_bounds__b.y2
+            end
+          end
+        end
+      end
+      set scoped_bounds__i to scoped_bounds__i + 1
+    end
+    if scoped_bounds__seen is no then
+      give {x: 0, y: 0, w: 0, h: 0, empty: yes}
+    end
+    give {x: clamp_coord(scoped_bounds__minx), y: clamp_coord(scoped_bounds__miny), w: clamp_coord(scoped_bounds__maxx - scoped_bounds__minx), h: clamp_coord(scoped_bounds__maxy - scoped_bounds__miny), empty: no}
+  end
+
+  to focus_render_commands(focus_render_commands__manager, focus_render_commands__target)
+    set focus_render_commands__t to normalized_target(focus_render_commands__target)
+    if focus_render_commands__t is "" then
+      give []
+    end
+    set focus_render_commands__out to []
+    set focus_render_commands__out to push(focus_render_commands__out, make_command(focus_render_commands__t, "clear", "", 0, 0, 0, 0, 0, "", no, 0))
+    set focus_render_commands__scoped to sorted_scoped_items(focus_render_commands__manager)
+    set focus_render_commands__trap_name to active_trap(focus_render_commands__manager)
+    set focus_render_commands__depth to trap_depth(focus_render_commands__manager)
+    if focus_render_commands__trap_name is not nothing then
+      set focus_render_commands__bounds to scoped_bounds(focus_render_commands__scoped)
+      set focus_render_commands__out to push(focus_render_commands__out, make_command(focus_render_commands__t, "trap", focus_render_commands__trap_name, focus_render_commands__bounds.x, focus_render_commands__bounds.y, focus_render_commands__bounds.w, focus_render_commands__bounds.h, 0, focus_render_commands__trap_name, yes, focus_render_commands__depth))
+    end
+    set focus_render_commands__focused_id to valid_focused(focus_render_commands__manager)
+    set focus_render_commands__focused_item to nothing
+    set focus_render_commands__i to 0
+    while focus_render_commands__i < length(focus_render_commands__scoped)
+      set focus_render_commands__item to focus_render_commands__scoped[focus_render_commands__i]
+      set focus_render_commands__is_focused to no
+      if item_id(focus_render_commands__item) is focus_render_commands__focused_id then
+        set focus_render_commands__is_focused to yes
+        set focus_render_commands__focused_item to focus_render_commands__item
+      end
+      set focus_render_commands__cmd to make_command(focus_render_commands__t, "item", item_id(focus_render_commands__item), item_x(focus_render_commands__item), item_y(focus_render_commands__item), item_w(focus_render_commands__item), item_h(focus_render_commands__item), active_item_order(focus_render_commands__item), item_trap(focus_render_commands__item), focus_render_commands__is_focused, focus_render_commands__depth)
+      set focus_render_commands__out to push(focus_render_commands__out, focus_render_commands__cmd)
+      set focus_render_commands__i to focus_render_commands__i + 1
+    end
+    if focus_render_commands__focused_item is not nothing then
+      set focus_render_commands__ring_cmd to make_command(focus_render_commands__t, "ring", item_id(focus_render_commands__focused_item), item_x(focus_render_commands__focused_item), item_y(focus_render_commands__focused_item), item_w(focus_render_commands__focused_item), item_h(focus_render_commands__focused_item), active_item_order(focus_render_commands__focused_item), item_trap(focus_render_commands__focused_item), yes, focus_render_commands__depth)
+      set focus_render_commands__out to push(focus_render_commands__out, focus_render_commands__ring_cmd)
+    end
+    give focus_render_commands__out
+  end
+
+  to focus_commands(focus_commands__manager, focus_commands__target)
+    give focus_render_commands(focus_commands__manager, focus_commands__target)
+  end
+
+  to tui_focus_commands(tui_focus_commands__manager)
+    give focus_render_commands(tui_focus_commands__manager, "tui")
+  end
+
+  to rbos_focus_commands(rbos_focus_commands__manager)
+    give focus_render_commands(rbos_focus_commands__manager, "rbos-fb")
+  end
+
+  to wasm_focus_commands(wasm_focus_commands__manager)
+    give focus_render_commands(wasm_focus_commands__manager, "wasm")
+  end
+
+  to command_text(command_text__cmd)
+    if not is_record(command_text__cmd) then
+      give ""
+    end
+    set command_text__op to command_text__cmd.op
+    if command_text__op is "clear" then
+      give "CLEAR"
+    end
+    set command_text__id to ""
+    if is_text(command_text__cmd.id) then
+      set command_text__id to command_text__cmd.id
+    end
+    set command_text__trap to ""
+    if is_text(command_text__cmd.trap) then
+      set command_text__trap to command_text__cmd.trap
+    end
+    set command_text__x to clamp_coord(command_text__cmd.x)
+    set command_text__y to clamp_coord(command_text__cmd.y)
+    set command_text__w to clamp_coord(command_text__cmd.w)
+    set command_text__h to clamp_coord(command_text__cmd.h)
+    set command_text__order to clamp_coord(command_text__cmd.order)
+    set command_text__depth to safe_depth(command_text__cmd.depth)
+    if command_text__op is "trap" then
+      give "TRAP|" + escape_token(command_text__id) + "|" + to_text(command_text__depth) + "|" + to_text(command_text__x) + "|" + to_text(command_text__y) + "|" + to_text(command_text__w) + "|" + to_text(command_text__h)
+    end
+    if command_text__op is "item" then
+      give "ITEM|" + escape_token(command_text__id) + "|" + to_text(command_text__x) + "|" + to_text(command_text__y) + "|" + to_text(command_text__w) + "|" + to_text(command_text__h) + "|" + to_text(command_text__order) + "|" + bool_bit(command_text__cmd.focused) + "|" + escape_token(command_text__trap)
+    end
+    if command_text__op is "ring" then
+      give "RING|" + escape_token(command_text__id) + "|" + to_text(command_text__x) + "|" + to_text(command_text__y) + "|" + to_text(command_text__w) + "|" + to_text(command_text__h) + "|" + to_text(command_text__order)
+    end
+    give ""
+  end
+
+  to wasm_focus_stream(wasm_focus_stream__manager)
+    set wasm_focus_stream__cmds to focus_render_commands(wasm_focus_stream__manager, "wasm")
+    set wasm_focus_stream__out to []
+    set wasm_focus_stream__i to 0
+    while wasm_focus_stream__i < length(wasm_focus_stream__cmds)
+      set wasm_focus_stream__out to push(wasm_focus_stream__out, command_text(wasm_focus_stream__cmds[wasm_focus_stream__i]))
+      set wasm_focus_stream__i to wasm_focus_stream__i + 1
+    end
+    give wasm_focus_stream__out
+  end
+
+  to tui_focus_status(tui_focus_status__manager)
+    set tui_focus_status__focus_label to "none"
+    set tui_focus_status__f to valid_focused(tui_focus_status__manager)
+    if is_nonempty_text(tui_focus_status__f) then
+      set tui_focus_status__focus_label to escape_status_label(tui_focus_status__f)
+    end
+    set tui_focus_status__trap_label to "none"
+    set tui_focus_status__tr to active_trap(tui_focus_status__manager)
+    if tui_focus_status__tr is not nothing then
+      set tui_focus_status__trap_label to escape_status_label(tui_focus_status__tr)
+    end
+    set tui_focus_status__scope_label to "none"
+    set tui_focus_status__sc to manager_scope(tui_focus_status__manager)
+    if tui_focus_status__sc is not nothing then
+      set tui_focus_status__scope_label to escape_status_label(tui_focus_status__sc)
+    end
+    give "focus=" + tui_focus_status__focus_label + ";trap=" + tui_focus_status__trap_label + ";depth=" + to_text(trap_depth(tui_focus_status__manager)) + ";scope=" + tui_focus_status__scope_label + ";wrap_tab=" + bool_bit(manager_wrap_tab(tui_focus_status__manager)) + ";wrap_arrows=" + bool_bit(manager_wrap_arrows(tui_focus_status__manager)) + ";revision=" + to_text(manager_revision(tui_focus_status__manager))
+  end
+end

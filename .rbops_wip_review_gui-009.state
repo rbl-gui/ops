@@ -1,0 +1,61 @@
+ROUND=1
+[0m✱ [0mGlob "src/**/*" [90m0 matches[0m
+[0m✱ [0mGlob "tests/**/*" [90m0 matches[0m
+[0m✱ [0mGlob "**/*" [90m9 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_focus/src/gui_focus.rbl 
+[0m→ [0mRead components/gui_focus/tests/gui_focus_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_focus/src/gui_focus.rbl [90m[limit=1200, offset=1438][0m
+> reviewer · deepseek-v4.1-flash-free
+- [BLOCKER] Serialized status/token injection: `escape_token` escapes only `% | space \n \r \t` and misses NUL/ESC/other C0 controls, U+2028/U+2029, bidi/zero-width characters (`components/gui_focus/src/gui_focus.rbl:64-75`); `tui_focus_status` concatenates raw IDs, trap names and scopes with `;`/`=`/newlines (`components/gui_focus/src/gui_focus.rbl:1780-1796`), while `is_nonempty_text` accepts control characters (`components/gui_focus/src/gui_focus.rbl:30-38`). A focus ID like `"x;trap=admin\n..."` or an ANSI escape spoofs status fields or injects terminal sequences. Tests only cover `%| \n\r\t` (`components/gui_focus/tests/gui_focus_test.rbl:476-486`, `566-578`, `667-697`) and clean status strings (`488-502`, `691`).
+
+- [BLOCKER] Render stream emits unclamped raw geometry/order: geometry calculations clamp via `item_x/item_y/item_w/item_h` (`components/gui_focus/src/gui_focus.rbl:219-245`, `1650-1695`), but `focus_render_commands` emits raw `.x/.y/.w/.h` and raw `.order` into TUI/rbos-fb/WASM commands (`components/gui_focus/src/gui_focus.rbl:1722`, `1727`). `rect_is_valid` accepts finite `1.0e308` coordinates/`w/h` (`components/gui_focus/src/gui_focus.rbl:257-271`), which then pass into command streams and `to_text` (`1749-1767`), risking downstream integer overflow/UB or precision collapse. Tests exercise extreme coords only against focus/scoped bounds, never render commands or streams (`components/gui_focus/tests/gui_focus_test.rbl:250-268`, `699-714`).
+
+- [BLOCKER] `export all` exposes invariant-bypassing internals, notably `apply_focus` (`components/gui_focus/src/gui_focus.rbl:9`, `696-706`). Direct calls can set `focused` to nonexistent/disabled/hidden/out-of-scope IDs, bypass active traps and scope filters, fabricate direction/history, and bump revision. Trap tests only exercise the validated convenience API (`components/gui_focus/tests/gui_focus_test.rbl:124-175`, `232-248`, `360-381`).
+
+- [MAJOR] Algorithmic DoS amplification: `focus_move` loops up to 1024 times and calls `focus_next/prev` each iteration (`components/gui_focus/src/gui_focus.rbl:875-898`); each call re-runs selection-sort `sort_items_by_tab` (`589-604`), and normalization/collection use quadratic `id_in_items` scans (`346-365`, `546-562`, `313-325`). A moderate item list with a huge/looping delta causes repeated O(n²) sorts/copies; malformed oversized history/return stacks also amplify quadratic `remove_at`/`drop_first`/history copying (`90-106`, `108-122`, `124-139`, `900-935`). Tests assert only revision cap `<=1025`, not complexity (`components/gui_focus/tests/gui_focus_test.rbl:520-540`, `648-665`).
+
+- [MAJOR] Fractional `focus_move` deltas are asymmetric: `abs(floor(clamp_coord(delta)))` combined with `if delta < 0` (`components/gui_focus/src/gui_focus.rbl:883-894`) makes `-0.1` floor to `-1` and move one step backward, while `+0.1` floors to `0` and does not move. Tests only use integer and huge deltas (`components/gui_focus/tests/gui_focus_test.rbl:520-540`).
+
+- [MAJOR] Malformed trap stacks fail open: `item_in_scope` ignores a non-text top trap entry (`components/gui_focus/src/gui_focus.rbl:526-544`), while `trap_depth` counts it and `is_trapped` returns yes (`502-514`), `active_trap` returns `nothing` (`490-500`), `can_wrap_tab` then uses normal wrap (`748-753`), and status reports `trap=none;depth>0` (`1786-1790`). Test `t28` supplies `trap_stack: [3, nothing]` but never checks confinement/status/can-wrap (`components/gui_focus/tests/gui_focus_test.rbl:601-625`).
+
+- [MAJOR] Partial trap pruning corrupts nested `return_stack` alignment: `prune_trap_stack` removes arbitrary stale entries by value (`components/gui_focus/src/gui_focus.rbl:1438-1450`), then `replace_items` truncates from the front with `drop_first` until lengths match (`1453-1465`). With nested traps, removing an inner stale trap leaves the outer trap paired with the wrong saved focus, so `pop_trap` restores the wrong depth's target (`1251-1255`). Tests only cover a single fully-removed trap (`components/gui_focus/tests/gui_focus_test.rbl:627-646`).
+
+- [MAJOR] Scope changes while trapped break the “active trap has focusable items” invariant: `set_scope`/`clear_scope` never prune or reject a trap stack when the new scope leaves the active trap empty (`components/gui_focus/src/gui_focus.rbl:1333-1365`, `1371-1400`), unlike `push_trap` (`1209-1211`) and `replace_items` (`1460`). The manager can end with `trap_depth > 0`, no focus, no scoped items, and a zero-size TRAP command (`1706-1710`). Tests cover scope and traps separately, never scope changes while trapped (`components/gui_focus/tests/gui_focus_test.rbl:360-381`, `667-697`).
+
+- [MAJOR] Revision integrity is not production-safe: `manager_revision` accepts arbitrary numbers (`components/gui_focus/src/gui_focus.rbl:451-459`), increments rely on IEEE arithmetic (`704`, `740`, `1221`, `1262`, `1346`, `1381`, `1426`, `1467`), so a crafted revision like `1.0e16` makes `+1` a no-op; `handle_key` can then report `changed: no` after a trap pop when focus stays equal (`1594-1600`). Separately, `focus_back` mutates/shrinks history but returns early without bumping revision (`919-928`). Tests use only small revision values and never focus_back revision (`components/gui_focus/tests/gui_focus_test.rbl:488-502`, `530`, `270-314`).
+
+- [MAJOR] Malformed flags fail open and duplicate-ID shadowing drops valid items: `item_focusable` rejects only exact `yes` for disabled/hidden (`components/gui_focus/src/gui_focus.rbl:273-290`), and `manager_wrap_tab`/`manager_wrap_arrows` default to `yes` for malformed values (`421-439`), while `bool_flag` treats any non-`yes` as `no` (`57-62`, `1414-1428`). `normalize_items` keeps the first duplicate ID even when it is disabled/hidden/invalid, permanently shadowing a later valid duplicate (`346-365`). Test `t3` is misleadingly named “skips disabled hidden and invalid rects” (`components/gui_focus/tests/gui_focus_test.rbl:52-76`), and malformed flag types are untested (`580-599`).
+
+- [MAJOR] Numeric NaN/finite guards are implicit: `clamp_coord` has no explicit NaN rejection and returns the value unchanged when ordered comparisons are false (`components/gui_focus/src/gui_focus.rbl:15-28`); `positive_number` likewise accepts NaN because `NaN <= 0` is false (`40-48`). Tests only use string `"NaN"`/`"Infinity"` fields (`components/gui_focus/tests/gui_focus_test.rbl:580-599`, `699-714`), not numeric NaN/Infinity through arithmetic or host/WASM-decoded state.
+
+NEEDS_MORE_SLICES: Add strict input/state normalization (finite numeric clamps, boolean validation, complete control/Unicode token escaping, safe status serialization), make public exports safe or split internal helpers, preserve trap/return-stack and scope invariants under malformed or partial updates, fix `focus_move` fraction handling and remove O(n²)/step-amplified DoS paths, then add adversarial tests for numeric NaN/Infinity, injection characters, malformed flags/trap stacks, nested trap pruning, scope-while-trapped, revision precision, and extreme render-command outputs.
+timestamp=2026-12-24T12:09:23.968Z level=INFO run=8fad05bf message="Sent HTTP response" http.span=251586 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:09:23.984Z level=INFO run=8fad05bf message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:09:23.984Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=251754 role=server
+timestamp=2026-12-24T12:09:23.989Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:09:23.990Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:09:23.990Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:09:23.990Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:09:23.993Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:09:23.993Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:09:23.994Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:09:23.994Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:09:23.994Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:09:23.994Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:09:23.995Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:09:23.995Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:09:23.995Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:09:23.995Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:09:23.995Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/etc type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/ type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/home type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.008Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=251778 role=server
+timestamp=2026-12-24T12:09:24.009Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=251779 role=server
+timestamp=2026-12-24T12:09:24.009Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=251779 role=server
+timestamp=2026-12-24T12:09:24.009Z level=INFO run=8fad05bf message="watcher stopped" path=/home/runner/.opencode type=directory http.span=251779 role=server

@@ -1,0 +1,4216 @@
+// Thorough unit, edge-case and integration tests for gui_focus.
+
+test "constructs manager with deterministic tab order and initial focus"
+  import gui_focus
+  set t1_items to [
+    gui_focus.make_focus_item("late", 100, 0, 10, 10, 50, ""),
+    gui_focus.make_focus_item("c", 40, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("a", 20, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 10, 0, 10, 10, 1, "")
+  ]
+  set t1_m to gui_focus.new_focus_manager(t1_items)
+  expect t1_m.focused to be "b"
+  expect gui_focus.focus_order_ids(t1_m) to be ["b", "a", "c", "late"]
+  expect t1_m.revision to be 1
+  expect gui_focus.focusable_count(t1_m) to be 4
+  expect gui_focus.trap_depth(t1_m) to be 0
+  expect gui_focus.active_trap(t1_m) to be nothing
+  expect gui_focus.is_trapped(t1_m) to be no
+end
+
+test "empty, nil and malformed inputs never crash"
+  import gui_focus
+  set t2_m to gui_focus.new_focus_manager([])
+  expect t2_m.focused to be nothing
+  expect gui_focus.focus_order_ids(t2_m) to be []
+  expect gui_focus.focus_next(t2_m).focused to be nothing
+  expect gui_focus.focus_prev(t2_m).focused to be nothing
+  expect gui_focus.focus_first(t2_m).focused to be nothing
+  expect gui_focus.focus_last(t2_m).focused to be nothing
+  expect gui_focus.focus_left(t2_m).focused to be nothing
+  expect gui_focus.blur(t2_m).focused to be nothing
+  expect gui_focus.pop_trap(t2_m).revision to be 0
+  expect gui_focus.release_traps(t2_m).revision to be 0
+  expect gui_focus.focus(t2_m, nothing).revision to be 0
+  expect gui_focus.focus(t2_m, "").revision to be 0
+  expect gui_focus.push_trap(t2_m, nothing).revision to be 0
+  expect gui_focus.push_trap(t2_m, "   ").revision to be 0
+  expect gui_focus.push_trap(t2_m, "missing").revision to be 0
+  expect gui_focus.handle_key(t2_m, nothing).handled to be no
+  expect gui_focus.handle_key(t2_m, 3).handled to be no
+  expect gui_focus.focus_direction(t2_m, nothing).revision to be 0
+  expect gui_focus.focus_direction(t2_m, "sideways").revision to be 0
+  expect gui_focus.focus_next(nothing) to be nothing
+  expect gui_focus.focus_render_commands(t2_m, "unknown") to be []
+  expect gui_focus.focus_render_commands(t2_m, nothing) to be []
+  expect gui_focus.wasm_focus_stream(t2_m) to be ["CLEAR"]
+  set t2_bad to gui_focus.new_focus_manager([nothing, 3, "x", no, {id: ""}, {id: "   "}])
+  expect t2_bad.focused to be nothing
+  expect gui_focus.focusable_count(t2_bad) to be 0
+end
+
+test "normalizes duplicate IDs, skips disabled/hidden/invalid rects, and prefers first focusable duplicate"
+  import gui_focus
+  set t3_items to [
+    gui_focus.make_focus_item("ok", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("ok", 99, 99, 30, 30, 2, ""),
+    gui_focus.make_focus_item_full("off", 20, 0, 10, 10, 3, "", yes, no, ""),
+    gui_focus.make_focus_item_full("hid", 30, 0, 10, 10, 4, "", no, yes, ""),
+    gui_focus.make_focus_item("zero_w", 40, 0, 0, 10, 5, ""),
+    gui_focus.make_focus_item("zero_h", 50, 0, 10, 0, 6, ""),
+    gui_focus.make_focus_item("neg_w", 60, 0, -4, 10, 7, ""),
+    gui_focus.make_focus_item("neg_h", 70, 0, 10, -4, 8, ""),
+    gui_focus.make_focus_item("tiny", -100, -100, 0.5, 0.5, 9, "")
+  ]
+  set t3_m to gui_focus.new_focus_manager(t3_items)
+  expect gui_focus.focus_order_ids(t3_m) to be ["ok", "tiny"]
+  expect gui_focus.find_focus_item(t3_m, "ok").x to be 0
+  expect gui_focus.focusable_count(t3_m) to be 2
+  expect gui_focus.focus(t3_m, "off").focused to be "ok"
+  expect gui_focus.focus(t3_m, "hid").focused to be "ok"
+  expect gui_focus.focus(t3_m, "zero_w").focused to be "ok"
+  expect gui_focus.focus(t3_m, "neg_w").focused to be "ok"
+  expect gui_focus.focus(t3_m, "missing").focused to be "ok"
+  expect gui_focus.focus(t3_m, "tiny").focused to be "tiny"
+  expect gui_focus.focus_prev(gui_focus.focus(t3_m, "tiny")).focused to be "ok"
+end
+
+test "tab and shift-tab navigation with and without wrapping"
+  import gui_focus
+  set t4_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 10, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("c", 20, 0, 10, 10, 3, "")
+  ]
+  set t4_m to gui_focus.new_focus_manager(t4_items)
+  set t4_m to gui_focus.focus_next(t4_m)
+  expect t4_m.focused to be "b"
+  set t4_m to gui_focus.focus_next(t4_m)
+  expect t4_m.focused to be "c"
+  set t4_m to gui_focus.focus_next(t4_m)
+  expect t4_m.focused to be "a"
+  set t4_m to gui_focus.focus_prev(t4_m)
+  expect t4_m.focused to be "c"
+  expect gui_focus.focus_tab(t4_m, yes).focused to be "b"
+  expect gui_focus.focus_tab(t4_m, no).focused to be "a"
+  set t4_nowrap to gui_focus.set_wrap_tab(t4_m, no)
+  set t4_last to gui_focus.focus(t4_nowrap, "c")
+  expect gui_focus.focus_next(t4_last).focused to be "c"
+  set t4_first to gui_focus.focus(t4_nowrap, "a")
+  expect gui_focus.focus_prev(t4_first).focused to be "a"
+  expect t4_nowrap.wrap_tab to be no
+  expect gui_focus.focus_next(t4_nowrap).focused to be "c"
+  expect gui_focus.focus_next(gui_focus.focus(t4_nowrap, "a")).focused to be "b"
+  set t4_home to gui_focus.focus_last(t4_nowrap)
+  expect t4_home.focused to be "c"
+  expect gui_focus.focus_first(t4_home).focused to be "a"
+  expect gui_focus.focus_move(gui_focus.focus(t4_nowrap, "a"), 2).focused to be "c"
+  expect gui_focus.focus_move(gui_focus.focus(t4_nowrap, "c"), -1).focused to be "b"
+  expect gui_focus.focus_move(gui_focus.focus(t4_nowrap, "b"), 0).focused to be "b"
+  expect gui_focus.focus_move(gui_focus.focus(t4_nowrap, "b"), "x").focused to be "b"
+end
+
+test "tab order tie-breaks by vertical then horizontal position"
+  import gui_focus
+  set t5_items to [
+    gui_focus.make_focus_item("bottom", 0, 20, 5, 5, 1, ""),
+    gui_focus.make_focus_item("top_right", 20, 0, 5, 5, 1, ""),
+    gui_focus.make_focus_item("top_left", 5, 0, 5, 5, 1, "")
+  ]
+  set t5_m to gui_focus.new_focus_manager(t5_items)
+  expect gui_focus.focus_order_ids(t5_m) to be ["top_left", "top_right", "bottom"]
+end
+
+test "focus traps confine tab order and restore focus on pop"
+  import gui_focus
+  set t6_items to [
+    gui_focus.make_focus_item("base1", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("base2", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("modal_ok", 0, 40, 10, 10, 3, "modal"),
+    gui_focus.make_focus_item("modal_cancel", 20, 40, 10, 10, 4, "modal"),
+    gui_focus.make_focus_item("modal_help", 40, 40, 10, 10, 5, "modal")
+  ]
+  set t6_m to gui_focus.focus(gui_focus.new_focus_manager(t6_items), "base2")
+  set t6_modal to gui_focus.push_trap(t6_m, "modal")
+  expect gui_focus.active_trap(t6_modal) to be "modal"
+  expect gui_focus.trap_depth(t6_modal) to be 1
+  expect gui_focus.is_trapped(t6_modal) to be yes
+  expect t6_modal.focused to be "modal_ok"
+  expect gui_focus.focus_order_ids(t6_modal) to be ["modal_ok", "modal_cancel", "modal_help"]
+  set t6_cyc to gui_focus.focus_prev(t6_modal)
+  expect t6_cyc.focused to be "modal_help"
+  set t6_cyc to gui_focus.set_wrap_tab(t6_cyc, no)
+  expect gui_focus.focus_next(t6_cyc).focused to be "modal_ok"
+  expect gui_focus.focus(t6_cyc, "base1").focused to be "modal_help"
+  set t6_popped to gui_focus.pop_trap(t6_cyc)
+  expect gui_focus.active_trap(t6_popped) to be nothing
+  expect t6_popped.focused to be "base2"
+  expect t6_m.focused to be "base2"
+  expect t6_m.revision to be 2
+end
+
+test "nested focus traps and release traps"
+  import gui_focus
+  set t7_items to [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("m1", 10, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("m2", 20, 0, 10, 10, 3, "outer"),
+    gui_focus.make_focus_item("inner", 30, 0, 10, 10, 4, "inner")
+  ]
+  set t7_m to gui_focus.new_focus_manager(t7_items)
+  set t7_outer to gui_focus.push_trap(t7_m, "outer")
+  expect t7_outer.focused to be "m1"
+  set t7_inner to gui_focus.push_trap(t7_outer, "inner")
+  expect gui_focus.trap_depth(t7_inner) to be 2
+  expect t7_inner.focused to be "inner"
+  expect gui_focus.focus_order_ids(t7_inner) to be ["inner"]
+  expect gui_focus.focus_next(t7_inner).focused to be "inner"
+  set t7_back to gui_focus.pop_trap(t7_inner)
+  expect gui_focus.active_trap(t7_back) to be "outer"
+  expect t7_back.focused to be "m1"
+  set t7_released to gui_focus.release_traps(t7_back)
+  expect gui_focus.trap_depth(t7_released) to be 0
+  expect t7_released.focused to be "m1"
+  expect gui_focus.release_traps(t7_released).revision to be t7_released.revision
+end
+
+test "rejects traps with no focusable items or invalid names"
+  import gui_focus
+  set t8_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item_full("disabled", 10, 0, 10, 10, 2, "ghost", yes, no, ""),
+    gui_focus.make_focus_item("zero", 20, 0, 0, 0, 3, "ghost2")
+  ]
+  set t8_m to gui_focus.new_focus_manager(t8_items)
+  expect gui_focus.push_trap(t8_m, "ghost").revision to be t8_m.revision
+  expect gui_focus.push_trap(t8_m, "ghost2").revision to be t8_m.revision
+  expect gui_focus.push_trap(t8_m, "").revision to be t8_m.revision
+  expect gui_focus.push_trap(t8_m, nothing).revision to be t8_m.revision
+end
+
+test "directional arrow navigation picks nearest spatial candidates"
+  import gui_focus
+  set t9_items to [
+    gui_focus.make_focus_item("center", 100, 100, 20, 20, 1, ""),
+    gui_focus.make_focus_item("right_near", 130, 104, 20, 20, 2, ""),
+    gui_focus.make_focus_item("right_far", 300, 100, 20, 20, 3, ""),
+    gui_focus.make_focus_item("left", 40, 100, 20, 20, 4, ""),
+    gui_focus.make_focus_item("up", 100, 20, 20, 20, 5, ""),
+    gui_focus.make_focus_item("down", 100, 200, 20, 20, 6, ""),
+    gui_focus.make_focus_item("diag", 160, 160, 20, 20, 7, "")
+  ]
+  set t9_m to gui_focus.focus(gui_focus.new_focus_manager(t9_items), "center")
+  expect gui_focus.focus_right(t9_m).focused to be "right_near"
+  expect gui_focus.focus_left(t9_m).focused to be "left"
+  expect gui_focus.focus_up(t9_m).focused to be "up"
+  expect gui_focus.focus_down(t9_m).focused to be "down"
+  expect gui_focus.focus_direction(t9_m, "RIGHT").focused to be "right_near"
+  expect gui_focus.focus_direction(t9_m, "arrowdown").focused to be "down"
+  expect gui_focus.focus_direction(t9_m, "north").focused to be "center"
+end
+
+test "directional navigation wraps according to wrap_arrows"
+  import gui_focus
+  set t10_items to [
+    gui_focus.make_focus_item("left", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("mid", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("right", 40, 0, 10, 10, 3, "")
+  ]
+  set t10_m to gui_focus.focus(gui_focus.new_focus_manager(t10_items), "right")
+  set t10_wrap to gui_focus.focus_right(t10_m)
+  expect t10_wrap.focused to be "left"
+  set t10_nowrap to gui_focus.set_wrap_arrows(t10_m, no)
+  expect gui_focus.focus_right(t10_nowrap).focused to be "right"
+  set t10_leftmost to gui_focus.focus(t10_nowrap, "left")
+  expect gui_focus.focus_left(t10_leftmost).focused to be "left"
+  set t10_leftwrap to gui_focus.focus_left(t10_m)
+  expect t10_leftwrap.focused to be "mid"
+  set t10_pen to gui_focus.set_wrap_arrows(gui_focus.focus(t10_m, "left"), yes)
+  expect gui_focus.focus_left(t10_pen).focused to be "right"
+end
+
+test "arrow navigation stays inside active trap and respects disabled items"
+  import gui_focus
+  set t11_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("t_left", 100, 100, 10, 10, 2, "trap"),
+    gui_focus.make_focus_item("t_right", 140, 100, 10, 10, 3, "trap"),
+    gui_focus.make_focus_item_full("t_disabled", 120, 100, 10, 10, 4, "trap", yes, no, "")
+  ]
+  set t11_m to gui_focus.new_focus_manager(t11_items)
+  set t11_m to gui_focus.push_trap(t11_m, "trap")
+  expect t11_m.focused to be "t_left"
+  expect gui_focus.focus_right(t11_m).focused to be "t_right"
+  expect gui_focus.focus_left(t11_m).focused to be "t_right"
+  set t11_right to gui_focus.focus_right(t11_m)
+  expect gui_focus.focus_right(t11_right).focused to be "t_left"
+  expect gui_focus.focus_down(t11_m).focused to be "t_left"
+end
+
+test "extreme finite coordinates and negative coordinates do not overflow"
+  import gui_focus
+  set t12_items to [
+    gui_focus.make_focus_item("huge_a", 1.0e308, 1.0e308, 1.0e308, 1.0e308, 1, ""),
+    gui_focus.make_focus_item("huge_b", -1.0e308, -1.0e308, 1.0e308, 1.0e308, 2, ""),
+    gui_focus.make_focus_item("normal", 10, 10, 5, 5, 3, "")
+  ]
+  set t12_m to gui_focus.new_focus_manager(t12_items)
+  expect gui_focus.focusable_count(t12_m) to be 3
+  expect gui_focus.focus_order_ids(t12_m) to be ["huge_a", "huge_b", "normal"]
+  set t12_moved to gui_focus.focus_direction(t12_m, "right")
+  expect t12_moved.focused to be "huge_b"
+  set t12_from_huge to gui_focus.focus(t12_m, "huge_a")
+  expect gui_focus.focus_right(t12_from_huge).focused to be "huge_b"
+  expect gui_focus.focus_up(t12_from_huge).focused to be "normal"
+  set t12_bounds to gui_focus.scoped_bounds(gui_focus.focus_order_items(t12_m))
+  expect t12_bounds.empty to be no
+  expect t12_bounds.x < 0 to be yes
+end
+
+test "focus history and focus back"
+  import gui_focus
+  set t13_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("c", 40, 0, 10, 10, 3, "")
+  ]
+  set t13_m to gui_focus.new_focus_manager(t13_items)
+  set t13_m to gui_focus.focus(t13_m, "b")
+  set t13_m to gui_focus.focus(t13_m, "c")
+  expect gui_focus.focus_history(t13_m) to be ["a", "b"]
+  set t13_back to gui_focus.focus_back(t13_m)
+  expect t13_back.focused to be "b"
+  expect gui_focus.focus_history(t13_back) to be ["a"]
+  set t13_back2 to gui_focus.focus_back(t13_back)
+  expect t13_back2.focused to be "a"
+  expect gui_focus.focus_history(t13_back2) to be []
+  set t13_back3 to gui_focus.focus_back(t13_back2)
+  expect t13_back3.focused to be "a"
+  set t13_blurred to gui_focus.blur(t13_back)
+  expect t13_blurred.focused to be nothing
+  expect gui_focus.focus_back(t13_blurred).focused to be "b"
+end
+
+test "history is bounded and ignores stale entries"
+  import gui_focus
+  set t14_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t14_m to gui_focus.new_focus_manager(t14_items)
+  set t14_i to 0
+  while t14_i < 300
+    if t14_i mod 2 is 0 then
+      set t14_m to gui_focus.focus(t14_m, "b")
+    else
+      set t14_m to gui_focus.focus(t14_m, "a")
+    end
+    set t14_i to t14_i + 1
+  end
+  expect length(gui_focus.focus_history(t14_m)) <= 256 to be yes
+  set t14_bad to gui_focus.replace_items(t14_m, [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t14_stale to gui_focus.focus_back(t14_bad)
+  expect t14_stale.focused to be "a"
+end
+
+test "key handling covers tab arrows home end escape enter and unknown keys"
+  import gui_focus
+  set t15_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t15_m to gui_focus.new_focus_manager(t15_items)
+  set t15_r to gui_focus.handle_key(t15_m, "Tab")
+  expect t15_r.handled to be yes
+  expect t15_r.changed to be yes
+  expect t15_r.action to be "next"
+  expect t15_r.target to be "b"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "Shift+Tab")
+  expect t15_r.action to be "prev"
+  expect t15_r.target to be "a"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "End")
+  expect t15_r.action to be "end"
+  expect t15_r.target to be "b"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "Home")
+  expect t15_r.action to be "home"
+  expect t15_r.target to be "a"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "Right")
+  expect t15_r.action to be "right"
+  expect t15_r.target to be "b"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "ArrowLeft")
+  expect t15_r.action to be "left"
+  expect t15_r.target to be "a"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "ArrowDown")
+  expect t15_r.target to be "a"
+  set t15_r to gui_focus.handle_key(t15_r.manager, "Enter")
+  expect t15_r.handled to be yes
+  expect t15_r.action to be "activate"
+  expect t15_r.changed to be no
+  set t15_trap to gui_focus.handle_key(gui_focus.push_trap(t15_m, "modal"), "Escape")
+  expect t15_trap.handled to be yes
+  expect t15_trap.action to be "pop_trap"
+  expect gui_focus.trap_depth(t15_trap.manager) to be 0
+  set t15_esc to gui_focus.handle_key(t15_m, "Escape")
+  expect t15_esc.handled to be no
+  expect t15_esc.changed to be no
+  set t15_unk to gui_focus.handle_key(t15_m, "F12")
+  expect t15_unk.handled to be no
+end
+
+test "scope filtering isolates tab and arrow navigation"
+  import gui_focus
+  set t16_items to [
+    gui_focus.make_focus_item_full("main1", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("main2", 20, 0, 10, 10, 2, "", no, no, "main"),
+    gui_focus.make_focus_item_full("side1", 100, 100, 10, 10, 3, "", no, no, "side"),
+    gui_focus.make_focus_item_full("side2", 130, 100, 10, 10, 4, "", no, no, "side")
+  ]
+  set t16_m to gui_focus.new_focus_manager(t16_items)
+  expect gui_focus.focus_order_ids(t16_m) to be ["main1", "main2", "side1", "side2"]
+  set t16_side to gui_focus.set_scope(t16_m, "side")
+  expect gui_focus.scope_filter(t16_side) to be "side"
+  expect gui_focus.focus_order_ids(t16_side) to be ["side1", "side2"]
+  expect t16_side.focused to be "side1"
+  expect gui_focus.focus_right(t16_side).focused to be "side2"
+  expect gui_focus.focus(t16_side, "main1").focused to be "side1"
+  expect gui_focus.set_scope(t16_side, nothing).revision to be t16_side.revision
+  set t16_cleared to gui_focus.clear_scope(t16_side)
+  expect gui_focus.scope_filter(t16_cleared) to be nothing
+  expect gui_focus.focus_order_ids(t16_cleared) to be ["main1", "main2", "side1", "side2"]
+  expect t16_cleared.focused to be "side1"
+end
+
+test "items replacement validates focus and preserves valid focus"
+  import gui_focus
+  set t17_m to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")])
+  set t17_m to gui_focus.focus(t17_m, "b")
+  set t17_same to gui_focus.replace_items(t17_m, [gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, ""), gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  expect t17_same.focused to be "b"
+  expect gui_focus.focus_order_ids(t17_same) to be ["a", "b"]
+  set t17_removed to gui_focus.replace_items(t17_m, [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  expect t17_removed.focused to be "a"
+  expect gui_focus.focus_history(t17_removed) to be ["a", "b"]
+  expect gui_focus.replace_items(t17_m, nothing).focused to be nothing
+end
+
+test "input managers and item lists are not mutated (value semantics)"
+  import gui_focus
+  set t18_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t18_m to gui_focus.new_focus_manager(t18_items)
+  set t18_before to gui_focus.focus_snapshot(t18_m)
+  set t18_moved to gui_focus.focus_next(t18_m)
+  set t18_moved to gui_focus.push_trap(t18_moved, "modal")
+  set t18_moved to gui_focus.set_scope(t18_moved, "side")
+  expect gui_focus.focus_snapshot(t18_m) to be t18_before
+  expect length(t18_items) to be 2
+  expect t18_items[0].id to be "a"
+  expect t18_m.focused to be "a"
+  expect t18_m.revision to be 1
+  set t18_copy to gui_focus.focus(t18_m, "b")
+  expect t18_m.focused to be "a"
+  expect t18_copy.focused to be "b"
+end
+
+test "UTF-8 identifiers and labels survive traversal and streams"
+  import gui_focus
+  set t19_items to [
+    gui_focus.make_focus_item("按钮-é", 0, 0, 10, 10, 1, "模态"),
+    gui_focus.make_focus_item("café", 20, 0, 10, 10, 2, "模态"),
+    gui_focus.make_focus_item("plain", 40, 0, 10, 10, 3, "")
+  ]
+  set t19_m to gui_focus.new_focus_manager(t19_items)
+  expect t19_m.focused to be "按钮-é"
+  expect gui_focus.focus_order_ids(t19_m) to be ["按钮-é", "café", "plain"]
+  set t19_m to gui_focus.push_trap(t19_m, "模态")
+  expect t19_m.focused to be "按钮-é"
+  expect gui_focus.focus_right(t19_m).focused to be "café"
+  expect gui_focus.focus(t19_m, "plain").focused to be "按钮-é"
+  set t19_stream to gui_focus.wasm_focus_stream(t19_m)
+  expect t19_stream[0] to be "CLEAR"
+  expect contains(t19_stream[1], "TRAP|模态|") to be yes
+  expect contains(t19_stream[2], "ITEM|按钮-é|") to be yes
+  expect contains(gui_focus.tui_focus_status(t19_m), "focus=按钮-é") to be yes
+end
+
+test "render commands are emitted for tui rbos-fb and wasm targets"
+  import gui_focus
+  set t20_items to [
+    gui_focus.make_focus_item("a", 5, 6, 7, 8, 2, ""),
+    gui_focus.make_focus_item("b", 20, 10, 30, 40, 1, "modal"),
+    gui_focus.make_focus_item_full("hidden", 0, 0, 10, 10, 3, "", no, yes, "")
+  ]
+  set t20_m to gui_focus.push_trap(gui_focus.focus(gui_focus.new_focus_manager(t20_items), "b"), "modal")
+  set t20_tui to gui_focus.tui_focus_commands(t20_m)
+  set t20_fb to gui_focus.rbos_focus_commands(t20_m)
+  set t20_wasm to gui_focus.wasm_focus_commands(t20_m)
+  expect length(t20_tui) to be 4
+  expect t20_tui[0].op to be "clear"
+  expect t20_tui[0].target to be "tui"
+  expect t20_tui[1].op to be "trap"
+  expect t20_tui[1].id to be "modal"
+  expect t20_tui[1].x to be 20
+  expect t20_tui[1].y to be 10
+  expect t20_tui[1].w to be 30
+  expect t20_tui[1].h to be 40
+  expect t20_tui[1].depth to be 1
+  expect t20_tui[2].op to be "item"
+  expect t20_tui[2].id to be "b"
+  expect t20_tui[2].focused to be yes
+  expect t20_tui[3].op to be "ring"
+  expect t20_tui[3].id to be "b"
+  expect t20_fb[0].target to be "rbos-fb"
+  expect t20_wasm[0].target to be "wasm"
+  expect length(gui_focus.focus_commands(t20_m, "rbos-fb")) to be 4
+  set t20_stream to gui_focus.wasm_focus_stream(t20_m)
+  expect length(t20_stream) to be 4
+  expect t20_stream[0] to be "CLEAR"
+  expect t20_stream[1] to be "TRAP|modal|1|20|10|30|40"
+  expect t20_stream[2] to be "ITEM|b|20|10|30|40|1|1|modal"
+  expect t20_stream[3] to be "RING|b|20|10|30|40|1"
+  expect gui_focus.focus_render_commands(t20_m, "TUI")[0].target to be "tui"
+end
+
+test "WASM stream escapes spaces pipes and percent in identifiers"
+  import gui_focus
+  set t21_items to [
+    gui_focus.make_focus_item("btn%a|b c", 0, 0, 10, 10, 1, "t|1")
+  ]
+  set t21_m to gui_focus.push_trap(gui_focus.new_focus_manager(t21_items), "t|1")
+  set t21_stream to gui_focus.wasm_focus_stream(t21_m)
+  expect t21_stream[1] to be "TRAP|t%7C1|1|0|0|10|10"
+  expect t21_stream[2] to be "ITEM|btn%25a%7Cb%20c|0|0|10|10|1|1|t%7C1"
+  expect t21_stream[3] to be "RING|btn%25a%7Cb%20c|0|0|10|10|1"
+end
+
+test "status snapshots expose configuration and state"
+  import gui_focus
+  set t22_m to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t22_m to gui_focus.set_wrap(t22_m, no, no)
+  set t22_snap to gui_focus.state_snapshot(t22_m)
+  expect t22_snap.focused to be "a"
+  expect t22_snap.active_trap to be nothing
+  expect t22_snap.trap_depth to be 0
+  expect t22_snap.tab_order to be ["a"]
+  expect t22_snap.wrap_tab to be no
+  expect t22_snap.wrap_arrows to be no
+  expect t22_snap.revision to be 2
+  expect gui_focus.tui_focus_status(t22_m) to be "focus=a;trap=none;depth=0;scope=none;wrap_tab=0;wrap_arrows=0;revision=2"
+  expect gui_focus.set_wrap(t22_m, no, no).revision to be t22_m.revision
+end
+
+test "scoped bounds handle empty and multiple rectangles"
+  import gui_focus
+  expect gui_focus.scoped_bounds([]).empty to be yes
+  expect gui_focus.scoped_bounds(nothing).w to be 0
+  set t23_items to [
+    gui_focus.make_focus_item("a", -5, 10, 10, 20, 1, ""),
+    gui_focus.make_focus_item("b", 15, -2, 5, 4, 2, "")
+  ]
+  set t23_b to gui_focus.scoped_bounds(t23_items)
+  expect t23_b.empty to be no
+  expect t23_b.x to be -5
+  expect t23_b.y to be -2
+  expect t23_b.w to be 25
+  expect t23_b.h to be 32
+end
+
+test "focus_move bounds extreme deltas and rejects non-numbers"
+  import gui_focus
+  set t24_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("c", 40, 0, 10, 10, 3, "")
+  ]
+  set t24_m to gui_focus.new_focus_manager(t24_items)
+  set t24_fwd to gui_focus.focus_move(t24_m, 1.0e308)
+  expect t24_fwd.focused to be "b"
+  expect t24_fwd.revision <= 1025 to be yes
+  set t24_back to gui_focus.focus_move(t24_m, -1.0e140)
+  expect t24_back.focused to be "c"
+  set t24_nowrap to gui_focus.set_wrap_tab(t24_m, no)
+  expect gui_focus.focus_move(t24_nowrap, 1.0e308).focused to be "c"
+  expect gui_focus.focus_move(t24_nowrap, -1.0e308).focused to be "a"
+  expect gui_focus.focus_move(t24_m, nothing).revision to be t24_m.revision
+  expect gui_focus.focus_move(t24_m, "NaN").revision to be t24_m.revision
+  expect gui_focus.focus_move(t24_m, yes).revision to be t24_m.revision
+  expect gui_focus.focus_move(nothing, 5) to be nothing
+end
+
+test "space activation and key aliases are handled cleanly"
+  import gui_focus
+  set t25_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t25_m to gui_focus.new_focus_manager(t25_items)
+  set t25_r to gui_focus.handle_key(t25_m, " ")
+  expect t25_r.handled to be yes
+  expect t25_r.action to be "activate"
+  expect t25_r.changed to be no
+  expect gui_focus.handle_key(t25_m, "Space").action to be "activate"
+  expect gui_focus.handle_key(t25_m, "SPACEBAR").action to be "activate"
+  expect gui_focus.handle_key(t25_m, "  BACKTAB  ").action to be "prev"
+  set t25_trap to gui_focus.push_trap(t25_m, "modal")
+  expect gui_focus.handle_key(t25_trap, "ESC").action to be "pop_trap"
+  expect gui_focus.trap_depth(gui_focus.handle_key(t25_trap, "ESC").manager) to be 0
+  set t25_bad to gui_focus.handle_key(nothing, "Tab")
+  expect t25_bad.handled to be no
+  expect t25_bad.action to be "none"
+  expect t25_bad.changed to be no
+  expect t25_bad.target to be nothing
+end
+
+test "WASM stream escapes control characters in identifiers and traps"
+  import gui_focus
+  set t26_items to [
+    gui_focus.make_focus_item("a\nb|c%d\te", 0, 0, 10, 10, 1, "t\r1")
+  ]
+  set t26_m to gui_focus.push_trap(gui_focus.new_focus_manager(t26_items), "t\r1")
+  set t26_stream to gui_focus.wasm_focus_stream(t26_m)
+  expect length(t26_stream) to be 4
+  expect t26_stream[1] to be "TRAP|t%0D1|1|0|0|10|10"
+  expect t26_stream[2] to be "ITEM|a%0Ab%7Cc%25d%09e|0|0|10|10|1|1|t%0D1"
+  expect t26_stream[3] to be "RING|a%0Ab%7Cc%25d%09e|0|0|10|10|1"
+  expect contains(t26_stream[2], "\n") to be no
+end
+
+test "scoped_bounds ignores malformed zero-size and negative rectangles"
+  import gui_focus
+  set t27_items to [
+    nothing,
+    3,
+    {id: "bad", x: 0, y: 0, w: 0, h: 10},
+    {id: "neg", x: 0, y: 0, w: -5, h: 5},
+    {id: "text", x: "NaN", y: 0, w: 5, h: 5},
+    gui_focus.make_focus_item("ok", 2, 3, 4, 5, 1, "")
+  ]
+  set t27_b to gui_focus.scoped_bounds(t27_items)
+  expect t27_b.empty to be no
+  expect t27_b.x to be 2
+  expect t27_b.y to be 3
+  expect t27_b.w to be 4
+  expect t27_b.h to be 5
+  expect gui_focus.scoped_bounds([nothing, {id: "bad"}]).empty to be yes
+  expect gui_focus.scoped_bounds({id: "not a list"}).empty to be yes
+  expect gui_focus.scoped_bounds([]).w to be 0
+end
+
+test "corrupted managers with duplicate IDs do not loop or alias"
+  import gui_focus
+  set t28_a to gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")
+  set t28_b to gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  set t28_raw to {
+    items: [t28_a, t28_b, t28_a, t28_b],
+    focused: "a",
+    trap_stack: [3, nothing],
+    return_stack: [nothing],
+    history: ["a", "b"],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 0,
+    direction: "none"
+  }
+  expect gui_focus.focus_order_ids(t28_raw) to be ["a", "b"]
+  expect gui_focus.focus_next(t28_raw).focused to be "b"
+  expect gui_focus.focus_next(gui_focus.focus_next(t28_raw)).focused to be "a"
+  expect gui_focus.focus_snapshot(nothing).tab_order to be []
+  expect gui_focus.tui_focus_status(nothing) to be "focus=none;trap=none;depth=0;scope=none;wrap_tab=1;wrap_arrows=1;revision=0"
+  expect gui_focus.wasm_focus_stream(nothing) to be ["CLEAR"]
+  expect gui_focus.focus(nothing, "a") to be nothing
+  expect gui_focus.handle_key(nothing, "Enter").handled to be no
+end
+
+test "stale traps are pruned when items are replaced"
+  import gui_focus
+  set t29_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("modal_ok", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t29_m to gui_focus.push_trap(gui_focus.new_focus_manager(t29_items), "modal")
+  expect t29_m.focused to be "modal_ok"
+  set t29_replaced to gui_focus.replace_items(t29_m, [gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, "")])
+  expect t29_replaced.focused to be "base"
+  expect gui_focus.trap_depth(t29_replaced) to be 0
+  expect gui_focus.is_trapped(t29_replaced) to be no
+  expect gui_focus.active_trap(t29_replaced) to be nothing
+  expect length(gui_focus.focus_snapshot(t29_replaced).return_stack) to be 0
+  expect gui_focus.push_trap(t29_replaced, "modal").revision to be t29_replaced.revision
+  set t29_no_returns to t29_m
+  set t29_no_returns.return_stack to []
+  expect gui_focus.pop_trap(t29_no_returns).focused to be "base"
+  expect gui_focus.trap_depth(gui_focus.pop_trap(t29_no_returns)) to be 0
+end
+
+test "trap nesting is bounded against unbounded pushes"
+  import gui_focus
+  set t30_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("m1", 20, 0, 10, 10, 2, "t"),
+    gui_focus.make_focus_item("m2", 40, 0, 10, 10, 3, "t")
+  ]
+  set t30_m to gui_focus.new_focus_manager(t30_items)
+  set t30_i to 0
+  while t30_i < 100
+    set t30_m to gui_focus.push_trap(t30_m, "t")
+    set t30_i to t30_i + 1
+  end
+  expect gui_focus.trap_depth(t30_m) to be 64
+  expect t30_m.focused to be "m1"
+  expect gui_focus.trap_depth(gui_focus.pop_trap(t30_m)) to be 63
+  expect length(gui_focus.focus_snapshot(t30_m).return_stack) to be 64
+end
+
+test "UTF-8 multibyte identifiers scopes traps and history round-trip"
+  import gui_focus
+  set t31_items to [
+    gui_focus.make_focus_item_full("α-按钮", 0, 0, 10, 10, 1, "Λ", no, no, "Ω"),
+    gui_focus.make_focus_item_full("日本語", 20, 0, 10, 10, 2, "Λ", no, no, "Ω"),
+    gui_focus.make_focus_item_full("🎉", 40, 0, 10, 10, 3, "", no, no, "other")
+  ]
+  set t31_m to gui_focus.new_focus_manager(t31_items)
+  expect gui_focus.focus_order_ids(t31_m) to be ["α-按钮", "日本語", "🎉"]
+  set t31_s to gui_focus.set_scope(t31_m, "Ω")
+  expect t31_s.focused to be "α-按钮"
+  set t31_t to gui_focus.push_trap(t31_s, "Λ")
+  expect gui_focus.focus_order_ids(t31_t) to be ["α-按钮", "日本語"]
+  set t31_t to gui_focus.focus_next(t31_t)
+  expect t31_t.focused to be "日本語"
+  set t31_t to gui_focus.focus_prev(t31_t)
+  expect t31_t.focused to be "α-按钮"
+  expect gui_focus.focus(t31_t, "🎉").focused to be "α-按钮"
+  expect gui_focus.focus_history(t31_t) to be ["α-按钮", "日本語"]
+  set t31_t to gui_focus.focus_back(t31_t)
+  expect t31_t.focused to be "日本語"
+  set t31_stream to gui_focus.wasm_focus_stream(t31_t)
+  expect contains(t31_stream[1], "TRAP|Λ|1|") to be yes
+  expect contains(t31_stream[2], "ITEM|α-按钮|") to be yes
+  expect gui_focus.tui_focus_status(t31_t) to be "focus=日本語;trap=Λ;depth=1;scope=Ω;wrap_tab=1;wrap_arrows=1;revision=6"
+  set t31_rep to gui_focus.replace_items(t31_t, [
+    gui_focus.make_focus_item_full("日本語", 20, 0, 10, 10, 2, "Λ", no, no, "Ω"),
+    gui_focus.make_focus_item_full("α-按钮", 0, 0, 10, 10, 1, "Λ", no, no, "Ω")
+  ])
+  expect t31_rep.focused to be "日本語"
+end
+
+test "extreme and non-numeric rect fields keep geometry finite"
+  import gui_focus
+  set t32_items to [
+    {id: "bad_num", x: "NaN", y: "Infinity", w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "big", x: 1.0e140, y: 1.0e140, w: 1.0e140, h: 1.0e140, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "neg", x: -1.0e140, y: -1.0e140, w: 1.0e140, h: 1.0e140, order: 3, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t32_m to gui_focus.new_focus_manager(t32_items)
+  expect gui_focus.focus_order_ids(t32_m) to be ["big", "neg"]
+  set t32_b to gui_focus.scoped_bounds(gui_focus.focus_order_items(t32_m))
+  expect t32_b.empty to be no
+  expect t32_b.x < 0 to be yes
+  expect t32_b.w > 0 to be yes
+  expect t32_b.w < 1.0e300 to be yes
+  expect gui_focus.focus_right(gui_focus.focus(t32_m, "big")).focused to be "neg"
+  expect gui_focus.focus_left(gui_focus.focus(t32_m, "neg")).focused to be "big"
+end
+
+test "nested trap pruning keeps return stack aligned"
+  import gui_focus
+  set t33_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("outer_b", 40, 0, 10, 10, 3, "outer"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ]
+  set t33_m to gui_focus.new_focus_manager(t33_items)
+  set t33_m to gui_focus.push_trap(t33_m, "outer")
+  set t33_m to gui_focus.push_trap(t33_m, "inner")
+  expect gui_focus.focus_snapshot(t33_m).return_stack to be ["base", "outer_a"]
+  set t33_rep to gui_focus.replace_items(t33_m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("outer_b", 40, 0, 10, 10, 3, "outer")
+  ])
+  expect gui_focus.focus_snapshot(t33_rep).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t33_rep).return_stack to be ["base"]
+  expect t33_rep.focused to be "outer_a"
+  set t33_popped to gui_focus.pop_trap(t33_rep)
+  expect gui_focus.trap_depth(t33_popped) to be 0
+  expect t33_popped.focused to be "base"
+  expect gui_focus.focus_snapshot(t33_popped).return_stack to be []
+end
+
+test "malformed nested trap stacks are normalized with paired returns"
+  import gui_focus
+  set t34_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("outer_b", 40, 0, 10, 10, 3, "outer"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ]
+  set t34_m to gui_focus.new_focus_manager(t34_items)
+  set t34_m.focused to "inner_a"
+  set t34_m.trap_stack to [3, "outer", nothing, "inner", ""]
+  set t34_m.return_stack to ["junk", "base", "bad", "outer_b"]
+  set t34_m.revision to 5
+  set t34_snap to gui_focus.focus_snapshot(t34_m)
+  expect t34_snap.trap_stack to be ["outer", "inner"]
+  expect t34_snap.return_stack to be ["base", "outer_b"]
+  expect t34_snap.active_trap to be "inner"
+  expect t34_snap.trap_depth to be 2
+  set t34_popped to gui_focus.pop_trap(t34_m)
+  expect gui_focus.active_trap(t34_popped) to be "outer"
+  expect t34_popped.focused to be "outer_b"
+  expect gui_focus.focus_snapshot(t34_popped).return_stack to be ["base"]
+  set t34_popped2 to gui_focus.pop_trap(t34_popped)
+  expect gui_focus.trap_depth(t34_popped2) to be 0
+  expect t34_popped2.focused to be "base"
+  set t34_short to gui_focus.new_focus_manager(t34_items)
+  set t34_short.focused to "outer_a"
+  set t34_short.trap_stack to ["outer"]
+  set t34_short.return_stack to []
+  expect gui_focus.focus_snapshot(t34_short).return_stack to be [nothing]
+  expect gui_focus.pop_trap(t34_short).focused to be "base"
+  set t34_bad to t34_m
+  set t34_bad.trap_stack to [3, nothing, "ghost"]
+  expect gui_focus.trap_depth(t34_bad) to be 0
+  expect gui_focus.pop_trap(t34_bad).revision to be 5
+end
+
+test "scope changes prune traps that lose focusable items"
+  import gui_focus
+  set t35_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("modal1", 20, 0, 10, 10, 2, "modal", no, no, "modal"),
+    gui_focus.make_focus_item_full("modal2", 40, 0, 10, 10, 3, "modal", no, no, "modal")
+  ]
+  set t35_m to gui_focus.new_focus_manager(t35_items)
+  set t35_m to gui_focus.push_trap(t35_m, "modal")
+  expect t35_m.focused to be "modal1"
+  set t35_scoped to gui_focus.set_scope(t35_m, "main")
+  expect gui_focus.trap_depth(t35_scoped) to be 0
+  expect gui_focus.is_trapped(t35_scoped) to be no
+  expect gui_focus.active_trap(t35_scoped) to be nothing
+  expect gui_focus.focus_snapshot(t35_scoped).return_stack to be []
+  expect t35_scoped.focused to be "base"
+  set t35_cmds to gui_focus.tui_focus_commands(t35_scoped)
+  set t35_has_trap to no
+  set t35_i to 0
+  while t35_i < length(t35_cmds)
+    if t35_cmds[t35_i].op is "trap" then
+      set t35_has_trap to yes
+    end
+    set t35_i to t35_i + 1
+  end
+  expect t35_has_trap to be no
+  set t35_nested_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "shared"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "shared"),
+    gui_focus.make_focus_item_full("outer2", 40, 0, 10, 10, 3, "outer", no, no, "shared"),
+    gui_focus.make_focus_item_full("inner1", 60, 0, 10, 10, 4, "inner", no, no, "hidden")
+  ]
+  set t35_n to gui_focus.new_focus_manager(t35_nested_items)
+  set t35_n to gui_focus.push_trap(t35_n, "outer")
+  set t35_n to gui_focus.push_trap(t35_n, "inner")
+  expect gui_focus.trap_depth(t35_n) to be 2
+  set t35_n to gui_focus.set_scope(t35_n, "shared")
+  expect gui_focus.focus_snapshot(t35_n).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t35_n).return_stack to be ["base"]
+  expect t35_n.focused to be "outer1"
+  set t35_n_clear to gui_focus.clear_scope(t35_n)
+  expect gui_focus.trap_depth(t35_n_clear) to be 1
+  expect gui_focus.active_trap(t35_n_clear) to be "outer"
+end
+
+test "revision normalization prevents precision stalls and history bumps"
+  import gui_focus
+  set t36_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "modal"),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t36_m to gui_focus.new_focus_manager(t36_items)
+  set t36_m to gui_focus.push_trap(t36_m, "modal")
+  expect t36_m.focused to be "a"
+  expect gui_focus.focus_snapshot(t36_m).return_stack to be ["a"]
+  set t36_m.revision to 1.0e16
+  expect gui_focus.manager_revision(t36_m) to be 0
+  set t36_r to gui_focus.handle_key(t36_m, "Escape")
+  expect t36_r.action to be "pop_trap"
+  expect t36_r.changed to be yes
+  expect t36_r.target to be "a"
+  expect t36_r.manager.revision to be 1
+  set t36_neg to t36_m
+  set t36_neg.revision to -4
+  expect gui_focus.manager_revision(t36_neg) to be 0
+  expect gui_focus.set_wrap_tab(t36_neg, no).revision to be 1
+  set t36_frac to gui_focus.new_focus_manager(t36_items)
+  set t36_frac.revision to 2.9
+  expect gui_focus.manager_revision(t36_frac) to be 2
+  expect gui_focus.set_wrap_tab(t36_frac, no).revision to be 3
+  set t36_hist_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t36_h to gui_focus.new_focus_manager(t36_hist_items)
+  set t36_h to gui_focus.focus(t36_h, "b")
+  set t36_h to gui_focus.replace_items(t36_h, [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  expect t36_h.focused to be "a"
+  expect gui_focus.focus_history(t36_h) to be ["a", "b"]
+  set t36_back to gui_focus.focus_back(t36_h)
+  expect t36_back.focused to be "a"
+  expect gui_focus.focus_history(t36_back) to be []
+  expect t36_back.revision to be t36_h.revision + 1
+  set t36_stale to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t36_stale.history to ["ghost"]
+  set t36_stale_back to gui_focus.focus_back(t36_stale)
+  expect t36_stale_back.focused to be "a"
+  expect gui_focus.focus_history(t36_stale_back) to be []
+  expect t36_stale_back.revision to be t36_stale.revision + 1
+end
+
+test "malformed flags fail closed and valid duplicates are not shadowed"
+  import gui_focus
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", "yes", no, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, 1, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", nothing, no, "")) to be yes
+  expect gui_focus.manager_wrap_tab({wrap_tab: "yes"}) to be no
+  expect gui_focus.manager_wrap_arrows({wrap_arrows: 2}) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: yes, wrap_arrows: "true"}) to be yes
+  expect gui_focus.manager_wrap_arrows({wrap_tab: yes, wrap_arrows: "true"}) to be no
+  set t37_items to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", yes, no, ""),
+    gui_focus.make_focus_item("dup", 50, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("dup", 99, 0, 10, 10, 3, ""),
+    gui_focus.make_focus_item("rect", 0, 0, 0, 10, 4, ""),
+    gui_focus.make_focus_item("rect", 12, 4, 10, 10, 5, "")
+  ]
+  set t37_m to gui_focus.new_focus_manager(t37_items)
+  expect gui_focus.focus_order_ids(t37_m) to be ["dup", "rect"]
+  expect gui_focus.find_focus_item(t37_m, "dup").x to be 50
+  expect gui_focus.find_focus_item(t37_m, "rect").x to be 12
+  expect t37_m.focused to be "dup"
+  expect gui_focus.focusable_count(t37_m) to be 2
+  set t37_m2 to gui_focus.set_wrap(t37_m, "yes", 1)
+  expect t37_m2.wrap_tab to be no
+  expect t37_m2.wrap_arrows to be no
+end
+
+test "toggle fraction steps and finite guards are handled"
+  import gui_focus
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number("Infinity") to be no
+  expect gui_focus.is_finite_number(1.0e308) to be yes
+  expect gui_focus.clamp_coord("NaN") to be 0
+  expect gui_focus.clamp_coord(1.0e308) to be 1.0e140
+  expect gui_focus.clamp_coord(-1.0e308) to be -1.0e140
+  expect gui_focus.positive_number("NaN") to be no
+  expect gui_focus.positive_number(0) to be no
+  expect gui_focus.positive_number(-1) to be no
+  expect gui_focus.positive_number(1.0e308) to be yes
+  set t38_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("c", 40, 0, 10, 10, 3, "")
+  ]
+  set t38_m to gui_focus.new_focus_manager(t38_items)
+  expect gui_focus.focus_move(t38_m, 0.9).focused to be "a"
+  expect gui_focus.focus_move(t38_m, -0.9).focused to be "a"
+  expect gui_focus.focus_move(t38_m, -0.9).revision to be t38_m.revision
+  expect gui_focus.focus_move(t38_m, 1.9).focused to be "b"
+  expect gui_focus.focus_move(gui_focus.focus(t38_m, "b"), -1.9).focused to be "a"
+  expect gui_focus.focus_move(t38_m, 2.9).focused to be "c"
+  set t38_missing to t38_m
+  set t38_missing.focused to "ghost"
+  expect gui_focus.focus_move(t38_missing, 2).focused to be "b"
+  expect gui_focus.focus_move(t38_missing, -2).focused to be "b"
+end
+
+test "status and WASM streams escape injection and complete controls"
+  import gui_focus
+  set t39_items to [
+    gui_focus.make_focus_item_full("a;b=c\nx", 0, 0, 10, 10, 1, "t;u=v\u0001", no, no, "g;h=i"),
+    gui_focus.make_focus_item("ctrl\u001f\u007f\u2028é", 20, 0, 10, 10, 2, "")
+  ]
+  set t39_m to gui_focus.new_focus_manager(t39_items)
+  set t39_m to gui_focus.set_scope(t39_m, "g;h=i")
+  set t39_m to gui_focus.push_trap(t39_m, "t;u=v\u0001")
+  set t39_status to gui_focus.tui_focus_status(t39_m)
+  expect contains(t39_status, "focus=a%3Bb%3Dc%0Ax;") to be yes
+  expect contains(t39_status, ";trap=t%3Bu%3Dv%01;") to be yes
+  expect contains(t39_status, ";scope=g%3Bh%3Di;") to be yes
+  expect contains(t39_status, "\n") to be no
+  set t39_stream to gui_focus.wasm_focus_stream(t39_m)
+  expect contains(t39_stream[1], "TRAP|t;u=v%01|") to be yes
+  expect contains(t39_stream[2], "ITEM|a;b=c%0Ax|") to be yes
+  expect contains(t39_stream[2], "|t;u=v%01") to be yes
+  set t39_ctrl to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item("ctrl\u0001\u001f\u007f\u2028\u2029é", 0, 0, 10, 10, 1, "")
+  ])
+  set t39_ctrl_stream to gui_focus.wasm_focus_stream(t39_ctrl)
+  expect contains(t39_ctrl_stream[1], "ITEM|ctrl%01%1F%7F%E2%80%A8%E2%80%A9é|") to be yes
+end
+
+test "extreme finite state renders bounded finite commands"
+  import gui_focus
+  set t40_items to [
+    gui_focus.make_focus_item("huge", 1.0e308, -1.0e308, 1.0e308, 1.0e308, 1.0e308, ""),
+    gui_focus.make_focus_item("small", -1.0e308, 1.0e308, 0.5, 0.5, -1.0e308, "")
+  ]
+  set t40_m to gui_focus.new_focus_manager(t40_items)
+  set t40_cmds to gui_focus.tui_focus_commands(t40_m)
+  set t40_i to 0
+  while t40_i < length(t40_cmds)
+    set t40_c to t40_cmds[t40_i]
+    expect t40_c.x <= 1.0e140 to be yes
+    expect t40_c.x >= -1.0e140 to be yes
+    expect t40_c.y <= 1.0e140 to be yes
+    expect t40_c.y >= -1.0e140 to be yes
+    expect t40_c.w <= 1.0e140 to be yes
+    expect t40_c.h <= 1.0e140 to be yes
+    expect t40_c.order <= 1.0e140 to be yes
+    expect t40_c.order >= -1.0e140 to be yes
+    set t40_i to t40_i + 1
+  end
+  set t40_stream to gui_focus.wasm_focus_stream(t40_m)
+  set t40_i to 0
+  while t40_i < length(t40_stream)
+    expect contains(lowercase(t40_stream[t40_i]), "inf") to be no
+    expect contains(lowercase(t40_stream[t40_i]), "nan") to be no
+    set t40_i to t40_i + 1
+  end
+  set t40_raw to t40_m
+  set t40_raw.trap_stack to [3, nothing, "ghost"]
+  set t40_raw.return_stack to ["x"]
+  set t40_raw_cmds to gui_focus.rbos_focus_commands(t40_raw)
+  set t40_has_trap to no
+  set t40_i to 0
+  while t40_i < length(t40_raw_cmds)
+    if t40_raw_cmds[t40_i].op is "trap" then
+      set t40_has_trap to yes
+    end
+    set t40_i to t40_i + 1
+  end
+  expect t40_has_trap to be no
+end
+
+test "large tab order sorting remains deterministic"
+  import gui_focus
+  set t41_items to []
+  set t41_i to 200
+  while t41_i > 0
+    set t41_items to push(t41_items, gui_focus.make_focus_item("i" + to_text(t41_i), 0, 0, 10, 10, t41_i, ""))
+    set t41_i to t41_i - 1
+  end
+  set t41_m to gui_focus.new_focus_manager(t41_items)
+  set t41_ids to gui_focus.focus_order_ids(t41_m)
+  expect length(t41_ids) to be 200
+  expect t41_ids[0] to be "i1"
+  expect t41_ids[1] to be "i2"
+  expect t41_ids[199] to be "i200"
+  expect t41_m.focused to be "i1"
+end
+
+test "partial trap pruning keeps middle stale trap returns aligned"
+  import gui_focus
+  set t42_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("mid_a", 40, 0, 10, 10, 3, "middle"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ]
+  set t42_m to gui_focus.new_focus_manager(t42_items)
+  set t42_m to gui_focus.push_trap(t42_m, "outer")
+  set t42_m to gui_focus.push_trap(t42_m, "middle")
+  set t42_m to gui_focus.push_trap(t42_m, "inner")
+  expect gui_focus.focus_snapshot(t42_m).trap_stack to be ["outer", "middle", "inner"]
+  expect gui_focus.focus_snapshot(t42_m).return_stack to be ["base", "outer_a", "mid_a"]
+  set t42_rep to gui_focus.replace_items(t42_m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("mid_a", 40, 0, 10, 10, 3, "outer"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ])
+  expect gui_focus.focus_snapshot(t42_rep).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t42_rep).return_stack to be ["base", "mid_a"]
+  expect t42_rep.focused to be "inner_a"
+  set t42_pop to gui_focus.pop_trap(t42_rep)
+  expect t42_pop.focused to be "mid_a"
+  expect gui_focus.focus_snapshot(t42_pop).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t42_pop).return_stack to be ["base"]
+  set t42_pop2 to gui_focus.pop_trap(t42_pop)
+  expect t42_pop2.focused to be "base"
+  expect gui_focus.trap_depth(t42_pop2) to be 0
+end
+
+test "scope change prunes all nested traps and clears returns"
+  import gui_focus
+  set t43_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer_a", 20, 0, 10, 10, 2, "outer", no, no, "modal"),
+    gui_focus.make_focus_item_full("inner_a", 40, 0, 10, 10, 3, "inner", no, no, "modal")
+  ]
+  set t43_m to gui_focus.new_focus_manager(t43_items)
+  set t43_m to gui_focus.push_trap(t43_m, "outer")
+  set t43_m to gui_focus.push_trap(t43_m, "inner")
+  expect gui_focus.trap_depth(t43_m) to be 2
+  set t43_m to gui_focus.set_scope(t43_m, "main")
+  expect gui_focus.trap_depth(t43_m) to be 0
+  expect gui_focus.focus_snapshot(t43_m).trap_stack to be []
+  expect gui_focus.focus_snapshot(t43_m).return_stack to be []
+  expect t43_m.focused to be "base"
+  set t43_cmds to gui_focus.tui_focus_commands(t43_m)
+  set t43_i to 0
+  while t43_i < length(t43_cmds)
+    expect t43_cmds[t43_i].op is not "trap" to be yes
+    set t43_i to t43_i + 1
+  end
+end
+
+test "scope change while trapped prunes empty traps and keeps invariants"
+  import gui_focus
+  set t43b_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal"),
+    gui_focus.make_focus_item_full("m2", 40, 0, 10, 10, 3, "modal", no, no, "modal")
+  ]
+  set t43b_m to gui_focus.push_trap(gui_focus.new_focus_manager(t43b_items), "modal")
+  expect gui_focus.trap_depth(t43b_m) to be 1
+  set t43b_scoped to gui_focus.set_scope(t43b_m, "main")
+  expect gui_focus.trap_depth(t43b_scoped) to be 0
+  expect gui_focus.active_trap(t43b_scoped) to be nothing
+  expect t43b_scoped.focused to be "base"
+  expect gui_focus.focus_snapshot(t43b_scoped).return_stack to be []
+  set t43b_cmds to gui_focus.tui_focus_commands(t43b_scoped)
+  set t43b_i to 0
+  while t43b_i < length(t43b_cmds)
+    expect t43b_cmds[t43b_i].op is not "trap" to be yes
+    set t43b_i to t43b_i + 1
+  end
+  set t43b_m2 to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal")
+  ])
+  set t43b_m2 to gui_focus.set_scope(t43b_m2, "modal")
+  set t43b_m2 to gui_focus.push_trap(t43b_m2, "modal")
+  set t43b_cleared to gui_focus.clear_scope(t43b_m2)
+  expect gui_focus.trap_depth(t43b_cleared) to be 1
+  expect t43b_cleared.focused to be "m1"
+end
+
+test "revision max wraps and same-focus trap pop reports changed"
+  import gui_focus
+  set t44_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("modal", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t44_m to gui_focus.new_focus_manager(t44_items)
+  set t44_m to gui_focus.focus(t44_m, "modal")
+  set t44_m to gui_focus.push_trap(t44_m, "modal")
+  expect t44_m.focused to be "modal"
+  expect gui_focus.focus_snapshot(t44_m).return_stack to be ["modal"]
+  set t44_m.revision to 9007199254740991
+  expect gui_focus.manager_revision(t44_m) to be 9007199254740991
+  set t44_r to gui_focus.handle_key(t44_m, "Escape")
+  expect t44_r.action to be "pop_trap"
+  expect t44_r.target to be "modal"
+  expect t44_r.changed to be yes
+  expect gui_focus.manager_revision(t44_r.manager) to be 1
+  expect gui_focus.trap_depth(t44_r.manager) to be 0
+  set t44_bad to t44_m
+  set t44_bad.revision to "NaN"
+  expect gui_focus.manager_revision(t44_bad) to be 0
+  expect gui_focus.set_wrap_tab(t44_bad, no).revision to be 1
+end
+
+test "malformed hidden flags and earlier invalid duplicates fail closed"
+  import gui_focus
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, "yes", "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", nothing, nothing, "")) to be yes
+  set t45_items to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", no, "yes", ""),
+    gui_focus.make_focus_item("dup", 50, 0, 10, 10, 2, "")
+  ]
+  set t45_m to gui_focus.new_focus_manager(t45_items)
+  expect gui_focus.focus_order_ids(t45_m) to be ["dup"]
+  expect gui_focus.find_focus_item(t45_m, "dup").x to be 50
+  expect gui_focus.manager_wrap_tab({}) to be yes
+  expect gui_focus.manager_wrap_arrows({}) to be yes
+  expect gui_focus.manager_wrap_tab({wrap_tab: yes}) to be yes
+  expect gui_focus.manager_wrap_arrows({wrap_arrows: no}) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: no}) to be no
+end
+
+test "command text clamps malformed geometry and escapes unicode controls"
+  import gui_focus
+  set t46_cmd to {
+    op: "item",
+    id: "a\u0085b\u202e| c",
+    x: 1.0e308,
+    y: "NaN",
+    w: -1.0e308,
+    h: 0.5,
+    order: 1.0e308,
+    trap: "t\u0001",
+    focused: "yes"
+  }
+  set t46_text to gui_focus.command_text(t46_cmd)
+  expect contains(t46_text, "ITEM|a%C2%85b%E2%80%AE%7C%20c|") to be yes
+  expect contains(t46_text, "|0|") to be yes
+  expect contains(t46_text, "|t%01") to be yes
+  expect contains(lowercase(t46_text), "inf") to be no
+  expect contains(lowercase(t46_text), "nan") to be no
+  set t46_m to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item_full("id\u0085\u202e", 0, 0, 10, 10, 1, "", no, no, "g\u2066")
+  ])
+  set t46_m to gui_focus.set_scope(t46_m, "g\u2066")
+  expect contains(gui_focus.tui_focus_status(t46_m), "focus=id%C2%85%E2%80%AE;") to be yes
+  expect contains(gui_focus.tui_focus_status(t46_m), ";scope=g%E2%81%A6;") to be yes
+end
+
+test "finite extreme values stay bounded through arithmetic helpers"
+  import gui_focus
+  expect gui_focus.is_finite_number(1.0e308) to be yes
+  expect gui_focus.is_finite_number(-1.0e308) to be yes
+  expect gui_focus.is_finite_number(9007199254740991) to be yes
+  expect gui_focus.safe_depth(1.0e308) to be 1000000
+  expect gui_focus.rect_is_valid(1.0e308, -1.0e308, 1.0e308, 1.0e308) to be yes
+  set t47_center to gui_focus.item_center(gui_focus.make_focus_item("huge", 1.0e308, -1.0e308, 1.0e308, 1.0e308, 1, ""))
+  expect t47_center.x <= 1.0e140 to be yes
+  expect t47_center.x >= -1.0e140 to be yes
+  expect t47_center.y <= 1.0e140 to be yes
+  expect t47_center.y >= -1.0e140 to be yes
+end
+
+test "non-numeric NaN Infinity fields fail closed and extreme finite math stays bounded"
+  import gui_focus
+  set t48_items to [
+    {id: "nan_coords", x: "NaN", y: "nan", w: "Infinity", h: "-Infinity", order: "NaN", trap: "", disabled: no, hidden: no, group: ""},
+    {id: "num_nan", x: "NaN", y: 0, w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "big", x: 1.0e308, y: 1.0e308, w: 1.0e308, h: 1.0e308, order: 1, trap: "t", disabled: no, hidden: no, group: ""},
+    {id: "neg", x: -1.0e308, y: -1.0e308, w: 1.0e308, h: 1.0e308, order: 2, trap: "t", disabled: no, hidden: no, group: ""}
+  ]
+  set t48_m to gui_focus.new_focus_manager(t48_items)
+  expect gui_focus.focus_order_ids(t48_m) to be ["big", "neg"]
+  expect gui_focus.rect_is_valid(0, 0, "nan", 10) to be no
+  expect gui_focus.rect_is_valid(0, 0, 1.0e308, 1.0e308) to be yes
+  expect gui_focus.positive_number("Infinity") to be no
+  expect gui_focus.positive_number("-Infinity") to be no
+  expect gui_focus.clamp_coord("-1.0e400") to be 0
+  expect gui_focus.clamp_coord(-1.0e308) to be -1.0e140
+  expect gui_focus.clamp_coord(1.0e308) to be 1.0e140
+  expect gui_focus.is_finite_number("1.0e400") to be no
+  expect gui_focus.is_finite_number(1.0e308) to be yes
+  set t48_big to gui_focus.focus(t48_m, "big")
+  set t48_right to gui_focus.focus_right(t48_big)
+  expect t48_right.focused to be "neg"
+  set t48_center to gui_focus.item_center(gui_focus.find_focus_item(t48_m, "big"))
+  expect t48_center.x <= 1.0e140 to be yes
+  expect t48_center.x >= -1.0e140 to be yes
+  expect t48_center.y <= 1.0e140 to be yes
+  expect t48_center.y >= -1.0e140 to be yes
+  set t48_bounds to gui_focus.scoped_bounds(gui_focus.focus_order_items(t48_m))
+  expect t48_bounds.w <= 4.0e140 to be yes
+  expect t48_bounds.h <= 4.0e140 to be yes
+  set t48_stream to gui_focus.wasm_focus_stream(t48_big)
+  set t48_i to 0
+  while t48_i < length(t48_stream)
+    expect contains(lowercase(t48_stream[t48_i]), "nan") to be no
+    expect contains(lowercase(t48_stream[t48_i]), "inf") to be no
+    set t48_i to t48_i + 1
+  end
+end
+
+test "extended Unicode controls separators and injection characters are escaped"
+  import gui_focus
+  set t49_id to "x;trap=admin\n\u0000\u001b\u0085\u00ad\u061c\u180e\u200b\u202e\u2066\ufff9\ufffe|p%q r"
+  set t49_scope to "g\u2000\u202f\u205f\u206a\u206f\ufffa\ufffb\uffff"
+  set t49_trap to "t\u2069\u206f;u=v"
+  set t49_items to [
+    gui_focus.make_focus_item_full(t49_id, 0, 0, 10, 10, 1, t49_trap, no, no, t49_scope)
+  ]
+  set t49_m to gui_focus.new_focus_manager(t49_items)
+  set t49_m to gui_focus.set_scope(t49_m, t49_scope)
+  set t49_m to gui_focus.push_trap(t49_m, t49_trap)
+  set t49_status to gui_focus.tui_focus_status(t49_m)
+  expect contains(t49_status, "focus=x%3Btrap%3Dadmin%0A%00%1B%C2%85%C2%AD%D8%9C%E1%A0%8E%E2%80%8B%E2%80%AE%E2%81%A6%EF%BF%B9%EF%BF%BE%7Cp%25q%20r;") to be yes
+  expect contains(t49_status, ";trap=t%E2%81%A9%E2%81%AF%3Bu%3Dv;") to be yes
+  expect contains(t49_status, ";scope=g%E2%80%80%E2%80%AF%E2%81%9F%E2%81%AA%E2%81%AF%EF%BF%BA%EF%BF%BB%EF%BF%BF;") to be yes
+  expect contains(t49_status, "\n") to be no
+  expect contains(t49_status, "\u0000") to be no
+  expect contains(t49_status, "\u001b") to be no
+  set t49_stream to gui_focus.wasm_focus_stream(t49_m)
+  expect contains(t49_stream[1], "TRAP|t%E2%81%A9%E2%81%AF;u=v|1|") to be yes
+  expect contains(t49_stream[2], "ITEM|x;trap=admin%0A%00%1B%C2%85%C2%AD%D8%9C%E1%A0%8E%E2%80%8B%E2%80%AE%E2%81%A6%EF%BF%B9%EF%BF%BE%7Cp%25q%20r|") to be yes
+  set t49_i to 0
+  while t49_i < length(t49_stream)
+    expect contains(t49_stream[t49_i], "\n") to be no
+    expect contains(t49_stream[t49_i], "\u0000") to be no
+    expect contains(t49_stream[t49_i], "\u001b") to be no
+    set t49_i to t49_i + 1
+  end
+  set t49_cmd to {
+    op: "ring",
+    id: "\u0000\u0001\u0008\u000b\u000c\u000e\u001f\u007f\u0080\u009f\u200c\u200d\u200e\u200f\ufeff",
+    x: 1,
+    y: 2,
+    w: 3,
+    h: 4,
+    order: 5
+  }
+  set t49_ring to gui_focus.command_text(t49_cmd)
+  expect contains(t49_ring, "RING|%00%01%08%0B%0C%0E%1F%7F%C2%80%C2%9F%E2%80%8C%E2%80%8D%E2%80%8E%E2%80%8F%EF%BB%BF|") to be yes
+end
+
+test "malformed boolean flags and duplicate recovery fail closed"
+  import gui_focus
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", "no", no, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", [], no, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", {}, no, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, 1, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, "false", "")) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: 0}) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: []}) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: "false"}) to be no
+  expect gui_focus.manager_wrap_arrows({wrap_arrows: {}}) to be no
+  expect gui_focus.manager_wrap_arrows({wrap_arrows: nothing}) to be yes
+  set t50_items to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", no, "yes", ""),
+    gui_focus.make_focus_item_full("dup", 20, 0, 10, 10, 2, "", "no", no, ""),
+    gui_focus.make_focus_item("dup", 40, 0, 10, 10, 3, ""),
+    gui_focus.make_focus_item_full("off", 0, 0, 10, 10, 4, "", 1, no, ""),
+    gui_focus.make_focus_item("off", 60, 0, 10, 10, 5, "")
+  ]
+  set t50_m to gui_focus.new_focus_manager(t50_items)
+  expect gui_focus.focus_order_ids(t50_m) to be ["dup", "off"]
+  expect gui_focus.find_focus_item(t50_m, "dup").x to be 40
+  expect gui_focus.find_focus_item(t50_m, "off").x to be 60
+  expect gui_focus.focus(t50_m, "off").focused to be "off"
+  set t50_wrap to gui_focus.set_wrap(t50_m, [], no)
+  expect t50_wrap.wrap_tab to be no
+  expect t50_wrap.wrap_arrows to be no
+end
+
+test "interleaved malformed trap stacks preserve paired return targets"
+  import gui_focus
+  set t51_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("outer_b", 40, 0, 10, 10, 3, "outer"),
+    gui_focus.make_focus_item("mid_a", 60, 0, 10, 10, 4, "middle"),
+    gui_focus.make_focus_item("inner_a", 80, 0, 10, 10, 5, "inner")
+  ]
+  set t51_m to gui_focus.new_focus_manager(t51_items)
+  set t51_m.focused to "inner_a"
+  set t51_m.trap_stack to [3, "outer", nothing, "middle", 7, "inner", "ghost"]
+  set t51_m.return_stack to ["junk", "base", "bad", "outer_a", "junk", "mid_a"]
+  set t51_m.revision to 9
+  set t51_snap to gui_focus.focus_snapshot(t51_m)
+  expect t51_snap.trap_stack to be ["outer", "middle", "inner"]
+  expect t51_snap.return_stack to be ["base", "outer_a", "mid_a"]
+  expect t51_snap.trap_depth to be 3
+  set t51_pop to gui_focus.pop_trap(t51_m)
+  expect gui_focus.active_trap(t51_pop) to be "middle"
+  expect t51_pop.focused to be "mid_a"
+  expect gui_focus.focus_snapshot(t51_pop).return_stack to be ["base", "outer_a"]
+  set t51_pop2 to gui_focus.pop_trap(t51_pop)
+  expect gui_focus.active_trap(t51_pop2) to be "outer"
+  expect t51_pop2.focused to be "outer_a"
+  set t51_pop3 to gui_focus.pop_trap(t51_pop2)
+  expect gui_focus.trap_depth(t51_pop3) to be 0
+  expect t51_pop3.focused to be "base"
+  set t51_huge to t51_m
+  set t51_huge.trap_stack to []
+  set t51_huge.return_stack to []
+  set t51_i to 0
+  while t51_i < 100
+    set t51_huge.trap_stack to push(t51_huge.trap_stack, "outer")
+    set t51_huge.return_stack to push(t51_huge.return_stack, "outer_a")
+    set t51_i to t51_i + 1
+  end
+  expect gui_focus.trap_depth(t51_huge) to be 64
+  expect length(gui_focus.focus_snapshot(t51_huge).return_stack) to be 64
+  expect gui_focus.trap_depth(gui_focus.pop_trap(t51_huge)) to be 63
+end
+
+test "pruning nested traps with stale saved focus falls back to scoped items"
+  import gui_focus
+  set t52_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("mid_a", 40, 0, 10, 10, 3, "middle"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ]
+  set t52_m to gui_focus.new_focus_manager(t52_items)
+  set t52_m to gui_focus.push_trap(t52_m, "outer")
+  set t52_m to gui_focus.push_trap(t52_m, "middle")
+  set t52_m to gui_focus.push_trap(t52_m, "inner")
+  set t52_m.return_stack to ["base", "ghost", "mid_a"]
+  set t52_pop to gui_focus.pop_trap(t52_m)
+  expect gui_focus.active_trap(t52_pop) to be "middle"
+  expect t52_pop.focused to be "mid_a"
+  set t52_rep to gui_focus.replace_items(t52_m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ])
+  expect gui_focus.focus_snapshot(t52_rep).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t52_rep).return_stack to be ["base", "mid_a"]
+  expect t52_rep.focused to be "inner_a"
+  set t52_back to gui_focus.pop_trap(t52_rep)
+  expect gui_focus.active_trap(t52_back) to be "outer"
+  expect t52_back.focused to be "outer_a"
+  expect gui_focus.focus_snapshot(t52_back).return_stack to be ["base"]
+end
+
+test "scope changes while trapped never leave empty active traps"
+  import gui_focus
+  set t53_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "outer"),
+    gui_focus.make_focus_item_full("inner1", 40, 0, 10, 10, 3, "inner", no, no, "inner")
+  ]
+  set t53_m to gui_focus.new_focus_manager(t53_items)
+  set t53_m to gui_focus.push_trap(t53_m, "outer")
+  set t53_m to gui_focus.push_trap(t53_m, "inner")
+  expect gui_focus.trap_depth(t53_m) to be 2
+  set t53_none to gui_focus.set_scope(t53_m, "missing")
+  expect gui_focus.scope_filter(t53_none) to be "missing"
+  expect gui_focus.trap_depth(t53_none) to be 0
+  expect gui_focus.is_trapped(t53_none) to be no
+  expect gui_focus.focus_snapshot(t53_none).return_stack to be []
+  expect t53_none.focused to be nothing
+  expect gui_focus.focus_order_ids(t53_none) to be []
+  expect gui_focus.focus_next(t53_none).focused to be nothing
+  expect gui_focus.pop_trap(t53_none).revision to be t53_none.revision
+  expect contains(gui_focus.tui_focus_status(t53_none), "focus=none;trap=none;depth=0;scope=missing;") to be yes
+  set t53_cmds to gui_focus.wasm_focus_stream(t53_none)
+  expect t53_cmds to be ["CLEAR"]
+  set t53_outer to gui_focus.set_scope(t53_m, "outer")
+  expect gui_focus.focus_snapshot(t53_outer).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t53_outer).return_stack to be ["base"]
+  expect t53_outer.focused to be "outer1"
+  set t53_cleared to gui_focus.clear_scope(t53_outer)
+  expect gui_focus.trap_depth(t53_cleared) to be 1
+  expect t53_cleared.focused to be "outer1"
+  expect contains(gui_focus.tui_focus_status(t53_cleared), ";trap=outer;depth=1;scope=none;") to be yes
+end
+
+test "numeric NaN and Infinity-like string fields and extreme finite arithmetic are guarded"
+  import gui_focus
+  // Runtime may reject producing IEEE infinity/NaN via arithmetic; validate
+  // guard behavior through string forms, extreme finite values, and host-like
+  // malformed numeric fields.
+  expect gui_focus.is_finite_number(1.0e308) to be yes
+  expect gui_focus.is_finite_number(-1.0e308) to be yes
+  expect gui_focus.is_finite_number(1.0e308 - 1.0e308) to be yes
+  expect gui_focus.clamp_coord(1.0e308) to be 1.0e140
+  expect gui_focus.clamp_coord(-1.0e308) to be -1.0e140
+  expect gui_focus.positive_number(1.0e308) to be yes
+  set t62_items to [
+    {id: "nanstr", x: "NaN", y: "nan", w: "Infinity", h: "-Infinity", order: "NaN", trap: "", disabled: no, hidden: no, group: ""},
+    {id: "ok", x: 1, y: 2, w: 3, h: 4, order: 1, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t62_m to gui_focus.new_focus_manager(t62_items)
+  expect gui_focus.focus_order_ids(t62_m) to be ["ok"]
+  expect t62_m.focused to be "ok"
+  set t62_cmds to gui_focus.tui_focus_commands(t62_m)
+  set t62_i to 0
+  while t62_i < length(t62_cmds)
+    set t62_c to t62_cmds[t62_i]
+    expect gui_focus.is_finite_number(t62_c.x) to be yes
+    expect gui_focus.is_finite_number(t62_c.y) to be yes
+    expect gui_focus.is_finite_number(t62_c.w) to be yes
+    expect gui_focus.is_finite_number(t62_c.h) to be yes
+    set t62_i to t62_i + 1
+  end
+end
+
+test "nested trap pruning keeps aligned returns when middle trap removed"
+  import gui_focus
+  set t63_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("o1", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("m1", 40, 0, 10, 10, 3, "mid"),
+    gui_focus.make_focus_item("i1", 60, 0, 10, 10, 4, "inner")
+  ]
+  set t63_m to gui_focus.new_focus_manager(t63_items)
+  set t63_m to gui_focus.push_trap(t63_m, "outer")
+  set t63_m to gui_focus.push_trap(t63_m, "mid")
+  set t63_m to gui_focus.push_trap(t63_m, "inner")
+  expect gui_focus.focus_snapshot(t63_m).trap_stack to be ["outer", "mid", "inner"]
+  expect gui_focus.focus_snapshot(t63_m).return_stack to be ["base", "o1", "m1"]
+  // remove mid trap items only; m1 becomes an outer-trap item so saved return remains valid
+  set t63_rep to gui_focus.replace_items(t63_m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("o1", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("m1", 40, 0, 10, 10, 3, "outer"),
+    gui_focus.make_focus_item("i1", 60, 0, 10, 10, 4, "inner")
+  ])
+  expect gui_focus.focus_snapshot(t63_rep).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t63_rep).return_stack to be ["base", "m1"]
+  set t63_p1 to gui_focus.pop_trap(t63_rep)
+  expect t63_p1.focused to be "m1"
+  expect gui_focus.focus_snapshot(t63_p1).return_stack to be ["base"]
+  set t63_p2 to gui_focus.pop_trap(t63_p1)
+  expect t63_p2.focused to be "base"
+  expect gui_focus.trap_depth(t63_p2) to be 0
+end
+
+test "scope change while trapped drops invalid active trap and empty trap commands"
+  import gui_focus
+  set t64_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal")
+  ]
+  set t64_m to gui_focus.push_trap(gui_focus.new_focus_manager(t64_items), "modal")
+  set t64_scoped to gui_focus.set_scope(t64_m, "main")
+  expect gui_focus.trap_depth(t64_scoped) to be 0
+  expect t64_scoped.focused to be "base"
+  set t64_stream to gui_focus.wasm_focus_stream(t64_scoped)
+  expect t64_stream[0] to be "CLEAR"
+  set t64_has_trap to no
+  set t64_i to 0
+  while t64_i < length(t64_stream)
+    if contains(t64_stream[t64_i], "TRAP|") then
+      set t64_has_trap to yes
+    end
+    set t64_i to t64_i + 1
+  end
+  expect t64_has_trap to be no
+end
+
+test "focus_back on stale history bumps revision and handle_key pop_trap changed when focus same"
+  import gui_focus
+  set t65_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "modal"),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t65_m to gui_focus.new_focus_manager(t65_items)
+  set t65_m to gui_focus.focus(t65_m, "a")
+  set t65_m to gui_focus.push_trap(t65_m, "modal")
+  // saved return is a, focus is a
+  set t65_m.revision to 9007199254740991
+  set t65_r to gui_focus.handle_key(t65_m, "Escape")
+  expect t65_r.handled to be yes
+  expect t65_r.action to be "pop_trap"
+  expect t65_r.changed to be yes
+  expect t65_r.manager.focused to be "a"
+  expect gui_focus.manager_revision(t65_r.manager) to be 1
+  set t65_h to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t65_h.history to ["ghost", "", nothing]
+  set t65_h2 to gui_focus.focus_back(t65_h)
+  expect t65_h2.revision > t65_h.revision to be yes
+  expect gui_focus.focus_history(t65_h2) to be []
+end
+
+test "revision precision stalls wraps and history pruning bumps revision"
+  import gui_focus
+  expect gui_focus.manager_revision({revision: 1.0e16}) to be 0
+  expect gui_focus.manager_revision({revision: 1.0e308}) to be 0
+  expect gui_focus.manager_revision({revision: -1.0e308}) to be 0
+  expect gui_focus.manager_revision({revision: "9007199254740991"}) to be 0
+  expect gui_focus.manager_revision({revision: 100.9}) to be 100
+  set t54_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t54_m to gui_focus.new_focus_manager(t54_items)
+  set t54_m.revision to 9007199254740991
+  expect gui_focus.set_wrap_tab(t54_m, no).revision to be 1
+  set t54_h to gui_focus.focus(t54_m, "b")
+  expect t54_h.revision to be 1
+  set t54_h.history to ["ghost", "a", "ghost"]
+  set t54_back to gui_focus.focus_back(t54_h)
+  expect t54_back.focused to be "a"
+  expect gui_focus.focus_history(t54_back) to be ["ghost"]
+  expect t54_back.revision to be 2
+  set t54_stale to t54_m
+  set t54_stale.history to ["ghost", "ghost"]
+  expect gui_focus.focus_back(t54_stale).revision to be 1
+  expect gui_focus.focus_history(gui_focus.focus_back(t54_stale)) to be []
+end
+
+test "extreme render commands and malformed command records stay bounded and serialized"
+  import gui_focus
+  set t55_items to [
+    gui_focus.make_focus_item("huge", 1.0e308, -1.0e308, 1.0e308, 1.0e308, 1.0e308, "t"),
+    gui_focus.make_focus_item("tiny", -1.0e308, 1.0e308, 0.25, 0.25, -1.0e308, "t")
+  ]
+  set t55_m to gui_focus.new_focus_manager(t55_items)
+  set t55_m to gui_focus.push_trap(t55_m, "t")
+  set t55_cmds to gui_focus.rbos_focus_commands(t55_m)
+  set t55_i to 0
+  while t55_i < length(t55_cmds)
+    set t55_c to t55_cmds[t55_i]
+    expect t55_c.x <= 1.0e140 to be yes
+    expect t55_c.x >= -1.0e140 to be yes
+    expect t55_c.y <= 1.0e140 to be yes
+    expect t55_c.y >= -1.0e140 to be yes
+    expect t55_c.w <= 1.0e140 to be yes
+    expect t55_c.h <= 1.0e140 to be yes
+    expect t55_c.order <= 1.0e140 to be yes
+    expect t55_c.order >= -1.0e140 to be yes
+    expect t55_c.depth <= 64 to be yes
+    expect t55_c.depth >= 0 to be yes
+    set t55_i to t55_i + 1
+  end
+  set t55_stream to gui_focus.wasm_focus_stream(t55_m)
+  set t55_i to 0
+  while t55_i < length(t55_stream)
+    expect contains(lowercase(t55_stream[t55_i]), "inf") to be no
+    expect contains(lowercase(t55_stream[t55_i]), "nan") to be no
+    expect contains(t55_stream[t55_i], "\n") to be no
+    set t55_i to t55_i + 1
+  end
+  set t55_bad to {
+    op: "trap",
+    id: 99,
+    x: "1.0e400",
+    y: nothing,
+    w: -1.0e308,
+    h: 1.0e308,
+    order: "NaN",
+    trap: 3,
+    focused: "yes",
+    depth: 1.0e308
+  }
+  set t55_text to gui_focus.command_text(t55_bad)
+  expect contains(t55_text, "TRAP||1000000|0|0|-") to be yes
+  expect length(t55_text) < 1000 to be yes
+  expect contains(lowercase(t55_text), "inf") to be no
+  expect contains(lowercase(t55_text), "nan") to be no
+  expect gui_focus.command_text({op: "unknown", id: "x"}) to be ""
+  expect gui_focus.command_text(nothing) to be ""
+end
+
+test "oversized malformed history and trap stacks are bounded without quadratic stalls"
+  import gui_focus
+  set t56_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("m1", 20, 0, 10, 10, 2, "modal"),
+    gui_focus.make_focus_item("m2", 40, 0, 10, 10, 3, "modal")
+  ]
+  set t56_m to gui_focus.new_focus_manager(t56_items)
+  set t56_m.focused to "m1"
+  set t56_i to 0
+  while t56_i < 5000
+    set t56_m.history to push(t56_m.history, "a")
+    set t56_m.trap_stack to push(t56_m.trap_stack, "modal")
+    set t56_m.return_stack to push(t56_m.return_stack, "a")
+    set t56_i to t56_i + 1
+  end
+  expect length(gui_focus.focus_history(t56_m)) <= 256 to be yes
+  expect gui_focus.trap_depth(t56_m) to be 64
+  expect length(gui_focus.focus_snapshot(t56_m).return_stack) to be 64
+  set t56_back to gui_focus.focus_back(t56_m)
+  expect t56_back.focused to be "m1"
+  expect gui_focus.focus_history(t56_back) to be []
+  expect length(gui_focus.focus_snapshot(t56_back).return_stack) to be 64
+  set t56_pop to gui_focus.pop_trap(t56_m)
+  expect gui_focus.trap_depth(t56_pop) to be 63
+  expect t56_pop.focused to be "m1"
+end
+
+test "focus_move fractions and extreme deltas are symmetric and stable"
+  import gui_focus
+  set t57_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("c", 40, 0, 10, 10, 3, "")
+  ]
+  set t57_m to gui_focus.new_focus_manager(t57_items)
+  expect gui_focus.focus_move(t57_m, 0.99).revision to be t57_m.revision
+  expect gui_focus.focus_move(t57_m, -0.99).revision to be t57_m.revision
+  expect gui_focus.focus_move(t57_m, 1.01).focused to be "b"
+  expect gui_focus.focus_move(t57_m, -1.01).focused to be "c"
+  expect gui_focus.focus_move(t57_m, "1.0e400").focused to be "a"
+  expect gui_focus.focus_move(t57_m, "-Infinity").focused to be "a"
+  expect gui_focus.focus_move(t57_m, 1.0e308).direction to be "next"
+  expect gui_focus.focus_move(t57_m, -1.0e308).direction to be "prev"
+  expect gui_focus.focus_move(t57_m, 1.0e308).revision <= 1025 to be yes
+end
+
+test "whitespace-only state fields normalize to empty and fail closed"
+  import gui_focus
+  set t58_m to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "   ", no, no, "   "),
+    gui_focus.make_focus_item_full("   ", 20, 0, 10, 10, 2, "", no, no, "")
+  ])
+  expect gui_focus.focus_order_ids(t58_m) to be ["a"]
+  expect gui_focus.item_id(t58_m.items[0]) to be "a"
+  expect gui_focus.item_trap(t58_m.items[0]) to be ""
+  expect gui_focus.item_group(t58_m.items[0]) to be ""
+  expect gui_focus.manager_focused({focused: "   "}) to be nothing
+  set t58_raw to t58_m
+  set t58_raw.focused to "   "
+  expect gui_focus.focus_snapshot(t58_raw).focused to be nothing
+  expect contains(gui_focus.tui_focus_status(t58_raw), "focus=none;") to be yes
+  expect gui_focus.blur(t58_raw).revision to be gui_focus.manager_revision(t58_raw)
+  expect gui_focus.focus_back(t58_raw).focused to be nothing
+  set t58_hist to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t58_hist.history to ["a"]
+  set t58_back to gui_focus.focus_back(t58_hist)
+  expect t58_back.focused to be "a"
+  expect gui_focus.focus_history(t58_back) to be []
+  expect t58_back.revision to be t58_hist.revision + 1
+  expect gui_focus.command_text({op: "item", id: "a", x: 0, y: 0, w: 1, h: 1, order: 1, trap: "   ", focused: "yes"}) to be "ITEM|a|0|0|1|1|1|0|%20%20%20"
+end
+
+test "sort-based dedup preserves first valid duplicate at scale"
+  import gui_focus
+  set t59_items to [
+    gui_focus.make_focus_item_full("d", 0, 0, 10, 10, 1, "", yes, no, ""),
+    gui_focus.make_focus_item("d", 10, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("d", 20, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("v", 1, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item_full("v", 2, 0, 10, 10, 2, "", no, "yes", ""),
+    gui_focus.make_focus_item("bad", 0, 0, 0, 10, 3, ""),
+    gui_focus.make_focus_item("bad", 5, 0, 0, 10, 3, ""),
+    gui_focus.make_focus_item("ok", 30, 0, 10, 10, 4, "")
+  ]
+  set t59_m to gui_focus.new_focus_manager(t59_items)
+  expect gui_focus.focus_order_ids(t59_m) to be ["d", "v", "ok"]
+  expect gui_focus.find_focus_item(t59_m, "d").x to be 10
+  expect gui_focus.find_focus_item(t59_m, "v").x to be 1
+  expect gui_focus.focusable_count(t59_m) to be 3
+  set t59_bulk to []
+  set t59_i to 100
+  while t59_i > 0
+    set t59_bulk to push(t59_bulk, gui_focus.make_focus_item_full("k" + to_text(t59_i), 0, 0, 0, 10, t59_i, "", no, no, ""))
+    set t59_bulk to push(t59_bulk, gui_focus.make_focus_item_full("k" + to_text(t59_i), 1, 0, 10, 10, t59_i, "", no, no, ""))
+    set t59_bulk to push(t59_bulk, gui_focus.make_focus_item_full("k" + to_text(t59_i), 2, 0, 10, 10, t59_i, "", yes, no, ""))
+    set t59_bulk to push(t59_bulk, gui_focus.make_focus_item_full("k" + to_text(t59_i), 3, 0, 10, 10, t59_i, "", no, "yes", ""))
+    set t59_i to t59_i - 1
+  end
+  set t59_big to gui_focus.new_focus_manager(t59_bulk)
+  expect length(gui_focus.focus_order_ids(t59_big)) to be 100
+  expect gui_focus.find_focus_item(t59_big, "k1").x to be 1
+  expect gui_focus.find_focus_item(t59_big, "k100").x to be 1
+  expect t59_big.focused to be "k1"
+  expect gui_focus.focus_next(gui_focus.focus(t59_big, "k100")).focused to be "k1"
+end
+
+test "prune_trap_stack normalizes malformed and nested stacks with scope bounds"
+  import gui_focus
+  set t60_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "outer_g"),
+    gui_focus.make_focus_item_full("inner1", 40, 0, 10, 10, 3, "inner", no, no, "inner_g")
+  ]
+  set t60_stack to [3, "outer", nothing, "inner", "ghost", ""]
+  expect gui_focus.prune_trap_stack(t60_items, nothing, t60_stack) to be ["outer", "inner"]
+  expect gui_focus.prune_trap_stack(t60_items, "outer_g", t60_stack) to be ["outer"]
+  expect gui_focus.prune_trap_stack(t60_items, "inner_g", t60_stack) to be ["inner"]
+  expect gui_focus.prune_trap_stack(t60_items, "main", t60_stack) to be []
+  expect gui_focus.prune_trap_stack(t60_items, nothing, nothing) to be []
+  expect gui_focus.prune_trap_stack(nothing, nothing, 3) to be []
+  set t60_long to []
+  set t60_i to 0
+  while t60_i < 100
+    set t60_long to push(t60_long, "outer")
+    set t60_i to t60_i + 1
+  end
+  expect length(gui_focus.prune_trap_stack(t60_items, nothing, t60_long)) to be 64
+end
+
+test "clearing scope after trap pruning does not resurrect stale traps or returns"
+  import gui_focus
+  set t61_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "main"),
+    gui_focus.make_focus_item_full("inner1", 40, 0, 10, 10, 3, "inner", no, no, "modal")
+  ]
+  set t61_m to gui_focus.new_focus_manager(t61_items)
+  set t61_m to gui_focus.push_trap(t61_m, "outer")
+  set t61_m to gui_focus.push_trap(t61_m, "inner")
+  expect gui_focus.focus_snapshot(t61_m).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t61_m).return_stack to be ["base", "outer1"]
+  set t61_main to gui_focus.set_scope(t61_m, "main")
+  expect gui_focus.focus_snapshot(t61_main).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t61_main).return_stack to be ["base"]
+  expect t61_main.focused to be "outer1"
+  set t61_modal to gui_focus.set_scope(t61_main, "modal")
+  expect gui_focus.trap_depth(t61_modal) to be 0
+  expect gui_focus.focus_snapshot(t61_modal).return_stack to be []
+  expect t61_modal.focused to be "inner1"
+  set t61_cleared to gui_focus.clear_scope(t61_modal)
+  expect gui_focus.trap_depth(t61_cleared) to be 0
+  expect gui_focus.active_trap(t61_cleared) to be nothing
+  expect gui_focus.focus_snapshot(t61_cleared).return_stack to be []
+  expect t61_cleared.focused to be "inner1"
+  set t61_stream to gui_focus.wasm_focus_stream(t61_cleared)
+  set t61_i to 0
+  while t61_i < length(t61_stream)
+    expect contains(t61_stream[t61_i], "TRAP|") to be no
+    set t61_i to t61_i + 1
+  end
+end
+
+test "focus_back normalizes malformed history entries and bumps revision at max"
+  import gui_focus
+  set t62_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t62_m to gui_focus.new_focus_manager(t62_items)
+  set t62_m.history to [3, nothing, "   ", [], "ghost", "a", "ghost"]
+  set t62_m.revision to 9007199254740991
+  expect gui_focus.manager_revision(t62_m) to be 9007199254740991
+  expect gui_focus.focus_history(t62_m) to be ["ghost", "a", "ghost"]
+  set t62_back to gui_focus.focus_back(t62_m)
+  expect t62_back.focused to be "a"
+  expect gui_focus.focus_history(t62_back) to be ["ghost"]
+  expect t62_back.revision to be 1
+  set t62_back2 to gui_focus.focus_back(t62_back)
+  expect t62_back2.focused to be "a"
+  expect gui_focus.focus_history(t62_back2) to be []
+  expect t62_back2.revision to be 2
+  set t62_key to gui_focus.handle_key(t62_back2, "Tab")
+  expect t62_key.changed to be yes
+  expect t62_key.manager.revision to be 3
+end
+
+test "extended Unicode format controls and malformed command ops fail closed"
+  import gui_focus
+  set t63_id to "x\u0600\u06dd\u070f\u0890\u110bd\u1bca0\u1d173\ue0001|p%q"
+  set t63_scope to "g\u0601\u0891\u110cd\ue0001"
+  set t63_trap to "t\u0602\u08e2\u1bca3;u=v"
+  set t63_items to [
+    gui_focus.make_focus_item_full(t63_id, 0, 0, 10, 10, 1, t63_trap, no, no, t63_scope)
+  ]
+  set t63_m to gui_focus.new_focus_manager(t63_items)
+  set t63_m to gui_focus.set_scope(t63_m, t63_scope)
+  set t63_m to gui_focus.push_trap(t63_m, t63_trap)
+  set t63_status to gui_focus.tui_focus_status(t63_m)
+  expect contains(t63_status, "focus=x%D8%80%DB%9D%DC%8F%E0%A2%90%F0%91%82%BD%F0%9B%B2%A0%F0%9D%85%B3%F3%A0%80%81%7Cp%25q;") to be yes
+  expect contains(t63_status, ";trap=t%D8%82%E0%A3%A2%F0%9B%B2%A3%3Bu%3Dv;") to be yes
+  expect contains(t63_status, ";scope=g%D8%81%E0%A2%91%F0%91%83%8D%F3%A0%80%81;") to be yes
+  set t63_stream to gui_focus.wasm_focus_stream(t63_m)
+  set t63_i to 0
+  while t63_i < length(t63_stream)
+    expect contains(t63_stream[t63_i], "\u0600") to be no
+    expect contains(t63_stream[t63_i], "\ue0001") to be no
+    set t63_i to t63_i + 1
+  end
+  expect contains(t63_stream[2], "ITEM|x%D8%80%DB%9D%DC%8F%E0%A2%90%F0%91%82%BD%F0%9B%B2%A0%F0%9D%85%B3%F3%A0%80%81%7Cp%25q|") to be yes
+  expect gui_focus.command_text({op: 3, id: "x"}) to be ""
+  expect gui_focus.command_text({op: [], id: "x"}) to be ""
+  set t63_bad to gui_focus.command_text({
+    op: "item",
+    id: 3,
+    x: 1.0e308,
+    y: -1.0e308,
+    w: 1.0e308,
+    h: 1.0e308,
+    order: 1.0e308,
+    trap: [],
+    focused: "yes",
+    depth: 1.0e308
+  })
+  expect contains(t63_bad, "ITEM||") to be yes
+  expect contains(t63_bad, "|0|") to be yes
+  expect contains(lowercase(t63_bad), "inf") to be no
+  expect contains(lowercase(t63_bad), "nan") to be no
+  expect length(t63_bad) < 2000 to be yes
+end
+
+test "render target normalization and extreme corrupted state stay bounded"
+  import gui_focus
+  set t64_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "modal"),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t64_m to gui_focus.new_focus_manager(t64_items)
+  expect gui_focus.focus_render_commands(t64_m, "  TUI  ")[0].target to be "tui"
+  expect gui_focus.focus_render_commands(t64_m, "  RBOS-FB ")[0].target to be "rbos-fb"
+  expect gui_focus.focus_render_commands(t64_m, "  WASM ")[0].target to be "wasm"
+  expect gui_focus.focus_render_commands(t64_m, "  ") to be []
+  expect gui_focus.focus_render_commands(t64_m, 3) to be []
+  expect gui_focus.focus_render_commands(t64_m, []) to be []
+  set t64_raw to t64_m
+  set t64_i to 0
+  while t64_i < 100
+    set t64_raw.trap_stack to push(t64_raw.trap_stack, "modal")
+    set t64_raw.return_stack to push(t64_raw.return_stack, "a")
+    set t64_raw.history to push(t64_raw.history, "a")
+    set t64_i to t64_i + 1
+  end
+  set t64_raw.revision to 1.0e308
+  expect gui_focus.trap_depth(t64_raw) to be 64
+  expect gui_focus.manager_revision(t64_raw) to be 0
+  expect contains(gui_focus.tui_focus_status(t64_raw), ";trap=modal;depth=64;scope=none;wrap_tab=1;wrap_arrows=1;revision=0") to be yes
+  set t64_cmds to gui_focus.tui_focus_commands(t64_raw)
+  set t64_i to 0
+  while t64_i < length(t64_cmds)
+    expect t64_cmds[t64_i].depth <= 64 to be yes
+    set t64_i to t64_i + 1
+  end
+  set t64_stream to gui_focus.wasm_focus_stream(t64_raw)
+  expect contains(t64_stream[1], "TRAP|modal|64|") to be yes
+  set t64_i to 0
+  while t64_i < length(t64_stream)
+    expect contains(lowercase(t64_stream[t64_i]), "inf") to be no
+    expect contains(lowercase(t64_stream[t64_i]), "nan") to be no
+    set t64_i to t64_i + 1
+  end
+end
+
+test "exported normalize_items and unnormalized duplicate recovery fail closed"
+  import gui_focus
+  expect gui_focus.normalize_items(nothing) to be []
+  expect gui_focus.normalize_items(3) to be []
+  expect gui_focus.normalize_items([nothing, 3, {id: "  "}]) to be []
+  set t65_items to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", yes, no, ""),
+    gui_focus.make_focus_item("dup", 10, 0, 10, 10, 2, "modal"),
+    gui_focus.make_focus_item("ok", 20, 0, 10, 10, 3, "")
+  ]
+  set t65_clean to gui_focus.normalize_items(t65_items)
+  expect length(t65_clean) to be 2
+  expect t65_clean[0].id to be "dup"
+  expect t65_clean[0].x to be 10
+  expect t65_clean[1].id to be "ok"
+  set t65_raw to gui_focus.new_focus_manager([gui_focus.make_focus_item("ok", 0, 0, 10, 10, 1, "")])
+  set t65_raw.items to t65_items
+  expect gui_focus.find_focus_item(t65_raw, "dup").x to be 10
+  expect gui_focus.focus_order_ids(t65_raw) to be ["dup", "ok"]
+  set t65_focused to gui_focus.focus(t65_raw, "dup")
+  expect t65_focused.focused to be "dup"
+  set t65_trap to gui_focus.push_trap(t65_focused, "modal")
+  expect gui_focus.focus_snapshot(t65_trap).return_stack to be ["dup"]
+  expect gui_focus.pop_trap(t65_trap).focused to be "dup"
+end
+
+test "hieroglyph and tag Unicode format controls are escaped in status and streams"
+  import gui_focus
+  set t66_id to "x\u13430\u13438\ue0020\ue007f;trap=admin\n"
+  set t66_scope to "g\u13431\ue003f"
+  set t66_trap to "t\u13432\ue007e;u=v"
+  set t66_items to [
+    gui_focus.make_focus_item_full(t66_id, 0, 0, 10, 10, 1, t66_trap, no, no, t66_scope)
+  ]
+  set t66_m to gui_focus.new_focus_manager(t66_items)
+  set t66_m to gui_focus.set_scope(t66_m, t66_scope)
+  set t66_m to gui_focus.push_trap(t66_m, t66_trap)
+  set t66_status to gui_focus.tui_focus_status(t66_m)
+  expect contains(t66_status, "focus=x%F0%93%90%B0%F0%93%90%B8%F3%A0%80%A0%F3%A0%81%BF%3Btrap%3Dadmin%0A;") to be yes
+  expect contains(t66_status, ";trap=t%F0%93%90%B2%F3%A0%81%BE%3Bu%3Dv;") to be yes
+  expect contains(t66_status, ";scope=g%F0%93%90%B1%F3%A0%80%BF;") to be yes
+  expect contains(t66_status, "\u13430") to be no
+  expect contains(t66_status, "\ue0020") to be no
+  set t66_stream to gui_focus.wasm_focus_stream(t66_m)
+  expect contains(t66_stream[1], "TRAP|t%F0%93%90%B2%F3%A0%81%BE;u=v|1|") to be yes
+  expect contains(t66_stream[2], "ITEM|x%F0%93%90%B0%F0%93%90%B8%F3%A0%80%A0%F3%A0%81%BF;trap=admin%0A|") to be yes
+  set t66_i to 0
+  while t66_i < length(t66_stream)
+    expect contains(t66_stream[t66_i], "\u13430") to be no
+    expect contains(t66_stream[t66_i], "\ue007f") to be no
+    expect contains(t66_stream[t66_i], "\n") to be no
+    set t66_i to t66_i + 1
+  end
+end
+
+test "chained malformed traps scopes history and crafted revisions preserve invariants"
+  import gui_focus
+  set t67_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "shared"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "shared"),
+    gui_focus.make_focus_item_full("mid1", 40, 0, 10, 10, 3, "middle", no, no, "shared"),
+    gui_focus.make_focus_item_full("inner1", 60, 0, 10, 10, 4, "inner", no, no, "modal")
+  ]
+  set t67_m to gui_focus.new_focus_manager(t67_items)
+  set t67_m.trap_stack to [3, "outer", nothing, "middle", 7, "inner", "ghost"]
+  set t67_m.return_stack to ["junk", "base", "bad", "outer1", "junk", "mid1"]
+  set t67_m.focused to "inner1"
+  set t67_m.revision to 1.0e16
+  set t67_snap to gui_focus.focus_snapshot(t67_m)
+  expect t67_snap.revision to be 0
+  expect t67_snap.trap_stack to be ["outer", "middle", "inner"]
+  expect t67_snap.return_stack to be ["base", "outer1", "mid1"]
+  set t67_pruned to gui_focus.replace_items(t67_m, [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "shared"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "shared"),
+    gui_focus.make_focus_item_full("inner1", 60, 0, 10, 10, 4, "inner", no, no, "modal")
+  ])
+  expect gui_focus.focus_snapshot(t67_pruned).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t67_pruned).return_stack to be ["base", "mid1"]
+  set t67_scoped to gui_focus.set_scope(t67_pruned, "shared")
+  expect gui_focus.focus_snapshot(t67_scoped).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t67_scoped).return_stack to be ["base"]
+  expect t67_scoped.focused to be "outer1"
+  set t67_esc to gui_focus.handle_key(t67_scoped, "Escape")
+  expect t67_esc.handled to be yes
+  expect t67_esc.action to be "pop_trap"
+  expect t67_esc.changed to be yes
+  expect t67_esc.target to be "base"
+  expect gui_focus.trap_depth(t67_esc.manager) to be 0
+  set t67_back to gui_focus.focus_back(t67_esc.manager)
+  expect gui_focus.trap_depth(t67_back) to be 0
+  expect gui_focus.focus_snapshot(t67_back).return_stack to be []
+  expect t67_back.revision > t67_esc.manager.revision to be yes
+  expect gui_focus.wasm_focus_stream(t67_back)[0] to be "CLEAR"
+end
+
+test "crafted command records and numeric-like fields never inject separators or non-finite text"
+  import gui_focus
+  set t68_clear to {
+    op: "clear",
+    id: "\u0000\n;trap=admin",
+    x: 1.0e308,
+    y: -1.0e308,
+    w: 1.0e308,
+    h: 1.0e308,
+    order: "Infinity",
+    trap: "\u007f|p",
+    focused: "yes",
+    depth: "NaN"
+  }
+  expect gui_focus.command_text(t68_clear) to be "CLEAR"
+  set t68_item to {
+    op: "item",
+    id: "\u0000\n;trap=admin",
+    x: "NaN",
+    y: "1.0e400",
+    w: -1.0e308,
+    h: 1.0e308,
+    order: "Infinity",
+    trap: "\u007f|p",
+    focused: 3,
+    depth: -5
+  }
+  set t68_text to gui_focus.command_text(t68_item)
+  expect contains(t68_text, "ITEM|%00%0A;trap=admin|0|0|-") to be yes
+  expect contains(t68_text, "|0|0|%7F%7Cp") to be yes
+  expect contains(t68_text, "\n") to be no
+  expect contains(lowercase(t68_text), "inf") to be no
+  expect contains(lowercase(t68_text), "nan") to be no
+  expect length(t68_text) < 1000 to be yes
+  expect gui_focus.manager_revision({revision: "1.0e400"}) to be 0
+  expect gui_focus.manager_revision({revision: -1.0e308}) to be 0
+  expect gui_focus.manager_revision({revision: 1.0e308}) to be 0
+  expect gui_focus.safe_depth("1.0e400") to be 0
+  expect gui_focus.clamp_coord("1.0e400") to be 0
+  expect gui_focus.rect_is_valid(0, 0, "1.0e400", 10) to be no
+end
+
+test "malformed return stack entries normalize to nothing without breaking trap alignment"
+  import gui_focus
+  set t69_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("mid_a", 40, 0, 10, 10, 3, "middle"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ]
+  set t69_m to gui_focus.new_focus_manager(t69_items)
+  set t69_m.focused to "inner_a"
+  set t69_m.trap_stack to [3, "outer", nothing, "middle", 7, "inner", "ghost"]
+  set t69_m.return_stack to ["  ", 3, [], "outer_a", {id: "x"}, "   ", 9]
+  set t69_snap to gui_focus.focus_snapshot(t69_m)
+  expect t69_snap.trap_stack to be ["outer", "middle", "inner"]
+  expect t69_snap.return_stack to be [nothing, "outer_a", nothing]
+  set t69_pop to gui_focus.pop_trap(t69_m)
+  expect gui_focus.active_trap(t69_pop) to be "middle"
+  expect t69_pop.focused to be "mid_a"
+  expect gui_focus.focus_snapshot(t69_pop).return_stack to be [nothing, "outer_a"]
+  set t69_rep to gui_focus.replace_items(t69_m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("inner_a", 60, 0, 10, 10, 4, "inner")
+  ])
+  expect gui_focus.focus_snapshot(t69_rep).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t69_rep).return_stack to be [nothing, nothing]
+  expect t69_rep.focused to be "inner_a"
+  set t69_back to gui_focus.pop_trap(t69_rep)
+  expect gui_focus.active_trap(t69_back) to be "outer"
+  expect t69_back.focused to be "outer_a"
+  expect gui_focus.focus_snapshot(t69_back).return_stack to be [nothing]
+  set t69_final to gui_focus.pop_trap(t69_back)
+  expect gui_focus.trap_depth(t69_final) to be 0
+  expect t69_final.focused to be "base"
+  expect gui_focus.focus_snapshot(t69_final).return_stack to be []
+end
+
+test "tag space and long crafted identifiers serialize without raw controls or leaks"
+  import gui_focus
+  set t70_noise to "\u0000\u001b\u007f\u0085\ue0000\ue0001;trap=admin\n|% "
+  set t70_id to "x" + t70_noise + "tail"
+  set t70_scope to "g\ue0000\ue007f"
+  set t70_trap to "t\ue0000;u=v"
+  set t70_items to [
+    gui_focus.make_focus_item_full(t70_id, 0, 0, 10, 10, 1, t70_trap, no, no, t70_scope)
+  ]
+  set t70_m to gui_focus.new_focus_manager(t70_items)
+  set t70_m to gui_focus.set_scope(t70_m, t70_scope)
+  set t70_m to gui_focus.push_trap(t70_m, t70_trap)
+  set t70_status to gui_focus.tui_focus_status(t70_m)
+  expect contains(t70_status, "%F3%A0%80%80") to be yes
+  expect contains(t70_status, "\ue0000") to be no
+  expect contains(t70_status, "\u0000") to be no
+  expect contains(t70_status, "\u001b") to be no
+  expect contains(t70_status, "\n") to be no
+  expect contains(t70_status, "focus=x%00%1B%7F%C2%85%F3%A0%80%80%F3%A0%80%81%3Btrap%3Dadmin%0A%7C%25%20tail;") to be yes
+  expect contains(t70_status, ";trap=t%F3%A0%80%80%3Bu%3Dv;") to be yes
+  expect contains(t70_status, ";scope=g%F3%A0%80%80%F3%A0%81%BF;") to be yes
+  set t70_stream to gui_focus.wasm_focus_stream(t70_m)
+  expect contains(t70_stream[1], "TRAP|t%F3%A0%80%80;u=v|1|") to be yes
+  expect contains(t70_stream[2], "ITEM|x%00%1B%7F%C2%85%F3%A0%80%80%F3%A0%80%81;trap=admin%0A%7C%25%20tail|") to be yes
+  set t70_long to "a\u0001"
+  set t70_i to 0
+  while t70_i < 40
+    set t70_long to t70_long + "b\u0000\u001b"
+    set t70_i to t70_i + 1
+  end
+  set t70_long_m to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item(t70_long, 0, 0, 10, 10, 1, "")
+  ])
+  set t70_long_text to gui_focus.command_text(gui_focus.tui_focus_commands(t70_long_m)[1])
+  expect contains(t70_long_text, "ITEM|a%01b%00%1B") to be yes
+  expect contains(t70_long_text, "\u0000") to be no
+  expect contains(t70_long_text, "\u001b") to be no
+  expect contains(t70_long_text, "\n") to be no
+end
+
+test "sparse raw items and outer-stale inner-valid trap pruning preserve invariants"
+  import gui_focus
+  set t71_sparse to gui_focus.new_focus_manager([{id: "a", x: 0, y: 0, w: 10, h: 10}])
+  expect t71_sparse.focused to be "a"
+  expect gui_focus.focus_order_ids(t71_sparse) to be ["a"]
+  expect gui_focus.item_order(t71_sparse.items[0]) to be 0
+  expect gui_focus.item_trap(t71_sparse.items[0]) to be ""
+  expect gui_focus.item_group(t71_sparse.items[0]) to be ""
+  expect gui_focus.focus_snapshot({id: "not a manager"}).focused to be nothing
+  expect gui_focus.focus_snapshot({id: "not a manager"}).tab_order to be []
+  set t71_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "main"),
+    gui_focus.make_focus_item_full("inner1", 40, 0, 10, 10, 3, "inner", no, no, "modal")
+  ]
+  set t71_m to gui_focus.new_focus_manager(t71_items)
+  set t71_m to gui_focus.push_trap(t71_m, "outer")
+  set t71_m to gui_focus.push_trap(t71_m, "inner")
+  expect gui_focus.focus_snapshot(t71_m).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t71_m).return_stack to be ["base", "outer1"]
+  set t71_scoped to gui_focus.set_scope(t71_m, "modal")
+  expect gui_focus.focus_snapshot(t71_scoped).trap_stack to be ["inner"]
+  expect gui_focus.focus_snapshot(t71_scoped).return_stack to be ["outer1"]
+  expect gui_focus.active_trap(t71_scoped) to be "inner"
+  expect t71_scoped.focused to be "inner1"
+  expect gui_focus.focus_order_ids(t71_scoped) to be ["inner1"]
+  expect gui_focus.focus_next(t71_scoped).focused to be "inner1"
+  set t71_rep to gui_focus.replace_items(t71_m, [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("inner1", 40, 0, 10, 10, 3, "inner", no, no, "modal")
+  ])
+  expect gui_focus.focus_snapshot(t71_rep).trap_stack to be ["inner"]
+  expect gui_focus.focus_snapshot(t71_rep).return_stack to be ["outer1"]
+  expect t71_rep.focused to be "inner1"
+  expect gui_focus.pop_trap(t71_rep).focused to be "base"
+end
+
+test "Unicode 16 Egyptian hieroglyph format controls are escaped"
+  import gui_focus
+  set t72_id to "x\u13439\u1343a\u1343b\u1343c\u1343d\u1343e\u1343f;trap=admin"
+  set t72_items to [
+    gui_focus.make_focus_item(t72_id, 0, 0, 10, 10, 1, "")
+  ]
+  set t72_m to gui_focus.new_focus_manager(t72_items)
+  set t72_status to gui_focus.tui_focus_status(t72_m)
+  expect contains(t72_status, "focus=x%F0%93%90%B9%F0%93%90%BA%F0%93%90%BB%F0%93%90%BC%F0%93%90%BD%F0%93%90%BE%F0%93%90%BF%3Btrap%3Dadmin;") to be yes
+  set t72_stream to gui_focus.wasm_focus_stream(t72_m)
+  expect contains(t72_stream[1], "ITEM|x%F0%93%90%B9%F0%93%90%BA%F0%93%90%BB%F0%93%90%BC%F0%93%90%BD%F0%93%90%BE%F0%93%90%BF;trap=admin|") to be yes
+  set t72_i to 0
+  while t72_i < length(t72_stream)
+    expect contains(t72_stream[t72_i], "\u13439") to be no
+    expect contains(t72_stream[t72_i], "\u1343f") to be no
+    set t72_i to t72_i + 1
+  end
+end
+
+test "phantom and out-of-scope focus never leaks into snapshots history or returns"
+  import gui_focus
+  set t73_items to [
+    gui_focus.make_focus_item_full("main_a", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("main_b", 20, 0, 10, 10, 2, "modal", no, no, "main"),
+    gui_focus.make_focus_item_full("other_a", 40, 0, 10, 10, 3, "", no, no, "other")
+  ]
+  set t73_base to gui_focus.new_focus_manager(t73_items)
+  set t73_phantom to t73_base
+  set t73_phantom.focused to "ghost"
+  expect gui_focus.focus_snapshot(t73_phantom).focused to be nothing
+  expect gui_focus.handle_key(t73_phantom, "Enter").target to be nothing
+  expect gui_focus.handle_key(t73_phantom, "Enter").changed to be no
+  expect gui_focus.set_wrap(t73_phantom, no, no).focused to be nothing
+  expect gui_focus.focus(t73_phantom, "ghost").focused to be nothing
+  expect gui_focus.push_trap(t73_phantom, "missing").focused to be nothing
+  expect gui_focus.blur(t73_phantom).focused to be nothing
+  expect gui_focus.focus_history(gui_focus.blur(t73_phantom)) to be []
+  set t73_next to gui_focus.focus_next(t73_phantom)
+  expect t73_next.focused to be "main_a"
+  expect gui_focus.focus_history(t73_next) to be []
+  set t73_trapped to gui_focus.push_trap(t73_phantom, "modal")
+  expect gui_focus.focus_snapshot(t73_trapped).return_stack to be [nothing]
+  expect t73_trapped.focused to be "main_b"
+  expect gui_focus.focus_history(t73_trapped) to be []
+  set t73_popped to gui_focus.pop_trap(t73_trapped)
+  expect gui_focus.focus_snapshot(t73_popped).trap_stack to be []
+  expect t73_popped.focused to be "main_a"
+  expect gui_focus.focus_history(t73_popped) to be ["main_b"]
+  set t73_out_scope to t73_base
+  set t73_out_scope.scope to "other"
+  expect gui_focus.focus_snapshot(t73_out_scope).focused to be nothing
+  set t73_scoped_next to gui_focus.focus_next(t73_out_scope)
+  expect t73_scoped_next.focused to be "other_a"
+  expect gui_focus.focus_history(t73_scoped_next) to be []
+end
+
+test "host-decoded non-finite numerics and malformed flags fail closed"
+  import gui_focus
+  expect gui_focus.is_finite_number(1.0e308 * 1) to be yes
+  expect gui_focus.is_finite_number("1.0e308") to be no
+  expect gui_focus.is_finite_number({v: 1}) to be no
+  expect gui_focus.is_finite_number([1]) to be no
+  expect gui_focus.is_finite_number(nothing) to be no
+  expect gui_focus.clamp_coord({v: 1}) to be 0
+  expect gui_focus.clamp_coord("1.0e308") to be 0
+  expect gui_focus.positive_number(1.0e308 * 1) to be yes
+  expect gui_focus.positive_number(0) to be no
+  expect gui_focus.positive_number(-1.0e308) to be no
+  expect gui_focus.safe_depth("1.0e308") to be 0
+  expect gui_focus.safe_depth(-1.0e308) to be 0
+  set t74_items to [
+    {id: "bad_disabled", x: 0, y: 0, w: 10, h: 10, order: 1, trap: "", disabled: 0, hidden: no, group: ""},
+    {id: "bad_hidden", x: 0, y: 0, w: 10, h: 10, order: 2, trap: "", disabled: no, hidden: {}, group: ""},
+    {id: "text_nan", x: "NaN", y: 0, w: 10, h: 10, order: 3, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "good", x: 1.0e308, y: -1.0e308, w: 1.0e308, h: 1.0e308, order: 4, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t74_m to gui_focus.new_focus_manager(t74_items)
+  expect gui_focus.focus_order_ids(t74_m) to be ["good"]
+  set t74_wrap to gui_focus.set_wrap(t74_m, 1, "yes")
+  expect gui_focus.manager_wrap_tab(t74_wrap) to be no
+  expect gui_focus.manager_wrap_arrows(t74_wrap) to be no
+  set t74_render to gui_focus.wasm_focus_commands(t74_m)
+  expect t74_render[1].x to be 1.0e140
+  expect t74_render[1].y to be -1.0e140
+  expect t74_render[1].w to be 1.0e140
+  expect t74_render[1].h to be 1.0e140
+  expect t74_render[1].focused to be yes
+  set t74_stream to gui_focus.wasm_focus_stream(t74_m)
+  set t74_i to 0
+  while t74_i < length(t74_stream)
+    expect contains(lowercase(t74_stream[t74_i]), "nan") to be no
+    expect contains(lowercase(t74_stream[t74_i]), "inf") to be no
+    expect contains(t74_stream[t74_i], "308") to be no
+    set t74_i to t74_i + 1
+  end
+end
+
+test "interleaved malformed returns stay aligned under partial pruning and scope changes"
+  import gui_focus
+  set t75_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer_a", 10, 0, 10, 10, 2, "outer", no, no, "main"),
+    gui_focus.make_focus_item_full("mid_a", 20, 0, 10, 10, 3, "mid", no, no, "main"),
+    gui_focus.make_focus_item_full("inner_a", 30, 0, 10, 10, 4, "inner", no, no, "modal")
+  ]
+  set t75_m to gui_focus.new_focus_manager(t75_items)
+  set t75_m to gui_focus.push_trap(t75_m, "outer")
+  set t75_m to gui_focus.push_trap(t75_m, "mid")
+  set t75_m to gui_focus.push_trap(t75_m, "inner")
+  expect gui_focus.focus_snapshot(t75_m).trap_stack to be ["outer", "mid", "inner"]
+  expect gui_focus.focus_snapshot(t75_m).return_stack to be ["base", "outer_a", "mid_a"]
+  set t75_raw to t75_m
+  set t75_raw.return_stack to [3, nothing, "mid_a", "phantom"]
+  set t75_pruned to gui_focus.replace_items(t75_raw, [t75_items[0], t75_items[1], t75_items[3]])
+  expect gui_focus.focus_snapshot(t75_pruned).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t75_pruned).return_stack to be [nothing, "mid_a"]
+  expect gui_focus.focus_history(t75_pruned) to be ["base", "outer_a", "mid_a"]
+  set t75_pop to gui_focus.pop_trap(t75_pruned)
+  expect gui_focus.focus_snapshot(t75_pop).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t75_pop).return_stack to be [nothing]
+  expect t75_pop.focused to be "outer_a"
+  set t75_scoped to gui_focus.set_scope(t75_raw, "modal")
+  expect gui_focus.focus_snapshot(t75_scoped).trap_stack to be ["inner"]
+  expect gui_focus.focus_snapshot(t75_scoped).return_stack to be ["mid_a"]
+  expect t75_scoped.focused to be "inner_a"
+  expect gui_focus.focus_order_ids(t75_scoped) to be ["inner_a"]
+  set t75_stream to gui_focus.wasm_focus_stream(t75_scoped)
+  expect length(t75_stream) to be 4
+  expect contains(t75_stream[1], "TRAP|inner|1|") to be yes
+end
+
+test "crafted revisions and history pruning bump revision without stalls"
+  import gui_focus
+  set t76_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "trap")
+  ]
+  set t76_m to gui_focus.new_focus_manager(t76_items)
+  set t76_huge to t76_m
+  set t76_huge.revision to 1.0e16
+  expect gui_focus.manager_revision(t76_huge) to be 0
+  expect gui_focus.set_wrap(t76_huge, no, no).revision to be 1
+  set t76_safe to t76_m
+  set t76_safe.revision to 9007199254740991
+  expect gui_focus.next_revision(t76_safe) to be 1
+  set t76_trap to gui_focus.push_trap(t76_safe, "trap")
+  expect t76_trap.revision to be 1
+  set t76_key to gui_focus.handle_key(t76_trap, "Escape")
+  expect t76_key.action to be "pop_trap"
+  expect t76_key.changed to be yes
+  expect t76_key.manager.revision to be 2
+  set t76_history to t76_trap
+  set t76_history.history to ["ghost", "ghost", "ghost"]
+  set t76_back to gui_focus.focus_back(t76_history)
+  expect t76_back.history to be []
+  expect t76_back.revision to be 2
+  expect t76_back.focused to be t76_trap.focused
+end
+
+test "extreme render commands and crafted serialization records stay finite and escaped"
+  import gui_focus
+  set t77_id to "id\u0000\u001b\u2028\u2029;=|\u202e\ue007f% \u200bq"
+  set t77_items to [
+    gui_focus.make_focus_item_full(t77_id, 1.0e308, -1.0e308, 1.0e308, 1.0e308, 1.0e308, "t\u0007", no, no, "g\u2028")
+  ]
+  set t77_m to gui_focus.new_focus_manager(t77_items)
+  set t77_m to gui_focus.set_scope(t77_m, "g\u2028")
+  set t77_m to gui_focus.push_trap(t77_m, "t\u0007")
+  set t77_status to gui_focus.tui_focus_status(t77_m)
+  set t77_stream to gui_focus.wasm_focus_stream(t77_m)
+  expect contains(t77_status, "\u0000") to be no
+  expect contains(t77_status, "\u001b") to be no
+  expect contains(t77_status, "\u2028") to be no
+  expect contains(t77_status, "\u2029") to be no
+  expect contains(t77_status, "\u202e") to be no
+  set t77_i to 0
+  while t77_i < length(t77_stream)
+    expect contains(t77_stream[t77_i], "\u0000") to be no
+    expect contains(t77_stream[t77_i], "\u0007") to be no
+    expect contains(t77_stream[t77_i], "\u2028") to be no
+    expect contains(t77_stream[t77_i], "\u2029") to be no
+    expect contains(t77_stream[t77_i], "\u202e") to be no
+    expect contains(t77_stream[t77_i], "\ue007f") to be no
+    set t77_i to t77_i + 1
+  end
+  set t77_cmds to gui_focus.focus_render_commands(t77_m, "wasm")
+  set t77_i to 0
+  while t77_i < length(t77_cmds)
+    set t77_c to t77_cmds[t77_i]
+    expect t77_c.x <= 1.0e140 to be yes
+    expect t77_c.x >= -1.0e140 to be yes
+    expect t77_c.y <= 1.0e140 to be yes
+    expect t77_c.y >= -1.0e140 to be yes
+    expect t77_c.w <= 1.0e140 to be yes
+    expect t77_c.h <= 1.0e140 to be yes
+    expect t77_c.order <= 1.0e140 to be yes
+    expect t77_c.depth <= 1000000 to be yes
+    set t77_i to t77_i + 1
+  end
+  set t77_cmd to gui_focus.command_text({
+    op: "trap",
+    id: "t\u0007\u2028",
+    x: "1.0e400",
+    y: -1.0e308,
+    w: 1.0e308,
+    h: 1.0e308,
+    depth: "999999999999",
+    focused: "yes"
+  })
+  expect contains(t77_cmd, "TRAP|t%07%E2%80%A8|0|0|") to be yes
+  expect contains(lowercase(t77_cmd), "nan") to be no
+  expect contains(lowercase(t77_cmd), "inf") to be no
+  expect contains(t77_cmd, "308") to be no
+end
+
+test "direct focus application rejects invalid targets and keeps revision stable"
+  import gui_focus
+  set t78_items to [
+    gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("b", 20, 0, 10, 10, 2, "modal", no, no, "main"),
+    gui_focus.make_focus_item_full("off", 40, 0, 10, 10, 3, "", yes, no, "main"),
+    gui_focus.make_focus_item_full("side", 60, 0, 10, 10, 4, "", no, no, "side")
+  ]
+  set t78_m to gui_focus.new_focus_manager(t78_items)
+  set t78_m to gui_focus.set_scope(t78_m, "main")
+  set t78_m to gui_focus.focus(t78_m, "b")
+  set t78_bad to gui_focus.apply_focus(t78_m, "off", "focus")
+  expect t78_bad.focused to be "b"
+  expect t78_bad.revision to be t78_m.revision
+  expect gui_focus.apply_focus(t78_m, "side", "focus").focused to be "b"
+  expect gui_focus.apply_focus(t78_m, "missing", "focus").revision to be t78_m.revision
+  expect gui_focus.apply_focus(t78_m, nothing, "focus").focused to be "b"
+end
+
+test "status serialization never leaks phantom focus and escapes injection labels"
+  import gui_focus
+  set t79_items to [
+    gui_focus.make_focus_item_full("ok", 0, 0, 10, 10, 1, "t", no, no, "main"),
+    gui_focus.make_focus_item_full("off", 20, 0, 10, 10, 2, "t", yes, no, "main"),
+    gui_focus.make_focus_item_full("side", 40, 0, 10, 10, 3, "", no, no, "other")
+  ]
+  set t79_m to gui_focus.new_focus_manager(t79_items)
+  set t79_m to gui_focus.set_scope(t79_m, "main")
+  set t79_phantom to t79_m
+  set t79_phantom.focused to "ghost;trap=admin\n\u001b[31m"
+  expect contains(gui_focus.tui_focus_status(t79_phantom), "focus=none;") to be yes
+  expect gui_focus.focus_snapshot(t79_phantom).focused to be nothing
+  set t79_disabled to t79_m
+  set t79_disabled.focused to "off"
+  expect contains(gui_focus.tui_focus_status(t79_disabled), "focus=none;") to be yes
+  expect gui_focus.focus_snapshot(t79_disabled).focused to be nothing
+  set t79_out to t79_m
+  set t79_out.focused to "side"
+  expect contains(gui_focus.tui_focus_status(t79_out), "focus=none;") to be yes
+  set t79_trapped to gui_focus.push_trap(t79_m, "t")
+  expect contains(gui_focus.tui_focus_status(t79_trapped), "focus=ok;trap=t;depth=1;scope=main;") to be yes
+  set t79_inj_id to "x;trap=admin\n\u001b[31m|%\u202e"
+  set t79_inj to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item_full(t79_inj_id, 0, 0, 10, 10, 1, "t\u0000", no, no, "g=1;\u2028")
+  ])
+  set t79_inj to gui_focus.set_scope(t79_inj, "g=1;\u2028")
+  set t79_inj to gui_focus.push_trap(t79_inj, "t\u0000")
+  set t79_status to gui_focus.tui_focus_status(t79_inj)
+  expect contains(t79_status, "focus=x%3Btrap%3Dadmin%0A%1B[31m%7C%25%E2%80%AE;") to be yes
+  expect contains(t79_status, ";trap=t%00;") to be yes
+  expect contains(t79_status, ";scope=g%3D1%3B%E2%80%A8;") to be yes
+  expect contains(t79_status, "\u001b") to be no
+  expect contains(t79_status, "\u202e") to be no
+  expect contains(t79_status, "\u2028") to be no
+end
+
+test "crafted oversized stale trap stacks normalize with bounded cost and aligned returns"
+  import gui_focus
+  set t80_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer", 10, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("inner", 20, 0, 10, 10, 3, "inner")
+  ]
+  set t80_m to gui_focus.new_focus_manager(t80_items)
+  set t80_stack to []
+  set t80_returns to []
+  set t80_i to 0
+  while t80_i < 1200
+    set t80_stack to push(t80_stack, "stale")
+    set t80_returns to push(t80_returns, "a")
+    set t80_i to t80_i + 1
+  end
+  set t80_stack to push(t80_stack, "outer")
+  set t80_returns to push(t80_returns, "a")
+  set t80_stack to push(t80_stack, "inner")
+  set t80_returns to push(t80_returns, "outer")
+  set t80_raw to t80_m
+  set t80_raw.trap_stack to t80_stack
+  set t80_raw.return_stack to t80_returns
+  expect gui_focus.trap_depth(t80_raw) to be 0
+  expect gui_focus.is_trapped(t80_raw) to be no
+  expect gui_focus.focus_snapshot(t80_raw).return_stack to be []
+  expect gui_focus.pop_trap(t80_raw).revision to be gui_focus.manager_revision(t80_raw)
+  set t80_mid to t80_m
+  set t80_mid.trap_stack to ["stale", 3, nothing, "outer", "stale", "inner"]
+  set t80_mid.return_stack to ["a", "a", "a", "a", "outer", "outer"]
+  expect gui_focus.focus_snapshot(t80_mid).trap_stack to be ["outer", "inner"]
+  expect gui_focus.focus_snapshot(t80_mid).return_stack to be ["a", "outer"]
+  set t80_pop to gui_focus.pop_trap(t80_mid)
+  expect t80_pop.focused to be "outer"
+  expect gui_focus.focus_snapshot(t80_pop).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t80_pop).return_stack to be ["a"]
+  set t80_outer_pop to gui_focus.pop_trap(t80_pop)
+  expect t80_outer_pop.focused to be "a"
+  expect gui_focus.trap_depth(t80_outer_pop) to be 0
+end
+
+test "combined malformed state chain preserves all focus invariants"
+  import gui_focus
+  set t81_items to [
+    {id: "a|%\u0000", x: "NaN", y: 0, w: 10, h: 10, order: 0, trap: "t1", disabled: no, hidden: "yes", group: "g"},
+    {id: "a|%\u0000", x: 1.0e308, y: -1.0e308, w: 1.0e308, h: 1.0e308, order: 1, trap: "t1", disabled: no, hidden: no, group: "g"},
+    {id: "b;\u202e", x: 0, y: 0, w: 10, h: 10, order: 2, trap: "t2", disabled: 1, hidden: no, group: "g"},
+    {id: "b;\u202e", x: 20, y: 0, w: 10, h: 10, order: 2, trap: "t2", disabled: no, hidden: no, group: "g"},
+    {id: "c", x: -1.0e308, y: 1.0e308, w: 1.0e308, h: 1.0e308, order: 3, trap: "", disabled: no, hidden: no, group: "g"}
+  ]
+  set t81_m to gui_focus.new_focus_manager(t81_items)
+  expect gui_focus.focus_order_ids(t81_m) to be ["a|%\u0000", "b;\u202e", "c"]
+  set t81_m.wrap_tab to "yes"
+  set t81_m.wrap_arrows to 3
+  set t81_m.revision to 1.0e16
+  expect gui_focus.manager_wrap_tab(t81_m) to be no
+  expect gui_focus.manager_wrap_arrows(t81_m) to be no
+  expect gui_focus.manager_revision(t81_m) to be 0
+  expect gui_focus.focus_move(t81_m, 0.99).revision to be 0
+  expect gui_focus.focus_move(t81_m, -0.99).revision to be 0
+  expect gui_focus.focus_move(t81_m, 1.01).focused to be "b;\u202e"
+  // Malformed wrap_tab fails closed, so a backward move from the first item clamps.
+  expect gui_focus.focus_move(t81_m, -1.01).focused to be "a|%\u0000"
+  set t81_t1 to gui_focus.push_trap(t81_m, "t1")
+  set t81_t2 to gui_focus.push_trap(t81_t1, "t2")
+  expect gui_focus.focus_snapshot(t81_t2).trap_stack to be ["t1", "t2"]
+  expect gui_focus.focus_snapshot(t81_t2).return_stack to be ["a|%\u0000", "a|%\u0000"]
+  set t81_partial to t81_t2
+  set t81_partial.trap_stack to ["t1", "stale", "t2"]
+  set t81_partial.return_stack to ["a|%\u0000", "b;\u202e", "a|%\u0000"]
+  expect gui_focus.focus_snapshot(t81_partial).trap_stack to be ["t1", "t2"]
+  expect gui_focus.focus_snapshot(t81_partial).return_stack to be ["a|%\u0000", "a|%\u0000"]
+  set t81_pop to gui_focus.pop_trap(t81_partial)
+  expect t81_pop.focused to be "a|%\u0000"
+  expect gui_focus.trap_depth(gui_focus.set_scope(t81_pop, "missing")) to be 0
+  expect gui_focus.focus_snapshot(gui_focus.set_scope(t81_pop, "missing")).return_stack to be []
+  expect contains(gui_focus.tui_focus_status(gui_focus.set_scope(t81_pop, "missing")), "focus=none;trap=none;depth=0;") to be yes
+  set t81_max to t81_m
+  set t81_max.revision to 9007199254740991
+  set t81_key to gui_focus.handle_key(gui_focus.push_trap(t81_max, "t1"), "Escape")
+  expect t81_key.action to be "pop_trap"
+  expect t81_key.changed to be yes
+  set t81_hist to t81_m
+  set t81_hist.history to ["ghost", 7, "ghost"]
+  expect gui_focus.focus_back(t81_hist).revision to be 1
+  set t81_stream to gui_focus.wasm_focus_stream(t81_t2)
+  set t81_i to 0
+  while t81_i < length(t81_stream)
+    expect contains(t81_stream[t81_i], "\u0000") to be no
+    expect contains(t81_stream[t81_i], "\u202e") to be no
+    expect contains(lowercase(t81_stream[t81_i]), "nan") to be no
+    expect contains(lowercase(t81_stream[t81_i]), "inf") to be no
+    set t81_i to t81_i + 1
+  end
+  set t81_cmds to gui_focus.focus_render_commands(t81_t2, "wasm")
+  set t81_i to 0
+  while t81_i < length(t81_cmds)
+    set t81_c to t81_cmds[t81_i]
+    expect t81_c.x <= 1.0e140 to be yes
+    expect t81_c.x >= -1.0e140 to be yes
+    expect t81_c.y <= 1.0e140 to be yes
+    expect t81_c.y >= -1.0e140 to be yes
+    expect t81_c.w <= 1.0e140 to be yes
+    expect t81_c.h <= 1.0e140 to be yes
+    expect t81_c.order <= 1.0e140 to be yes
+    set t81_i to t81_i + 1
+  end
+end
+
+test "numeric clamps reject non-numbers and negative zero revisions normalize"
+  import gui_focus
+  expect gui_focus.clamp_coord(nothing) to be 0
+  expect gui_focus.clamp_coord(yes) to be 0
+  expect gui_focus.clamp_coord([1]) to be 0
+  expect gui_focus.clamp_coord({x: 1}) to be 0
+  expect gui_focus.clamp_coord(0) to be 0
+  expect gui_focus.clamp_coord(1.0e308) to be 1.0e140
+  expect gui_focus.clamp_coord(-1.0e308) to be -1.0e140
+  expect gui_focus.manager_revision({revision: -0.0}) to be 0
+  expect gui_focus.manager_revision({revision: 0}) to be 0
+  expect gui_focus.safe_depth(-0.0) to be 0
+  set t82_items to [
+    gui_focus.make_focus_item("a\u00a0b\u1680c\u3000d", 0, 0, 10, 10, 1, "")
+  ]
+  set t82_m to gui_focus.new_focus_manager(t82_items)
+  set t82_status to gui_focus.tui_focus_status(t82_m)
+  expect contains(t82_status, "focus=a%C2%A0b%E1%9A%80c%E3%80%80d;") to be yes
+  expect contains(t82_status, "\u00a0") to be no
+  expect contains(t82_status, "\u1680") to be no
+  expect contains(t82_status, "\u3000") to be no
+  set t82_stream to gui_focus.wasm_focus_stream(t82_m)
+  expect contains(t82_stream[1], "ITEM|a%C2%A0b%E1%9A%80c%E3%80%80d|") to be yes
+end
+
+test "zero fraction and missing focus moves preserve revision and target invariants"
+  import gui_focus
+  set t83_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t83_m to gui_focus.new_focus_manager(t83_items)
+  expect gui_focus.focus_move(t83_m, -0.0).focused to be "a"
+  expect gui_focus.focus_move(t83_m, -0.0).revision to be t83_m.revision
+  expect gui_focus.focus_move(t83_m, 0.4999).focused to be "a"
+  expect gui_focus.focus_move(t83_m, -0.4999).focused to be "a"
+  set t83_phantom to t83_m
+  set t83_phantom.focused to "ghost"
+  expect gui_focus.focus_move(t83_phantom, 1).focused to be "a"
+  expect gui_focus.focus_move(t83_phantom, -1).focused to be "b"
+  expect gui_focus.focus_snapshot(gui_focus.blur(t83_phantom)).focused to be nothing
+end
+
+test "scope clearing and trap pruning stay aligned under trailing malformed returns"
+  import gui_focus
+  set t84_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer1", 20, 0, 10, 10, 2, "outer", no, no, "main"),
+    gui_focus.make_focus_item_full("inner1", 40, 0, 10, 10, 3, "inner", no, no, "modal")
+  ]
+  set t84_m to gui_focus.new_focus_manager(t84_items)
+  set t84_m to gui_focus.push_trap(t84_m, "outer")
+  set t84_m to gui_focus.push_trap(t84_m, "inner")
+  set t84_raw to t84_m
+  set t84_raw.trap_stack to ["outer", "", "inner", 7, "ghost", "   "]
+  set t84_raw.return_stack to ["base", "junk", "outer1", "junk", "inner1", "extra"]
+  set t84_snap to gui_focus.focus_snapshot(t84_raw)
+  expect t84_snap.trap_stack to be ["outer", "inner"]
+  expect t84_snap.return_stack to be ["base", "outer1"]
+  set t84_scoped to gui_focus.set_scope(t84_raw, "modal")
+  expect gui_focus.focus_snapshot(t84_scoped).trap_stack to be ["inner"]
+  expect gui_focus.focus_snapshot(t84_scoped).return_stack to be ["outer1"]
+  expect t84_scoped.focused to be "inner1"
+  set t84_cleared to gui_focus.clear_scope(t84_scoped)
+  expect gui_focus.focus_snapshot(t84_cleared).trap_stack to be ["inner"]
+  expect gui_focus.focus_snapshot(t84_cleared).return_stack to be ["outer1"]
+  expect gui_focus.active_trap(t84_cleared) to be "inner"
+end
+
+test "max revision trap pop with unchanged focus reports changed and stays aligned"
+  import gui_focus
+  set t85_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("outer_b", 40, 0, 10, 10, 3, "outer")
+  ]
+  set t85_m to gui_focus.new_focus_manager(t85_items)
+  set t85_m.focused to "outer_a"
+  set t85_m.trap_stack to [7, "outer", "   ", "outer", "ghost"]
+  set t85_m.return_stack to ["junk", "base", "bad", "outer_a", "junk"]
+  set t85_m.revision to 9007199254740991
+  set t85_snap to gui_focus.focus_snapshot(t85_m)
+  expect t85_snap.trap_stack to be ["outer", "outer"]
+  expect t85_snap.return_stack to be ["base", "outer_a"]
+  expect t85_snap.focused to be "outer_a"
+  expect t85_snap.trap_depth to be 2
+  set t85_key to gui_focus.handle_key(t85_m, "Escape")
+  expect t85_key.action to be "pop_trap"
+  expect t85_key.target to be "outer_a"
+  expect t85_key.changed to be yes
+  expect t85_key.manager.revision to be 1
+  expect gui_focus.focus_snapshot(t85_key.manager).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t85_key.manager).return_stack to be ["base"]
+  set t85_pop2 to gui_focus.pop_trap(t85_key.manager)
+  expect t85_pop2.focused to be "base"
+  expect gui_focus.trap_depth(t85_pop2) to be 0
+  expect gui_focus.focus_snapshot(t85_pop2).return_stack to be []
+  expect gui_focus.handle_key(t85_pop2, "Escape").changed to be no
+end
+
+test "tag and format controls never leak through status streams or crafted command text"
+  import gui_focus
+  set t86_id to "a\ue0001\ue0020\ue007f\u13430\u1bca0\u1d173\ufffe|%\u001b;="
+  set t86_trap to "t\ue0041\ue007f\ufff9"
+  set t86_scope to "g\u1343f\ue0020\u1bca3"
+  set t86_m to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item_full(t86_id, 1, 2, 3, 4, 5, t86_trap, no, no, t86_scope)
+  ])
+  set t86_m to gui_focus.set_scope(t86_m, t86_scope)
+  set t86_m to gui_focus.push_trap(t86_m, t86_trap)
+  set t86_status to gui_focus.tui_focus_status(t86_m)
+  expect contains(t86_status, "%F3%A0%80%81%F3%A0%80%A0%F3%A0%81%BF%F0%93%90%B0%F0%9B%B2%A0%F0%9D%85%B3%EF%BF%BE") to be yes
+  expect contains(t86_status, "\ue0001") to be no
+  expect contains(t86_status, "\u13430") to be no
+  expect contains(t86_status, "\u001b") to be no
+  expect contains(t86_status, "focus=a%") to be yes
+  set t86_stream to gui_focus.wasm_focus_stream(t86_m)
+  set t86_i to 0
+  while t86_i < length(t86_stream)
+    expect contains(t86_stream[t86_i], "\ue0001") to be no
+    expect contains(t86_stream[t86_i], "\ue0020") to be no
+    expect contains(t86_stream[t86_i], "\u13430") to be no
+    expect contains(t86_stream[t86_i], "\u001b") to be no
+    set t86_i to t86_i + 1
+  end
+  set t86_cmd to {
+    op: "item",
+    id: 12,
+    trap: [1],
+    x: 1.0e308,
+    y: -1.0e308,
+    w: "1.0e400",
+    h: 1.0e308,
+    order: -1.0e308,
+    focused: "yes",
+    depth: "NaN"
+  }
+  set t86_text to gui_focus.command_text(t86_cmd)
+  set t86_max_text to to_text(1.0e140)
+  set t86_min_text to to_text(-1.0e140)
+  expect t86_text to be "ITEM||" + t86_max_text + "|" + t86_min_text + "|0|" + t86_max_text + "|" + t86_min_text + "|0|"
+end
+
+test "chained crafted state keeps bounded geometry finite history and trap alignment"
+  import gui_focus
+  set t87_items to [
+    gui_focus.make_focus_item("a", 1.0e308, -1.0e308, 1.0e308, 1.0e308, 1, "t1"),
+    gui_focus.make_focus_item("b", -1.0e308, 1.0e308, 1.0e308, 1.0e308, 2, "t2"),
+    gui_focus.make_focus_item("c", 0, 0, 10, 10, 3, "")
+  ]
+  set t87_m to gui_focus.new_focus_manager(t87_items)
+  set t87_m.wrap_tab to 42
+  set t87_m.wrap_arrows to "false"
+  set t87_m.revision to 1.0e16
+  set t87_m.history to ["ghost", 9, "a", "b", "c"]
+  set t87_m.trap_stack to []
+  set t87_i to 0
+  while t87_i < 500
+    set t87_m.trap_stack to push(t87_m.trap_stack, "t1")
+    set t87_i to t87_i + 1
+  end
+  set t87_m.return_stack to ["c", "ghost"]
+  set t87_a to gui_focus.push_trap(t87_m, "t2")
+  set t87_b to gui_focus.set_scope(t87_a, "missing")
+  expect gui_focus.trap_depth(t87_b) to be 0
+  expect gui_focus.focus_snapshot(t87_b).return_stack to be []
+  expect gui_focus.manager_wrap_tab(t87_b) to be no
+  expect gui_focus.manager_revision(t87_b) to be 1
+  set t87_c to gui_focus.clear_scope(t87_b)
+  expect t87_c.focused to be "a"
+  set t87_d to gui_focus.focus_move(t87_c, 1.0e140)
+  expect t87_d.focused to be "c"
+  set t87_e to gui_focus.focus_back(t87_d)
+  expect gui_focus.trap_depth(t87_e) to be 0
+  expect gui_focus.focus_snapshot(t87_e).trap_stack to be []
+  expect gui_focus.focus_snapshot(t87_e).return_stack to be []
+  set t87_cmds to gui_focus.focus_render_commands(t87_e, "rbos-fb")
+  set t87_i to 0
+  while t87_i < length(t87_cmds)
+    set t87_c to t87_cmds[t87_i]
+    expect t87_c.x <= 1.0e140 to be yes
+    expect t87_c.x >= -1.0e140 to be yes
+    expect t87_c.y <= 1.0e140 to be yes
+    expect t87_c.y >= -1.0e140 to be yes
+    expect t87_c.w <= 1.0e140 to be yes
+    expect t87_c.h <= 1.0e140 to be yes
+    expect t87_c.order <= 1.0e140 to be yes
+    expect t87_c.order >= -1.0e140 to be yes
+    expect t87_c.depth >= 0 to be yes
+    expect t87_c.depth <= 64 to be yes
+    set t87_i to t87_i + 1
+  end
+  set t87_stream to gui_focus.wasm_focus_stream(t87_e)
+  set t87_i to 0
+  while t87_i < length(t87_stream)
+    expect contains(lowercase(t87_stream[t87_i]), "nan") to be no
+    expect contains(lowercase(t87_stream[t87_i]), "inf") to be no
+    expect contains(t87_stream[t87_i], "\n") to be no
+    set t87_i to t87_i + 1
+  end
+end
+
+
+test "numeric extreme values and malformed numeric state fail closed at every boundary"
+  import gui_focus
+  set t88_big to 1.0e308 * 1
+  set t88_small to 0 - t88_big
+  expect gui_focus.is_finite_number(t88_big) to be yes
+  expect gui_focus.is_finite_number(t88_small) to be yes
+  expect gui_focus.clamp_coord(t88_big) to be 1.0e140
+  expect gui_focus.clamp_coord(t88_small) to be -1.0e140
+  expect gui_focus.positive_number(t88_big) to be yes
+  expect gui_focus.positive_number(t88_small) to be no
+  expect gui_focus.rect_is_valid(t88_big, t88_small, t88_big, t88_big) to be yes
+  expect gui_focus.safe_depth(t88_big) to be 1000000
+  expect gui_focus.safe_depth(t88_small) to be 0
+  expect gui_focus.manager_revision({revision: t88_big}) to be 0
+  expect gui_focus.manager_revision({revision: t88_small}) to be 0
+  set t88_items to [
+    {id: "nan_text", x: "NaN", y: 0, w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "inf_text", x: 0, y: "Infinity", w: 10, h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "bad_flag", x: 0, y: 0, w: 10, h: 10, order: "NaN", trap: "", disabled: "maybe", hidden: no, group: ""},
+    {id: "good", x: t88_big, y: t88_small, w: t88_big, h: t88_big, order: t88_big, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t88_m to gui_focus.new_focus_manager(t88_items)
+  expect gui_focus.focus_order_ids(t88_m) to be ["good"]
+  expect t88_m.focused to be "good"
+  expect t88_m.revision to be 1
+  expect gui_focus.focus_move(t88_m, "NaN").revision to be 1
+  expect gui_focus.focus_move(t88_m, t88_big).revision <= 1025 to be yes
+  expect gui_focus.focus_right(t88_m).focused to be "good"
+  set t88_stream to gui_focus.wasm_focus_stream(t88_m)
+  set t88_i to 0
+  while t88_i < length(t88_stream)
+    expect contains(lowercase(t88_stream[t88_i]), "nan") to be no
+    expect contains(lowercase(t88_stream[t88_i]), "inf") to be no
+    set t88_i to t88_i + 1
+  end
+end
+
+test "scope change while trapped with no in-scope focusable clears focus safely"
+  import gui_focus
+  set t50_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal")
+  ]
+  set t50_m to gui_focus.new_focus_manager(t50_items)
+  set t50_m to gui_focus.push_trap(t50_m, "modal")
+  expect t50_m.focused to be "m1"
+  set t50_m to gui_focus.set_scope(t50_m, "empty")
+  expect gui_focus.trap_depth(t50_m) to be 0
+  expect t50_m.focused to be nothing
+  expect gui_focus.focus_snapshot(t50_m).return_stack to be []
+  expect gui_focus.focus_order_ids(t50_m) to be []
+  expect gui_focus.wasm_focus_stream(t50_m) to be ["CLEAR"]
+end
+
+test "malformed boolean-like flags and numeric strings fail closed"
+  import gui_focus
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", "false", no, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", 0, no, "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, "false", "")) to be no
+  expect gui_focus.item_focusable(gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, 0, "")) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: "false"}) to be no
+  expect gui_focus.manager_wrap_tab({wrap_tab: 0}) to be no
+  expect gui_focus.manager_wrap_arrows({wrap_arrows: "0"}) to be no
+  expect gui_focus.manager_wrap_arrows({wrap_arrows: 1}) to be no
+  set t51_m to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")])
+  set t51_m to gui_focus.set_wrap(t51_m, "false", "0")
+  expect t51_m.wrap_tab to be no
+  expect t51_m.wrap_arrows to be no
+end
+
+test "focus_back on phantom history bumps revision and clears stale entries"
+  import gui_focus
+  set t52_m to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t52_m.history to ["missing", "", nothing, "also_missing"]
+  set t52_m.revision to 10
+  set t52_out to gui_focus.focus_back(t52_m)
+  expect t52_out.focused to be "a"
+  expect gui_focus.focus_history(t52_out) to be []
+  expect t52_out.revision to be 11
+end
+
+test "partial trap prune preserves saved focus for surviving outer trap"
+  import gui_focus
+  set t53_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("inner", 40, 0, 10, 10, 3, "inner")
+  ]
+  set t53_m to gui_focus.new_focus_manager(t53_items)
+  set t53_m to gui_focus.push_trap(t53_m, "outer")
+  set t53_m to gui_focus.focus(t53_m, "outer")
+  set t53_m to gui_focus.push_trap(t53_m, "inner")
+  expect gui_focus.focus_snapshot(t53_m).return_stack to be ["base", "outer"]
+  set t53_rep to gui_focus.replace_items(t53_m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer", 20, 0, 10, 10, 2, "outer")
+  ])
+  expect gui_focus.focus_snapshot(t53_rep).trap_stack to be ["outer"]
+  expect gui_focus.focus_snapshot(t53_rep).return_stack to be ["base"]
+  expect gui_focus.pop_trap(t53_rep).focused to be "base"
+end
+
+test "set_scope with active trap keeps invariant when trap remains valid"
+  import gui_focus
+  set t54_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "main"),
+    gui_focus.make_focus_item_full("m2", 40, 0, 10, 10, 3, "modal", no, no, "main")
+  ]
+  set t54_m to gui_focus.new_focus_manager(t54_items)
+  set t54_m to gui_focus.set_scope(t54_m, "main")
+  set t54_m to gui_focus.push_trap(t54_m, "modal")
+  expect gui_focus.trap_depth(t54_m) to be 1
+  expect t54_m.focused to be "m1"
+  set t54_same to gui_focus.set_scope(t54_m, "main")
+  expect t54_same.revision to be t54_m.revision
+  set t54_clear to gui_focus.clear_scope(t54_m)
+  expect gui_focus.trap_depth(t54_clear) to be 1
+  expect t54_clear.focused to be "m1"
+end
+
+test "full IEEE double range finite values are accepted and clamped safely"
+  import gui_focus
+  set t89_big to 1.5e308
+  set t89_max to 1.7976931348623157e308
+  expect gui_focus.is_finite_number(t89_big) to be yes
+  expect gui_focus.is_finite_number(t89_max) to be yes
+  expect gui_focus.is_finite_number(-t89_big) to be yes
+  expect gui_focus.clamp_coord(t89_big) to be 1.0e140
+  expect gui_focus.clamp_coord(-t89_big) to be -1.0e140
+  expect gui_focus.clamp_coord(t89_max) to be 1.0e140
+  expect gui_focus.positive_number(t89_big) to be yes
+  expect gui_focus.positive_number(-t89_big) to be no
+  expect gui_focus.rect_is_valid(t89_big, -t89_big, t89_big, t89_big) to be yes
+  expect gui_focus.manager_revision({revision: t89_big}) to be 0
+  expect gui_focus.manager_revision({revision: t89_max}) to be 0
+  expect gui_focus.safe_depth(t89_big) to be 1000000
+  set t89_items to [
+    gui_focus.make_focus_item("big", t89_max, -t89_big, t89_max, t89_big, t89_max, "")
+  ]
+  set t89_m to gui_focus.new_focus_manager(t89_items)
+  expect gui_focus.focus_order_ids(t89_m) to be ["big"]
+  expect gui_focus.focus_snapshot(t89_m).focused to be "big"
+  set t89_center to gui_focus.item_center(t89_m.items[0])
+  expect t89_center.x <= 1.0e140 to be yes
+  expect t89_center.x >= -1.0e140 to be yes
+  expect t89_center.y <= 1.0e140 to be yes
+  expect t89_center.y >= -1.0e140 to be yes
+  set t89_cmds to gui_focus.wasm_focus_commands(t89_m)
+  set t89_i to 0
+  while t89_i < length(t89_cmds)
+    set t89_c to t89_cmds[t89_i]
+    expect t89_c.x <= 1.0e140 to be yes
+    expect t89_c.x >= -1.0e140 to be yes
+    expect t89_c.y <= 1.0e140 to be yes
+    expect t89_c.y >= -1.0e140 to be yes
+    expect t89_c.w <= 1.0e140 to be yes
+    expect t89_c.h <= 1.0e140 to be yes
+    expect t89_c.order <= 1.0e140 to be yes
+    set t89_i to t89_i + 1
+  end
+end
+
+test "malformed trap stack tops fail closed in scope checks"
+  import gui_focus
+  set t90_item to gui_focus.make_focus_item_full("t_item", 0, 0, 10, 10, 1, "outer", no, no, "")
+  set t90_plain to gui_focus.make_focus_item("plain", 20, 0, 10, 10, 2, "")
+  expect gui_focus.item_in_scope(t90_item, [], nothing) to be yes
+  expect gui_focus.item_in_scope(t90_item, ["outer"], nothing) to be yes
+  expect gui_focus.item_in_scope(t90_item, ["outer", nothing], nothing) to be no
+  expect gui_focus.item_in_scope(t90_item, ["outer", "   "], nothing) to be no
+  expect gui_focus.item_in_scope(t90_item, ["outer", 7], nothing) to be no
+  expect gui_focus.item_in_scope(t90_plain, [3], nothing) to be no
+  expect gui_focus.item_in_scope(t90_plain, ["outer"], nothing) to be no
+end
+
+test "nested trap pruning keeps return stack aligned to surviving trap"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("modal_a", 20, 0, 10, 10, 2, "modal"),
+    gui_focus.make_focus_item("inner_a", 40, 0, 10, 10, 3, "inner")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "root")
+  set m to gui_focus.push_trap(m, "modal")
+  expect m.focused to be "modal_a"
+  set m to gui_focus.push_trap(m, "inner")
+  expect m.focused to be "inner_a"
+  expect gui_focus.trap_depth(m) to be 2
+  expect m.trap_stack to be ["modal", "inner"]
+  expect m.return_stack to be ["root", "modal_a"]
+
+  // Remove the inner trap's focusable items (stale inner trap) while keeping outer trap valid.
+  set items2 to [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("modal_a", 20, 0, 10, 10, 2, "modal")
+  ]
+  set m2 to gui_focus.replace_items(m, items2)
+  expect gui_focus.trap_depth(m2) to be 1
+  expect m2.trap_stack to be ["modal"]
+  expect m2.return_stack to be ["root"]
+  expect gui_focus.active_trap(m2) to be "modal"
+  // Focus should remain within the surviving outer trap.
+  expect m2.focused to be "modal_a"
+
+  // Popping the surviving outer trap must restore the outer saved focus (root), not inner's.
+  set m3 to gui_focus.pop_trap(m2)
+  expect gui_focus.trap_depth(m3) to be 0
+  expect m3.focused to be "root"
+end
+
+test "scope change while trapped prunes traps that become empty and preserves invariants"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item_full("a1", 0, 0, 10, 10, 1, "modal", no, no, "A"),
+    gui_focus.make_focus_item_full("a2", 20, 0, 10, 10, 2, "", no, no, "A"),
+    gui_focus.make_focus_item_full("b1", 40, 0, 10, 10, 3, "", no, no, "B")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "a2")
+  set m to gui_focus.push_trap(m, "modal")
+  expect gui_focus.trap_depth(m) to be 1
+  expect m.focused to be "a1"
+  expect gui_focus.active_trap(m) to be "modal"
+
+  // Switching scope to B leaves the modal trap with no focusable in-scope items; trap must be pruned.
+  set m2 to gui_focus.set_scope(m, "B")
+  expect gui_focus.manager_scope(m2) to be "B"
+  expect gui_focus.trap_depth(m2) to be 0
+  expect m2.trap_stack to be []
+  expect m2.return_stack to be []
+  expect m2.focused to be "b1"
+  expect gui_focus.is_trapped(m2) to be no
+
+  // Clearing scope should also normalize traps and keep valid traps/focus intact.
+  set items3 to [
+    gui_focus.make_focus_item_full("g1", 0, 0, 10, 10, 1, "dlg", no, no, "G"),
+    gui_focus.make_focus_item_full("root", 20, 0, 10, 10, 2, "", no, no, "")
+  ]
+  set m3 to gui_focus.new_focus_manager(items3)
+  set m3 to gui_focus.set_scope(m3, "G")
+  set m3 to gui_focus.push_trap(m3, "dlg")
+  expect gui_focus.trap_depth(m3) to be 1
+  expect m3.focused to be "g1"
+  // clear_scope moves to no-scope; dlg trap is still valid globally and must remain aligned.
+  set m4 to gui_focus.clear_scope(m3)
+  expect gui_focus.manager_scope(m4) to be nothing
+  expect gui_focus.trap_depth(m4) to be 1
+  expect gui_focus.active_trap(m4) to be "dlg"
+  expect m4.focused to be "g1"
+  expect m4.trap_stack to be ["dlg"]
+end
+
+test "focus_back bumps revision when it mutates history or restores focus"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "b")
+  set r1 to gui_focus.manager_revision(m)
+  set h1 to length(gui_focus.focus_history(m))
+  expect h1 to be 1
+  set m2 to gui_focus.focus_back(m)
+  expect m2.focused to be "a"
+  expect gui_focus.manager_revision(m2) to be r1 + 1
+  expect gui_focus.focus_history(m2) to be []
+
+  // focus_back on manager with stale/invalid history entry should still bump revision when it shrinks history.
+  set bad to {
+    items: items,
+    focused: "a",
+    trap_stack: [],
+    return_stack: [],
+    history: ["missing", "also_missing"],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 10,
+    direction: "none"
+  }
+  set b2 to gui_focus.focus_back(bad)
+  expect b2.focused to be "a"
+  expect gui_focus.focus_history(b2) to be []
+  expect gui_focus.manager_revision(b2) to be 11
+  expect b2.direction to be "back"
+end
+
+test "revision normalization rejects fractional and unsafe values"
+  import gui_focus
+  set items to [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")]
+  // fractional revision is floored for integer stability (existing behavior)
+  set mfrac to {
+    items: items,
+    focused: "a",
+    trap_stack: [],
+    return_stack: [],
+    history: [],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 1.5,
+    direction: "none"
+  }
+  expect gui_focus.manager_revision(mfrac) to be 1
+  // unsafe integer beyond MAX_SAFE_INTEGER is rejected
+  set mhuge to {
+    items: items,
+    focused: "a",
+    trap_stack: [],
+    return_stack: [],
+    history: [],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 9007199254740992,
+    direction: "none"
+  }
+  expect gui_focus.manager_revision(mhuge) to be 0
+  // negative revisions normalize to 0
+  set mneg to {items: items, focused: "a", trap_stack: [], return_stack: [], history: [], wrap_tab: yes, wrap_arrows: yes, scope: nothing, revision: -5, direction: "none"}
+  expect gui_focus.manager_revision(mneg) to be 0
+  // non-number revision normalizes to 0
+  expect gui_focus.manager_revision({revision: "nan"}) to be 0
+end
+
+test "malformed flags fail closed and duplicate IDs do not shadow valid items"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item_full("x", 0, 0, 10, 10, 1, "", "maybe", no, ""),
+    gui_focus.make_focus_item_full("y", 20, 0, 10, 10, 2, "", no, "maybe", ""),
+    gui_focus.make_focus_item_full("z", 40, 0, 10, 10, 3, "", 1, 0, ""),
+    gui_focus.make_focus_item_full("ok", 60, 0, 10, 10, 4, "", no, no, "")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  // malformed disabled/hidden flags must fail closed (treated as disabled/hidden)
+  expect gui_focus.focus_order_ids(m) to be ["ok"]
+  expect gui_focus.focus(m, "x").focused to be "ok"
+  expect gui_focus.focus(m, "y").focused to be "ok"
+  expect gui_focus.focus(m, "z").focused to be "ok"
+
+  // duplicate ID: first is disabled, later valid one must be reachable (no shadowing)
+  set dup to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", yes, no, ""),
+    gui_focus.make_focus_item_full("dup", 20, 0, 10, 10, 2, "", no, no, ""),
+    gui_focus.make_focus_item_full("other", 40, 0, 10, 10, 3, "", no, no, "")
+  ]
+  set m2 to gui_focus.new_focus_manager(dup)
+  expect gui_focus.focus_order_ids(m2) to be ["dup", "other"]
+  expect gui_focus.find_focus_item(m2, "dup").x to be 20
+  expect gui_focus.focus(m2, "dup").focused to be "dup"
+  expect gui_focus.find_focus_item(m2, "dup").disabled to be no
+end
+
+test "numeric NaN and Infinity are rejected in geometry and revision arithmetic paths"
+  import gui_focus
+  // Non-finite numeric values may be produced by host/decoded state; exercise guards via public API.
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number("Infinity") to be no
+  expect gui_focus.positive_number(0) to be no
+  expect gui_focus.positive_number(-1) to be no
+  expect gui_focus.rect_is_valid("NaN", 0, 10, 10) to be no
+  expect gui_focus.rect_is_valid(0, "Infinity", 10, 10) to be no
+  expect gui_focus.rect_is_valid(0, 0, "NaN", 10) to be no
+  expect gui_focus.rect_is_valid(0, 0, 10, "Infinity") to be no
+
+  set items to [
+    gui_focus.make_focus_item("ok", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("bad1", "NaN", 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("bad2", 0, "Infinity", 10, 10, 3, ""),
+    gui_focus.make_focus_item_full("badorder", 20, 0, 10, 10, "NaN", "", no, no, "")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  // bad1/bad2 invalid rect excluded; badorder has non-finite order but valid rect -> included with order normalized
+  expect gui_focus.focusable_count(m) to be 2
+  expect gui_focus.focus_order_ids(m) to be ["badorder", "ok"]
+  set m2 to gui_focus.focus(m, "ok")
+  // focus_move with non-numeric delta is a no-op
+  expect gui_focus.focus_move(m2, "NaN").focused to be "ok"
+  expect gui_focus.focus_move(m2, "Infinity").focused to be "ok"
+end
+
+test "handle_key reports changed on trap pop when focus is restored by saved return"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("m1", 20, 0, 10, 10, 2, "modal")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "root")
+  set m to gui_focus.push_trap(m, "modal")
+  expect m.focused to be "m1"
+  set r to gui_focus.handle_key(m, "Escape")
+  expect r.handled to be yes
+  expect r.action to be "pop_trap"
+  expect r.changed to be yes
+  expect r.manager.focused to be "root"
+  expect gui_focus.trap_depth(r.manager) to be 0
+end
+
+test "replace_items prunes stale nested trap stack without corrupting return alignment"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("m", 20, 0, 10, 10, 2, "modal"),
+    gui_focus.make_focus_item("i", 40, 0, 10, 10, 3, "inner")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "root")
+  set m to gui_focus.push_trap(m, "modal")
+  set m to gui_focus.push_trap(m, "inner")
+  // Crafted/stale: inner trap removed from items but outer remains; also keep extra stale entry to prove normalization.
+  set stale to {
+    items: [
+      gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+      gui_focus.make_focus_item("m", 20, 0, 10, 10, 2, "modal")
+    ],
+    focused: "m",
+    trap_stack: ["modal", "inner", "ghost"],
+    return_stack: ["root", "m", "ghost_ret"],
+    history: [],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 5,
+    direction: "none"
+  }
+  set fixed to gui_focus.replace_items(stale, stale.items)
+  expect fixed.trap_stack to be ["modal"]
+  expect fixed.return_stack to be ["root"]
+  expect fixed.focused to be "m"
+  set popped to gui_focus.pop_trap(fixed)
+  expect popped.focused to be "root"
+  expect gui_focus.trap_depth(popped) to be 0
+end
+
+test "wrap flags fail closed on malformed values and set_wrap normalizes"
+  import gui_focus
+  set items to [gui_focus.make_focus_item("a",0,0,10,10,1,""), gui_focus.make_focus_item("b",20,0,10,10,2,"")]
+  set bad to {
+    items: items,
+    focused: "a",
+    trap_stack: [],
+    return_stack: [],
+    history: [],
+    wrap_tab: "yes",
+    wrap_arrows: 1,
+    scope: nothing,
+    revision: 1,
+    direction: "none"
+  }
+  // malformed/non-boolean wrap values should not enable wrapping
+  expect gui_focus.manager_wrap_tab(bad) to be no
+  expect gui_focus.manager_wrap_arrows(bad) to be no
+  set m to gui_focus.new_focus_manager(items)
+  set m2 to gui_focus.set_wrap(m, "nope", "nope")
+  expect gui_focus.manager_wrap_tab(m2) to be no
+  expect gui_focus.manager_wrap_arrows(m2) to be no
+  set m3 to gui_focus.set_wrap(m2, yes, yes)
+  expect gui_focus.manager_wrap_tab(m3) to be yes
+  expect gui_focus.manager_wrap_arrows(m3) to be yes
+end
+
+test "focus_back bumps revision when raw malformed-only history is normalized away"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m.history to [3, nothing, "   ", []]
+  set r to gui_focus.focus_back(m)
+  expect r.focused to be "a"
+  expect gui_focus.focus_history(r) to be []
+  expect gui_focus.manager_revision(r) to be gui_focus.manager_revision(m) + 1
+  expect r.direction to be "back"
+
+  set m2 to gui_focus.new_focus_manager(items)
+  set m2.history to "not-a-list"
+  set r2 to gui_focus.focus_back(m2)
+  expect r2.focused to be "a"
+  expect gui_focus.focus_history(r2) to be []
+  expect gui_focus.manager_revision(r2) to be gui_focus.manager_revision(m2) + 1
+end
+
+test "focus_back unchanged valid history stays a no-op and preserves revision"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m.history to []
+  set r to gui_focus.focus_back(m)
+  expect r.focused to be "a"
+  expect r.revision to be m.revision
+  expect r.direction to be "none"
+end
+test "scope change while trapped prunes empty traps and keeps invariants"
+  import gui_focus
+  set t43_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal"),
+    gui_focus.make_focus_item_full("m2", 40, 0, 10, 10, 3, "modal", no, no, "modal")
+  ]
+  set t43_m to gui_focus.push_trap(gui_focus.new_focus_manager(t43_items), "modal")
+  expect gui_focus.trap_depth(t43_m) to be 1
+  set t43_scoped to gui_focus.set_scope(t43_m, "main")
+  expect gui_focus.trap_depth(t43_scoped) to be 0
+  expect gui_focus.active_trap(t43_scoped) to be nothing
+  expect t43_scoped.focused to be "base"
+  expect gui_focus.focus_snapshot(t43_scoped).return_stack to be []
+  set t43_cmds to gui_focus.tui_focus_commands(t43_scoped)
+  set t43_i to 0
+  set t43_has_trap to no
+  while t43_i < length(t43_cmds)
+    if t43_cmds[t43_i].op is "trap" then
+      set t43_has_trap to yes
+    end
+    set t43_i to t43_i + 1
+  end
+  expect t43_has_trap to be no
+  // clearing scope while trapped must also revalidate traps
+  set t43_m2 to gui_focus.new_focus_manager([
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal")
+  ])
+  set t43_m2 to gui_focus.set_scope(t43_m2, "modal")
+  set t43_m2 to gui_focus.push_trap(t43_m2, "modal")
+  set t43_cleared to gui_focus.clear_scope(t43_m2)
+  expect gui_focus.trap_depth(t43_cleared) to be 1
+  expect t43_cleared.focused to be "m1"
+end
+
+test "numeric hostile overflow values are normalized safely"
+  import gui_focus
+  // Extreme finite values must be clamped/bounded; non-numeric NaN/Infinity strings fail closed.
+  set t44_items to [
+    {id: "huge_x", x: 1.0e308, y: 0, w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "huge_w", x: 0, y: 0, w: 1.0e308, h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "ok", x: 5, y: 5, w: 10, h: 10, order: 3, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t44_m to gui_focus.new_focus_manager(t44_items)
+  expect gui_focus.focus_order_ids(t44_m) to be ["huge_x", "huge_w", "ok"]
+  expect t44_m.focused to be "huge_x"
+  set t44_stream to gui_focus.wasm_focus_stream(t44_m)
+  expect contains(lowercase(join(t44_stream, "|")), "nan") to be no
+  expect contains(lowercase(join(t44_stream, "|")), "inf") to be no
+  // focus_move with extreme finite delta is bounded (no step-amplified loop)
+  set t44_moved to gui_focus.focus_move(t44_m, 1.0e308)
+  expect t44_moved.focused to be "huge_w"
+  set t44_back to gui_focus.focus_move(t44_m, -1.0e308)
+  expect t44_back.focused to be "ok"
+  // non-numeric hostile fields fail closed
+  expect gui_focus.clamp_coord("NaN") to be 0
+  expect gui_focus.clamp_coord("Infinity") to be 0
+  expect gui_focus.positive_number("NaN") to be no
+  expect gui_focus.positive_number("Infinity") to be no
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number(1.0e308) to be yes
+end
+
+test "revision precision and focus_back bump revision on history normalization"
+  import gui_focus
+  set t45_items to [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")]
+  set t45_m to gui_focus.new_focus_manager(t45_items)
+  set t45_m to gui_focus.focus(t45_m, "b")
+  set t45_m.revision to 9007199254740992
+  expect gui_focus.manager_revision(t45_m) to be 0
+  set t45_next to gui_focus.focus_back(t45_m)
+  expect t45_next.focused to be "a"
+  expect t45_next.revision to be 1
+  // stale history normalization should bump revision even if focus unchanged
+  set t45_s to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, "")])
+  set t45_s.history to ["", nothing, "ghost"]
+  set t45_s2 to gui_focus.focus_back(t45_s)
+  expect t45_s2.focused to be "a"
+  expect gui_focus.focus_history(t45_s2) to be []
+  expect t45_s2.revision to be t45_s.revision + 1
+end
+
+test "malformed trap stacks and scope/filter edge cases fail closed"
+  import gui_focus
+  set t46_items to [
+    gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "t1", no, no, "g1"),
+    gui_focus.make_focus_item_full("b", 20, 0, 10, 10, 2, "t2", no, no, "g2")
+  ]
+  set t46_m to gui_focus.new_focus_manager(t46_items)
+  // malformed trap stack with wrong types should not trap unrelated items
+  set t46_m.trap_stack to ["missing", 1, nothing, ""]
+  set t46_m.return_stack to ["a", "bad"]
+  expect gui_focus.trap_depth(t46_m) to be 0
+  expect gui_focus.active_trap(t46_m) to be nothing
+  expect gui_focus.focus_next(t46_m).focused to be "b"
+  // malformed top-of-stack should fail closed in item_in_scope via normalized state
+  set t46_m2 to gui_focus.new_focus_manager(t46_items)
+  set t46_m2.trap_stack to [123]
+  set t46_m2.return_stack to [nothing]
+  expect gui_focus.trap_depth(t46_m2) to be 0
+  expect gui_focus.focus_order_ids(t46_m2) to be ["a", "b"]
+  // set_scope to invalid/empty should be no-op clone
+  expect gui_focus.set_scope(t46_m2, "").revision to be gui_focus.manager_revision(t46_m2)
+  expect gui_focus.set_scope(t46_m2, nothing).revision to be gui_focus.manager_revision(t46_m2)
+end
+
+test "replace_items normalizes duplicate shadowing and keeps focus stable"
+  import gui_focus
+  set t47_items to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", yes, no, ""),
+    gui_focus.make_focus_item("dup", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("other", 40, 0, 10, 10, 3, "")
+  ]
+  set t47_m to gui_focus.replace_items(gui_focus.new_focus_manager([gui_focus.make_focus_item("seed", 0, 0, 10, 10, 1, "")]), t47_items)
+  expect gui_focus.focus_order_ids(t47_m) to be ["dup", "other"]
+  expect t47_m.focused to be "dup"
+  expect gui_focus.find_focus_item(t47_m, "dup").x to be 20
+end
+
+test "bounds helpers clamp extreme finite geometry to safe finite ranges"
+  import gui_focus
+  set huge to gui_focus.make_focus_item("huge", 1.0e308, -1.0e308, 1.0e308, 1.0e308, 1, "")
+  set huge_neg to gui_focus.make_focus_item("huge_neg", -1.0e308, 1.0e308, 1.0e308, 1.0e308, 2, "")
+  set b1 to gui_focus.item_bounds(huge)
+  expect b1.x1 <= 1.0e140 to be yes
+  expect b1.y1 >= -1.0e140 to be yes
+  expect b1.x2 <= 1.0e140 to be yes
+  expect b1.y2 >= -1.0e140 to be yes
+  expect b1.x2 >= -1.0e140 to be yes
+  expect b1.y2 <= 1.0e140 to be yes
+  set b2 to gui_focus.scoped_bounds([huge, huge_neg])
+  expect b2.empty to be no
+  expect b2.x >= -1.0e140 to be yes
+  expect b2.x <= 1.0e140 to be yes
+  expect b2.y >= -1.0e140 to be yes
+  expect b2.y <= 1.0e140 to be yes
+  expect b2.w >= 0 to be yes
+  expect b2.w <= 1.0e140 to be yes
+  expect b2.h >= 0 to be yes
+  expect b2.h <= 1.0e140 to be yes
+  expect gui_focus.item_bounds(nothing).x1 to be 0
+end
+
+test "direct focus application validates manager and sanitizes direction"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set out to gui_focus.apply_focus(m, "b", "evil;trap=admin\n\u001b[31m")
+  expect out.focused to be "b"
+  expect out.direction to be "none"
+  expect gui_focus.manager_revision(out) to be gui_focus.manager_revision(m) + 1
+  expect contains(gui_focus.tui_focus_status(out), "evil") to be no
+  expect contains(gui_focus.tui_focus_status(out), "\u001b") to be no
+  expect gui_focus.apply_focus(nothing, "b", "focus") to be nothing
+  set out2 to gui_focus.apply_focus(m, "b", "FOCUS")
+  expect out2.direction to be "focus"
+end
+test "malformed flags fail closed and wrap flags reject malformed values"
+  import gui_focus
+  set t34_items to [
+    gui_focus.make_focus_item_full("a", 0, 0, 10, 10, 1, "", no, no, ""),
+    gui_focus.make_focus_item_full("bad_disabled", 20, 0, 10, 10, 2, "", "nope", no, ""),
+    gui_focus.make_focus_item_full("bad_hidden", 40, 0, 10, 10, 3, "", no, "0", ""),
+    gui_focus.make_focus_item_full("b", 60, 0, 10, 10, 4, "", no, no, "")
+  ]
+  set t34_m to gui_focus.new_focus_manager(t34_items)
+  expect gui_focus.focus_order_ids(t34_m) to be ["a", "b"]
+  expect gui_focus.focus(t34_m, "bad_disabled").focused to be "a"
+  expect gui_focus.focus(t34_m, "bad_hidden").focused to be "a"
+  set t34_wrap to {
+    items: t34_m.items,
+    focused: "b",
+    trap_stack: [],
+    return_stack: [],
+    history: [],
+    wrap_tab: "yes-ish",
+    wrap_arrows: 1,
+    scope: nothing,
+    revision: 1,
+    direction: "none"
+  }
+  expect gui_focus.manager_wrap_tab(t34_wrap) to be no
+  expect gui_focus.manager_wrap_arrows(t34_wrap) to be no
+  set t34_next to gui_focus.focus_next(t34_wrap)
+  expect t34_next.focused to be "b"
+end
+
+test "duplicate ID prefers first focusable item and does not shadow valid later duplicate"
+  import gui_focus
+  set t35_m to gui_focus.new_focus_manager([
+    {id: "dup", x: 0, y: 0, w: 10, h: 10, order: 1, trap: "", disabled: yes, hidden: no, group: ""},
+    {id: "dup", x: 20, y: 0, w: 10, h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "other", x: 40, y: 0, w: 10, h: 10, order: 3, trap: "", disabled: no, hidden: no, group: ""}
+  ])
+  expect gui_focus.focus_order_ids(t35_m) to be ["dup", "other"]
+  expect gui_focus.find_focus_item(t35_m, "dup").x to be 20
+  expect t35_m.focused to be "dup"
+  expect gui_focus.focus_next(t35_m).focused to be "other"
+end
+
+test "scope changes while trapped prune empty trap and keep invariants"
+  import gui_focus
+  set t36_items to [
+    gui_focus.make_focus_item_full("base", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "modal"),
+    gui_focus.make_focus_item_full("m2", 40, 0, 10, 10, 3, "modal", no, no, "modal")
+  ]
+  set t36_m to gui_focus.set_scope(gui_focus.new_focus_manager(t36_items), "modal")
+  set t36_m to gui_focus.push_trap(t36_m, "modal")
+  expect gui_focus.trap_depth(t36_m) to be 1
+  expect t36_m.focused to be "m1"
+  set t36_scoped to gui_focus.set_scope(t36_m, "main")
+  expect gui_focus.trap_depth(t36_scoped) to be 0
+  expect t36_scoped.focused to be "base"
+  expect gui_focus.focus_snapshot(t36_scoped).return_stack to be []
+  set t36_cleared to gui_focus.clear_scope(gui_focus.set_scope(t36_m, "main"))
+  expect gui_focus.trap_depth(t36_cleared) to be 0
+  expect t36_cleared.focused to be "base"
+end
+
+test "focus_back bumps revision when stale history is normalized and when target unchanged"
+  import gui_focus
+  set t37_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t37_m to gui_focus.new_focus_manager(t37_items)
+  set t37_stale to {
+    items: t37_m.items,
+    focused: "a",
+    trap_stack: [],
+    return_stack: [],
+    history: ["", "missing", "a", nothing, "   "],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 5,
+    direction: "none"
+  }
+  set t37_back to gui_focus.focus_back(t37_stale)
+  expect t37_back.focused to be "a"
+  // stale entries before the chosen target may remain in the kept prefix; revision must still bump on normalization
+  expect contains(gui_focus.focus_history(t37_back), "missing") to be yes
+  expect t37_back.revision to be 6
+  set t37_same to gui_focus.focus_back(t37_back)
+  expect t37_same.focused to be "a"
+  expect t37_same.revision to be 7
+end
+
+test "revision normalization handles malformed huge and negative revisions safely"
+  import gui_focus
+  set t38_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set t38_m to gui_focus.new_focus_manager(t38_items)
+  set t38_huge to t38_m
+  set t38_huge.revision to 100000000000000000000
+  expect gui_focus.manager_revision(t38_huge) to be 0
+  set t38_next to gui_focus.focus_next(t38_huge)
+  expect t38_next.revision to be 1
+  expect t38_next.focused to be "b"
+  set t38_neg to t38_m
+  set t38_neg.revision to -5
+  expect gui_focus.manager_revision(t38_neg) to be 0
+  set t38_nan to t38_m
+  set t38_nan.revision to "NaN"
+  expect gui_focus.manager_revision(t38_nan) to be 0
+end
+
+test "malformed trap and return stacks are normalized and keep alignment"
+  import gui_focus
+  set t39_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("m1", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t39_bad to {
+    items: t39_items,
+    focused: "m1",
+    trap_stack: ["missing", "modal", "", nothing, "modal"],
+    return_stack: ["bad", "base", "extra"],
+    history: [],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 2,
+    direction: "none"
+  }
+  set t39_snap to gui_focus.focus_snapshot(t39_bad)
+  expect t39_snap.trap_stack to be ["modal", "modal"]
+  expect t39_snap.return_stack to be ["base", nothing]
+  expect t39_snap.active_trap to be "modal"
+  expect t39_snap.trap_depth to be 2
+  set t39_popped to gui_focus.pop_trap(t39_bad)
+  expect gui_focus.trap_depth(t39_popped) to be 1
+  set t39_popped2 to gui_focus.pop_trap(t39_popped)
+  expect gui_focus.trap_depth(t39_popped2) to be 0
+  expect t39_popped2.focused to be "base"
+end
+
+test "numeric infinity and NaN-like arithmetic inputs are rejected safely"
+  import gui_focus
+  set t40_items to [
+    {id: "nan", x: "NaN", y: 0, w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "inf", x: 0, y: 0, w: "Infinity", h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "ok", x: 5, y: 5, w: 10, h: 10, order: 3, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t40_m to gui_focus.new_focus_manager(t40_items)
+  expect gui_focus.focus_order_ids(t40_m) to be ["ok"]
+  expect gui_focus.focus_render_commands(t40_m, "tui")[1].x to be 5
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number("Infinity") to be no
+  expect gui_focus.clamp_coord("NaN") to be 0
+  expect gui_focus.positive_number("Infinity") to be no
+end
+
+test "control and delimiter injection is escaped in command and status streams"
+  import gui_focus
+  set t41_items to [
+    gui_focus.make_focus_item_full("a|b\nc;d=e", 0, 0, 10, 10, 1, "t|r\nap", no, no, "g|r\np")
+  ]
+  set t41_m to gui_focus.set_scope(gui_focus.push_trap(gui_focus.new_focus_manager(t41_items), "t|r\nap"), "g|r\np")
+  set t41_status to gui_focus.tui_focus_status(t41_m)
+  expect contains(t41_status, "\n") to be no
+  expect contains(t41_status, "focus=a%7Cb%0Ac%3Bd%3De;") to be yes
+  expect contains(t41_status, "trap=t%7Cr%0Aap;") to be yes
+  expect contains(t41_status, "scope=g%7Cr%0Ap;") to be yes
+  set t41_stream to gui_focus.wasm_focus_stream(t41_m)
+  set t41_i to 0
+  while t41_i < length(t41_stream)
+    expect contains(t41_stream[t41_i], "\n") to be no
+    expect contains(t41_stream[t41_i], "\t") to be no
+    set t41_i to t41_i + 1
+  end
+  expect contains(t41_stream[1], "TRAP|t%7Cr%0Aap|") to be yes
+  expect contains(t41_stream[2], "ITEM|a%7Cb%0Ac;d=e|") to be yes
+end
+
+test "extreme render command output stays bounded and finite"
+  import gui_focus
+  set t42_items to []
+  set t42_i to 0
+  while t42_i < 120
+    set t42_items to push(t42_items, gui_focus.make_focus_item("id_" + to_text(t42_i), t42_i, t42_i * 2, 10, 10, t42_i, "bulk"))
+    set t42_i to t42_i + 1
+  end
+  set t42_m to gui_focus.push_trap(gui_focus.new_focus_manager(t42_items), "bulk")
+  set t42_cmds to gui_focus.focus_render_commands(t42_m, "wasm")
+  expect length(t42_cmds) to be 123
+  expect t42_cmds[0].op to be "clear"
+  expect t42_cmds[1].op to be "trap"
+  expect t42_cmds[length(t42_cmds) - 1].op to be "ring"
+  set t42_stream to gui_focus.wasm_focus_stream(t42_m)
+  expect length(t42_stream) to be 123
+  expect t42_stream[0] to be "CLEAR"
+  expect contains(t42_stream[length(t42_stream) - 1], "RING|id_0|") to be yes
+end
+
+test "hardening: NaN Inf nil and malformed numeric inputs are safe"
+  import gui_focus
+  set t60_items to [
+    gui_focus.make_focus_item("ok", 0, 0, 10, 10, 1, ""),
+    {id: "nan", x: "NaN", y: "Infinity", w: "-Infinity", h: "nan", order: "NaN", trap: "", disabled: no, hidden: no, group: ""},
+    {id: "bad", x: nothing, y: nothing, w: nothing, h: nothing, order: nothing, trap: nothing, disabled: "yes", hidden: 1, group: nothing},
+    {id: "numstr", x: "1.0e308", y: 0, w: 10, h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t60_m to gui_focus.new_focus_manager(t60_items)
+  expect gui_focus.focus_order_ids(t60_m) to be ["ok"]
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number("Infinity") to be no
+  expect gui_focus.is_finite_number("-Infinity") to be no
+  expect gui_focus.is_finite_number(nothing) to be no
+  expect gui_focus.clamp_coord("NaN") to be 0
+  expect gui_focus.clamp_coord("Infinity") to be 0
+  expect gui_focus.positive_number("NaN") to be no
+  expect gui_focus.positive_number(nothing) to be no
+  expect gui_focus.positive_number(-1) to be no
+  expect gui_focus.rect_is_valid(0, 0, "NaN", 10) to be no
+  expect gui_focus.rect_is_valid(0, 0, "Infinity", 10) to be no
+  expect gui_focus.focus_direction(t60_m, nothing).revision to be t60_m.revision
+  expect gui_focus.focus_move(t60_m, "NaN").revision to be t60_m.revision
+  expect gui_focus.focus_move(t60_m, nothing).revision to be t60_m.revision
+  expect gui_focus.focus(t60_m, "nan").focused to be "ok"
+  expect gui_focus.focus(t60_m, "bad").focused to be "ok"
+end
+
+test "hardening: empty nothing ids and missing records do not crash or leak focus"
+  import gui_focus
+  set t61_m to gui_focus.new_focus_manager([nothing, {}, {id: nothing}, {id: ""}, {id: "   "}, {id: "ok", x: 0, y: 0, w: 1, h: 1, order: 0}])
+  expect gui_focus.focus_order_ids(t61_m) to be ["ok"]
+  expect gui_focus.focus(t61_m, nothing).focused to be "ok"
+  expect gui_focus.focus(t61_m, "").focused to be "ok"
+  expect gui_focus.focus(t61_m, "   ").focused to be "ok"
+  expect gui_focus.find_focus_item(t61_m, nothing) to be nothing
+  expect gui_focus.find_focus_item(t61_m, "") to be nothing
+  expect gui_focus.find_focus_item(nothing, "ok") to be nothing
+  expect gui_focus.item_id(nothing) to be ""
+  expect gui_focus.item_id({}) to be ""
+  expect gui_focus.item_focusable(nothing) to be no
+  expect gui_focus.item_center(nothing).x to be 0
+  expect gui_focus.item_bounds(nothing).x1 to be 0
+end
+
+test "hardening: zero-size negative rects and disabled hidden are never focusable"
+  import gui_focus
+  set t62_items to [
+    gui_focus.make_focus_item("zero_w", 0, 0, 0, 10, 1, ""),
+    gui_focus.make_focus_item("zero_h", 0, 0, 10, 0, 2, ""),
+    gui_focus.make_focus_item("neg_w", 0, 0, -1, 10, 3, ""),
+    gui_focus.make_focus_item("neg_h", 0, 0, 10, -1, 4, ""),
+    gui_focus.make_focus_item_full("disabled", 0, 0, 10, 10, 5, "", yes, no, ""),
+    gui_focus.make_focus_item_full("hidden", 0, 0, 10, 10, 6, "", no, yes, ""),
+    gui_focus.make_focus_item("ok", 1, 2, 3, 4, 7, "")
+  ]
+  set t62_m to gui_focus.new_focus_manager(t62_items)
+  expect gui_focus.focus_order_ids(t62_m) to be ["ok"]
+  expect t62_m.focused to be "ok"
+  expect gui_focus.focus(t62_m, "zero_w").focused to be "ok"
+  expect gui_focus.focus(t62_m, "neg_h").focused to be "ok"
+  expect gui_focus.focus(t62_m, "disabled").focused to be "ok"
+  expect gui_focus.focus(t62_m, "hidden").focused to be "ok"
+  expect gui_focus.focusable_count(t62_m) to be 1
+end
+
+test "hardening: UTF-8 ids are treated as opaque strings and survive commands"
+  import gui_focus
+  set t63_items to [
+    gui_focus.make_focus_item("é", 0, 0, 10, 10, 1, "tráp"),
+    gui_focus.make_focus_item("日本語", 20, 0, 10, 10, 2, "tráp"),
+    gui_focus.make_focus_item("😀", 40, 0, 10, 10, 3, "tráp")
+  ]
+  set t63_m to gui_focus.push_trap(gui_focus.new_focus_manager(t63_items), "tráp")
+  expect gui_focus.focus_order_ids(t63_m) to be ["é", "日本語", "😀"]
+  expect gui_focus.focus_next(t63_m).focused to be "日本語"
+  expect gui_focus.focus_next(gui_focus.focus_next(t63_m)).focused to be "😀"
+  set t63_stream to gui_focus.wasm_focus_stream(t63_m)
+  expect contains(t63_stream[2], "ITEM|é|") to be yes
+  expect contains(t63_stream[3], "ITEM|日本語|") to be yes
+  expect contains(t63_stream[4], "ITEM|😀|") to be yes
+  expect contains(gui_focus.tui_focus_status(gui_focus.focus(t63_m, "日本語")), "focus=日本語;") to be yes
+end
+
+test "hardening: aliasing and value semantics do not affect manager"
+  import gui_focus
+  set t64_items to [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")]
+  set t64_m to gui_focus.new_focus_manager(t64_items)
+  set t64_m2 to gui_focus.focus_next(t64_m)
+  expect t64_m.focused to be "a"
+  expect t64_m2.focused to be "b"
+  set t64_repl to [gui_focus.make_focus_item("x", 0, 0, 10, 10, 1, "")]
+  set t64_m3 to gui_focus.replace_items(t64_m, t64_repl)
+  expect gui_focus.focus_order_ids(t64_m3) to be ["x"]
+  expect gui_focus.focus_order_ids(t64_m) to be ["a", "b"]
+  expect gui_focus.focus_history(gui_focus.focus_back(gui_focus.focus(t64_m, "b"))) to be []
+end
+
+test "hardening: focus_move and history are bounded"
+  import gui_focus
+  set t65_items to [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")]
+  set t65_m to gui_focus.new_focus_manager(t65_items)
+  set t65_big to gui_focus.focus_move(t65_m, 999999999)
+  expect t65_big.focused is not nothing to be yes
+  set t65_neg to gui_focus.focus_move(t65_m, -999999999)
+  expect t65_neg.focused is not nothing to be yes
+  set t65_h to t65_m
+  set t65_i to 0
+  while t65_i < 400
+    if t65_i mod 2 is 0 then
+      set t65_h to gui_focus.focus(t65_h, "b")
+    else
+      set t65_h to gui_focus.focus(t65_h, "a")
+    end
+    set t65_i to t65_i + 1
+  end
+  expect length(gui_focus.focus_history(t65_h)) <= 256 to be yes
+  expect gui_focus.focus_back(t65_h).focused is not nothing to be yes
+end
+
+test "hardening: command and stream output for malformed managers is safe"
+  import gui_focus
+  expect gui_focus.focus_render_commands(nothing, "tui")[0].op to be "clear"
+  expect gui_focus.focus_render_commands({}, "wasm")[0].op to be "clear"
+  expect gui_focus.wasm_focus_stream(nothing) to be ["CLEAR"]
+  expect gui_focus.tui_focus_status(nothing) to be "focus=none;trap=none;depth=0;scope=none;wrap_tab=1;wrap_arrows=1;revision=0"
+  set t66_bad to {items: [nothing, {id: ""}, {id: "ok", x: 0, y: 0, w: 1, h: 1, order: 1}], focused: "missing", trap_stack: [nothing, ""], return_stack: [nothing], history: [nothing, ""], wrap_tab: "bad", wrap_arrows: 0, scope: "", revision: -5, direction: "wat"}
+  expect gui_focus.focus_snapshot(t66_bad).focused to be nothing
+  expect gui_focus.focus_snapshot(t66_bad).tab_order to be ["ok"]
+  expect gui_focus.focus_snapshot(t66_bad).trap_depth to be 0
+  set t66_stream to gui_focus.wasm_focus_stream(t66_bad)
+  expect t66_stream[0] to be "CLEAR"
+  expect contains(t66_stream[1], "ITEM|ok|") to be yes
+  expect contains(gui_focus.tui_focus_status(t66_bad), "focus=none;") to be yes
+end
+
+test "hardening: malformed flags fail closed and duplicate IDs do not shadow valid items"
+  import gui_focus
+  set t67_items to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", "yes", no, ""),
+    gui_focus.make_focus_item_full("dup", 20, 0, 10, 10, 2, "", no, no, ""),
+    gui_focus.make_focus_item_full("hiddup", 40, 0, 10, 10, 3, "", no, "1", ""),
+    gui_focus.make_focus_item_full("hiddup", 60, 0, 10, 10, 4, "", no, no, ""),
+    gui_focus.make_focus_item_full("ok", 80, 0, 10, 10, 5, "", no, no, "")
+  ]
+  set t67_m to gui_focus.new_focus_manager(t67_items)
+  expect gui_focus.focus_order_ids(t67_m) to be ["dup", "hiddup", "ok"]
+  expect gui_focus.find_focus_item(t67_m, "dup").x to be 20
+  expect gui_focus.find_focus_item(t67_m, "hiddup").x to be 60
+  set t67_wrap to {items: t67_m.items, focused: "ok", trap_stack: [], return_stack: [], history: [], wrap_tab: "nope", wrap_arrows: "nope", scope: nothing, revision: 1, direction: "none"}
+  expect gui_focus.manager_wrap_tab(t67_wrap) to be no
+  expect gui_focus.manager_wrap_arrows(t67_wrap) to be no
+  set t67_m2 to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")])
+  set t67_nowrap to gui_focus.focus(t67_wrap, "ok")
+  expect gui_focus.focus_next(gui_focus.set_wrap({items: t67_m2.items, focused: "b", trap_stack: [], return_stack: [], history: [], wrap_tab: "bad", wrap_arrows: "bad", scope: nothing, revision: 1, direction: "none"}, "bad", "bad")).focused to be "b"
+end
+
+test "hardening: nested trap pruning keeps return stack aligned and scope change while trapped preserves invariants"
+  import gui_focus
+  set t68_items to [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "g"),
+    gui_focus.make_focus_item_full("m2", 40, 0, 10, 10, 3, "modal", no, no, "g"),
+    gui_focus.make_focus_item_full("n1", 60, 0, 10, 10, 4, "nested", no, no, "g")
+  ]
+  set t68_m to gui_focus.new_focus_manager(t68_items)
+  set t68_m to gui_focus.focus(t68_m, "root")
+  set t68_m to gui_focus.push_trap(t68_m, "modal")
+  expect t68_m.focused to be "m1"
+  expect gui_focus.trap_depth(t68_m) to be 1
+  set t68_m to gui_focus.push_trap(t68_m, "nested")
+  expect t68_m.focused to be "n1"
+  expect gui_focus.trap_depth(t68_m) to be 2
+  // Remove inner trap target by replacing items; outer trap must remain aligned to saved root.
+  set t68_pruned to gui_focus.replace_items(t68_m, [
+    gui_focus.make_focus_item("root", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item_full("m1", 20, 0, 10, 10, 2, "modal", no, no, "g"),
+    gui_focus.make_focus_item_full("m2", 40, 0, 10, 10, 3, "modal", no, no, "g")
+  ])
+  expect gui_focus.trap_depth(t68_pruned) to be 1
+  expect gui_focus.active_trap(t68_pruned) to be "modal"
+  expect t68_pruned.focused to be "m1"
+  set t68_popped to gui_focus.pop_trap(t68_pruned)
+  expect gui_focus.trap_depth(t68_popped) to be 0
+  expect t68_popped.focused to be "root"
+
+  // Scope change while trapped must prune traps that become empty and keep invariants.
+  set t68_s to gui_focus.new_focus_manager(t68_items)
+  set t68_s to gui_focus.focus(t68_s, "root")
+  set t68_s to gui_focus.push_trap(t68_s, "modal")
+  expect t68_s.focused to be "m1"
+  set t68_scoped to gui_focus.set_scope(t68_s, "other")
+  expect gui_focus.trap_depth(t68_scoped) to be 0
+  expect t68_scoped.focused to be nothing
+  expect gui_focus.focus_order_ids(t68_scoped) to be []
+  set t68_stream to gui_focus.wasm_focus_stream(t68_scoped)
+  expect t68_stream to be ["CLEAR"]
+  // Clear scope while trap becomes valid again only after items replaced; no stale trap.
+  set t68_back to gui_focus.clear_scope(t68_scoped)
+  expect gui_focus.trap_depth(t68_back) to be 0
+end
+
+test "hardening: focus_back revision bumps on stale history and revision precision is normalized"
+  import gui_focus
+  set t69_items to [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")]
+  set t69_m to gui_focus.new_focus_manager(t69_items)
+  set t69_stale to {items: t69_m.items, focused: "a", trap_stack: [], return_stack: [], history: ["", "missing", "a"], wrap_tab: yes, wrap_arrows: yes, scope: nothing, revision: 5, direction: "none"}
+  set t69_back to gui_focus.focus_back(t69_stale)
+  expect t69_back.focused to be "a"
+  // stale history entries are normalized/shrunk; shrinking bumps revision
+  expect contains(gui_focus.focus_history(t69_back), "missing") to be yes
+  expect t69_back.revision to be 6
+  expect t69_back.direction to be "back"
+
+  set t69_huge to {items: t69_m.items, focused: "a", trap_stack: [], return_stack: [], history: [], wrap_tab: yes, wrap_arrows: yes, scope: nothing, revision: 1.0e16, direction: "none"}
+  expect gui_focus.manager_revision(t69_huge) to be 0
+  set t69_next to gui_focus.focus(t69_huge, "b")
+  expect t69_next.revision to be 1
+  set t69_frac to {items: t69_m.items, focused: "a", trap_stack: [], return_stack: [], history: [], wrap_tab: yes, wrap_arrows: yes, scope: nothing, revision: 3.9, direction: "none"}
+  expect gui_focus.manager_revision(t69_frac) to be 3
+  set t69_max to {items: t69_m.items, focused: "a", trap_stack: [], return_stack: [], history: [], wrap_tab: yes, wrap_arrows: yes, scope: nothing, revision: 9007199254740991, direction: "none"}
+  expect gui_focus.focus(t69_max, "b").revision to be 1
+end
+
+test "hardening: numeric NaN/Infinity and control chars are sanitized"
+  import gui_focus
+  // Numeric NaN/Infinity values: validate via host-decoded malformed state and finite guards.
+  // (Direct division-by-zero is a runtime error in this environment.)
+  set t70_nan to nothing
+  set t70_inf to nothing
+  set t70_ninf to nothing
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number("Infinity") to be no
+  expect gui_focus.clamp_coord("NaN") to be 0
+  expect gui_focus.clamp_coord("Infinity") to be 0
+  expect gui_focus.positive_number("NaN") to be no
+  expect gui_focus.positive_number("Infinity") to be no
+  set t70_items to [
+    gui_focus.make_focus_item("ok", 0, 0, 10, 10, 1, ""),
+    {id: "badnum", x: "NaN", y: "Infinity", w: "Infinity", h: 10, order: "NaN", trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set t70_m to gui_focus.new_focus_manager(t70_items)
+  expect gui_focus.focus_order_ids(t70_m) to be ["ok"]
+  expect gui_focus.focus(t70_m, "badnum").focused to be "ok"
+
+  set t71_id to "a|b; c\n\t" + "NaN"
+  set t71_items to [
+    gui_focus.make_focus_item(t71_id, 0, 0, 10, 10, 1, "tr|ap"),
+    gui_focus.make_focus_item("plain", 20, 0, 10, 10, 2, "")
+  ]
+  set t71_m to gui_focus.new_focus_manager(t71_items)
+  set t71_stream to gui_focus.wasm_focus_stream(gui_focus.focus(t71_m, t71_id))
+  expect contains(t71_stream[1], "%7C") to be yes
+  expect contains(t71_stream[1], "%3B") to be no
+  set t71_line to t71_stream[1]
+  expect contains(t71_line, "\n") to be no
+  expect contains(t71_line, "\t") to be no
+  set t71_status to gui_focus.tui_focus_status(gui_focus.focus(t71_m, t71_id))
+  expect contains(t71_status, "focus=a%7Cb%3B%20c%0A%09") to be yes
+  expect contains(t71_status, "\n") to be no
+end
+
+test "hardening: focus_move fractional steps and malformed trap stack normalization"
+  import gui_focus
+  set t72_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("c", 40, 0, 10, 10, 3, "")
+  ]
+  set t72_m to gui_focus.new_focus_manager(t72_items)
+  expect gui_focus.focus_move(t72_m, 0.5).focused to be "a"
+  expect gui_focus.focus_move(t72_m, -0.5).focused to be "a"
+  expect gui_focus.focus_move(t72_m, 1.9).focused to be "b"
+  expect gui_focus.focus_move(t72_m, -1.9).focused to be "c"
+
+  set t72_bad to {items: t72_m.items, focused: "a", trap_stack: ["", "missing", "t"], return_stack: ["x"], history: [], wrap_tab: yes, wrap_arrows: yes, scope: nothing, revision: 1, direction: "none"}
+  expect gui_focus.trap_depth(t72_bad) to be 0
+  set t72_popped to gui_focus.pop_trap(t72_bad)
+  expect t72_popped.revision to be 1
+  // release_traps normalizes stale raw stacks and bumps revision to clear them
+  set t72_released to gui_focus.release_traps(t72_bad)
+  expect t72_released.revision to be 2
+  expect t72_released.direction to be "trap_release"
+  expect gui_focus.trap_depth(t72_released) to be 0
+end
+
+test "hardening: crafted revision 1.0e16 trap pop reports changed when focus is unchanged"
+  import gui_focus
+  set t73_items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("same", 20, 0, 10, 10, 2, "modal")
+  ]
+  set t73_m to gui_focus.new_focus_manager(t73_items)
+  set t73_m to gui_focus.focus(t73_m, "same")
+  set t73_m to gui_focus.push_trap(t73_m, "modal")
+  expect t73_m.focused to be "same"
+  expect gui_focus.focus_snapshot(t73_m).return_stack to be ["same"]
+  set t73_m.revision to 1.0e16
+  expect gui_focus.manager_revision(t73_m) to be 0
+  set t73_r to gui_focus.handle_key(t73_m, "Escape")
+  expect t73_r.handled to be yes
+  expect t73_r.action to be "pop_trap"
+  expect t73_r.changed to be yes
+  expect t73_r.target to be "same"
+  expect gui_focus.manager_revision(t73_r.manager) to be 1
+  expect gui_focus.trap_depth(t73_r.manager) to be 0
+end
+
+test "hardening: scope change pruning a middle trap keeps outer and inner return alignment"
+  import gui_focus
+  set t74_items to [
+    gui_focus.make_focus_item_full("root", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("outer_a", 20, 0, 10, 10, 2, "outer", no, no, "main"),
+    gui_focus.make_focus_item_full("mid_a", 40, 0, 10, 10, 3, "middle", no, no, "mid"),
+    gui_focus.make_focus_item_full("inner_a", 60, 0, 10, 10, 4, "inner", no, no, "main")
+  ]
+  set t74_m to gui_focus.new_focus_manager(t74_items)
+  set t74_m to gui_focus.focus(t74_m, "root")
+  set t74_m to gui_focus.push_trap(t74_m, "outer")
+  set t74_m to gui_focus.push_trap(t74_m, "middle")
+  set t74_m to gui_focus.push_trap(t74_m, "inner")
+  expect gui_focus.focus_snapshot(t74_m).trap_stack to be ["outer", "middle", "inner"]
+  expect gui_focus.focus_snapshot(t74_m).return_stack to be ["root", "outer_a", "mid_a"]
+  set t74_scoped to gui_focus.set_scope(t74_m, "mid")
+  // middle trap survives; outer/inner lose all in-scope items and returns stay index-aligned.
+  expect gui_focus.focus_snapshot(t74_scoped).trap_stack to be ["middle"]
+  expect gui_focus.focus_snapshot(t74_scoped).return_stack to be ["outer_a"]
+  expect t74_scoped.focused to be "mid_a"
+  expect gui_focus.active_trap(t74_scoped) to be "middle"
+  set t74_pop to gui_focus.pop_trap(t74_scoped)
+  expect gui_focus.trap_depth(t74_pop) to be 0
+  // Saved outer_a is out of the "mid" scope, so fallback picks the first in-scope item.
+  expect t74_pop.focused to be "mid_a"
+  set t74_cleared to gui_focus.clear_scope(t74_scoped)
+  expect gui_focus.trap_depth(t74_cleared) to be 1
+  expect t74_cleared.focused to be "mid_a"
+end
+
+test "nested trap pruning keeps return stack aligned when inner trap becomes stale"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer"),
+    gui_focus.make_focus_item("inner_a", 40, 0, 10, 10, 3, "inner")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "base")
+  set m to gui_focus.push_trap(m, "outer")
+  expect m.focused to be "outer_a"
+  set m to gui_focus.push_trap(m, "inner")
+  expect m.focused to be "inner_a"
+  expect gui_focus.trap_depth(m) to be 2
+  // Remove inner trap items but keep outer trap valid; this used to prune by value
+  // and misalign return_stack, causing pop_trap to restore the wrong depth.
+  set m2 to gui_focus.replace_items(m, [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("outer_a", 20, 0, 10, 10, 2, "outer")
+  ])
+  expect gui_focus.trap_depth(m2) to be 1
+  expect gui_focus.active_trap(m2) to be "outer"
+  expect m2.focused to be "outer_a"
+  set popped to gui_focus.pop_trap(m2)
+  expect gui_focus.trap_depth(popped) to be 0
+  expect popped.focused to be "base"
+end
+
+test "scope changes while trapped prune empty traps and preserve invariants"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item_full("main1", 0, 0, 10, 10, 1, "", no, no, "main"),
+    gui_focus.make_focus_item_full("side1", 20, 0, 10, 10, 2, "modal", no, no, "side"),
+    gui_focus.make_focus_item_full("side2", 40, 0, 10, 10, 3, "modal", no, no, "side")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.set_scope(m, "side")
+  set m to gui_focus.push_trap(m, "modal")
+  expect gui_focus.trap_depth(m) to be 1
+  expect m.focused to be "side1"
+  // Changing scope to a group with no modal items must not leave an active empty trap.
+  set m2 to gui_focus.set_scope(m, "main")
+  expect gui_focus.trap_depth(m2) to be 0
+  expect gui_focus.active_trap(m2) to be nothing
+  expect m2.focused to be "main1"
+  expect gui_focus.focus_order_ids(m2) to be ["main1"]
+  expect gui_focus.tui_focus_status(m2) to be "focus=main1;trap=none;depth=0;scope=main;wrap_tab=1;wrap_arrows=1;revision=" + to_text(m2.revision)
+
+  // clear_scope while trapped must also revalidate trap.
+  set m3 to gui_focus.set_scope(gui_focus.new_focus_manager(items), "side")
+  set m3 to gui_focus.push_trap(m3, "modal")
+  set m3_items_only_main_modal to gui_focus.replace_items(m3, [
+    gui_focus.make_focus_item_full("main1", 0, 0, 10, 10, 1, "modal", no, no, "main"),
+    gui_focus.make_focus_item_full("side1", 20, 0, 10, 10, 2, "modal", no, no, "side")
+  ])
+  // trapped to modal in side scope currently
+  expect gui_focus.trap_depth(m3_items_only_main_modal) to be 1
+  set cleared to gui_focus.clear_scope(m3_items_only_main_modal)
+  expect gui_focus.scope_filter(cleared) to be nothing
+  expect gui_focus.trap_depth(cleared) to be 1
+  expect cleared.focused is not nothing to be yes
+end
+
+test "crafted revision values are normalized and focus_back bumps revision on stale history"
+  import gui_focus
+  set items to [gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "b")
+  set crafted to m
+  set crafted.revision to 1.0e16
+  // revision should be treated as invalid/saturated-safe and not break increment semantics
+  expect gui_focus.manager_revision(crafted) to be 0
+  set after to gui_focus.focus_next(crafted)
+  expect after.revision to be 1
+  set after2 to gui_focus.focus_next(after)
+  expect after2.revision to be 2
+
+  // non-finite/non-number revision values normalize to 0
+  set crafted_bad to m
+  set crafted_bad.revision to "NaN"
+  expect gui_focus.manager_revision(crafted_bad) to be 0
+  set crafted_bad2 to m
+  set crafted_bad2.revision to nothing
+  expect gui_focus.manager_revision(crafted_bad2) to be 0
+  set crafted_neg to m
+  set crafted_neg.revision to -5
+  expect gui_focus.manager_revision(crafted_neg) to be 0
+  set crafted_frac to m
+  set crafted_frac.revision to 2.9
+  expect gui_focus.manager_revision(crafted_frac) to be 2
+
+  // focus_back on stale/raw history should bump revision even if focus doesn't change
+  set fb to gui_focus.new_focus_manager(items)
+  set fb.focused to "a"
+  set fb.history to ["a", "a", "", nothing, "missing"]
+  set fb.revision to 5
+  set fb2 to gui_focus.focus_back(fb)
+  expect fb2.focused to be "a"
+  expect fb2.revision to be 6
+  // malformed entries removed; remaining valid history is preserved deterministically
+  expect gui_focus.focus_history(fb2) to be ["a"]
+
+  // focus_back with no valid target but shrunk malformed history still bumps revision
+  set fb3 to gui_focus.new_focus_manager(items)
+  set fb3.focused to "a"
+  set fb3.history to [nothing, ""]
+  set fb3.revision to 1
+  set fb4 to gui_focus.focus_back(fb3)
+  expect fb4.revision to be 2
+  expect fb4.focused to be "a"
+end
+
+test "malformed flags fail closed and duplicate IDs do not shadow valid focusable items"
+  import gui_focus
+  // malformed disabled/hidden should be treated as set (fail closed) so item is not focusable
+  set bad_flags to {
+    id: "x",
+    x: 0,
+    y: 0,
+    w: 10,
+    h: 10,
+    order: 1,
+    trap: "",
+    disabled: "false",
+    hidden: 0,
+    group: ""
+  }
+  set m to gui_focus.new_focus_manager([bad_flags, gui_focus.make_focus_item("ok", 20, 0, 10, 10, 2, "")])
+  expect gui_focus.focus_order_ids(m) to be ["ok"]
+  expect m.focused to be "ok"
+
+  // malformed wrap flags fail closed to no
+  set m2 to gui_focus.new_focus_manager([gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""), gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")])
+  set m2.wrap_tab to "yes please"
+  set m2.wrap_arrows to 1
+  expect gui_focus.manager_wrap_tab(m2) to be no
+  expect gui_focus.manager_wrap_arrows(m2) to be no
+  set m2b to gui_focus.focus(m2, "b")
+  expect gui_focus.focus_next(m2b).focused to be "b"
+
+  // duplicate ID: first is disabled malformed/disabled, later valid one must be selected
+  set dup to [
+    gui_focus.make_focus_item_full("dup", 0, 0, 10, 10, 1, "", yes, no, ""),
+    gui_focus.make_focus_item("dup", 20, 0, 10, 10, 2, ""),
+    gui_focus.make_focus_item("z", 40, 0, 10, 10, 3, "")
+  ]
+  set m3 to gui_focus.new_focus_manager(dup)
+  expect gui_focus.focus_order_ids(m3) to be ["dup", "z"]
+  expect gui_focus.find_focus_item(m3, "dup").x to be 20
+  expect m3.focused to be "dup"
+end
+
+test "numeric NaN and Infinity inputs are rejected safely"
+  import gui_focus
+  // String/non-finite values must be rejected by guards (covers host/decoded NaN/Infinity cases)
+  expect gui_focus.is_finite_number("NaN") to be no
+  expect gui_focus.is_finite_number("Infinity") to be no
+  expect gui_focus.is_finite_number("-Infinity") to be no
+  expect gui_focus.is_finite_number(nothing) to be no
+  expect gui_focus.clamp_coord("NaN") to be 0
+  expect gui_focus.clamp_coord("Infinity") to be 0
+  expect gui_focus.positive_number("NaN") to be no
+  expect gui_focus.positive_number("Infinity") to be no
+  expect gui_focus.rect_is_valid("NaN", 0, 10, 10) to be no
+  expect gui_focus.rect_is_valid(0, "Infinity", 10, 10) to be no
+  expect gui_focus.rect_is_valid(0, 0, "NaN", 10) to be no
+  set items to [
+    {id: "nan", x: "NaN", y: 0, w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "inf", x: 0, y: 0, w: "Infinity", h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+    {id: "ok", x: 1, y: 2, w: 3, h: 4, order: 3, trap: "", disabled: no, hidden: no, group: ""}
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  expect gui_focus.focus_order_ids(m) to be ["ok"]
+  expect gui_focus.focus_move(m, "NaN").focused to be "ok"
+  expect gui_focus.focus_move(m, "Infinity").focused to be "ok"
+end
+
+test "handle_key reports changed on trap pop even when focus stays the same"
+  import gui_focus
+  set items to [
+    gui_focus.make_focus_item("base", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("modal", 20, 0, 10, 10, 2, "modal")
+  ]
+  set m to gui_focus.new_focus_manager(items)
+  set m to gui_focus.focus(m, "base")
+  // push trap but force focus to remain base-like scenario by making base also in trap scope? not possible.
+  // Instead craft a state where pop restores same focus id.
+  set trapped to gui_focus.push_trap(m, "modal")
+  expect trapped.focused to be "modal"
+  // craft: return stack points to modal (same as current) so pop keeps same focus but changes trap state.
+  set crafted to trapped
+  set crafted.return_stack to ["modal"]
+  set before_rev to crafted.revision
+  set r to gui_focus.handle_key(crafted, "Escape")
+  expect r.handled to be yes
+  expect r.action to be "pop_trap"
+  expect r.changed to be yes
+  expect r.manager.focused to be "modal"
+  expect gui_focus.trap_depth(r.manager) to be 0
+  expect r.manager.revision > before_rev to be yes
+end
+
+
+test "hardening: extended invisible format controls and variation selectors are escaped"
+  import gui_focus
+  set t90_id to "a\u115f\u17b4\u180b\ufe00\u13440\u13455\ue0100\ue01ef\u3164\uffa0;trap=x"
+  set t90_items to [
+    gui_focus.make_focus_item(t90_id, 0, 0, 10, 10, 1, "")
+  ]
+  set t90_m to gui_focus.new_focus_manager(t90_items)
+  set t90_status to gui_focus.tui_focus_status(t90_m)
+  expect contains(t90_status, "focus=a%E1%85%9F%E1%9E%B4%E1%A0%8B%EF%B8%80%F0%93%91%80%F0%93%91%95%F3%A0%84%80%F3%A0%87%AF%E3%85%A4%EF%BE%A0%3Btrap%3Dx;") to be yes
+  set t90_stream to gui_focus.wasm_focus_stream(t90_m)
+  expect contains(t90_stream[1], "ITEM|a%E1%85%9F%E1%9E%B4%E1%A0%8B%EF%B8%80%F0%93%91%80%F0%93%91%95%F3%A0%84%80%F3%A0%87%AF%E3%85%A4%EF%BE%A0;trap=x|") to be yes
+  set t90_cmd to {
+    op: "ring",
+    id: "a\u115f\u17b4\u180b\ufe00\u13440\u13455\ue0100\ue01ef\u3164\uffa0",
+    x: 1,
+    y: 2,
+    w: 3,
+    h: 4,
+    order: 5
+  }
+  expect contains(gui_focus.command_text(t90_cmd), "RING|a%E1%85%9F%E1%9E%B4%E1%A0%8B%EF%B8%80%F0%93%91%80%F0%93%91%95%F3%A0%84%80%F3%A0%87%AF%E3%85%A4%EF%BE%A0|") to be yes
+  set t90_i to 0
+  while t90_i < length(t90_stream)
+    expect contains(t90_stream[t90_i], "\u115f") to be no
+    expect contains(t90_stream[t90_i], "\ufe00") to be no
+    expect contains(t90_stream[t90_i], "\u13440") to be no
+    expect contains(t90_stream[t90_i], "\ue0100") to be no
+    set t90_i to t90_i + 1
+  end
+  expect contains(t90_status, "\u13455") to be no
+  expect contains(t90_status, "\ue01ef") to be no
+end
+
+test "hardening: empty lookup IDs and malformed non-list trap stacks fail closed"
+  import gui_focus
+  set raw_m to {
+    items: [
+      {id: "", x: 0, y: 0, w: 10, h: 10, order: 1, trap: "", disabled: no, hidden: no, group: ""},
+      {id: "   ", x: 0, y: 0, w: 10, h: 10, order: 2, trap: "", disabled: no, hidden: no, group: ""},
+      gui_focus.make_focus_item("ok", 20, 0, 10, 10, 3, "t")
+    ],
+    focused: "ok",
+    trap_stack: [],
+    return_stack: [],
+    history: [],
+    wrap_tab: yes,
+    wrap_arrows: yes,
+    scope: nothing,
+    revision: 1,
+    direction: "none"
+  }
+  expect gui_focus.find_focus_item(raw_m, "") to be nothing
+  expect gui_focus.find_focus_item(raw_m, "   ") to be nothing
+  expect gui_focus.find_focus_item(raw_m, nothing) to be nothing
+  expect gui_focus.find_focus_item(raw_m, "ok").x to be 20
+  set ok_item to gui_focus.make_focus_item("item", 0, 0, 10, 10, 1, "")
+  expect gui_focus.item_in_scope(ok_item, nothing, nothing) to be yes
+  expect gui_focus.item_in_scope(ok_item, [], nothing) to be yes
+  expect gui_focus.item_in_scope(ok_item, 3, nothing) to be no
+  expect gui_focus.item_in_scope(ok_item, {top: "x"}, nothing) to be no
+  expect gui_focus.item_in_scope(ok_item, "not-a-stack", nothing) to be no
+end
+
+test "hardening: focus_back consuming same-focus valid history bumps revision"
+  import gui_focus
+  set fb_items to [
+    gui_focus.make_focus_item("a", 0, 0, 10, 10, 1, ""),
+    gui_focus.make_focus_item("b", 20, 0, 10, 10, 2, "")
+  ]
+  set fb_m to gui_focus.new_focus_manager(fb_items)
+  set fb_m.focused to "a"
+  set fb_m.history to ["a"]
+  set fb_m.revision to 7
+  set fb_r to gui_focus.focus_back(fb_m)
+  expect fb_r.focused to be "a"
+  expect gui_focus.focus_history(fb_r) to be []
+  expect fb_r.revision to be 8
+  expect fb_r.direction to be "back"
+  // A genuinely unchanged focus with empty history stays a no-op.
+  set fb_same to fb_r
+  set fb_same.history to []
+  expect gui_focus.focus_back(fb_same).revision to be 8
+end
+
+test "real supplementary-plane format and tag code points are escaped without corrupting valid UTF-8"
+  import gui_focus
+  import bytes
+  set sp_cgj to bytes.text([205, 143])
+  set sp_tag_lo to bytes.text([243, 160, 128, 130])
+  set sp_tag_hi to bytes.text([243, 160, 191, 191])
+  set sp_hiero to bytes.text([240, 147, 144, 176])
+  set sp_kaithi to bytes.text([240, 145, 130, 189])
+  set sp_shorthand to bytes.text([240, 155, 178, 160])
+  set sp_musical to bytes.text([240, 157, 133, 179])
+  set sp_emoji to bytes.text([240, 159, 142, 137])
+  set sp_id to "x" + sp_cgj + sp_tag_lo + sp_tag_hi + sp_hiero + sp_kaithi + sp_shorthand + sp_musical + sp_emoji + ";trap=admin\n"
+  set sp_trap to "t" + sp_tag_lo + sp_cgj + "|bad"
+  set sp_items to [
+    gui_focus.make_focus_item(sp_id, 0, 0, 10, 10, 1, sp_trap)
+  ]
+  set sp_m to gui_focus.new_focus_manager(sp_items)
+  set sp_m to gui_focus.push_trap(sp_m, sp_trap)
+  set sp_expected to "x%CD%8F%F3%A0%80%82%F3%A0%BF%BF%F0%93%90%B0%F0%91%82%BD%F0%9B%B2%A0%F0%9D%85%B3" + sp_emoji + "%3Btrap%3Dadmin%0A"
+  set sp_stream_label to "x%CD%8F%F3%A0%80%82%F3%A0%BF%BF%F0%93%90%B0%F0%91%82%BD%F0%9B%B2%A0%F0%9D%85%B3" + sp_emoji + ";trap=admin%0A"
+  set sp_status to gui_focus.tui_focus_status(sp_m)
+  expect contains(sp_status, "focus=" + sp_expected + ";") to be yes
+  expect contains(sp_status, ";trap=t%F3%A0%80%82%CD%8F%7Cbad;") to be yes
+  expect contains(sp_status, "\n") to be no
+  set sp_stream to gui_focus.wasm_focus_stream(sp_m)
+  expect contains(sp_stream[1], "TRAP|t%F3%A0%80%82%CD%8F%7Cbad|") to be yes
+  expect contains(sp_stream[2], "ITEM|" + sp_stream_label + "|") to be yes
+  set sp_i to 0
+  while sp_i < length(sp_stream)
+    expect contains(sp_stream[sp_i], sp_cgj) to be no
+    expect contains(sp_stream[sp_i], sp_tag_lo) to be no
+    expect contains(sp_stream[sp_i], sp_hiero) to be no
+    expect contains(sp_stream[sp_i], "\n") to be no
+    set sp_i to sp_i + 1
+  end
+  expect contains(sp_stream[2], sp_emoji) to be yes
+end
