@@ -1,0 +1,1167 @@
+module gui_wasm_bridge
+
+// gui_wasm_bridge — deterministic binary protocol for canvas draw commands
+// (encoder/decoder) and GUI input events (encoder/decoder). Every integer is
+// little-endian, every length is an explicit u32 byte count, and every text is
+// UTF-8 with its byte length (never its character count).
+
+constant PROTOCOL_VERSION to 1
+constant MAGIC_DRAW to "RBW1"
+constant MAGIC_EVENT to "RBE1"
+
+constant TARGET_TUI to 1
+constant TARGET_RBOS_FB to 2
+constant TARGET_WASM to 3
+
+constant MAX_COMMANDS to 10000
+constant MAX_EVENTS to 10000
+constant MAX_TEXT_BYTES to 1048576
+constant MAX_STREAM_BYTES to 4194304
+constant MAX_COORD to 2147483647
+constant MIN_COORD to -2147483648
+constant MAX_U32 to 4294967295
+constant MAX_LINE_WIDTH to 1024
+constant MAX_FONT_SIZE to 4096
+constant MAX_DIAGNOSTIC_CHARS to 160
+
+// Draw opcodes
+constant OP_CLEAR to 1
+constant OP_FILL_RECT to 2
+constant OP_STROKE_RECT to 3
+constant OP_DRAW_LINE to 4
+constant OP_DRAW_TEXT to 5
+constant OP_SET_CLIP to 6
+constant OP_CLEAR_CLIP to 7
+constant OP_DRAW_CIRCLE to 8
+constant OP_PRESENT to 9
+
+// Event opcodes
+constant EV_POINTER_DOWN to 1
+constant EV_POINTER_MOVE to 2
+constant EV_POINTER_UP to 3
+constant EV_POINTER_CANCEL to 4
+constant EV_POINTER_LEAVE to 5
+constant EV_WHEEL to 6
+constant EV_KEY_DOWN to 7
+constant EV_KEY_UP to 8
+constant EV_TEXT_INPUT to 9
+constant EV_RESIZE to 10
+constant EV_FOCUS to 11
+constant EV_BLUR to 12
+constant EV_CLOSE to 13
+
+// ---------------------------------------------------------------------------
+// Failure and validation helpers
+// ---------------------------------------------------------------------------
+
+set _last_error to ""
+
+// Text safety policy: NUL, C0/C1 controls (including ESC and DEL) and
+// bidirectional override/isolate/mark characters are never permitted in
+// encoded text fields, so untrusted TUI payloads cannot inject terminal
+// escapes or reorder displayed text. Initialized lazily because imported
+// modules only declare functions and constants at load time.
+set _unsafe_text_chars to []
+set _unsafe_chars_ready to no
+
+to ensure_unsafe_chars()
+    if _unsafe_chars_ready then
+        give back _unsafe_text_chars
+    end
+    for each ctrl_byte from 0 to 31
+        append("_unsafe_text_chars", bytes.text([ctrl_byte]))
+    end
+    append("_unsafe_text_chars", bytes.text([127]))
+    for each c1_byte from 128 to 159
+        append("_unsafe_text_chars", bytes.text([194, c1_byte]))
+    end
+    for each bidi_tail from 142 to 143
+        append("_unsafe_text_chars", bytes.text([226, 128, bidi_tail]))
+    end
+    for each bidi_tail from 170 to 174
+        append("_unsafe_text_chars", bytes.text([226, 128, bidi_tail]))
+    end
+    for each bidi_tail from 166 to 169
+        append("_unsafe_text_chars", bytes.text([226, 129, bidi_tail]))
+    end
+    append("_unsafe_text_chars", bytes.text([216, 156]))
+    set _unsafe_chars_ready to yes
+    give back _unsafe_text_chars
+end
+
+to is_safe_text(value)
+    set unsafe_list to ensure_unsafe_chars()
+    for each unsafe_char in unsafe_list
+        if text.contains(value, unsafe_char) then
+            give back no
+        end
+    end
+    give back yes
+end
+
+to sanitize_diagnostic(message)
+    // Defense in depth: even if a caller ever supplies an untrusted label,
+    // stored/thrown diagnostics are capped and free of control/bidi text.
+    // Never echo unbounded or attacker-controlled content into diagnostics.
+    if not is_text(message) then
+        give back "validation failed"
+    end
+    set mlen to text.length(message)
+    if mlen is 0 then
+        give back "validation failed"
+    end
+    // Walk at most MAX_DIAGNOSTIC_CHARS characters of input, replacing unsafe
+    // characters instead of dropping them. This bounds CPU/memory even when a
+    // hostile caller passes a huge control-character-rich message, and caps
+    // output at MAX_DIAGNOSTIC_CHARS + "...".
+    set cleaned to ""
+    set idx to 0
+    while idx < mlen
+        set ch to text.slice(message, idx, 1)
+        set safe_char to ch
+        if not is_safe_text(ch) then
+            set safe_char to "?"
+        end
+        if text.length(cleaned) >= MAX_DIAGNOSTIC_CHARS then
+            give back cleaned + "..."
+        end
+        set cleaned to cleaned + safe_char
+        set idx to idx + 1
+    end
+    if cleaned is "" then
+        give back "validation failed"
+    end
+    give back cleaned
+end
+
+to reject(message)
+    // Redblue has no raise statement; converting a fixed malformed sentinel
+    // raises a catchable RuntimeError. Using a constant sentinel (rather than
+    // the diagnostic string) guarantees the trap never depends on untrusted
+    // payload content, while callers inspect the bounded diagnostic through
+    // last_error().
+    set rej_diagnostic to "gui_wasm_bridge: " + sanitize_diagnostic(message)
+    set _last_error to rej_diagnostic
+    set ignored to to_number("gui_wasm_bridge: non-numeric rejection sentinel")
+end
+
+// Return the most recent validation diagnostic and clear it, so a later
+// unrelated runtime failure cannot inherit a stale message.
+to last_error()
+    set le_diagnostic to _last_error
+    set _last_error to ""
+    give back le_diagnostic
+end
+
+to is_finite_integer(value)
+    if not is_number(value) then
+        give back no
+    end
+    // NaN compares unequal to itself; infinities exceed the finite range.
+    if value != value then
+        give back no
+    end
+    if value > 1e308 or value < -1e308 then
+        give back no
+    end
+    if floor(value) != value then
+        give back no
+    end
+    give back yes
+end
+
+to check_integer_range(value, low, high, label)
+    if not is_finite_integer(value) then
+        reject(label + " must be a finite integer")
+    end
+    if value < low or value > high then
+        reject(label + " is out of range")
+    end
+    give back value
+end
+
+to check_i32(value, label)
+    give back check_integer_range(value, MIN_COORD, MAX_COORD, label)
+end
+
+to check_u32(value, label)
+    give back check_integer_range(value, 0, MAX_U32, label)
+end
+
+to check_dim(value, label)
+    give back check_integer_range(value, 0, MAX_COORD, label)
+end
+
+to check_positive_dim(value, label)
+    give back check_integer_range(value, 1, MAX_COORD, label)
+end
+
+to check_line_width(value, label)
+    give back check_integer_range(value, 1, MAX_LINE_WIDTH, label)
+end
+
+to check_font_size(value, label)
+    give back check_integer_range(value, 1, MAX_FONT_SIZE, label)
+end
+
+to check_byte_u8(value, label)
+    give back check_integer_range(value, 0, 255, label)
+end
+
+to check_color(value, label)
+    give back check_u32(value, label)
+end
+
+to check_bool_byte(value, label)
+    if value is yes then
+        give back 1
+    end
+    if value is no then
+        give back 0
+    end
+    reject(label + " must be yes or no")
+    give back 0
+end
+
+to check_text_for(value, label, safe_tui)
+    if not is_text(value) then
+        reject(label + " must be text")
+    end
+    if value is "" then
+        reject(label + " must not be empty")
+    end
+    // Every UTF-8 code point is at least one byte, so an oversized character
+    // count can be rejected before copying/encoding the string.
+    if text.length(value) > MAX_TEXT_BYTES then
+        reject(label + " exceeds the maximum text byte length")
+    end
+    set raw to []
+    try
+        set raw to bytes.from_text(value)
+    catch err
+        reject(label + " is not canonical UTF-8")
+    end
+    if not is_list(raw) then
+        reject(label + " is not canonical UTF-8")
+    end
+    if length(raw) > MAX_TEXT_BYTES then
+        reject(label + " exceeds the maximum text byte length")
+    end
+    // Reject non-canonical encodings even when the host decoder accepted them.
+    // Round-trip must be byte-exact: catches overlong, surrogate, truncated,
+    // and >U+10FFFF sequences even when a host decoder is permissive.
+    set canonical to no
+    try
+        set decoded_text to bytes.text(raw)
+        if is_text(decoded_text) then
+            set roundtrip to bytes.from_text(decoded_text)
+            if roundtrip == raw and decoded_text == value then
+                set canonical to yes
+            end
+        end
+    catch err
+        set canonical to no
+    end
+    if canonical is no then
+        reject(label + " is not canonical UTF-8")
+    end
+    // Unsafe control/bidi text is rejected for TUI targets (terminal escape /
+    // bidi spoofing). Canonical UTF-8 is still required for all targets above.
+    if safe_tui and not is_safe_text(value) then
+        reject(label + " contains disallowed control or bidi characters")
+    end
+    give back value
+end
+
+to check_text(value, label)
+    give back check_text_for(value, label, no)
+end
+
+// Pack 8-bit red, green, blue and alpha channels into a deterministic u32:
+// 0xRRGGBBAA. No bitwise operators are needed.
+to rgba(red, green, blue, alpha)
+    set r to check_byte_u8(red, "rgba.red")
+    set g to check_byte_u8(green, "rgba.green")
+    set b to check_byte_u8(blue, "rgba.blue")
+    set a to check_byte_u8(alpha, "rgba.alpha")
+    give back r * 16777216 + g * 65536 + b * 256 + a
+end
+
+to target_id(target)
+    if not is_text(target) then
+        reject("target must be text")
+    end
+    if target is "tui" then
+        give back TARGET_TUI
+    end
+    if target is "rbos-fb" then
+        give back TARGET_RBOS_FB
+    end
+    if target is "wasm" then
+        give back TARGET_WASM
+    end
+    reject("unknown target")
+    give back 0
+end
+
+to target_name(identifier)
+    set id to check_integer_range(identifier, 1, 3, "target id")
+    if id is TARGET_TUI then
+        give back "tui"
+    end
+    if id is TARGET_RBOS_FB then
+        give back "rbos-fb"
+    end
+    give back "wasm"
+end
+
+to supports_target(target)
+    if not is_text(target) then
+        give back no
+    end
+    if target is "tui" or target is "rbos-fb" or target is "wasm" then
+        give back yes
+    end
+    give back no
+end
+
+// ---------------------------------------------------------------------------
+// Byte emission and bounded reading helpers
+// ---------------------------------------------------------------------------
+
+to append_byte(out, value)
+    append("out", value)
+    give back out
+end
+
+to append_bytes(out, values)
+    // `chain` concatenates in native code, avoiding the interpreter's
+    // per-loop iteration ceiling on streams up to MAX_STREAM_BYTES.
+    give back chain(out, values)
+end
+
+to append_u32_le(out, value)
+    append("out", value mod 256)
+    append("out", floor(value / 256) mod 256)
+    append("out", floor(value / 65536) mod 256)
+    append("out", floor(value / 16777216) mod 256)
+    give back out
+end
+
+to append_i32_le(out, value)
+    set encoded to value
+    if value < 0 then
+        set encoded to value + 4294967296
+    end
+    give back append_u32_le(out, encoded)
+end
+
+to append_text(out, text)
+    set raw to bytes.from_text(text)
+    set out to append_u32_le(out, length(raw))
+    give back append_bytes(out, raw)
+end
+
+to normalize_byte_list(raw)
+    if not is_list(raw) then
+        reject("byte stream must be a list")
+    end
+    if length(raw) > MAX_STREAM_BYTES then
+        reject("byte stream exceeds the maximum stream byte length")
+    end
+    // Validate in capped chunks so streams up to MAX_STREAM_BYTES are checked
+    // without exceeding the interpreter's per-loop iteration ceiling. Names
+    // are prefixed to avoid colliding with callers' local variables.
+    set norm_total to length(raw)
+    set norm_chunk_size to 500000
+    set norm_offset to 0
+    while norm_offset < norm_total
+        set norm_stop to norm_offset + norm_chunk_size
+        if norm_stop > norm_total then
+            set norm_stop to norm_total
+        end
+        for each norm_index from norm_offset to norm_stop - 1
+            set norm_value to raw[norm_index]
+            if not is_number(norm_value) then
+                reject("byte stream contains a non-number item")
+            end
+            if norm_value != norm_value or norm_value > 1e308 or norm_value < -1e308 or floor(norm_value) != norm_value then
+                reject("byte stream contains a non-integer item")
+            end
+            if norm_value < 0 or norm_value > 255 then
+                reject("byte stream contains a value outside 0..255")
+            end
+        end
+        set norm_offset to norm_stop
+    end
+    give back raw
+end
+
+to require_range(raw, offset, count, limit, label)
+    if offset < 0 or count < 0 or offset + count > limit then
+        reject("truncated " + label)
+    end
+    if offset + count > length(raw) then
+        reject("truncated " + label)
+    end
+end
+
+to read_u8_at(raw, offset, limit, label)
+    require_range(raw, offset, 1, limit, label)
+    give back raw[offset]
+end
+
+to read_u32_le_at(raw, offset, limit, label)
+    require_range(raw, offset, 4, limit, label)
+    give back raw[offset] + raw[offset + 1] * 256 + raw[offset + 2] * 65536 + raw[offset + 3] * 16777216
+end
+
+to read_i32_le_at(raw, offset, limit, label)
+    set unsigned to read_u32_le_at(raw, offset, limit, label)
+    if unsigned >= 2147483648 then
+        give back unsigned - 4294967296
+    end
+    give back unsigned
+end
+
+to decode_bool_byte(value, label)
+    if value is 1 then
+        give back yes
+    end
+    if value is 0 then
+        give back no
+    end
+    reject(label + " must encode yes as 1 or no as 0")
+    give back no
+end
+
+to sublist(raw, start, count)
+    if start < 0 or count < 0 or start + count > length(raw) then
+        reject("sublist range is out of bounds")
+    end
+    set out to []
+    if count is 0 then
+        give back out
+    end
+    // Copy in capped chunks so large text payloads (up to MAX_TEXT_BYTES)
+    // stay below the interpreter's per-loop iteration ceiling. Names are
+    // prefixed to avoid colliding with callers' local variables.
+    set sub_chunk_size to 500000
+    set sub_offset to start
+    set sub_remaining to count
+    while sub_remaining > 0
+        set sub_step to sub_chunk_size
+        if sub_step > sub_remaining then
+            set sub_step to sub_remaining
+        end
+        set sub_stop to sub_offset + sub_step - 1
+        for each sub_index from sub_offset to sub_stop
+            append("out", raw[sub_index])
+        end
+        set sub_offset to sub_offset + sub_step
+        set sub_remaining to sub_remaining - sub_step
+    end
+    give back out
+end
+
+to decode_utf8(raw, label, safe_tui)
+    if not is_list(raw) then
+        reject("UTF-8 input in " + label + " must be a list")
+    end
+    if length(raw) > MAX_TEXT_BYTES then
+        reject(label + " exceeds the maximum text byte length")
+    end
+    if length(raw) is 0 then
+        reject("invalid UTF-8 in " + label)
+    end
+    set decoded to ""
+    try
+        set decoded to bytes.text(raw)
+    catch err
+        reject("invalid UTF-8 in " + label)
+    end
+    // Canonical UTF-8 must round-trip byte-for-byte: this rejects overlong
+    // encodings, surrogates, code points above U+10FFFF, and truncated data
+    // even if a host decoder were permissive.
+    if not is_text(decoded) then
+        reject("invalid UTF-8 in " + label)
+    end
+    set canonical to no
+    try
+        set reencoded to bytes.from_text(decoded)
+        if reencoded == raw then
+            set canonical to yes
+        end
+    catch err
+        set canonical to no
+    end
+    if canonical is no then
+        reject("invalid UTF-8 in " + label)
+    end
+    if safe_tui and not is_safe_text(decoded) then
+        reject("disallowed control or bidi characters in " + label)
+    end
+    give back decoded
+end
+
+// ---------------------------------------------------------------------------
+// Draw command constructors
+// ---------------------------------------------------------------------------
+
+to clear(color)
+    set checked to check_color(color, "clear.color")
+    give back {type: "clear", color: checked}
+end
+
+to fill_rect(x, y, width, height, color)
+    set cx to check_i32(x, "fill_rect.x")
+    set cy to check_i32(y, "fill_rect.y")
+    set cw to check_dim(width, "fill_rect.width")
+    set ch to check_dim(height, "fill_rect.height")
+    set cc to check_color(color, "fill_rect.color")
+    give back {type: "fill_rect", x: cx, y: cy, width: cw, height: ch, color: cc}
+end
+
+to stroke_rect(x, y, width, height, color, line_width)
+    set cx to check_i32(x, "stroke_rect.x")
+    set cy to check_i32(y, "stroke_rect.y")
+    set cw to check_dim(width, "stroke_rect.width")
+    set ch to check_dim(height, "stroke_rect.height")
+    set cc to check_color(color, "stroke_rect.color")
+    set cl to check_line_width(line_width, "stroke_rect.line_width")
+    give back {type: "stroke_rect", x: cx, y: cy, width: cw, height: ch, color: cc, line_width: cl}
+end
+
+to draw_line(x1, y1, x2, y2, color, line_width)
+    set ax to check_i32(x1, "draw_line.x1")
+    set ay to check_i32(y1, "draw_line.y1")
+    set bx to check_i32(x2, "draw_line.x2")
+    set by to check_i32(y2, "draw_line.y2")
+    set cc to check_color(color, "draw_line.color")
+    set cl to check_line_width(line_width, "draw_line.line_width")
+    give back {type: "draw_line", x1: ax, y1: ay, x2: bx, y2: by, color: cc, line_width: cl}
+end
+
+to draw_text(x, y, label, color, font_size)
+    set cx to check_i32(x, "draw_text.x")
+    set cy to check_i32(y, "draw_text.y")
+    set ct to check_text(label, "draw_text.text")
+    set cc to check_color(color, "draw_text.color")
+    set cf to check_font_size(font_size, "draw_text.font_size")
+    give back {type: "draw_text", x: cx, y: cy, text: ct, color: cc, font_size: cf}
+end
+
+to set_clip(x, y, width, height)
+    set cx to check_i32(x, "set_clip.x")
+    set cy to check_i32(y, "set_clip.y")
+    set cw to check_dim(width, "set_clip.width")
+    set ch to check_dim(height, "set_clip.height")
+    give back {type: "set_clip", x: cx, y: cy, width: cw, height: ch}
+end
+
+to clear_clip()
+    give back {type: "clear_clip"}
+end
+
+to draw_circle(cx, cy, radius, color, filled)
+    set x to check_i32(cx, "draw_circle.cx")
+    set y to check_i32(cy, "draw_circle.cy")
+    set r to check_dim(radius, "draw_circle.radius")
+    set c to check_color(color, "draw_circle.color")
+    check_bool_byte(filled, "draw_circle.filled")
+    give back {type: "draw_circle", cx: x, cy: y, radius: r, color: c, filled: filled}
+end
+
+to present()
+    give back {type: "present"}
+end
+
+// ---------------------------------------------------------------------------
+// Draw command encoder
+// ---------------------------------------------------------------------------
+
+to encode_command_into(out, command, identifier)
+    if not is_record(command) then
+        reject("draw command must be a record")
+    end
+    set kind to command.type
+    if not is_text(kind) then
+        reject("draw command type must be text")
+    end
+    set payload to []
+    set opcode to 0
+    if kind is "clear" then
+        set opcode to OP_CLEAR
+        set color to check_color(command.color, "clear.color")
+        set payload to append_u32_le(payload, color)
+    else if kind is "fill_rect" then
+        set opcode to OP_FILL_RECT
+        set x to check_i32(command.x, "fill_rect.x")
+        set y to check_i32(command.y, "fill_rect.y")
+        set width to check_dim(command.width, "fill_rect.width")
+        set height to check_dim(command.height, "fill_rect.height")
+        set color to check_color(command.color, "fill_rect.color")
+        set payload to append_i32_le(payload, x)
+        set payload to append_i32_le(payload, y)
+        set payload to append_u32_le(payload, width)
+        set payload to append_u32_le(payload, height)
+        set payload to append_u32_le(payload, color)
+    else if kind is "stroke_rect" then
+        set opcode to OP_STROKE_RECT
+        set x to check_i32(command.x, "stroke_rect.x")
+        set y to check_i32(command.y, "stroke_rect.y")
+        set width to check_dim(command.width, "stroke_rect.width")
+        set height to check_dim(command.height, "stroke_rect.height")
+        set color to check_color(command.color, "stroke_rect.color")
+        set line_width to check_line_width(command.line_width, "stroke_rect.line_width")
+        set payload to append_i32_le(payload, x)
+        set payload to append_i32_le(payload, y)
+        set payload to append_u32_le(payload, width)
+        set payload to append_u32_le(payload, height)
+        set payload to append_u32_le(payload, color)
+        set payload to append_u32_le(payload, line_width)
+    else if kind is "draw_line" then
+        set opcode to OP_DRAW_LINE
+        set x1 to check_i32(command.x1, "draw_line.x1")
+        set y1 to check_i32(command.y1, "draw_line.y1")
+        set x2 to check_i32(command.x2, "draw_line.x2")
+        set y2 to check_i32(command.y2, "draw_line.y2")
+        set color to check_color(command.color, "draw_line.color")
+        set line_width to check_line_width(command.line_width, "draw_line.line_width")
+        set payload to append_i32_le(payload, x1)
+        set payload to append_i32_le(payload, y1)
+        set payload to append_i32_le(payload, x2)
+        set payload to append_i32_le(payload, y2)
+        set payload to append_u32_le(payload, color)
+        set payload to append_u32_le(payload, line_width)
+    else if kind is "draw_text" then
+        set opcode to OP_DRAW_TEXT
+        set x to check_i32(command.x, "draw_text.x")
+        set y to check_i32(command.y, "draw_text.y")
+        set text to check_text_for(command.text, "draw_text.text", identifier is TARGET_TUI)
+        set color to check_color(command.color, "draw_text.color")
+        set font_size to check_font_size(command.font_size, "draw_text.font_size")
+        set payload to append_i32_le(payload, x)
+        set payload to append_i32_le(payload, y)
+        set payload to append_u32_le(payload, color)
+        set payload to append_u32_le(payload, font_size)
+        set payload to append_text(payload, text)
+    else if kind is "set_clip" then
+        set opcode to OP_SET_CLIP
+        set x to check_i32(command.x, "set_clip.x")
+        set y to check_i32(command.y, "set_clip.y")
+        set width to check_dim(command.width, "set_clip.width")
+        set height to check_dim(command.height, "set_clip.height")
+        set payload to append_i32_le(payload, x)
+        set payload to append_i32_le(payload, y)
+        set payload to append_u32_le(payload, width)
+        set payload to append_u32_le(payload, height)
+    else if kind is "clear_clip" then
+        set opcode to OP_CLEAR_CLIP
+    else if kind is "draw_circle" then
+        set opcode to OP_DRAW_CIRCLE
+        set cx to check_i32(command.cx, "draw_circle.cx")
+        set cy to check_i32(command.cy, "draw_circle.cy")
+        set radius to check_dim(command.radius, "draw_circle.radius")
+        set color to check_color(command.color, "draw_circle.color")
+        set filled_byte to check_bool_byte(command.filled, "draw_circle.filled")
+        set payload to append_i32_le(payload, cx)
+        set payload to append_i32_le(payload, cy)
+        set payload to append_u32_le(payload, radius)
+        set payload to append_u32_le(payload, color)
+        set payload to append_byte(payload, filled_byte)
+    else if kind is "present" then
+        set opcode to OP_PRESENT
+    else
+        reject("unknown draw command type")
+    end
+    set out to append_byte(out, opcode)
+    set out to append_u32_le(out, length(payload))
+    give back append_bytes(out, payload)
+end
+
+to encode_draw_commands_for(target, commands)
+    set identifier to target_id(target)
+    if not is_list(commands) then
+        reject("draw commands must be a list")
+    end
+    if length(commands) > MAX_COMMANDS then
+        reject("too many draw commands")
+    end
+    set out to []
+    set out to append_bytes(out, bytes.from_text(MAGIC_DRAW))
+    set out to append_byte(out, PROTOCOL_VERSION)
+    set out to append_byte(out, identifier)
+    set out to append_byte(out, 0)
+    set out to append_byte(out, 0)
+    set out to append_u32_le(out, length(commands))
+    for each command in commands
+        set out to encode_command_into(out, command, identifier)
+        if length(out) > MAX_STREAM_BYTES then
+            reject("encoded draw stream exceeds the maximum stream byte length")
+        end
+    end
+    give back out
+end
+
+to encode_draw_commands(commands)
+    give back encode_draw_commands_for("wasm", commands)
+end
+
+// ---------------------------------------------------------------------------
+// Draw command decoder
+// ---------------------------------------------------------------------------
+
+to validate_decoded_dim(value, label)
+    if value > MAX_COORD then
+        reject(label + " is out of range")
+    end
+    give back value
+end
+
+to decode_draw_payload(opcode, raw, start, payload_len, identifier)
+    set finish to start + payload_len
+    if opcode is OP_CLEAR then
+        if payload_len != 4 then
+            reject("clear payload must be 4 bytes")
+        end
+        set color to read_u32_le_at(raw, start, finish, "clear.color")
+        give back {type: "clear", color: color}
+    end
+    if opcode is OP_FILL_RECT then
+        if payload_len != 20 then
+            reject("fill_rect payload must be 20 bytes")
+        end
+        set x to read_i32_le_at(raw, start, finish, "fill_rect.x")
+        set y to read_i32_le_at(raw, start + 4, finish, "fill_rect.y")
+        set width to validate_decoded_dim(read_u32_le_at(raw, start + 8, finish, "fill_rect.width"), "fill_rect.width")
+        set height to validate_decoded_dim(read_u32_le_at(raw, start + 12, finish, "fill_rect.height"), "fill_rect.height")
+        set color to read_u32_le_at(raw, start + 16, finish, "fill_rect.color")
+        give back {type: "fill_rect", x: x, y: y, width: width, height: height, color: color}
+    end
+    if opcode is OP_STROKE_RECT then
+        if payload_len != 24 then
+            reject("stroke_rect payload must be 24 bytes")
+        end
+        set x to read_i32_le_at(raw, start, finish, "stroke_rect.x")
+        set y to read_i32_le_at(raw, start + 4, finish, "stroke_rect.y")
+        set width to validate_decoded_dim(read_u32_le_at(raw, start + 8, finish, "stroke_rect.width"), "stroke_rect.width")
+        set height to validate_decoded_dim(read_u32_le_at(raw, start + 12, finish, "stroke_rect.height"), "stroke_rect.height")
+        set color to read_u32_le_at(raw, start + 16, finish, "stroke_rect.color")
+        set line_width to check_line_width(read_u32_le_at(raw, start + 20, finish, "stroke_rect.line_width"), "stroke_rect.line_width")
+        give back {type: "stroke_rect", x: x, y: y, width: width, height: height, color: color, line_width: line_width}
+    end
+    if opcode is OP_DRAW_LINE then
+        if payload_len != 24 then
+            reject("draw_line payload must be 24 bytes")
+        end
+        set x1 to read_i32_le_at(raw, start, finish, "draw_line.x1")
+        set y1 to read_i32_le_at(raw, start + 4, finish, "draw_line.y1")
+        set x2 to read_i32_le_at(raw, start + 8, finish, "draw_line.x2")
+        set y2 to read_i32_le_at(raw, start + 12, finish, "draw_line.y2")
+        set color to read_u32_le_at(raw, start + 16, finish, "draw_line.color")
+        set line_width to check_line_width(read_u32_le_at(raw, start + 20, finish, "draw_line.line_width"), "draw_line.line_width")
+        give back {type: "draw_line", x1: x1, y1: y1, x2: x2, y2: y2, color: color, line_width: line_width}
+    end
+    if opcode is OP_DRAW_TEXT then
+        if payload_len < 20 then
+            reject("draw_text payload is too short")
+        end
+        set x to read_i32_le_at(raw, start, finish, "draw_text.x")
+        set y to read_i32_le_at(raw, start + 4, finish, "draw_text.y")
+        set color to read_u32_le_at(raw, start + 8, finish, "draw_text.color")
+        set font_size to check_font_size(read_u32_le_at(raw, start + 12, finish, "draw_text.font_size"), "draw_text.font_size")
+        set text_len to read_u32_le_at(raw, start + 16, finish, "draw_text.text_length")
+        if text_len is 0 then
+            reject("draw_text text must not be empty")
+        end
+        if text_len > MAX_TEXT_BYTES then
+            reject("draw_text text exceeds the maximum text byte length")
+        end
+        if payload_len != 20 + text_len then
+            reject("draw_text payload length does not match its text length")
+        end
+        set text_bytes to sublist(raw, start + 20, text_len)
+        set text to decode_utf8(text_bytes, "draw_text.text", identifier is TARGET_TUI)
+        give back {type: "draw_text", x: x, y: y, text: text, color: color, font_size: font_size}
+    end
+    if opcode is OP_SET_CLIP then
+        if payload_len != 16 then
+            reject("set_clip payload must be 16 bytes")
+        end
+        set x to read_i32_le_at(raw, start, finish, "set_clip.x")
+        set y to read_i32_le_at(raw, start + 4, finish, "set_clip.y")
+        set width to validate_decoded_dim(read_u32_le_at(raw, start + 8, finish, "set_clip.width"), "set_clip.width")
+        set height to validate_decoded_dim(read_u32_le_at(raw, start + 12, finish, "set_clip.height"), "set_clip.height")
+        give back {type: "set_clip", x: x, y: y, width: width, height: height}
+    end
+    if opcode is OP_CLEAR_CLIP then
+        if payload_len != 0 then
+            reject("clear_clip payload must be empty")
+        end
+        give back {type: "clear_clip"}
+    end
+    if opcode is OP_DRAW_CIRCLE then
+        if payload_len != 17 then
+            reject("draw_circle payload must be 17 bytes")
+        end
+        set cx to read_i32_le_at(raw, start, finish, "draw_circle.cx")
+        set cy to read_i32_le_at(raw, start + 4, finish, "draw_circle.cy")
+        set radius to validate_decoded_dim(read_u32_le_at(raw, start + 8, finish, "draw_circle.radius"), "draw_circle.radius")
+        set color to read_u32_le_at(raw, start + 12, finish, "draw_circle.color")
+        set filled_byte to read_u8_at(raw, start + 16, finish, "draw_circle.filled")
+        set filled to decode_bool_byte(filled_byte, "draw_circle.filled")
+        give back {type: "draw_circle", cx: cx, cy: cy, radius: radius, color: color, filled: filled}
+    end
+    if opcode is OP_PRESENT then
+        if payload_len != 0 then
+            reject("present payload must be empty")
+        end
+        give back {type: "present"}
+    end
+    reject("unknown draw opcode " + to_text(opcode))
+    give back {type: "present"}
+end
+
+to decode_draw_commands(raw)
+    normalize_byte_list(raw)
+    if length(raw) < 12 then
+        reject("draw stream header is truncated")
+    end
+    set magic to sublist(raw, 0, 4)
+    if magic != bytes.from_text(MAGIC_DRAW) then
+        reject("draw stream magic mismatch")
+    end
+    set version to raw[4]
+    if version != PROTOCOL_VERSION then
+        reject("unsupported draw protocol version " + to_text(version))
+    end
+    set identifier to raw[5]
+    set target to target_name(identifier)
+    if raw[6] != 0 then
+        reject("draw stream flags must be zero")
+    end
+    if raw[7] != 0 then
+        reject("draw stream reserved byte must be zero")
+    end
+    set count to read_u32_le_at(raw, 8, length(raw), "draw header count")
+    if count > MAX_COMMANDS then
+        reject("draw stream declares too many commands")
+    end
+    set commands to []
+    set offset to 12
+    set index to 0
+    while index < count
+        set opcode to read_u8_at(raw, offset, length(raw), "draw command opcode")
+        set offset to offset + 1
+        set payload_len to read_u32_le_at(raw, offset, length(raw), "draw command payload length")
+        set offset to offset + 4
+        if payload_len > MAX_STREAM_BYTES then
+            reject("draw command payload exceeds the maximum stream byte length")
+        end
+        if offset + payload_len > length(raw) then
+            reject("draw command payload is truncated")
+        end
+        set command to decode_draw_payload(opcode, raw, offset, payload_len, identifier)
+        append("commands", command)
+        set offset to offset + payload_len
+        set index to index + 1
+    end
+    if offset != length(raw) then
+        reject("draw stream has trailing bytes")
+    end
+    give back {magic: MAGIC_DRAW, version: version, target: target, target_id: identifier, count: count, commands: commands}
+end
+
+// ---------------------------------------------------------------------------
+// Event encoder
+// ---------------------------------------------------------------------------
+
+to encode_event_into(out, event, identifier)
+    if not is_record(event) then
+        reject("event must be a record")
+    end
+    set kind to event.type
+    if not is_text(kind) then
+        reject("event type must be text")
+    end
+    set payload to []
+    set opcode to 0
+    if kind is "pointer_down" or kind is "pointer_move" or kind is "pointer_up" then
+        if kind is "pointer_down" then
+            set opcode to EV_POINTER_DOWN
+        else if kind is "pointer_move" then
+            set opcode to EV_POINTER_MOVE
+        else
+            set opcode to EV_POINTER_UP
+        end
+        set x to check_i32(event.x, kind + ".x")
+        set y to check_i32(event.y, kind + ".y")
+        set button to check_byte_u8(event.button, kind + ".button")
+        set modifiers to check_byte_u8(event.modifiers, kind + ".modifiers")
+        set pointer_id to check_u32(event.pointer_id, kind + ".pointer_id")
+        set payload to append_i32_le(payload, x)
+        set payload to append_i32_le(payload, y)
+        set payload to append_byte(payload, button)
+        set payload to append_byte(payload, modifiers)
+        set payload to append_u32_le(payload, pointer_id)
+    else if kind is "pointer_cancel" or kind is "pointer_leave" then
+        if kind is "pointer_cancel" then
+            set opcode to EV_POINTER_CANCEL
+        else
+            set opcode to EV_POINTER_LEAVE
+        end
+        set pointer_id to check_u32(event.pointer_id, kind + ".pointer_id")
+        set payload to append_u32_le(payload, pointer_id)
+    else if kind is "wheel" then
+        set opcode to EV_WHEEL
+        set x to check_i32(event.x, "wheel.x")
+        set y to check_i32(event.y, "wheel.y")
+        set delta_x to check_i32(event.delta_x, "wheel.delta_x")
+        set delta_y to check_i32(event.delta_y, "wheel.delta_y")
+        set modifiers to check_byte_u8(event.modifiers, "wheel.modifiers")
+        set payload to append_i32_le(payload, x)
+        set payload to append_i32_le(payload, y)
+        set payload to append_i32_le(payload, delta_x)
+        set payload to append_i32_le(payload, delta_y)
+        set payload to append_byte(payload, modifiers)
+    else if kind is "key_down" then
+        set opcode to EV_KEY_DOWN
+        set key_code to check_u32(event.key_code, "key_down.key_code")
+        set modifiers to check_byte_u8(event.modifiers, "key_down.modifiers")
+        set repeat_byte to check_bool_byte(event.repeated, "key_down.repeated")
+        set payload to append_u32_le(payload, key_code)
+        set payload to append_byte(payload, modifiers)
+        set payload to append_byte(payload, repeat_byte)
+    else if kind is "key_up" then
+        set opcode to EV_KEY_UP
+        set key_code to check_u32(event.key_code, "key_up.key_code")
+        set modifiers to check_byte_u8(event.modifiers, "key_up.modifiers")
+        set payload to append_u32_le(payload, key_code)
+        set payload to append_byte(payload, modifiers)
+    else if kind is "text_input" then
+        set opcode to EV_TEXT_INPUT
+        set text to check_text_for(event.text, "text_input.text", identifier is TARGET_TUI)
+        set payload to append_text(payload, text)
+    else if kind is "resize" then
+        set opcode to EV_RESIZE
+        set width to check_dim(event.width, "resize.width")
+        set height to check_dim(event.height, "resize.height")
+        set payload to append_u32_le(payload, width)
+        set payload to append_u32_le(payload, height)
+    else if kind is "focus" then
+        set opcode to EV_FOCUS
+        set focused_byte to check_bool_byte(event.focused, "focus.focused")
+        set payload to append_byte(payload, focused_byte)
+    else if kind is "blur" then
+        set opcode to EV_BLUR
+    else if kind is "close" then
+        set opcode to EV_CLOSE
+    else
+        reject("unknown event type")
+    end
+    set out to append_byte(out, opcode)
+    set out to append_u32_le(out, length(payload))
+    give back append_bytes(out, payload)
+end
+
+to encode_events_for(target, events)
+    set identifier to target_id(target)
+    if not is_list(events) then
+        reject("events must be a list")
+    end
+    if length(events) > MAX_EVENTS then
+        reject("too many events")
+    end
+    set out to []
+    set out to append_bytes(out, bytes.from_text(MAGIC_EVENT))
+    set out to append_byte(out, PROTOCOL_VERSION)
+    set out to append_byte(out, identifier)
+    set out to append_byte(out, 0)
+    set out to append_byte(out, 0)
+    set out to append_u32_le(out, length(events))
+    for each event in events
+        set out to encode_event_into(out, event, identifier)
+        if length(out) > MAX_STREAM_BYTES then
+            reject("encoded event stream exceeds the maximum stream byte length")
+        end
+    end
+    give back out
+end
+
+to encode_events(events)
+    give back encode_events_for("wasm", events)
+end
+
+// ---------------------------------------------------------------------------
+// Event decoder
+// ---------------------------------------------------------------------------
+
+to decode_event_payload(opcode, raw, start, payload_len, identifier)
+    set finish to start + payload_len
+    if opcode is EV_POINTER_DOWN or opcode is EV_POINTER_MOVE or opcode is EV_POINTER_UP then
+        if payload_len != 14 then
+            reject("pointer event payload must be 14 bytes")
+        end
+        set x to read_i32_le_at(raw, start, finish, "pointer.x")
+        set y to read_i32_le_at(raw, start + 4, finish, "pointer.y")
+        set button to read_u8_at(raw, start + 8, finish, "pointer.button")
+        set modifiers to read_u8_at(raw, start + 9, finish, "pointer.modifiers")
+        set pointer_id to read_u32_le_at(raw, start + 10, finish, "pointer.pointer_id")
+        if opcode is EV_POINTER_DOWN then
+            give back {type: "pointer_down", x: x, y: y, button: button, modifiers: modifiers, pointer_id: pointer_id}
+        end
+        if opcode is EV_POINTER_MOVE then
+            give back {type: "pointer_move", x: x, y: y, button: button, modifiers: modifiers, pointer_id: pointer_id}
+        end
+        give back {type: "pointer_up", x: x, y: y, button: button, modifiers: modifiers, pointer_id: pointer_id}
+    end
+    if opcode is EV_POINTER_CANCEL or opcode is EV_POINTER_LEAVE then
+        if payload_len != 4 then
+            reject("pointer cancel/leave payload must be 4 bytes")
+        end
+        set pointer_id to read_u32_le_at(raw, start, finish, "pointer.pointer_id")
+        if opcode is EV_POINTER_CANCEL then
+            give back {type: "pointer_cancel", pointer_id: pointer_id}
+        end
+        give back {type: "pointer_leave", pointer_id: pointer_id}
+    end
+    if opcode is EV_WHEEL then
+        if payload_len != 17 then
+            reject("wheel payload must be 17 bytes")
+        end
+        set x to read_i32_le_at(raw, start, finish, "wheel.x")
+        set y to read_i32_le_at(raw, start + 4, finish, "wheel.y")
+        set delta_x to read_i32_le_at(raw, start + 8, finish, "wheel.delta_x")
+        set delta_y to read_i32_le_at(raw, start + 12, finish, "wheel.delta_y")
+        set modifiers to read_u8_at(raw, start + 16, finish, "wheel.modifiers")
+        give back {type: "wheel", x: x, y: y, delta_x: delta_x, delta_y: delta_y, modifiers: modifiers}
+    end
+    if opcode is EV_KEY_DOWN then
+        if payload_len != 6 then
+            reject("key_down payload must be 6 bytes")
+        end
+        set key_code to read_u32_le_at(raw, start, finish, "key_down.key_code")
+        set modifiers to read_u8_at(raw, start + 4, finish, "key_down.modifiers")
+        set repeat_byte to read_u8_at(raw, start + 5, finish, "key_down.repeated")
+        set repeat_flag to decode_bool_byte(repeat_byte, "key_down.repeated")
+        give back {type: "key_down", key_code: key_code, modifiers: modifiers, repeated: repeat_flag}
+    end
+    if opcode is EV_KEY_UP then
+        if payload_len != 5 then
+            reject("key_up payload must be 5 bytes")
+        end
+        set key_code to read_u32_le_at(raw, start, finish, "key_up.key_code")
+        set modifiers to read_u8_at(raw, start + 4, finish, "key_up.modifiers")
+        give back {type: "key_up", key_code: key_code, modifiers: modifiers}
+    end
+    if opcode is EV_TEXT_INPUT then
+        if payload_len < 4 then
+            reject("text_input payload is too short")
+        end
+        set text_len to read_u32_le_at(raw, start, finish, "text_input.text_length")
+        if text_len is 0 then
+            reject("text_input text must not be empty")
+        end
+        if text_len > MAX_TEXT_BYTES then
+            reject("text_input text exceeds the maximum text byte length")
+        end
+        if payload_len != 4 + text_len then
+            reject("text_input payload length does not match its text length")
+        end
+        set text_bytes to sublist(raw, start + 4, text_len)
+        set text to decode_utf8(text_bytes, "text_input.text", identifier is TARGET_TUI)
+        give back {type: "text_input", text: text}
+    end
+    if opcode is EV_RESIZE then
+        if payload_len != 8 then
+            reject("resize payload must be 8 bytes")
+        end
+        set width to validate_decoded_dim(read_u32_le_at(raw, start, finish, "resize.width"), "resize.width")
+        set height to validate_decoded_dim(read_u32_le_at(raw, start + 4, finish, "resize.height"), "resize.height")
+        give back {type: "resize", width: width, height: height}
+    end
+    if opcode is EV_FOCUS then
+        if payload_len != 1 then
+            reject("focus payload must be 1 byte")
+        end
+        set focused_byte to read_u8_at(raw, start, finish, "focus.focused")
+        set focused to decode_bool_byte(focused_byte, "focus.focused")
+        give back {type: "focus", focused: focused}
+    end
+    if opcode is EV_BLUR then
+        if payload_len != 0 then
+            reject("blur payload must be empty")
+        end
+        give back {type: "blur"}
+    end
+    if opcode is EV_CLOSE then
+        if payload_len != 0 then
+            reject("close payload must be empty")
+        end
+        give back {type: "close"}
+    end
+    reject("unknown event opcode " + to_text(opcode))
+    give back {type: "close"}
+end
+
+to decode_events(raw)
+    normalize_byte_list(raw)
+    if length(raw) < 12 then
+        reject("event stream header is truncated")
+    end
+    set magic to sublist(raw, 0, 4)
+    if magic != bytes.from_text(MAGIC_EVENT) then
+        reject("event stream magic mismatch")
+    end
+    set version to raw[4]
+    if version != PROTOCOL_VERSION then
+        reject("unsupported event protocol version " + to_text(version))
+    end
+    set identifier to raw[5]
+    set target to target_name(identifier)
+    if raw[6] != 0 then
+        reject("event stream flags must be zero")
+    end
+    if raw[7] != 0 then
+        reject("event stream reserved byte must be zero")
+    end
+    set count to read_u32_le_at(raw, 8, length(raw), "event header count")
+    if count > MAX_EVENTS then
+        reject("event stream declares too many events")
+    end
+    set events to []
+    set offset to 12
+    set index to 0
+    while index < count
+        set opcode to read_u8_at(raw, offset, length(raw), "event opcode")
+        set offset to offset + 1
+        set payload_len to read_u32_le_at(raw, offset, length(raw), "event payload length")
+        set offset to offset + 4
+        if payload_len > MAX_STREAM_BYTES then
+            reject("event payload exceeds the maximum stream byte length")
+        end
+        if offset + payload_len > length(raw) then
+            reject("event payload is truncated")
+        end
+        set event to decode_event_payload(opcode, raw, offset, payload_len, identifier)
+        append("events", event)
+        set offset to offset + payload_len
+        set index to index + 1
+    end
+    if offset != length(raw) then
+        reject("event stream has trailing bytes")
+    end
+    give back {magic: MAGIC_EVENT, version: version, target: target, target_id: identifier, count: count, events: events}
+end
+
+to decode_event(raw)
+    set decoded to decode_events(raw)
+    if decoded.count != 1 then
+        reject("expected exactly one event, found " + to_text(decoded.count))
+    end
+    give back decoded.events[0]
+end
+
+export last_error, rgba, supports_target, target_id, target_name, clear, fill_rect, stroke_rect, draw_line, draw_text, set_clip, clear_clip, draw_circle, present, encode_draw_commands, encode_draw_commands_for, decode_draw_commands, encode_events, encode_events_for, decode_events, decode_event
+end

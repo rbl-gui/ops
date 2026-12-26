@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2026-12-24T11:54:02.352Z level=INFO run=fa17c2ab message="watcher started" path=/home/runner/.opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T11:54:02.352Z level=INFO run=fa17c2ab message="watcher started" path=/home/runner/.opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T11:54:02.364Z level=INFO run=fa17c2ab message=event event.id=evt_2a7e6acfc001CTkNP9Iz3XmazP event.created=1798113242364 event.type=provider.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=425 role=server
+timestamp=2026-12-24T11:54:02.375Z level=INFO run=fa17c2ab message=event event.id=evt_2a7e6ad07001JzUQzgHsxbaaB6 event.created=1798113242375 event.type=model.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=436 role=server
+timestamp=2026-12-24T11:54:02.387Z level=INFO run=fa17c2ab message=event event.id=evt_2a7e6ad12002A4XfOpzRqDydGl event.created=1798113242387 event.type=agent.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=448 role=server
+timestamp=2026-12-24T11:54:02.387Z level=INFO run=fa17c2ab message=event event.id=evt_2a7e6ad13001sI5Tb1pTq7QVmN event.created=1798113242387 event.type=command.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=448 role=server
+timestamp=2026-12-24T11:54:02.425Z level=INFO run=fa17c2ab message="watcher started" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=486 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead . 
+[0m✱ [0mGlob "**/*gui*wasm*bridge*/**/*" [90m5 matches[0m
+[0m✱ [0mGlob "**/gui-015/**/*" [90m0 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_wasm_bridge/src/gui_wasm_bridge.rbl [90m[limit=2000][0m
+[0m→ [0mRead components/gui_wasm_bridge/tests/gui_wasm_bridge_test.rbl [90m[limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+- **[BLOCKER] `export all` exposes unchecked internal builders/decoders** — `components/gui_wasm_bridge/src/gui_wasm_bridge.rbl:976` exports helpers at `:198-230`, `:393-491`, `:532-634`, `:690-776`, `:810-916`. Callers bypass `MAX_STREAM_BYTES`/`MAX_TEXT_BYTES`, call `append_u32_le`/`append_i32_le`/`append_byte` with unvalidated/wrapping values, and call `append_bytes(out, out)` with aliased lists (risk unbounded iteration/appends at `:203-208`). Export only the intended public API.
+
+- **[MAJOR] TUI text accepts terminal-control injection characters** — `components/gui_wasm_bridge/src/gui_wasm_bridge.rbl:132-144` validates UTF-8 size only; decoder paths `:594-596` and `:882-884` never reject NUL, C0/C1 controls, ESC, or bidi overrides. Untrusted `draw_text`/`text_input` for `target="tui"` can emit terminal escape sequences if rendered directly. Define and enforce a text policy or reject controls at the bridge boundary.
+
+- **[MAJOR] UTF-8 canonicality is delegated without round-trip verification** — `components/gui_wasm_bridge/src/gui_wasm_bridge.rbl:307-315` accepts whatever `bytes.text` returns and only tests one invalid byte (`255`) at `components/gui_wasm_bridge/tests/gui_wasm_bridge_test.rbl:249-258` and `:446-453`. Overlong, truncated, surrogate, and >U+10FFFF sequences must all be rejected; verify `bytes.from_text(decoded) == raw` to guarantee byte-exact canonical UTF-8.
+
+- **[MAJOR] Negative tests accept any failure and can pass for the wrong reason** — `components/gui_wasm_bridge/tests/gui_wasm_bridge_test.rbl:179-187`, `:217-225`, `:382-390`, `:413-422`, `:476-484` catch every error without checking the diagnostic/call site. A missing-field crash or unrelated runtime error satisfies “rejected.” Assert the expected error message prefix and that the intended validation path ran.
+
+- **[MAJOR] Numerical finite-validation tests are ineffective** — `components/gui_wasm_bridge/tests/gui_wasm_bridge_test.rbl:502-510` performs `1e308 * 1e308` inside the try block; if that expression itself raises, `b.clear` is never exercised. `components/gui_wasm_bridge/tests/gui_wasm_bridge_test.rbl:5-35` also never tests NaN, ±Infinity, -0, or max/min boundary values despite its title. Test `clear(0/0)`, `clear(1/0)`, `clear(-1/0)`, and each validated field directly.
+
+- **[MAJOR] Security limits are not boundary-tested** — `components/gui_wasm_bridge/src/gui_wasm_bridge.rbl:16-23` defines five caps, but tests only probe `10001` count via raw writes (`components/gui_wasm_bridge/tests/gui_wasm_bridge_test.rbl:237`, `:434`). There is no test that exactly `MAX_COMMANDS`, `MAX_EVENTS`, `MAX_TEXT_BYTES`, or `MAX_STREAM_BYTES` succeeds while `MAX+1` fails, leaving off-by-one and byte-vs-char limit gaps undetected (`tests/gui_wasm_bridge_test.rbl:474-551`).
+
+- **[MINOR] Error messages embed unbounded attacker-controlled text** — `components/gui_wasm_bridge/src/gui_wasm_bridge.rbl:169` interpolates arbitrary-length `target`, and `:486`, `:771` interpolate arbitrary `kind` into diagnostics via `:56-60`; long/control-character-rich values can amplify error allocation and inject into logs. Cap/truncate or avoid echoing untrusted strings.
+
+NEEDS_MORE_SLICES: Restrict module exports, enforce canonical/safe text handling, sanitize error diagnostics, and add boundary/error-identity tests for every cap and numeric edge case.
+VERDICT: NEEDS_HARDENING
+timestamp=2026-12-24T11:56:31.665Z level=INFO run=fa17c2ab message="Sent HTTP response" http.span=149617 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T11:56:31.675Z level=INFO run=fa17c2ab message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T11:56:31.676Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=149737 role=server
+timestamp=2026-12-24T11:56:31.680Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T11:56:31.680Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T11:56:31.680Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T11:56:31.680Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T11:56:31.683Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:56:31.683Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:56:31.684Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:56:31.685Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:56:31.685Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:56:31.697Z level=INFO run=fa17c2ab message="watcher stopped" path=/etc type=entries http.span=149758 role=server
+timestamp=2026-12-24T11:56:31.697Z level=INFO run=fa17c2ab message="watcher stopped" path=/ type=entries http.span=149758 role=server
+timestamp=2026-12-24T11:56:31.697Z level=INFO run=fa17c2ab message="watcher stopped" path=/home type=entries http.span=149758 role=server
+timestamp=2026-12-24T11:56:31.697Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner type=entries http.span=149758 role=server
+timestamp=2026-12-24T11:56:31.697Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work type=entries http.span=149758 role=server
+timestamp=2026-12-24T11:56:31.698Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops type=entries http.span=149759 role=server
+timestamp=2026-12-24T11:56:31.698Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=149759 role=server
+timestamp=2026-12-24T11:56:31.698Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=149759 role=server
+timestamp=2026-12-24T11:56:31.698Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=149759 role=server
+timestamp=2026-12-24T11:56:31.698Z level=INFO run=fa17c2ab message="watcher stopped" path=/home/runner/.opencode type=directory http.span=149759 role=server

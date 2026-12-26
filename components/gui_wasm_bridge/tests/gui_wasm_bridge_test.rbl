@@ -1,0 +1,1249 @@
+// Tests for gui_wasm_bridge. Each test imports the source module explicitly
+// because the `rb test` harness does not carry top-level imports or helpers
+// into test blocks.
+
+test "targets, color packing and finite integer validation"
+    import gui_wasm_bridge as b
+    expect b.supports_target("tui") to be yes
+    expect b.supports_target("rbos-fb") to be yes
+    expect b.supports_target("wasm") to be yes
+    expect b.supports_target("metal") to be no
+    expect b.supports_target(1) to be no
+    expect b.target_id("tui") to be 1
+    expect b.target_id("rbos-fb") to be 2
+    expect b.target_id("wasm") to be 3
+    expect b.target_name(1) to be "tui"
+    expect b.target_name(2) to be "rbos-fb"
+    expect b.target_name(3) to be "wasm"
+    expect b.rgba(255, 0, 128, 255) to be 4278223103
+    expect b.rgba(0, 0, 0, 0) to be 0
+    expect b.rgba(18, 52, 86, 120) to be 305419896
+    expect b.rgba(0, 0, 0, 0) to be 0
+    expect b.rgba(255, 255, 255, 255) to be 4294967295
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    should_fail(to () set c to b.rgba(256, 0, 0, 255) end, "rgba.red is out of range")
+    should_fail(to () set c to b.rgba(0, -1, 0, 255) end, "rgba.green is out of range")
+    should_fail(to () set c to b.rgba(0, 0, 1.5, 255) end, "rgba.blue must be a finite integer")
+    should_fail(to () set c to b.rgba(0, 0, 0, 999) end, "rgba.alpha is out of range")
+    should_fail(to () set c to b.target_id("webgl") end, "unknown target")
+    should_fail(to () set c to b.target_id(nothing) end, "target must be text")
+    should_fail(to () set c to b.target_name(0) end, "target id is out of range")
+    should_fail(to () set c to b.target_name(4) end, "target id is out of range")
+end
+
+test "draw primitives roundtrip with signed and zero-size geometry"
+    import gui_wasm_bridge as b
+    set commands to [
+        b.clear(b.rgba(10, 20, 30, 255)),
+        b.fill_rect(-12, 34, 100, 50, 16711935),
+        b.fill_rect(0, 0, 0, 0, 0),
+        b.stroke_rect(-2147483648, 2147483647, 0, 10, 305419896, 3),
+        b.draw_line(-10, -20, 30, 40, 4278190335, 1024)
+    ]
+    set encoded to b.encode_draw_commands(commands)
+    expect encoded[0] to be 82
+    expect encoded[1] to be 66
+    expect encoded[2] to be 87
+    expect encoded[3] to be 49
+    expect encoded[4] to be 1
+    expect encoded[5] to be 3
+    expect encoded[6] to be 0
+    expect encoded[7] to be 0
+    expect encoded[8] to be 5
+    expect encoded[9] to be 0
+    expect encoded[10] to be 0
+    expect encoded[11] to be 0
+    set decoded to b.decode_draw_commands(encoded)
+    expect decoded.magic to be "RBW1"
+    expect decoded.version to be 1
+    expect decoded.target to be "wasm"
+    expect decoded.target_id to be 3
+    expect decoded.count to be 5
+    expect length(decoded.commands) to be 5
+    expect decoded.commands[0].type to be "clear"
+    expect decoded.commands[0].color to be 169090815
+    expect decoded.commands[1].type to be "fill_rect"
+    expect decoded.commands[1].x to be -12
+    expect decoded.commands[1].y to be 34
+    expect decoded.commands[1].width to be 100
+    expect decoded.commands[1].height to be 50
+    expect decoded.commands[1].color to be 16711935
+    expect decoded.commands[2].width to be 0
+    expect decoded.commands[2].height to be 0
+    expect decoded.commands[3].x to be -2147483648
+    expect decoded.commands[3].y to be 2147483647
+    expect decoded.commands[3].line_width to be 3
+    expect decoded.commands[4].x1 to be -10
+    expect decoded.commands[4].y1 to be -20
+    expect decoded.commands[4].x2 to be 30
+    expect decoded.commands[4].y2 to be 40
+    expect decoded.commands[4].line_width to be 1024
+end
+
+test "UTF-8 text uses byte lengths, not character lengths"
+    import gui_wasm_bridge as b
+    set sample to "hé😀"
+    expect text.length(sample) to be 3
+    expect length(bytes.from_text(sample)) to be 7
+    set command to b.draw_text(-5, 9, sample, 65280, 18)
+    set encoded to b.encode_draw_commands([command])
+    set decoded to b.decode_draw_commands(encoded)
+    expect decoded.commands[0].text to be sample
+    expect decoded.commands[0].x to be -5
+    expect decoded.commands[0].y to be 9
+    expect decoded.commands[0].color to be 65280
+    expect decoded.commands[0].font_size to be 18
+    // Draw_text frame payload: 20 fixed bytes + 7 UTF-8 bytes = 27.
+    set frame_payload_len to encoded[13] + encoded[14] * 256 + encoded[15] * 65536 + encoded[16] * 16777216
+    expect frame_payload_len to be 27
+    set text_len_offset to 12 + 1 + 4 + 16
+    set encoded_text_len to encoded[text_len_offset] + encoded[text_len_offset + 1] * 256 + encoded[text_len_offset + 2] * 65536 + encoded[text_len_offset + 3] * 16777216
+    expect encoded_text_len to be 7
+    set decoded_bytes to bytes.from_text(decoded.commands[0].text)
+    expect decoded_bytes to be [104, 195, 169, 240, 159, 152, 128]
+end
+
+test "negative guards reject by exact identity and not by unrelated runtime errors"
+    import gui_wasm_bridge as b
+    set expect_prefix to to (action, prefix)
+        expect b.last_error() to be ""
+        set failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set failed to yes
+        end
+        expect failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    // Missing required field must be a field-specific validation failure, not a stale/other error.
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "clear"}]) end, "clear.color must be a finite integer")
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "fill_rect", x: 0, y: 0, width: 1, height: 1}]) end, "fill_rect.color must be a finite integer")
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "draw_text", x: 0, y: 0, color: 0, font_size: 12}]) end, "draw_text.text must be text")
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "draw_circle", cx: 0, cy: 0, radius: 1, color: 0}]) end, "draw_circle.filled must be yes or no")
+    expect_prefix(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: 0, modifiers: 0}]) end, "pointer_down.pointer_id must be a finite integer")
+    expect_prefix(to () set e to b.encode_events([{type: "key_down", key_code: 1, modifiers: 0}]) end, "key_down.repeated must be yes or no")
+    expect_prefix(to () set e to b.encode_events([{type: "resize", width: 1}]) end, "resize.height must be a finite integer")
+    // Wrong type for a field.
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "draw_text", x: 0, y: 0, text: 123, color: 0, font_size: 12}]) end, "draw_text.text must be text")
+    expect_prefix(to () set e to b.encode_events([{type: "text_input", text: 123}]) end, "text_input.text must be text")
+    // Non-record / non-list shapes.
+    expect_prefix(to () set e to b.encode_draw_commands([123]) end, "draw command must be a record")
+    expect_prefix(to () set e to b.encode_events([123]) end, "event must be a record")
+    // Unknown kind must be attributed to command/event type, not a generic crash.
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "bogus"}]) end, "unknown draw command type")
+    expect_prefix(to () set e to b.encode_events([{type: "bogus"}]) end, "unknown event type")
+    // Unknown kind with control chars must not echo the untrusted kind.
+    expect_prefix(to () set e to b.encode_draw_commands([{type: "bad" + bytes.text([27]) + "x"}]) end, "unknown draw command type")
+    expect_prefix(to () set e to b.encode_events([{type: "bad" + bytes.text([10]) + "x"}]) end, "unknown event type")
+    // Decoder: truncated/invalid frames must surface the intended diagnostic.
+    expect_prefix(to () set d to b.decode_draw_commands([82, 66, 87, 49, 1, 3, 0, 0, 1, 0, 0, 0]) end, "truncated draw command opcode")
+    expect_prefix(to () set d to b.decode_events([82, 66, 69, 49, 1, 3, 0, 0, 1, 0, 0, 0]) end, "truncated event opcode")
+    // last_error is cleared after read so stale diagnostics don't leak.
+    expect b.last_error() to be ""
+end
+
+test "UTF-8 canonical decoder rejects malformed and non-canonical sequences"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_utf_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_utf_failed to yes
+        end
+        expect rej_utf_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    // Lone invalid byte, bare continuation bytes, overlong 2/3/4-byte forms,
+    // truncated sequences, UTF-16 surrogates and CESU-8 surrogate pairs,
+    // code points above U+10FFFF, bad continuations, and legacy 5-byte prefixes.
+    set draw_vectors to [
+        [255],
+        [128],
+        [191],
+        [65, 128],
+        [192, 175],
+        [192, 128],
+        [193, 191],
+        [224, 128, 175],
+        [224, 128, 128],
+        [240, 128, 128, 128],
+        [226, 130],
+        [224, 160],
+        [240, 159, 152],
+        [237, 160, 128],
+        [237, 176, 128],
+        [237, 160, 128, 237, 176, 128],
+        [244, 144, 128, 128],
+        [245, 128, 128, 128],
+        [226, 40, 161],
+        [248, 136, 128, 128, 128]
+    ]
+    for each raw in draw_vectors
+        set frame to [
+            82, 66, 87, 49, 1, 3, 0, 0,
+            1, 0, 0, 0,
+            5, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]
+        set frame to bytes.write_u32_le(frame, 13, 20 + length(raw))
+        set frame to bytes.write_u32_le(frame, 29, 12)
+        set frame to bytes.write_u32_le(frame, 33, length(raw))
+        for each byte in raw
+            append("frame", byte)
+        end
+        should_fail(to () set d to b.decode_draw_commands(frame) end, "invalid UTF-8 in draw_text.text")
+    end
+    // Event text_input must enforce the same canonical UTF-8 check.
+    set event_vectors to [
+        [255],
+        [128],
+        [65, 128],
+        [192, 175],
+        [192, 128],
+        [224, 128, 175],
+        [224, 128, 128],
+        [226, 130],
+        [240, 159, 152],
+        [237, 160, 128],
+        [237, 160, 128, 237, 176, 128],
+        [244, 144, 128, 128],
+        [245, 128, 128, 128]
+    ]
+    for each raw in event_vectors
+        set event_frame to [
+            82, 66, 69, 49, 1, 3, 0, 0,
+            1, 0, 0, 0,
+            9, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]
+        set event_frame to bytes.write_u32_le(event_frame, 13, 4 + length(raw))
+        set event_frame to bytes.write_u32_le(event_frame, 17, length(raw))
+        for each byte in raw
+            append("event_frame", byte)
+        end
+        should_fail(to () set d to b.decode_events(event_frame) end, "invalid UTF-8 in text_input.text")
+        should_fail(to () set e to b.decode_event(event_frame) end, "invalid UTF-8 in text_input.text")
+    end
+    // Valid edge code points still roundtrip: U+007F, U+0080, U+07FF, U+0800,
+    // U+FFFF, U+10000, and U+10FFFF.
+    set valid_codepoints to [
+        [127], [194, 128], [223, 191], [224, 160, 128],
+        [239, 191, 191], [240, 144, 128, 128], [244, 143, 191, 191]
+    ]
+    for each raw in valid_codepoints
+        set text_value to bytes.text(raw)
+        expect bytes.from_text(text_value) to be raw
+        set decoded_valid to b.decode_draw_commands(b.encode_draw_commands([b.draw_text(0, 0, text_value, 0, 12)]))
+        expect decoded_valid.commands[0].text to be text_value
+        expect bytes.from_text(decoded_valid.commands[0].text) to be raw
+        // Event path must also preserve canonical bytes.
+        set ev_frame to [
+            82, 66, 69, 49, 1, 3, 0, 0,
+            1, 0, 0, 0,
+            9, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]
+        set ev_frame to bytes.write_u32_le(ev_frame, 13, 4 + length(raw))
+        set ev_frame to bytes.write_u32_le(ev_frame, 17, length(raw))
+        for each b2 in raw
+            append("ev_frame", b2)
+        end
+        set ev_decoded to b.decode_events(ev_frame)
+        expect bytes.from_text(ev_decoded.events[0].text) to be raw
+    end
+end
+
+test "clip, circle and present roundtrip"
+    import gui_wasm_bridge as b
+    set commands to [
+        b.set_clip(-1, -2, 0, 100),
+        b.draw_circle(20, -30, 0, 4294967295, yes),
+        b.draw_circle(0, 0, 7, 1, no),
+        b.clear_clip(),
+        b.present()
+    ]
+    set encoded to b.encode_draw_commands(commands)
+    set decoded to b.decode_draw_commands(encoded)
+    expect decoded.count to be 5
+    expect decoded.commands[0].type to be "set_clip"
+    expect decoded.commands[0].x to be -1
+    expect decoded.commands[0].y to be -2
+    expect decoded.commands[0].width to be 0
+    expect decoded.commands[0].height to be 100
+    expect decoded.commands[1].type to be "draw_circle"
+    expect decoded.commands[1].cx to be 20
+    expect decoded.commands[1].cy to be -30
+    expect decoded.commands[1].radius to be 0
+    expect decoded.commands[1].color to be 4294967295
+    expect decoded.commands[1].filled to be yes
+    expect decoded.commands[2].filled to be no
+    expect decoded.commands[3].type to be "clear_clip"
+    expect decoded.commands[4].type to be "present"
+end
+
+test "explicit target headers for tui and rbos-fb"
+    import gui_wasm_bridge as b
+    set commands to [b.clear(0), b.present()]
+    set tui_bytes to b.encode_draw_commands_for("tui", commands)
+    set fb_bytes to b.encode_draw_commands_for("rbos-fb", commands)
+    set wasm_bytes to b.encode_draw_commands(commands)
+    expect tui_bytes[5] to be 1
+    expect fb_bytes[5] to be 2
+    expect wasm_bytes[5] to be 3
+    expect b.decode_draw_commands(tui_bytes).target to be "tui"
+    expect b.decode_draw_commands(tui_bytes).target_id to be 1
+    expect b.decode_draw_commands(fb_bytes).target to be "rbos-fb"
+    expect b.decode_draw_commands(fb_bytes).target_id to be 2
+    expect b.last_error() to be ""
+    set failed to no
+    try
+        set bad to b.encode_draw_commands_for("canvas", commands)
+    catch err
+        expect err to be "error"
+        set failed to yes
+    end
+    expect failed to be yes
+    expect b.last_error() to be "gui_wasm_bridge: unknown target"
+end
+
+test "deterministic output and input immutability"
+    import gui_wasm_bridge as b
+    set source to [b.clear(1), b.fill_rect(1, 2, 3, 4, 5), b.draw_text(0, 0, "ok", 9, 12)]
+    set source_len to length(source)
+    set first_rect to source[1]
+    set first_bytes to b.encode_draw_commands(source)
+    set second_bytes to b.encode_draw_commands(source)
+    expect first_bytes to be second_bytes
+    expect length(source) to be source_len
+    expect source[1].x to be first_rect.x
+    expect source[1].width to be 3
+    set decoded to b.decode_draw_commands(first_bytes)
+    expect decoded.commands[0].color to be 1
+    expect decoded.commands[1].width to be 3
+    expect decoded.commands[2].text to be "ok"
+    expect source[2].text to be "ok"
+end
+
+test "draw validation rejects bad rectangles, numbers, text and records"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    should_fail(to () set c to b.fill_rect(0, 0, -1, 10, 0) end, "fill_rect.width is out of range")
+    should_fail(to () set c to b.fill_rect(0, 0, 10, -1, 0) end, "fill_rect.height is out of range")
+    should_fail(to () set c to b.fill_rect(1.5, 0, 10, 10, 0) end, "fill_rect.x must be a finite integer")
+    should_fail(to () set c to b.fill_rect(2147483648, 0, 10, 10, 0) end, "fill_rect.x is out of range")
+    should_fail(to () set c to b.fill_rect(0, 0, 10, 10, -1) end, "fill_rect.color is out of range")
+    should_fail(to () set c to b.fill_rect(0, 0, 10, 10, 4294967296) end, "fill_rect.color is out of range")
+    should_fail(to () set c to b.fill_rect("0", 0, 10, 10, 0) end, "fill_rect.x must be a finite integer")
+    should_fail(to () set c to b.fill_rect(nothing, 0, 10, 10, 0) end, "fill_rect.x must be a finite integer")
+    should_fail(to () set c to b.stroke_rect(0, 0, 10, 10, 0, 0) end, "stroke_rect.line_width is out of range")
+    should_fail(to () set c to b.stroke_rect(0, 0, 10, 10, 0, 1025) end, "stroke_rect.line_width is out of range")
+    should_fail(to () set c to b.draw_line(0, 0, 1, 1, 0, 1.5) end, "draw_line.line_width must be a finite integer")
+    should_fail(to () set c to b.draw_text(0, 0, "", 0, 12) end, "draw_text.text must not be empty")
+    should_fail(to () set c to b.draw_text(0, 0, nothing, 0, 12) end, "draw_text.text must be text")
+    should_fail(to () set c to b.draw_text(0, 0, "x", 0, 0) end, "draw_text.font_size is out of range")
+    should_fail(to () set c to b.draw_text(0, 0, "x", 0, 4097) end, "draw_text.font_size is out of range")
+    should_fail(to () set c to b.draw_circle(0, 0, -1, 0, yes) end, "draw_circle.radius is out of range")
+    should_fail(to () set c to b.draw_circle(0, 0, 1, 0, "yes") end, "draw_circle.filled must be yes or no")
+    should_fail(to () set c to b.clear(-1) end, "clear.color is out of range")
+    should_fail(to () set c to b.set_clip(0, 0, -5, 1) end, "set_clip.width is out of range")
+    should_fail(to () set e to b.encode_draw_commands(nothing) end, "draw commands must be a list")
+    should_fail(to () set e to b.encode_draw_commands("clear") end, "draw commands must be a list")
+    should_fail(to () set e to b.encode_draw_commands([nothing]) end, "draw command must be a record")
+    should_fail(to () set e to b.encode_draw_commands([{type: "unknown"}]) end, "unknown draw command type")
+    should_fail(to () set e to b.encode_draw_commands([{type: "clear"}]) end, "clear.color must be a finite integer")
+    should_fail(to () set e to b.encode_draw_commands([{type: 7, color: 0}]) end, "draw command type must be text")
+end
+
+test "malformed draw streams are rejected cleanly"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    set good to b.encode_draw_commands([b.clear(0)])
+    should_fail(to () set d to b.decode_draw_commands([]) end, "draw stream header is truncated")
+    should_fail(to () set d to b.decode_draw_commands(nothing) end, "byte stream must be a list")
+    should_fail(to () set d to b.decode_draw_commands([82, 66, 87]) end, "draw stream header is truncated")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u8(good, 0, 0)) end, "draw stream magic mismatch")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u8(good, 4, 2)) end, "unsupported draw protocol version 2")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u8(good, 5, 0)) end, "target id is out of range")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u8(good, 5, 4)) end, "target id is out of range")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u8(good, 6, 1)) end, "draw stream flags must be zero")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u8(good, 7, 1)) end, "draw stream reserved byte must be zero")
+    should_fail(to () set d to b.decode_draw_commands(push(good, 0)) end, "draw stream has trailing bytes")
+    should_fail(to () set d to b.decode_draw_commands(bytes.write_u32_le(good, 8, 10001)) end, "draw stream declares too many commands")
+    set truncated to []
+    for each i from 0 to length(good) - 2
+        append("truncated", good[i])
+    end
+    should_fail(to () set d to b.decode_draw_commands(truncated) end, "draw command payload is truncated")
+    set bad_opcode to bytes.write_u8(good, 12, 99)
+    should_fail(to () set d to b.decode_draw_commands(bad_opcode) end, "unknown draw opcode 99")
+    set bad_byte to push(good, 256)
+    should_fail(to () set d to b.decode_draw_commands(bad_byte) end, "byte stream contains a value outside 0..255")
+    set bad_fraction to push(good, 1.5)
+    should_fail(to () set d to b.decode_draw_commands(bad_fraction) end, "byte stream contains a non-integer item")
+    set bad_text_item to push(good, "x")
+    should_fail(to () set d to b.decode_draw_commands(bad_text_item) end, "byte stream contains a non-number item")
+    // A draw_text frame with an invalid UTF-8 byte and matching length.
+    set text_frame to [
+        82, 66, 87, 49, 1, 3, 0, 0,
+        1, 0, 0, 0,
+        5, 21, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 8, 0, 0, 0,
+        1, 0, 0, 0, 255
+    ]
+    should_fail(to () set d to b.decode_draw_commands(text_frame) end, "invalid UTF-8 in draw_text.text")
+    // Circle with filled byte 2.
+    set circle_frame to [
+        82, 66, 87, 49, 1, 3, 0, 0,
+        1, 0, 0, 0,
+        8, 17, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        1, 0, 0, 0, 0, 0, 0, 0, 2
+    ]
+    should_fail(to () set d to b.decode_draw_commands(circle_frame) end, "draw_circle.filled must encode yes as 1 or no as 0")
+end
+
+test "pointer and wheel event roundtrip"
+    import gui_wasm_bridge as b
+    set events to [
+        {type: "pointer_down", x: -10, y: 20, button: 0, modifiers: 5, pointer_id: 7},
+        {type: "pointer_move", x: 30, y: -40, button: 1, modifiers: 255, pointer_id: 4294967295},
+        {type: "pointer_up", x: 0, y: 0, button: 2, modifiers: 0, pointer_id: 0},
+        {type: "pointer_cancel", pointer_id: 12},
+        {type: "pointer_leave", pointer_id: 34},
+        {type: "wheel", x: 10, y: 11, delta_x: -120, delta_y: 240, modifiers: 3}
+    ]
+    set encoded to b.encode_events(events)
+    expect encoded[0] to be 82
+    expect encoded[1] to be 66
+    expect encoded[2] to be 69
+    expect encoded[3] to be 49
+    expect encoded[4] to be 1
+    expect encoded[5] to be 3
+    expect encoded[6] to be 0
+    expect encoded[7] to be 0
+    expect encoded[8] to be 6
+    set decoded to b.decode_events(encoded)
+    expect decoded.magic to be "RBE1"
+    expect decoded.version to be 1
+    expect decoded.target to be "wasm"
+    expect decoded.count to be 6
+    expect decoded.events[0].type to be "pointer_down"
+    expect decoded.events[0].x to be -10
+    expect decoded.events[0].y to be 20
+    expect decoded.events[0].button to be 0
+    expect decoded.events[0].modifiers to be 5
+    expect decoded.events[0].pointer_id to be 7
+    expect decoded.events[1].x to be 30
+    expect decoded.events[1].y to be -40
+    expect decoded.events[1].modifiers to be 255
+    expect decoded.events[1].pointer_id to be 4294967295
+    expect decoded.events[2].type to be "pointer_up"
+    expect decoded.events[3].type to be "pointer_cancel"
+    expect decoded.events[3].pointer_id to be 12
+    expect decoded.events[4].type to be "pointer_leave"
+    expect decoded.events[4].pointer_id to be 34
+    expect decoded.events[5].type to be "wheel"
+    expect decoded.events[5].delta_x to be -120
+    expect decoded.events[5].delta_y to be 240
+    expect decoded.events[5].modifiers to be 3
+    set single to b.encode_events([events[0]])
+    expect b.decode_event(single).x to be -10
+end
+
+test "keyboard, text, resize, focus and lifecycle events roundtrip"
+    import gui_wasm_bridge as b
+    set events to [
+        {type: "key_down", key_code: 65, modifiers: 2, repeated: yes},
+        {type: "key_down", key_code: 4294967295, modifiers: 0, repeated: no},
+        {type: "key_up", key_code: 13, modifiers: 8},
+        {type: "text_input", text: "hé😀"},
+        {type: "resize", width: 0, height: 1080},
+        {type: "focus", focused: yes},
+        {type: "focus", focused: no},
+        {type: "blur"},
+        {type: "close"}
+    ]
+    set encoded to b.encode_events(events)
+    set decoded to b.decode_events(encoded)
+    expect decoded.count to be 9
+    expect decoded.events[0].type to be "key_down"
+    expect decoded.events[0].key_code to be 65
+    expect decoded.events[0].modifiers to be 2
+    expect decoded.events[0].repeated to be yes
+    expect decoded.events[1].repeated to be no
+    expect decoded.events[2].type to be "key_up"
+    expect decoded.events[2].key_code to be 13
+    expect decoded.events[2].modifiers to be 8
+    expect decoded.events[3].type to be "text_input"
+    expect decoded.events[3].text to be "hé😀"
+    expect length(bytes.from_text(decoded.events[3].text)) to be 7
+    expect decoded.events[4].type to be "resize"
+    expect decoded.events[4].width to be 0
+    expect decoded.events[4].height to be 1080
+    expect decoded.events[5].focused to be yes
+    expect decoded.events[6].focused to be no
+    expect decoded.events[7].type to be "blur"
+    expect decoded.events[8].type to be "close"
+end
+
+test "event targets, determinism and input immutability"
+    import gui_wasm_bridge as b
+    set events to [{type: "close"}, {type: "blur"}]
+    set first to b.encode_events_for("tui", events)
+    set second to b.encode_events_for("tui", events)
+    set fb to b.encode_events_for("rbos-fb", events)
+    expect first to be second
+    expect first[5] to be 1
+    expect fb[5] to be 2
+    expect b.decode_events(first).target to be "tui"
+    expect b.decode_events(fb).target_id to be 2
+    expect length(events) to be 2
+    expect events[0].type to be "close"
+    expect b.encode_events([])[8] to be 0
+    set decoded_empty to b.decode_events(b.encode_events([]))
+    expect decoded_empty.count to be 0
+    expect length(decoded_empty.events) to be 0
+    expect b.last_error() to be ""
+    set failed to no
+    try
+        set bad to b.encode_events_for("unknown", events)
+    catch err
+        expect err to be "error"
+        set failed to yes
+    end
+    expect failed to be yes
+    expect b.last_error() to be "gui_wasm_bridge: unknown target"
+end
+
+test "event validation rejects invalid fields and non-records"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    should_fail(to () set e to b.encode_events(nothing) end, "events must be a list")
+    should_fail(to () set e to b.encode_events("close") end, "events must be a list")
+    should_fail(to () set e to b.encode_events([nothing]) end, "event must be a record")
+    should_fail(to () set e to b.encode_events([{type: 1}]) end, "event type must be text")
+    should_fail(to () set e to b.encode_events([{type: "tap"}]) end, "unknown event type")
+    should_fail(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: 256, modifiers: 0, pointer_id: 0}]) end, "pointer_down.button is out of range")
+    should_fail(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: 0, modifiers: -1, pointer_id: 0}]) end, "pointer_down.modifiers is out of range")
+    should_fail(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: 0, modifiers: 0, pointer_id: 4294967296}]) end, "pointer_down.pointer_id is out of range")
+    should_fail(to () set e to b.encode_events([{type: "pointer_move", x: 0.5, y: 0, button: 0, modifiers: 0, pointer_id: 0}]) end, "pointer_move.x must be a finite integer")
+    should_fail(to () set e to b.encode_events([{type: "pointer_up", x: 0, y: 0, button: 0, modifiers: 0}]) end, "pointer_up.pointer_id must be a finite integer")
+    should_fail(to () set e to b.encode_events([{type: "pointer_cancel", pointer_id: -1}]) end, "pointer_cancel.pointer_id is out of range")
+    should_fail(to () set e to b.encode_events([{type: "wheel", x: 0, y: 0, delta_x: 0, delta_y: 1.5, modifiers: 0}]) end, "wheel.delta_y must be a finite integer")
+    should_fail(to () set e to b.encode_events([{type: "key_down", key_code: 1, modifiers: 0, repeated: 1}]) end, "key_down.repeated must be yes or no")
+    should_fail(to () set e to b.encode_events([{type: "key_up", key_code: -1, modifiers: 0}]) end, "key_up.key_code is out of range")
+    should_fail(to () set e to b.encode_events([{type: "text_input", text: ""}]) end, "text_input.text must not be empty")
+    should_fail(to () set e to b.encode_events([{type: "text_input", text: nothing}]) end, "text_input.text must be text")
+    should_fail(to () set e to b.encode_events([{type: "resize", width: -1, height: 10}]) end, "resize.width is out of range")
+    should_fail(to () set e to b.encode_events([{type: "resize", width: 10, height: 2.5}]) end, "resize.height must be a finite integer")
+    should_fail(to () set e to b.encode_events([{type: "focus", focused: "yes"}]) end, "focus.focused must be yes or no")
+end
+
+test "malformed event streams are rejected cleanly"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    set good to b.encode_events([{type: "close"}])
+    should_fail(to () set d to b.decode_events([]) end, "event stream header is truncated")
+    should_fail(to () set d to b.decode_events(nothing) end, "byte stream must be a list")
+    should_fail(to () set d to b.decode_events([82, 66, 69]) end, "event stream header is truncated")
+    should_fail(to () set d to b.decode_events(bytes.write_u8(good, 0, 0)) end, "event stream magic mismatch")
+    should_fail(to () set d to b.decode_events(bytes.write_u8(good, 4, 2)) end, "unsupported event protocol version 2")
+    should_fail(to () set d to b.decode_events(bytes.write_u8(good, 5, 0)) end, "target id is out of range")
+    should_fail(to () set d to b.decode_events(bytes.write_u8(good, 5, 4)) end, "target id is out of range")
+    should_fail(to () set d to b.decode_events(bytes.write_u8(good, 6, 1)) end, "event stream flags must be zero")
+    should_fail(to () set d to b.decode_events(bytes.write_u8(good, 7, 1)) end, "event stream reserved byte must be zero")
+    should_fail(to () set d to b.decode_events(push(good, 0)) end, "event stream has trailing bytes")
+    should_fail(to () set d to b.decode_events(bytes.write_u32_le(good, 8, 10001)) end, "event stream declares too many events")
+    set bad_opcode to bytes.write_u8(good, 12, 99)
+    should_fail(to () set d to b.decode_events(bad_opcode) end, "unknown event opcode 99")
+    set bad_byte to push(good, 300)
+    should_fail(to () set d to b.decode_events(bad_byte) end, "byte stream contains a value outside 0..255")
+    set bad_fraction to push(good, 0.25)
+    should_fail(to () set d to b.decode_events(bad_fraction) end, "byte stream contains a non-integer item")
+    set truncated to []
+    for each i from 0 to length(good) - 2
+        append("truncated", good[i])
+    end
+    should_fail(to () set d to b.decode_events(truncated) end, "truncated event payload length")
+    // Event stream declaring one text_input with invalid UTF-8.
+    set bad_text_stream to [
+        82, 66, 69, 49, 1, 3, 0, 0,
+        1, 0, 0, 0,
+        9, 5, 0, 0, 0,
+        1, 0, 0, 0, 255
+    ]
+    should_fail(to () set d to b.decode_events(bad_text_stream) end, "invalid UTF-8 in text_input.text")
+    // Focus frame with boolean byte 2.
+    set bad_focus to [
+        82, 66, 69, 49, 1, 3, 0, 0,
+        1, 0, 0, 0,
+        11, 1, 0, 0, 0, 2
+    ]
+    should_fail(to () set d to b.decode_events(bad_focus) end, "focus.focused must encode yes as 1 or no as 0")
+    // Text payload length mismatch (length says 2, payload holds 1 byte).
+    set bad_text_len to [
+        82, 66, 69, 49, 1, 3, 0, 0,
+        1, 0, 0, 0,
+        9, 5, 0, 0, 0,
+        2, 0, 0, 0, 65
+    ]
+    should_fail(to () set d to b.decode_events(bad_text_len) end, "text_input payload length does not match its text length")
+    should_fail(to () set e to b.decode_event(b.encode_events([])) end, "expected exactly one event, found 0")
+    set two to b.encode_events([{type: "close"}, {type: "blur"}])
+    should_fail(to () set e to b.decode_event(two) end, "expected exactly one event, found 2")
+end
+
+test "numeric overflow and boundary checks"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    set boundary to [
+        b.fill_rect(-2147483648, 2147483647, 2147483647, 0, 4294967295),
+        b.draw_line(-2147483648, 2147483647, 2147483647, -2147483648, 0, 1024)
+    ]
+    set decoded to b.decode_draw_commands(b.encode_draw_commands(boundary))
+    expect decoded.commands[0].x to be -2147483648
+    expect decoded.commands[0].y to be 2147483647
+    expect decoded.commands[0].width to be 2147483647
+    expect decoded.commands[0].color to be 4294967295
+    expect decoded.commands[1].x2 to be 2147483647
+    expect decoded.commands[1].y2 to be -2147483648
+    // -0 normalizes to 0 and is accepted at every numeric boundary.
+    expect b.clear(-0).color to be 0
+    expect b.fill_rect(-0, -0, 0, 0, 0).x to be 0
+    expect b.draw_text(0, 0, "x", 0, 4096).font_size to be 4096
+    expect b.draw_text(0, 0, "x", 0, 1).font_size to be 1
+    expect b.stroke_rect(0, 0, 0, 0, 0, 1).line_width to be 1
+    expect b.stroke_rect(0, 0, 0, 0, 0, 1024).line_width to be 1024
+    expect b.rgba(0, 0, 0, 0) to be 0
+    expect b.rgba(255, 255, 255, 255) to be 4294967295
+    should_fail(to () set c to b.fill_rect(-2147483649, 0, 1, 1, 0) end, "fill_rect.x is out of range")
+    should_fail(to () set c to b.fill_rect(0, 2147483648, 1, 1, 0) end, "fill_rect.y is out of range")
+    should_fail(to () set c to b.fill_rect(0, 0, 2147483648, 1, 0) end, "fill_rect.width is out of range")
+    should_fail(to () set c to b.fill_rect(0, 0, 1, 2147483648, 0) end, "fill_rect.height is out of range")
+    should_fail(to () set c to b.fill_rect(0, 0, 1, 1, 4294967296) end, "fill_rect.color is out of range")
+    should_fail(to () set c to b.stroke_rect(0, 0, 1, 1, 0, 1025) end, "stroke_rect.line_width is out of range")
+    should_fail(to () set c to b.draw_line(0, 0, 0, 0, 0, 1025) end, "draw_line.line_width is out of range")
+    should_fail(to () set c to b.draw_line(2147483648, 0, 0, 0, 0, 1) end, "draw_line.x1 is out of range")
+    should_fail(to () set c to b.draw_text(0, 0, "x", 4294967296, 1) end, "draw_text.color is out of range")
+    should_fail(to () set c to b.draw_text(2147483648, 0, "x", 0, 1) end, "draw_text.x is out of range")
+    should_fail(to () set c to b.draw_circle(0, 2147483648, 1, 0, yes) end, "draw_circle.cy is out of range")
+    should_fail(to () set c to b.draw_circle(0, 0, 2147483648, 0, yes) end, "draw_circle.radius is out of range")
+    should_fail(to () set c to b.set_clip(2147483648, 0, 1, 1) end, "set_clip.x is out of range")
+    should_fail(to () set c to b.set_clip(0, 0, 1, 2147483648) end, "set_clip.height is out of range")
+    should_fail(to () set c to b.clear(4294967296) end, "clear.color is out of range")
+    should_fail(to () set c to b.clear(1e308) end, "clear.color is out of range")
+    should_fail(to () set c to b.clear(-1e308) end, "clear.color is out of range")
+    should_fail(to () set e to b.encode_events([{type: "pointer_cancel", pointer_id: 4294967296}]) end, "pointer_cancel.pointer_id is out of range")
+    should_fail(to () set e to b.encode_events([{type: "resize", width: 2147483648, height: 1}]) end, "resize.width is out of range")
+    // A NaN/Infinity-producing expression is trapped by the runtime before a
+    // non-finite value can reach validation. Probe every validated field
+    // directly, and require the exact trap identity (no validation diagnostic
+    // was set) so a missing-field or unrelated failure cannot satisfy this.
+    set should_trap_nonfinite to to (action)
+        expect b.last_error() to be ""
+        set nonfinite_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set nonfinite_failed to yes
+        end
+        expect nonfinite_failed to be yes
+        expect b.last_error() to be ""
+    end
+    // clear and rgba channels: NaN, +Infinity and -Infinity directly.
+    should_trap_nonfinite(to () set c to b.clear(0/0) end)
+    should_trap_nonfinite(to () set c to b.clear(1/0) end)
+    should_trap_nonfinite(to () set c to b.clear(-1/0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0/0, 0, 0, 0) end)
+    should_trap_nonfinite(to () set c to b.rgba(1/0, 0, 0, 0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0, 0/0, 0, 0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0, -1/0, 0, 0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0, 0, 0/0, 0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0, 0, 1/0, 0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0, 0, 0, 0/0) end)
+    should_trap_nonfinite(to () set c to b.rgba(0, 0, 0, -1/0) end)
+    // Every validated draw-constructor field.
+    should_trap_nonfinite(to () set c to b.fill_rect(0/0, 0, 1, 1, 0) end)
+    should_trap_nonfinite(to () set c to b.fill_rect(0, 1/0, 1, 1, 0) end)
+    should_trap_nonfinite(to () set c to b.fill_rect(0, 0, -1/0, 1, 0) end)
+    should_trap_nonfinite(to () set c to b.fill_rect(0, 0, 1, 0/0, 0) end)
+    should_trap_nonfinite(to () set c to b.fill_rect(0, 0, 1, 1, 1/0) end)
+    should_trap_nonfinite(to () set c to b.stroke_rect(0/0, 0, 1, 1, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.stroke_rect(0, 1/0, 1, 1, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.stroke_rect(0, 0, 0/0, 1, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.stroke_rect(0, 0, 1, 1/0, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.stroke_rect(0, 0, 1, 1, -1/0, 1) end)
+    should_trap_nonfinite(to () set c to b.stroke_rect(0, 0, 1, 1, 0, 0/0) end)
+    should_trap_nonfinite(to () set c to b.draw_line(0/0, 0, 1, 1, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.draw_line(0, 1/0, 1, 1, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.draw_line(0, 0, -1/0, 1, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.draw_line(0, 0, 1, 0/0, 0, 1) end)
+    should_trap_nonfinite(to () set c to b.draw_line(0, 0, 1, 1, 1/0, 1) end)
+    should_trap_nonfinite(to () set c to b.draw_line(0, 0, 1, 1, 0, -1/0) end)
+    should_trap_nonfinite(to () set c to b.draw_text(0/0, 0, "x", 0, 12) end)
+    should_trap_nonfinite(to () set c to b.draw_text(0, 1/0, "x", 0, 12) end)
+    should_trap_nonfinite(to () set c to b.draw_text(0, 0, "x", 0/0, 12) end)
+    should_trap_nonfinite(to () set c to b.draw_text(0, 0, "x", 0, 1/0) end)
+    should_trap_nonfinite(to () set c to b.set_clip(0/0, 0, 1, 1) end)
+    should_trap_nonfinite(to () set c to b.set_clip(0, 1/0, 1, 1) end)
+    should_trap_nonfinite(to () set c to b.set_clip(0, 0, -1/0, 1) end)
+    should_trap_nonfinite(to () set c to b.set_clip(0, 0, 1, 0/0) end)
+    should_trap_nonfinite(to () set c to b.draw_circle(0/0, 0, 1, 0, yes) end)
+    should_trap_nonfinite(to () set c to b.draw_circle(0, 1/0, 1, 0, yes) end)
+    should_trap_nonfinite(to () set c to b.draw_circle(0, 0, -1/0, 0, yes) end)
+    should_trap_nonfinite(to () set c to b.draw_circle(0, 0, 1, 0/0, yes) end)
+    // Every numeric field in the record-based draw encoder.
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "clear", color: 0/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "fill_rect", x: 1/0, y: 0, width: 1, height: 1, color: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "fill_rect", x: 0, y: -1/0, width: 1, height: 1, color: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "fill_rect", x: 0, y: 0, width: 0/0, height: 1, color: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "fill_rect", x: 0, y: 0, width: 1, height: 1/0, color: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "fill_rect", x: 0, y: 0, width: 1, height: 1, color: -1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "stroke_rect", x: 0/0, y: 0, width: 1, height: 1, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "stroke_rect", x: 0, y: 1/0, width: 1, height: 1, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "stroke_rect", x: 0, y: 0, width: -1/0, height: 1, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "stroke_rect", x: 0, y: 0, width: 1, height: 0/0, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "stroke_rect", x: 0, y: 0, width: 1, height: 1, color: 1/0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "stroke_rect", x: 0, y: 0, width: 1, height: 1, color: 0, line_width: 0/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_line", x1: 0/0, y1: 0, x2: 1, y2: 1, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_line", x1: 0, y1: 1/0, x2: 1, y2: 1, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_line", x1: 0, y1: 0, x2: -1/0, y2: 1, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_line", x1: 0, y1: 0, x2: 1, y2: 0/0, color: 0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_line", x1: 0, y1: 0, x2: 1, y2: 1, color: 1/0, line_width: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_line", x1: 0, y1: 0, x2: 1, y2: 1, color: 0, line_width: -1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_text", x: 0/0, y: 0, text: "x", color: 0, font_size: 12}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_text", x: 0, y: 1/0, text: "x", color: 0, font_size: 12}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_text", x: 0, y: 0, text: "x", color: -1/0, font_size: 12}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_text", x: 0, y: 0, text: "x", color: 0, font_size: 0/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "set_clip", x: 1/0, y: 0, width: 1, height: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "set_clip", x: 0, y: -1/0, width: 1, height: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "set_clip", x: 0, y: 0, width: 0/0, height: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "set_clip", x: 0, y: 0, width: 1, height: 1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_circle", cx: 0/0, cy: 0, radius: 1, color: 0, filled: yes}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_circle", cx: 0, cy: 1/0, radius: 1, color: 0, filled: yes}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_circle", cx: 0, cy: 0, radius: -1/0, color: 0, filled: yes}]) end)
+    should_trap_nonfinite(to () set e to b.encode_draw_commands([{type: "draw_circle", cx: 0, cy: 0, radius: 1, color: 0/0, filled: yes}]) end)
+    // Every validated event field.
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_down", x: 0/0, y: 0, button: 0, modifiers: 0, pointer_id: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 1/0, button: 0, modifiers: 0, pointer_id: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: -1/0, modifiers: 0, pointer_id: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: 0, modifiers: 0/0, pointer_id: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_down", x: 0, y: 0, button: 0, modifiers: 0, pointer_id: 1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_move", x: 0, y: 0/0, button: 0, modifiers: 0, pointer_id: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_up", x: -1/0, y: 0, button: 0, modifiers: 0, pointer_id: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_cancel", pointer_id: 0/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "pointer_leave", pointer_id: 1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "wheel", x: 0/0, y: 0, delta_x: 0, delta_y: 0, modifiers: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "wheel", x: 0, y: 1/0, delta_x: 0, delta_y: 0, modifiers: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "wheel", x: 0, y: 0, delta_x: -1/0, delta_y: 0, modifiers: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "wheel", x: 0, y: 0, delta_x: 0, delta_y: 0/0, modifiers: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "wheel", x: 0, y: 0, delta_x: 0, delta_y: 0, modifiers: 1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "key_down", key_code: 1/0, modifiers: 0, repeated: no}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "key_down", key_code: 0, modifiers: 0/0, repeated: no}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "key_down", key_code: 0, modifiers: 0, repeated: -1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "key_up", key_code: 0/0, modifiers: 0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "key_up", key_code: 0, modifiers: 1/0}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "resize", width: 0/0, height: 1}]) end)
+    should_trap_nonfinite(to () set e to b.encode_events([{type: "resize", width: 1, height: -1/0}]) end)
+    should_trap_nonfinite(to () set t to b.target_name(0/0) end)
+    should_trap_nonfinite(to () set t to b.target_name(1/0) end)
+    // Explicit arithmetic overflow traps at evaluation, before any bridge validation runs.
+    set overflowed to no
+    try
+        set huge to 1e308 * 1e308
+    catch err
+        expect err to be "error"
+        set overflowed to yes
+    end
+    expect overflowed to be yes
+    expect b.last_error() to be ""
+end
+
+test "TUI/wasm text rejects control and bidi characters and diagnostics are sanitized"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    // Control/bidi are rejected for TUI target on encode and decode.
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([0]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([27]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([10]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([127]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([226, 128, 174]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([226, 129, 166]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set c to b.encode_draw_commands_for("tui", [b.draw_text(0, 0, "a" + bytes.text([194, 133]) + "b", 0, 12)]) end, "draw_text.text contains disallowed control or bidi characters")
+    should_fail(to () set e to b.encode_events_for("tui", [{type: "text_input", text: "ok" + bytes.text([27])}]) end, "text_input.text contains disallowed control or bidi characters")
+    should_fail(to () set e to b.encode_events_for("tui", [{type: "text_input", text: bytes.text([226, 128, 174])}]) end, "text_input.text contains disallowed control or bidi characters")
+    // Decoder rejects unsafe text in TUI-target frames.
+    set bad_draw_text to [
+        82, 66, 87, 49, 1, 1, 0, 0,
+        1, 0, 0, 0,
+        5, 22, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 12, 0, 0, 0,
+        2, 0, 0, 0, 27, 65
+    ]
+    should_fail(to () set d to b.decode_draw_commands(bad_draw_text) end, "disallowed control or bidi characters in draw_text.text")
+    set bad_event_text to [
+        82, 66, 69, 49, 1, 1, 0, 0,
+        1, 0, 0, 0,
+        9, 6, 0, 0, 0,
+        2, 0, 0, 0, 27, 65
+    ]
+    should_fail(to () set d to b.decode_events(bad_event_text) end, "disallowed control or bidi characters in text_input.text")
+    // wasm/rbos-fb accept canonical control chars (policy scoped to TUI) but still reject malformed UTF-8.
+    set control_text to "safe" + bytes.text([27]) + "text"
+    set wasm_draw to b.decode_draw_commands(b.encode_draw_commands_for("wasm", [b.draw_text(0, 0, control_text, 0, 12)]))
+    expect wasm_draw.commands[0].text to be control_text
+    // Diagnostics are bounded and do not echo untrusted names.
+    set long_name to ""
+    for each i from 0 to 200
+        set long_name to long_name + "x"
+    end
+    expect b.last_error() to be ""
+    set long_failed to no
+    try
+        set e to b.encode_draw_commands([{type: long_name}])
+    catch err
+        expect err to be "error"
+        set long_failed to yes
+    end
+    expect long_failed to be yes
+    expect b.last_error() to be "gui_wasm_bridge: unknown draw command type"
+    expect b.last_error() to be ""
+    set target_failed to no
+    try
+        set t to b.encode_draw_commands_for(long_name, [])
+    catch err
+        expect err to be "error"
+        set target_failed to yes
+    end
+    expect target_failed to be yes
+    expect b.last_error() to be "gui_wasm_bridge: unknown target"
+end
+
+test "security limit boundaries for commands, events, text and streams"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    // MAX_COMMANDS: raw header declares 10000 (exact max) with truncated body -> not "too many".
+    set exact_count_draw to [82, 66, 87, 49, 1, 3, 0, 0, 16, 39, 0, 0]
+    should_fail(to () set d to b.decode_draw_commands(exact_count_draw) end, "truncated draw command opcode")
+    // MAX+1 commands declared.
+    set over_count_draw to [82, 66, 87, 49, 1, 3, 0, 0, 17, 39, 0, 0]
+    should_fail(to () set d to b.decode_draw_commands(over_count_draw) end, "draw stream declares too many commands")
+    // Encoder count boundary: exactly MAX_COMMANDS succeeds; MAX+1 rejected.
+    set max_cmds to []
+    for each cmd_i from 0 to 9999
+        append("max_cmds", b.clear(cmd_i mod 256))
+    end
+    expect length(max_cmds) to be 10000
+    set max_draw_stream to b.encode_draw_commands(max_cmds)
+    expect length(max_draw_stream) to be 90012
+    set max_draw_decoded to b.decode_draw_commands(max_draw_stream)
+    expect max_draw_decoded.count to be 10000
+    expect length(max_draw_decoded.commands) to be 10000
+    expect max_draw_decoded.commands[9999].color to be 9999 mod 256
+    append("max_cmds", b.clear(0))
+    expect length(max_cmds) to be 10001
+    should_fail(to () set e to b.encode_draw_commands(max_cmds) end, "too many draw commands")
+
+    // MAX_EVENTS: exact max declared but truncated body -> not "too many"; MAX+1 rejected.
+    set exact_count_event to [82, 66, 69, 49, 1, 3, 0, 0, 16, 39, 0, 0]
+    should_fail(to () set d to b.decode_events(exact_count_event) end, "truncated event opcode")
+    set over_count_event to [82, 66, 69, 49, 1, 3, 0, 0, 17, 39, 0, 0]
+    should_fail(to () set d to b.decode_events(over_count_event) end, "event stream declares too many events")
+    set max_events to []
+    for each ev_i from 0 to 9999
+        append("max_events", {type: "blur"})
+    end
+    expect length(max_events) to be 10000
+    set max_event_stream to b.encode_events(max_events)
+    expect length(max_event_stream) to be 50012
+    set max_event_decoded to b.decode_events(max_event_stream)
+    expect max_event_decoded.count to be 10000
+    expect length(max_event_decoded.events) to be 10000
+    expect max_event_decoded.events[9999].type to be "blur"
+    append("max_events", {type: "blur"})
+    expect length(max_events) to be 10001
+    should_fail(to () set e to b.encode_events(max_events) end, "too many events")
+
+    // MAX_TEXT_BYTES is a byte cap: 524,288 two-byte chars fit exactly (1,048,576 bytes),
+    // 524,289 chars (1,048,578 bytes) rejected.
+    set two_byte_text to "é"
+    for each mb_i from 1 to 19
+        set two_byte_text to two_byte_text + two_byte_text
+    end
+    expect text.length(two_byte_text) to be 524288
+    expect length(bytes.from_text(two_byte_text)) to be 1048576
+    // Exact-max byte text roundtrips through draw and event encode/decode.
+    set max_draw to b.encode_draw_commands([b.draw_text(0, 0, two_byte_text, 0, 12)])
+    expect b.decode_draw_commands(max_draw).commands[0].text to be two_byte_text
+    set max_event to b.encode_events([{type: "text_input", text: two_byte_text}])
+    expect b.decode_events(max_event).events[0].text to be two_byte_text
+    set over_two_byte_text to two_byte_text + "é"
+    expect length(bytes.from_text(over_two_byte_text)) to be 1048578
+    should_fail(to () set c to b.draw_text(0, 0, over_two_byte_text, 0, 12) end, "draw_text.text exceeds the maximum text byte length")
+    should_fail(to () set e to b.encode_events([{type: "text_input", text: over_two_byte_text}]) end, "text_input.text exceeds the maximum text byte length")
+
+    // Decoder enforces MAX_TEXT_BYTES on declared text length (no body needed).
+    // payload_len=24 (complete buffer), text_len=1048577 (> MAX) => max-length error.
+    set over_text_draw to [82, 66, 87, 49, 1, 3, 0, 0, 1, 0, 0, 0, 5, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 1, 0, 16, 0, 65, 66, 67, 68]
+    should_fail(to () set d to b.decode_draw_commands(over_text_draw) end, "draw_text text exceeds the maximum text byte length")
+    // payload_len=8 (complete buffer), text_len=1048577 (> MAX) => max-length error.
+    set over_text_event to [82, 66, 69, 49, 1, 3, 0, 0, 1, 0, 0, 0, 9, 8, 0, 0, 0, 1, 0, 16, 0, 65, 66, 67, 68]
+    should_fail(to () set d to b.decode_events(over_text_event) end, "text_input text exceeds the maximum text byte length")
+    // Exactly MAX_TEXT_BYTES declared length but truncated body is a truncation error.
+    // payload_len=20+1048576=1048596 (20,0,16,0), text_len=1048576 (0,0,16,0), buffer short.
+    set maxlen_text_draw to [82, 66, 87, 49, 1, 3, 0, 0, 1, 0, 0, 0, 5, 20, 0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 16, 0]
+    should_fail(to () set d to b.decode_draw_commands(maxlen_text_draw) end, "draw command payload is truncated")
+    // Zero-length text is rejected (draw and event).
+    set zero_text_draw to [82, 66, 87, 49, 1, 3, 0, 0, 1, 0, 0, 0, 5, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0]
+    should_fail(to () set d to b.decode_draw_commands(zero_text_draw) end, "draw_text text must not be empty")
+    set zero_text_event to [82, 66, 69, 49, 1, 3, 0, 0, 1, 0, 0, 0, 9, 4, 0, 0, 0, 0, 0, 0, 0]
+    should_fail(to () set d to b.decode_events(zero_text_event) end, "text_input text must not be empty")
+
+    // Decoder rejects declared payload lengths that exceed the stream cap.
+    set over_payload_draw to [82, 66, 87, 49, 1, 3, 0, 0, 1, 0, 0, 0, 1, 1, 0, 64, 0]
+    should_fail(to () set d to b.decode_draw_commands(over_payload_draw) end, "draw command payload exceeds the maximum stream byte length")
+    set over_payload_event to [82, 66, 69, 49, 1, 3, 0, 0, 1, 0, 0, 0, 12, 1, 0, 64, 0]
+    should_fail(to () set d to b.decode_events(over_payload_event) end, "event payload exceeds the maximum stream byte length")
+    // MAX_STREAM_BYTES encoder boundary (byte-exact): build 1 MiB text by doubling.
+    set unit_text to "a"
+    for each ti from 1 to 20
+        set unit_text to unit_text + unit_text
+    end
+    expect length(bytes.from_text(unit_text)) to be 1048576
+    // A character count above MAX_TEXT_BYTES is rejected early as well.
+    set over_ascii_text to unit_text + "a"
+    expect text.length(over_ascii_text) to be 1048577
+    should_fail(to () set c to b.draw_text(0, 0, over_ascii_text, 0, 12) end, "draw_text.text exceeds the maximum text byte length")
+    should_fail(to () set e to b.encode_events([{type: "text_input", text: over_ascii_text}]) end, "text_input.text exceeds the maximum text byte length")
+    // 3 max-text draw commands = 12 + 3*(1+4+20+1048576) = 3,145,815 bytes (under cap) => succeeds.
+    set three_draw to b.encode_draw_commands([
+        b.draw_text(0, 0, unit_text, 0, 12),
+        b.draw_text(0, 0, unit_text, 0, 12),
+        b.draw_text(0, 0, unit_text, 0, 12)
+    ])
+    expect length(three_draw) to be 3145815
+    // Exactly MAX_STREAM_BYTES: 12 + 4*(1+4+20) + 4*1,048,548 = 4,194,304.
+    set exact_text to text.slice(unit_text, 0, 1048548)
+    set exact_draw_stream to b.encode_draw_commands([
+        b.draw_text(0, 0, exact_text, 0, 12),
+        b.draw_text(0, 0, exact_text, 0, 12),
+        b.draw_text(0, 0, exact_text, 0, 12),
+        b.draw_text(0, 0, exact_text, 0, 12)
+    ])
+    expect length(exact_draw_stream) to be 4194304
+    // MAX_STREAM_BYTES + 1: 1,048,549 bytes in one text field => 4,194,305 total.
+    set over_text to text.slice(unit_text, 0, 1048549)
+    should_fail(to () set e to b.encode_draw_commands([
+        b.draw_text(0, 0, over_text, 0, 12),
+        b.draw_text(0, 0, exact_text, 0, 12),
+        b.draw_text(0, 0, exact_text, 0, 12),
+        b.draw_text(0, 0, exact_text, 0, 12)
+    ]) end, "encoded draw stream exceeds the maximum stream byte length")
+    // Event stream boundary: 3 text_input events = 12 + 3*(1+4+4+1048576) = 3,145,767 bytes.
+    set three_events to b.encode_events([
+        {type: "text_input", text: unit_text},
+        {type: "text_input", text: unit_text},
+        {type: "text_input", text: unit_text}
+    ])
+    expect length(three_events) to be 3145767
+    // Exactly MAX_STREAM_BYTES for events: 12 + 4*(1+4+4+1,048,564) = 4,194,304.
+    set exact_event_text to text.slice(unit_text, 0, 1048564)
+    set exact_event_stream to b.encode_events([
+        {type: "text_input", text: exact_event_text},
+        {type: "text_input", text: exact_event_text},
+        {type: "text_input", text: exact_event_text},
+        {type: "text_input", text: exact_event_text}
+    ])
+    expect length(exact_event_stream) to be 4194304
+    // MAX_STREAM_BYTES + 1 for events: one text field one byte larger.
+    set over_event_text to text.slice(unit_text, 0, 1048565)
+    should_fail(to () set e to b.encode_events([
+        {type: "text_input", text: over_event_text},
+        {type: "text_input", text: exact_event_text},
+        {type: "text_input", text: exact_event_text},
+        {type: "text_input", text: exact_event_text}
+    ]) end, "encoded event stream exceeds the maximum stream byte length")
+end
+
+test "error diagnostics are bounded and do not echo untrusted text"
+    import gui_wasm_bridge as b
+    set should_fail_exact to to (action, diagnostic)
+        set rej_before to b.last_error()
+        expect rej_before to be ""
+        set rej_guard to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_guard to yes
+        end
+        expect rej_guard to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + diagnostic
+    end
+    set hostile to "evil\ntarget"
+    for each grow_i from 1 to 12
+        set hostile to hostile + hostile
+    end
+    expect text.length(hostile) to be 45056
+    should_fail_exact(to () set t to b.target_id(hostile) end, "unknown target")
+    should_fail_exact(to () set e to b.encode_draw_commands_for(hostile, []) end, "unknown target")
+    should_fail_exact(to () set e to b.encode_events_for(hostile, []) end, "unknown target")
+    should_fail_exact(to () set e to b.encode_draw_commands([{type: hostile}]) end, "unknown draw command type")
+    should_fail_exact(to () set e to b.encode_events([{type: hostile}]) end, "unknown event type")
+    // Byte validation diagnostics stay generic and never echo stream values.
+    should_fail_exact(to () set d to b.decode_draw_commands([82, 66, 87, 49, 1, 3, 0, 0, 0, 0, 0, 0, hostile]) end, "byte stream contains a non-number item")
+end
+
+test "empty streams and decoder/encoder idempotence across full frame"
+    import gui_wasm_bridge as b
+    set empty_draw to b.encode_draw_commands([])
+    set empty_draw_decoded to b.decode_draw_commands(empty_draw)
+    expect empty_draw_decoded.count to be 0
+    expect length(empty_draw_decoded.commands) to be 0
+    expect length(empty_draw) to be 12
+    set frame to [
+        b.set_clip(0, 0, 320, 240),
+        b.clear(b.rgba(0, 0, 0, 255)),
+        b.fill_rect(10, 10, 100, 40, b.rgba(255, 0, 0, 255)),
+        b.stroke_rect(10, 10, 100, 40, b.rgba(255, 255, 255, 255), 2),
+        b.draw_line(10, 60, 110, 60, 4278190335, 1),
+        b.draw_text(16, 20, "Hello, 世界", 4294967295, 16),
+        b.draw_circle(160, 120, 20, 16711935, yes),
+        b.clear_clip(),
+        b.present()
+    ]
+    set bytes_one to b.encode_draw_commands_for("rbos-fb", frame)
+    set decoded_one to b.decode_draw_commands(bytes_one)
+    set bytes_two to b.encode_draw_commands_for(decoded_one.target, decoded_one.commands)
+    expect bytes_two to be bytes_one
+    expect decoded_one.count to be 9
+    expect decoded_one.commands[5].text to be "Hello, 世界"
+    set events to [
+        {type: "pointer_down", x: 1, y: 2, button: 0, modifiers: 0, pointer_id: 1},
+        {type: "key_down", key_code: 65, modifiers: 0, repeated: no},
+        {type: "text_input", text: "aé"},
+        {type: "resize", width: 800, height: 600},
+        {type: "focus", focused: yes},
+        {type: "close"}
+    ]
+    set event_bytes to b.encode_events_for("wasm", events)
+    set event_decoded to b.decode_events(event_bytes)
+    set event_bytes_two to b.encode_events_for(event_decoded.target, event_decoded.events)
+    expect event_bytes_two to be event_bytes
+    expect event_decoded.count to be 6
+    expect event_decoded.events[2].text to be "aé"
+end
+
+test "TUI safe text policy rejects control and bidi characters on encode and decode"
+    import gui_wasm_bridge as b
+    set should_fail to to (action, prefix)
+        expect b.last_error() to be ""
+        set rej_failed to no
+        try
+            action()
+        catch err
+            expect err to be "error"
+            set rej_failed to yes
+        end
+        expect rej_failed to be yes
+        expect b.last_error() to be "gui_wasm_bridge: " + prefix
+    end
+    set hazards to [
+        bytes.text([0]),
+        bytes.text([9]),
+        bytes.text([10]),
+        bytes.text([27]),
+        bytes.text([127]),
+        bytes.text([194, 128]),
+        bytes.text([194, 159]),
+        bytes.text([216, 156]),
+        bytes.text([226, 128, 142]),
+        bytes.text([226, 128, 174]),
+        bytes.text([226, 129, 166]),
+        bytes.text([226, 129, 169])
+    ]
+    for each hazard in hazards
+        set hostile_text to "safe" + hazard + "text"
+        should_fail(to () set c to b.encode_draw_commands_for("tui", [{type: "draw_text", x: 0, y: 0, text: hostile_text, color: 0, font_size: 12}]) end, "draw_text.text contains disallowed control or bidi characters")
+        should_fail(to () set e to b.encode_events_for("tui", [{type: "text_input", text: hostile_text}]) end, "text_input.text contains disallowed control or bidi characters")
+        set hazard_bytes to bytes.from_text(hostile_text)
+        set draw_frame to [
+            82, 66, 87, 49, 1, 1, 0, 0,
+            1, 0, 0, 0,
+            5, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]
+        set draw_frame to bytes.write_u32_le(draw_frame, 13, 20 + length(hazard_bytes))
+        set draw_frame to bytes.write_u32_le(draw_frame, 29, 12)
+        set draw_frame to bytes.write_u32_le(draw_frame, 33, length(hazard_bytes))
+        set draw_frame to chain(draw_frame, hazard_bytes)
+        should_fail(to () set d to b.decode_draw_commands(draw_frame) end, "disallowed control or bidi characters in draw_text.text")
+        set event_frame to [
+            82, 66, 69, 49, 1, 1, 0, 0,
+            1, 0, 0, 0,
+            9, 0, 0, 0, 0,
+            0, 0, 0, 0
+        ]
+        set event_frame to bytes.write_u32_le(event_frame, 13, 4 + length(hazard_bytes))
+        set event_frame to bytes.write_u32_le(event_frame, 17, length(hazard_bytes))
+        set event_frame to chain(event_frame, hazard_bytes)
+        should_fail(to () set d to b.decode_events(event_frame) end, "disallowed control or bidi characters in text_input.text")
+        should_fail(to () set e to b.decode_event(event_frame) end, "disallowed control or bidi characters in text_input.text")
+    end
+    // Safe printable and multibyte text remains accepted on all three targets.
+    set safe_text to "Hello, 世界 😀"
+    for each target in ["tui", "rbos-fb", "wasm"]
+        set draw_decoded to b.decode_draw_commands(b.encode_draw_commands_for(target, [b.draw_text(0, 0, safe_text, 0, 12)]))
+        expect draw_decoded.commands[0].text to be safe_text
+        set event_decoded to b.decode_events(b.encode_events_for(target, [{type: "text_input", text: safe_text}]))
+        expect event_decoded.events[0].text to be safe_text
+    end
+    // The control-character policy is scoped to TUI; canonical UTF-8 still
+    // governs rbos-fb and wasm payloads.
+    set control_text to "safe" + bytes.text([127]) + "text"
+    set wasm_draw to b.decode_draw_commands(b.encode_draw_commands_for("wasm", [b.draw_text(0, 0, control_text, 0, 12)]))
+    expect wasm_draw.commands[0].text to be control_text
+    set wasm_event to b.decode_events(b.encode_events_for("wasm", [{type: "text_input", text: control_text}]))
+    expect wasm_event.events[0].text to be control_text
+end
+
+test "raw draw stream decoder accepts exactly MAX_STREAM_BYTES"
+    import gui_wasm_bridge as b
+    set unit_text to "a"
+    for each grow_i from 1 to 20
+        set unit_text to unit_text + unit_text
+    end
+    set one_text to text.slice(unit_text, 0, 1048548)
+    set text_bytes to bytes.from_text(one_text)
+    expect length(text_bytes) to be 1048548
+    set frame to [
+        5, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ]
+    set frame to bytes.write_u32_le(frame, 1, 20 + length(text_bytes))
+    set frame to bytes.write_u32_le(frame, 17, 12)
+    set frame to bytes.write_u32_le(frame, 21, length(text_bytes))
+    set frame to chain(frame, text_bytes)
+    expect length(frame) to be 1048573
+    set stream to [82, 66, 87, 49, 1, 3, 0, 0, 4, 0, 0, 0]
+    for each repeat_i from 0 to 3
+        set stream to chain(stream, frame)
+    end
+    expect length(stream) to be 4194304
+    set decoded to b.decode_draw_commands(stream)
+    expect decoded.count to be 4
+    expect decoded.commands[0].type to be "draw_text"
+    expect text.length(decoded.commands[3].text) to be 1048548
+    // MAX_STREAM_BYTES + 1 is rejected before parsing.
+    append("stream", 0)
+    expect length(stream) to be 4194305
+    set over_failed to no
+    try
+        set over_decoded to b.decode_draw_commands(stream)
+    catch err
+        expect err to be "error"
+        set over_failed to yes
+    end
+    expect over_failed to be yes
+    expect b.last_error() to be "gui_wasm_bridge: byte stream exceeds the maximum stream byte length"
+end
