@@ -1,0 +1,3228 @@
+import text
+
+module gui_widget_input
+  export max_text_length_value
+  export max_lines_value
+  export max_history_value
+  export clamp_whole
+  export pack_state
+  export clamp_state
+  export normalize_state
+  export new_input
+  export new_single_line
+  export new_multi_line
+  export with_max_length
+  export with_max_lines
+  export with_limits
+  export with_multiline
+  export set_text
+  export replace_all
+  export load_text
+  export text_value
+  export caret_value
+  export anchor_value
+  export is_multiline
+  export has_selection
+  export selection_bounds
+  export selection_range
+  export selected_text
+  export copy_selection
+  export select
+  export select_range
+  export select_all
+  export clear_selection
+  export move_caret
+  export extend_caret
+  export move_left
+  export move_right
+  export move_up
+  export move_down
+  export move_home
+  export move_end
+  export extend_left
+  export extend_right
+  export extend_up
+  export extend_down
+  export extend_home
+  export extend_end
+  export caret_position
+  export position_to_index
+  export line_count
+  export line_spans
+  export line_text
+  export insert_text
+  export insert
+  export newline
+  export backspace
+  export delete_forward
+  export delete_selection
+  export paste
+  export cut
+  export copy
+  export undo
+  export redo
+  export can_undo
+  export can_redo
+  export clear_history
+  export undo_depth
+  export redo_depth
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export compute_view
+  export tui_rows
+  export tui_view
+  export render_tui
+  export render_tui_line
+  export sanitize_layout
+  export render_rbos_fb
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+  export build_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and generic helpers
+  // ---------------------------------------------------------------------------
+
+  to max_text_length_value()
+    give 100000
+  end
+
+  to max_lines_value()
+    give 1000
+  end
+
+  to max_history_value()
+    give 100
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to clamp_whole(value, fallback, least, most)
+    if not (is_number(value)) then
+      give fallback
+    end
+    if value != value then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give floor(value)
+  end
+
+  to slice_list(items, start, stop)
+    let v7_out = []
+    if not (is_list(items)) then
+      give v7_out
+    end
+    let v7_n = length of items
+    let v7_a = start
+    if not (is_number(v7_a)) then
+      set v7_a to 0
+    end
+    if v7_a != v7_a then
+      set v7_a to 0
+    end
+    set v7_a to floor(v7_a)
+    if v7_a < 0 then
+      set v7_a to 0
+    end
+    if v7_a > v7_n then
+      set v7_a to v7_n
+    end
+    let v7_b = stop
+    if not (is_number(v7_b)) then
+      set v7_b to v7_n
+    end
+    if v7_b != v7_b then
+      set v7_b to v7_n
+    end
+    set v7_b to floor(v7_b)
+    if v7_b > v7_n then
+      set v7_b to v7_n
+    end
+    while v7_a < v7_b
+      set v7_out to push(v7_out, items[v7_a])
+      set v7_a to v7_a + 1
+    end
+    give v7_out
+  end
+
+  to join_range(items, start, stop)
+    give join(slice_list(items, start, stop), "")
+  end
+
+  to safe_cap_text(value, limit)
+    if limit <= 0 then
+      give ""
+    end
+    if length of value > limit then
+      give text.slice(value, 0, limit)
+    end
+    give value
+  end
+
+  to safe_repr_bounded(value, depth, limit)
+    if limit <= 0 then
+      give ""
+    end
+    if value is nothing then
+      give safe_cap_text("nothing", limit)
+    end
+    if is_text(value) then
+      give safe_cap_text(value, limit)
+    end
+    if is_number(value) then
+      give safe_cap_text(to_text(value), limit)
+    end
+    let v8_kind = type_of(value)
+    if v8_kind == "yes/no" then
+      give safe_cap_text(to_text(value), limit)
+    end
+    if depth >= 8 then
+      give safe_cap_text("...", limit)
+    end
+    if is_list(value) then
+      let v8_n = length of value
+      let v8_cap_n = v8_n
+      let v8_overflow = no
+      if v8_cap_n > 256 then
+        set v8_cap_n to 256
+        set v8_overflow to yes
+      end
+      let v8_parts = ["["]
+      let v8_used = 1
+      let v8_i = 0
+      let v8_stop = no
+      while v8_i < v8_cap_n and not v8_stop
+        if v8_i > 0 then
+          if v8_used + 2 <= limit then
+            set v8_parts to push(v8_parts, ", ")
+            set v8_used to v8_used + 2
+          else
+            set v8_stop to yes
+          end
+        end
+        if not v8_stop then
+          let v8_piece = safe_repr_bounded(value[v8_i], depth + 1, limit - v8_used)
+          set v8_parts to push(v8_parts, v8_piece)
+          let v8_piece_len = length of v8_piece
+          if v8_piece_len == 0 then
+            if v8_used < limit then
+              set v8_used to v8_used + 1
+            end
+          else
+            set v8_used to v8_used + v8_piece_len
+          end
+          if v8_used >= limit then
+            set v8_stop to yes
+          end
+        end
+        set v8_i to v8_i + 1
+      end
+      if v8_used < limit then
+        set v8_parts to push(v8_parts, "]")
+        set v8_used to v8_used + 1
+      end
+      let v8_built = join(v8_parts, "")
+      if v8_overflow then
+        give safe_cap_text(v8_built + "...", limit)
+      end
+      give safe_cap_text(v8_built, limit)
+    end
+    if is_record(value) then
+      let v8_ks = keys(value)
+      let v8_vals = values(value)
+      let v8_n = length of v8_ks
+      let v8_cap_n = v8_n
+      let v8_overflow = no
+      if v8_cap_n > 256 then
+        set v8_cap_n to 256
+        set v8_overflow to yes
+      end
+      let v8_parts = ["{"]
+      let v8_used = 1
+      let v8_i = 0
+      let v8_stop = no
+      while v8_i < v8_cap_n and not v8_stop
+        if v8_i > 0 then
+          if v8_used + 2 <= limit then
+            set v8_parts to push(v8_parts, ", ")
+            set v8_used to v8_used + 2
+          else
+            set v8_stop to yes
+          end
+        end
+        if not v8_stop then
+          let v8_rem = limit - v8_used
+          let v8_key_piece = safe_cap_text(v8_ks[v8_i], v8_rem)
+          set v8_parts to push(v8_parts, v8_key_piece)
+          set v8_used to v8_used + length of v8_key_piece
+          if v8_used >= limit then
+            set v8_stop to yes
+          else
+            if v8_used + 2 <= limit then
+              set v8_parts to push(v8_parts, ": ")
+              set v8_used to v8_used + 2
+              let v8_val_piece = safe_repr_bounded(v8_vals[v8_i], depth + 1, limit - v8_used)
+              set v8_parts to push(v8_parts, v8_val_piece)
+              let v8_val_len = length of v8_val_piece
+              if v8_val_len == 0 then
+                if v8_used < limit then
+                  set v8_used to v8_used + 1
+                end
+              else
+                set v8_used to v8_used + v8_val_len
+              end
+              if v8_used >= limit then
+                set v8_stop to yes
+              end
+            else
+              set v8_stop to yes
+            end
+          end
+        end
+        set v8_i to v8_i + 1
+      end
+      if v8_used < limit then
+        set v8_parts to push(v8_parts, "}")
+        set v8_used to v8_used + 1
+      end
+      let v8_built = join(v8_parts, "")
+      if v8_overflow then
+        give safe_cap_text(v8_built + "...", limit)
+      end
+      give safe_cap_text(v8_built, limit)
+    end
+    give ""
+  end
+
+  to max_raw_codepoints_value()
+    give max_text_length_value() * 8
+  end
+
+  to safe_text_for(value, limit)
+    let v_safe_limit = clamp_whole(limit, 0, 0, max_raw_codepoints_value())
+    if v_safe_limit <= 0 then
+      give ""
+    end
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      if length of value <= v_safe_limit then
+        give value
+      end
+      give text.slice(value, 0, v_safe_limit)
+    end
+    let v_repr_limit = v_safe_limit
+    if v_repr_limit > max_text_length_value() then
+      set v_repr_limit to max_text_length_value()
+    end
+    give safe_repr_bounded(value, 0, v_repr_limit)
+  end
+
+  to text_has_unsafe_codepoints(value, allow_newline)
+    let vu_bytes = bytes.from_text(value)
+    let vu_n = length of vu_bytes
+    let vu_i = 0
+    while vu_i < vu_n
+      let vu_b0 = vu_bytes[vu_i]
+      let vu_cp = vu_b0
+      let vu_step = 1
+      if vu_b0 < 128 then
+        if vu_b0 < 32 then
+          if vu_b0 != 9 then
+            if not (allow_newline and vu_b0 == 10) then
+              give yes
+            end
+          end
+        else
+          if vu_b0 == 127 then
+            give yes
+          end
+        end
+      else
+        if vu_b0 >= 194 and vu_b0 < 224 and vu_i + 1 < vu_n then
+          set vu_cp to (vu_b0 - 192) * 64 + (vu_bytes[vu_i + 1] - 128)
+          set vu_step to 2
+        else
+          if vu_b0 >= 224 and vu_b0 < 240 and vu_i + 2 < vu_n then
+            set vu_cp to (vu_b0 - 224) * 4096 + (vu_bytes[vu_i + 1] - 128) * 64 + (vu_bytes[vu_i + 2] - 128)
+            set vu_step to 3
+          else
+            if vu_b0 >= 240 and vu_b0 < 245 and vu_i + 3 < vu_n then
+              set vu_cp to (vu_b0 - 240) * 262144 + (vu_bytes[vu_i + 1] - 128) * 4096 + (vu_bytes[vu_i + 2] - 128) * 64 + (vu_bytes[vu_i + 3] - 128)
+              set vu_step to 4
+            else
+              set vu_cp to 65533
+            end
+          end
+        end
+        if is_forbidden_codepoint(vu_cp) then
+          give yes
+        end
+      end
+      set vu_i to vu_i + vu_step
+    end
+    give no
+  end
+
+  to safe_text(value)
+    give safe_text_for(value, max_text_length_value())
+  end
+
+  to max_history_chars_value()
+    give 100000
+  end
+
+  to max_history_scan_value()
+    give max_history_chars_value()
+  end
+
+  to snapshot_scan_cost(item)
+    if not (is_record(item)) then
+      give 0
+    end
+    let v20x_raw = item.text
+    if v20x_raw is nothing then
+      give 0
+    end
+    if is_text(v20x_raw) then
+      give length of v20x_raw
+    end
+    if is_number(v20x_raw) then
+      give 32
+    end
+    if type_of(v20x_raw) == "yes/no" then
+      give 16
+    end
+    give max_text_length_value()
+  end
+
+  to utf8_codepoints(value)
+    let vc_cps = []
+    let vc_b = bytes.from_text(value)
+    let vc_n = length of vc_b
+    let vc_i = 0
+    while vc_i < vc_n
+      let vc_b0 = vc_b[vc_i]
+      if vc_b0 < 128 then
+        set vc_cps to push(vc_cps, vc_b0)
+        set vc_i to vc_i + 1
+      else
+        if vc_b0 >= 194 and vc_b0 < 224 and vc_i + 1 < vc_n then
+          set vc_cps to push(vc_cps, (vc_b0 - 192) * 64 + (vc_b[vc_i + 1] - 128))
+          set vc_i to vc_i + 2
+        else
+          if vc_b0 >= 224 and vc_b0 < 240 and vc_i + 2 < vc_n then
+            set vc_cps to push(vc_cps, (vc_b0 - 224) * 4096 + (vc_b[vc_i + 1] - 128) * 64 + (vc_b[vc_i + 2] - 128))
+            set vc_i to vc_i + 3
+          else
+            if vc_b0 >= 240 and vc_b0 < 245 and vc_i + 3 < vc_n then
+              set vc_cps to push(vc_cps, (vc_b0 - 240) * 262144 + (vc_b[vc_i + 1] - 128) * 4096 + (vc_b[vc_i + 2] - 128) * 64 + (vc_b[vc_i + 3] - 128))
+              set vc_i to vc_i + 4
+            else
+              set vc_cps to push(vc_cps, 65533)
+              set vc_i to vc_i + 1
+            end
+          end
+        end
+      end
+    end
+    give vc_cps
+  end
+
+  to is_forbidden_codepoint(cp)
+    if cp < 32 and cp != 9 then
+      give yes
+    end
+    if cp == 127 then
+      give yes
+    end
+    if cp >= 128 and cp <= 159 then
+      give yes
+    end
+    if cp == 173 then
+      give yes
+    end
+    if cp >= 1536 and cp <= 1541 then
+      give yes
+    end
+    if cp == 1564 then
+      give yes
+    end
+    if cp == 1757 then
+      give yes
+    end
+    if cp == 1807 then
+      give yes
+    end
+    if cp >= 2192 and cp <= 2193 then
+      give yes
+    end
+    if cp == 2274 then
+      give yes
+    end
+    if cp == 6158 then
+      give yes
+    end
+    if cp == 8203 or cp == 8204 then
+      give yes
+    end
+    if cp == 8206 or cp == 8207 then
+      give yes
+    end
+    if cp >= 8234 and cp <= 8238 then
+      give yes
+    end
+    if cp >= 8288 and cp <= 8292 then
+      give yes
+    end
+    if cp >= 8294 and cp <= 8303 then
+      give yes
+    end
+    if cp == 917505 then
+      give yes
+    end
+    if cp == 8232 or cp == 8233 then
+      give yes
+    end
+    if cp == 65279 then
+      give yes
+    end
+    if cp >= 65529 and cp <= 65531 then
+      give yes
+    end
+    give no
+  end
+
+  to strip_dangerous(value)
+    if not text_has_unsafe_codepoints(value, no) then
+      give value
+    end
+    let vd_clusters = text.graphemes(value)
+    let vd_out = []
+    let vd_i = 0
+    let vd_n = length of vd_clusters
+    while vd_i < vd_n
+      let vd_bad = no
+      let vd_cps = utf8_codepoints(vd_clusters[vd_i])
+      let vd_j = 0
+      while vd_j < length of vd_cps
+        if is_forbidden_codepoint(vd_cps[vd_j]) then
+          set vd_bad to yes
+        end
+        set vd_j to vd_j + 1
+      end
+      if not vd_bad then
+        set vd_out to push(vd_out, vd_clusters[vd_i])
+      end
+      set vd_i to vd_i + 1
+    end
+    give join(vd_out, "")
+  end
+
+  to sanitize_line(value)
+    let v10_out = safe_text_for(value, max_text_length_value())
+    if contains(v10_out, "\r") then
+      set v10_out to text.replace(v10_out, "\r", " ")
+    end
+    if contains(v10_out, "\n") then
+      set v10_out to text.replace(v10_out, "\n", " ")
+    end
+    if contains(v10_out, "\t") then
+      set v10_out to text.replace(v10_out, "\t", " ")
+    end
+    give strip_dangerous(v10_out)
+  end
+
+  to spaces(count)
+    let v11_n = clamp_whole(count, 0, 0, max_text_width_value())
+    if v11_n <= 0 then
+      give ""
+    end
+    let v11_out = ""
+    let v11_unit = " "
+    let v11_k = v11_n
+    while v11_k > 0
+      if v11_k % 2 != 0 then
+        set v11_out to v11_out + v11_unit
+      end
+      set v11_k to floor(v11_k / 2)
+      if v11_k > 0 then
+        set v11_unit to v11_unit + v11_unit
+      end
+    end
+    give v11_out
+  end
+
+  to is_zero_width_codepoint(cp)
+    if cp == 173 then
+      give yes
+    end
+    if cp >= 768 and cp <= 879 then
+      give yes
+    end
+    if cp >= 1155 and cp <= 1161 then
+      give yes
+    end
+    if cp >= 1425 and cp <= 1469 then
+      give yes
+    end
+    if cp == 1471 or cp == 1473 or cp == 1474 or cp == 1476 or cp == 1477 or cp == 1479 then
+      give yes
+    end
+    if cp >= 1552 and cp <= 1562 then
+      give yes
+    end
+    if cp >= 1611 and cp <= 1631 then
+      give yes
+    end
+    if cp == 1648 or cp == 1750 then
+      give yes
+    end
+    if cp >= 1751 and cp <= 1773 then
+      give yes
+    end
+    if cp >= 1809 and cp <= 1809 then
+      give yes
+    end
+    if cp >= 1840 and cp <= 1866 then
+      give yes
+    end
+    if cp >= 1958 and cp <= 1968 then
+      give yes
+    end
+    if cp >= 2027 and cp <= 2035 then
+      give yes
+    end
+    if cp >= 2070 and cp <= 2073 then
+      give yes
+    end
+    if cp >= 2075 and cp <= 2083 then
+      give yes
+    end
+    if cp >= 2085 and cp <= 2087 then
+      give yes
+    end
+    if cp >= 2089 and cp <= 2093 then
+      give yes
+    end
+    if cp >= 2137 and cp <= 2139 then
+      give yes
+    end
+    if cp >= 2259 and cp <= 2273 then
+      give yes
+    end
+    if cp >= 2275 and cp <= 2306 then
+      give yes
+    end
+    if cp >= 2362 and cp <= 2362 then
+      give yes
+    end
+    if cp >= 2364 and cp <= 2364 then
+      give yes
+    end
+    if cp >= 2369 and cp <= 2376 then
+      give yes
+    end
+    if cp >= 2381 and cp <= 2381 then
+      give yes
+    end
+    if cp >= 2385 and cp <= 2391 then
+      give yes
+    end
+    if cp >= 2402 and cp <= 2403 then
+      give yes
+    end
+    if cp >= 2433 and cp <= 2433 then
+      give yes
+    end
+    if cp >= 2492 and cp <= 2492 then
+      give yes
+    end
+    if cp >= 2497 and cp <= 2500 then
+      give yes
+    end
+    if cp >= 2509 and cp <= 2509 then
+      give yes
+    end
+    if cp >= 2561 and cp <= 2562 then
+      give yes
+    end
+    if cp >= 2620 and cp <= 2620 then
+      give yes
+    end
+    if cp >= 2625 and cp <= 2626 then
+      give yes
+    end
+    if cp >= 2631 and cp <= 2632 then
+      give yes
+    end
+    if cp >= 2635 and cp <= 2637 then
+      give yes
+    end
+    if cp >= 2672 and cp <= 2673 then
+      give yes
+    end
+    if cp >= 2689 and cp <= 2690 then
+      give yes
+    end
+    if cp >= 2748 and cp <= 2748 then
+      give yes
+    end
+    if cp >= 2753 and cp <= 2757 then
+      give yes
+    end
+    if cp >= 2759 and cp <= 2760 then
+      give yes
+    end
+    if cp >= 2765 and cp <= 2765 then
+      give yes
+    end
+    if cp >= 2817 and cp <= 2817 then
+      give yes
+    end
+    if cp >= 2876 and cp <= 2876 then
+      give yes
+    end
+    if cp >= 2879 and cp <= 2879 then
+      give yes
+    end
+    if cp >= 2881 and cp <= 2884 then
+      give yes
+    end
+    if cp >= 2893 and cp <= 2893 then
+      give yes
+    end
+    if cp >= 3008 and cp <= 3008 then
+      give yes
+    end
+    if cp >= 3021 and cp <= 3021 then
+      give yes
+    end
+    if cp >= 3134 and cp <= 3136 then
+      give yes
+    end
+    if cp >= 3142 and cp <= 3144 then
+      give yes
+    end
+    if cp >= 3146 and cp <= 3149 then
+      give yes
+    end
+    if cp >= 3260 and cp <= 3260 then
+      give yes
+    end
+    if cp >= 3276 and cp <= 3277 then
+      give yes
+    end
+    if cp >= 3393 and cp <= 3396 then
+      give yes
+    end
+    if cp >= 3405 and cp <= 3405 then
+      give yes
+    end
+    if cp >= 3530 and cp <= 3530 then
+      give yes
+    end
+    if cp >= 3538 and cp <= 3540 then
+      give yes
+    end
+    if cp >= 3542 and cp <= 3542 then
+      give yes
+    end
+    if cp >= 3633 and cp <= 3633 then
+      give yes
+    end
+    if cp >= 3636 and cp <= 3642 then
+      give yes
+    end
+    if cp >= 3655 and cp <= 3662 then
+      give yes
+    end
+    if cp >= 3761 and cp <= 3761 then
+      give yes
+    end
+    if cp >= 3764 and cp <= 3772 then
+      give yes
+    end
+    if cp >= 3784 and cp <= 3789 then
+      give yes
+    end
+    if cp >= 3864 and cp <= 3865 then
+      give yes
+    end
+    if cp >= 3893 and cp <= 3893 then
+      give yes
+    end
+    if cp >= 3895 and cp <= 3895 then
+      give yes
+    end
+    if cp >= 3897 and cp <= 3897 then
+      give yes
+    end
+    if cp >= 3953 and cp <= 3966 then
+      give yes
+    end
+    if cp >= 3968 and cp <= 3972 then
+      give yes
+    end
+    if cp >= 3974 and cp <= 3975 then
+      give yes
+    end
+    if cp >= 3981 and cp <= 3991 then
+      give yes
+    end
+    if cp >= 3993 and cp <= 4028 then
+      give yes
+    end
+    if cp >= 4038 and cp <= 4038 then
+      give yes
+    end
+    if cp >= 4141 and cp <= 4144 then
+      give yes
+    end
+    if cp >= 4146 and cp <= 4151 then
+      give yes
+    end
+    if cp >= 4153 and cp <= 4154 then
+      give yes
+    end
+    if cp >= 4157 and cp <= 4158 then
+      give yes
+    end
+    if cp >= 4184 and cp <= 4185 then
+      give yes
+    end
+    if cp >= 4190 and cp <= 4192 then
+      give yes
+    end
+    if cp >= 4209 and cp <= 4212 then
+      give yes
+    end
+    if cp >= 4226 and cp <= 4226 then
+      give yes
+    end
+    if cp >= 4229 and cp <= 4230 then
+      give yes
+    end
+    if cp >= 4237 and cp <= 4237 then
+      give yes
+    end
+    if cp >= 4253 and cp <= 4253 then
+      give yes
+    end
+    if cp >= 4957 and cp <= 4959 then
+      give yes
+    end
+    if cp >= 5906 and cp <= 5908 then
+      give yes
+    end
+    if cp >= 5938 and cp <= 5940 then
+      give yes
+    end
+    if cp >= 5970 and cp <= 5971 then
+      give yes
+    end
+    if cp >= 6002 and cp <= 6003 then
+      give yes
+    end
+    if cp >= 6068 and cp <= 6069 then
+      give yes
+    end
+    if cp >= 6071 and cp <= 6077 then
+      give yes
+    end
+    if cp >= 6086 and cp <= 6086 then
+      give yes
+    end
+    if cp >= 6089 and cp <= 6099 then
+      give yes
+    end
+    if cp >= 6109 and cp <= 6109 then
+      give yes
+    end
+    if cp >= 6155 and cp <= 6157 then
+      give yes
+    end
+    if cp >= 6277 and cp <= 6278 then
+      give yes
+    end
+    if cp >= 6313 and cp <= 6313 then
+      give yes
+    end
+    if cp >= 6432 and cp <= 6434 then
+      give yes
+    end
+    if cp >= 6439 and cp <= 6440 then
+      give yes
+    end
+    if cp >= 6450 and cp <= 6450 then
+      give yes
+    end
+    if cp >= 6457 and cp <= 6459 then
+      give yes
+    end
+    if cp >= 6679 and cp <= 6680 then
+      give yes
+    end
+    if cp >= 6683 and cp <= 6683 then
+      give yes
+    end
+    if cp >= 6742 and cp <= 6742 then
+      give yes
+    end
+    if cp >= 6744 and cp <= 6750 then
+      give yes
+    end
+    if cp >= 6752 and cp <= 6752 then
+      give yes
+    end
+    if cp >= 6754 and cp <= 6754 then
+      give yes
+    end
+    if cp >= 6757 and cp <= 6764 then
+      give yes
+    end
+    if cp >= 6771 and cp <= 6780 then
+      give yes
+    end
+    if cp >= 6783 and cp <= 6783 then
+      give yes
+    end
+    if cp >= 6832 and cp <= 6911 then
+      give yes
+    end
+    if cp >= 6912 and cp <= 6915 then
+      give yes
+    end
+    if cp >= 6964 and cp <= 6964 then
+      give yes
+    end
+    if cp >= 6966 and cp <= 6970 then
+      give yes
+    end
+    if cp >= 6972 and cp <= 6972 then
+      give yes
+    end
+    if cp >= 6978 and cp <= 6978 then
+      give yes
+    end
+    if cp >= 7019 and cp <= 7027 then
+      give yes
+    end
+    if cp >= 7040 and cp <= 7041 then
+      give yes
+    end
+    if cp >= 7074 and cp <= 7077 then
+      give yes
+    end
+    if cp >= 7080 and cp <= 7081 then
+      give yes
+    end
+    if cp >= 7083 and cp <= 7085 then
+      give yes
+    end
+    if cp >= 7142 and cp <= 7142 then
+      give yes
+    end
+    if cp >= 7144 and cp <= 7145 then
+      give yes
+    end
+    if cp >= 7149 and cp <= 7149 then
+      give yes
+    end
+    if cp >= 7151 and cp <= 7153 then
+      give yes
+    end
+    if cp >= 7212 and cp <= 7219 then
+      give yes
+    end
+    if cp >= 7222 and cp <= 7223 then
+      give yes
+    end
+    if cp >= 7376 and cp <= 7378 then
+      give yes
+    end
+    if cp >= 7380 and cp <= 7392 then
+      give yes
+    end
+    if cp >= 7394 and cp <= 7400 then
+      give yes
+    end
+    if cp >= 7405 and cp <= 7405 then
+      give yes
+    end
+    if cp >= 7412 and cp <= 7412 then
+      give yes
+    end
+    if cp >= 7416 and cp <= 7417 then
+      give yes
+    end
+    if cp >= 7616 and cp <= 7679 then
+      give yes
+    end
+    if cp >= 8203 and cp <= 8207 then
+      give yes
+    end
+    if cp >= 8234 and cp <= 8238 then
+      give yes
+    end
+    if cp >= 8288 and cp <= 8292 then
+      give yes
+    end
+    if cp >= 8294 and cp <= 8303 then
+      give yes
+    end
+    if cp >= 8400 and cp <= 8432 then
+      give yes
+    end
+    if cp >= 11503 and cp <= 11505 then
+      give yes
+    end
+    if cp == 11647 then
+      give yes
+    end
+    if cp >= 11744 and cp <= 11775 then
+      give yes
+    end
+    if cp >= 12330 and cp <= 12333 then
+      give yes
+    end
+    if cp >= 12441 and cp <= 12442 then
+      give yes
+    end
+    if cp >= 42607 and cp <= 42610 then
+      give yes
+    end
+    if cp >= 42612 and cp <= 42621 then
+      give yes
+    end
+    if cp >= 42654 and cp <= 42655 then
+      give yes
+    end
+    if cp >= 42736 and cp <= 42737 then
+      give yes
+    end
+    if cp >= 43010 and cp <= 43010 then
+      give yes
+    end
+    if cp >= 43014 and cp <= 43014 then
+      give yes
+    end
+    if cp >= 43019 and cp <= 43019 then
+      give yes
+    end
+    if cp >= 43045 and cp <= 43046 then
+      give yes
+    end
+    if cp >= 43204 and cp <= 43205 then
+      give yes
+    end
+    if cp >= 43232 and cp <= 43249 then
+      give yes
+    end
+    if cp >= 43302 and cp <= 43309 then
+      give yes
+    end
+    if cp >= 43335 and cp <= 43345 then
+      give yes
+    end
+    if cp >= 43392 and cp <= 43394 then
+      give yes
+    end
+    if cp >= 43443 and cp <= 43443 then
+      give yes
+    end
+    if cp >= 43446 and cp <= 43449 then
+      give yes
+    end
+    if cp >= 43452 and cp <= 43453 then
+      give yes
+    end
+    if cp >= 43561 and cp <= 43566 then
+      give yes
+    end
+    if cp >= 43569 and cp <= 43570 then
+      give yes
+    end
+    if cp >= 43573 and cp <= 43574 then
+      give yes
+    end
+    if cp >= 43587 and cp <= 43587 then
+      give yes
+    end
+    if cp >= 43596 and cp <= 43596 then
+      give yes
+    end
+    if cp >= 43756 and cp <= 43757 then
+      give yes
+    end
+    if cp >= 43696 and cp <= 43696 then
+      give yes
+    end
+    if cp >= 43698 and cp <= 43700 then
+      give yes
+    end
+    if cp >= 43703 and cp <= 43704 then
+      give yes
+    end
+    if cp >= 43710 and cp <= 43711 then
+      give yes
+    end
+    if cp >= 43713 and cp <= 43713 then
+      give yes
+    end
+    if cp >= 43756 and cp <= 43757 then
+      give yes
+    end
+    if cp >= 44005 and cp <= 44005 then
+      give yes
+    end
+    if cp >= 44008 and cp <= 44008 then
+      give yes
+    end
+    if cp >= 44013 and cp <= 44013 then
+      give yes
+    end
+    if cp >= 64286 and cp <= 64286 then
+      give yes
+    end
+    if cp >= 65024 and cp <= 65039 then
+      give yes
+    end
+    if cp >= 65056 and cp <= 65071 then
+      give yes
+    end
+    if cp == 65279 then
+      give yes
+    end
+    if cp >= 65529 and cp <= 65531 then
+      give yes
+    end
+    if cp == 69821 or cp == 69837 then
+      give yes
+    end
+    if cp >= 78900 and cp <= 78908 then
+      give yes
+    end
+    if cp >= 113568 and cp <= 113571 then
+      give yes
+    end
+    if cp >= 119147 and cp <= 119154 then
+      give yes
+    end
+    if cp == 917505 then
+      give yes
+    end
+    if cp >= 917521 and cp <= 917631 then
+      give yes
+    end
+    if cp >= 917760 and cp <= 917999 then
+      give yes
+    end
+    if cp >= 127995 and cp <= 127999 then
+      give yes
+    end
+    give no
+  end
+
+  to is_wide_codepoint(cp)
+    if cp >= 4352 and cp <= 4447 then
+      give yes
+    end
+    if cp >= 9001 and cp <= 9002 then
+      give yes
+    end
+    if cp >= 8986 and cp <= 8987 then
+      give yes
+    end
+    if cp >= 9193 and cp <= 9196 then
+      give yes
+    end
+    if cp == 9200 or cp == 9203 then
+      give yes
+    end
+    if cp >= 9725 and cp <= 9726 then
+      give yes
+    end
+    if cp >= 9748 and cp <= 9749 then
+      give yes
+    end
+    if cp >= 9800 and cp <= 9811 then
+      give yes
+    end
+    if cp == 9855 or cp == 9875 or cp == 9889 then
+      give yes
+    end
+    if cp >= 9898 and cp <= 9899 then
+      give yes
+    end
+    if cp >= 9917 and cp <= 9918 then
+      give yes
+    end
+    if cp >= 9924 and cp <= 9925 then
+      give yes
+    end
+    if cp == 9934 or cp == 9940 or cp == 9962 then
+      give yes
+    end
+    if cp >= 9970 and cp <= 9971 then
+      give yes
+    end
+    if cp == 9973 or cp == 9978 or cp == 9981 or cp == 9989 then
+      give yes
+    end
+    if cp >= 9994 and cp <= 9995 then
+      give yes
+    end
+    if cp == 10024 or cp == 10060 or cp == 10062 then
+      give yes
+    end
+    if cp >= 10067 and cp <= 10069 then
+      give yes
+    end
+    if cp == 10071 then
+      give yes
+    end
+    if cp >= 10133 and cp <= 10135 then
+      give yes
+    end
+    if cp == 10160 or cp == 10175 then
+      give yes
+    end
+    if cp >= 11035 and cp <= 11036 then
+      give yes
+    end
+    if cp == 11088 or cp == 11093 then
+      give yes
+    end
+    if cp >= 11904 and cp <= 12350 then
+      give yes
+    end
+    if cp >= 12353 and cp <= 42191 then
+      give yes
+    end
+    if cp >= 43360 and cp <= 43391 then
+      give yes
+    end
+    if cp >= 44032 and cp <= 55203 then
+      give yes
+    end
+    if cp >= 63744 and cp <= 64255 then
+      give yes
+    end
+    if cp >= 65040 and cp <= 65049 then
+      give yes
+    end
+    if cp >= 65072 and cp <= 65135 then
+      give yes
+    end
+    if cp >= 65281 and cp <= 65376 then
+      give yes
+    end
+    if cp >= 65504 and cp <= 65510 then
+      give yes
+    end
+    if cp >= 126980 and cp <= 126980 then
+      give yes
+    end
+    if cp == 127183 or cp == 127374 then
+      give yes
+    end
+    if cp >= 127377 and cp <= 127386 then
+      give yes
+    end
+    if cp >= 127462 and cp <= 127487 then
+      give yes
+    end
+    if cp >= 127488 and cp <= 127776 then
+      give yes
+    end
+    if cp >= 127789 and cp <= 127797 then
+      give yes
+    end
+    if cp >= 127799 and cp <= 127868 then
+      give yes
+    end
+    if cp >= 127870 and cp <= 127891 then
+      give yes
+    end
+    if cp >= 127904 and cp <= 127946 then
+      give yes
+    end
+    if cp >= 127951 and cp <= 127955 then
+      give yes
+    end
+    if cp >= 127968 and cp <= 127984 then
+      give yes
+    end
+    if cp == 127988 then
+      give yes
+    end
+    if cp >= 127992 and cp <= 128062 then
+      give yes
+    end
+    if cp == 128064 then
+      give yes
+    end
+    if cp >= 128066 and cp <= 128252 then
+      give yes
+    end
+    if cp >= 128255 and cp <= 128317 then
+      give yes
+    end
+    if cp >= 128331 and cp <= 128334 then
+      give yes
+    end
+    if cp >= 128336 and cp <= 128359 then
+      give yes
+    end
+    if cp == 128378 then
+      give yes
+    end
+    if cp >= 128405 and cp <= 128406 then
+      give yes
+    end
+    if cp == 128420 then
+      give yes
+    end
+    if cp >= 128507 and cp <= 128591 then
+      give yes
+    end
+    if cp >= 128640 and cp <= 128709 then
+      give yes
+    end
+    if cp == 128716 then
+      give yes
+    end
+    if cp >= 128720 and cp <= 128722 then
+      give yes
+    end
+    if cp >= 128725 and cp <= 128727 then
+      give yes
+    end
+    if cp >= 128747 and cp <= 128748 then
+      give yes
+    end
+    if cp >= 128756 and cp <= 128764 then
+      give yes
+    end
+    if cp >= 128992 and cp <= 129003 then
+      give yes
+    end
+    if cp >= 129292 and cp <= 129338 then
+      give yes
+    end
+    if cp >= 129340 and cp <= 129349 then
+      give yes
+    end
+    if cp >= 129351 and cp <= 129535 then
+      give yes
+    end
+    if cp >= 129648 and cp <= 129791 then
+      give yes
+    end
+    if cp >= 131072 and cp <= 262141 then
+      give yes
+    end
+    give no
+  end
+
+  to codepoint_width(cp)
+    if cp <= 0 then
+      give 0
+    end
+    if cp < 32 or (cp >= 127 and cp <= 159) then
+      give 0
+    end
+    if is_zero_width_codepoint(cp) then
+      give 0
+    end
+    if is_wide_codepoint(cp) then
+      give 2
+    end
+    give 1
+  end
+
+  to grapheme_width(cluster)
+    if cluster == "\t" then
+      give 1
+    end
+    let vg_cps = utf8_codepoints(cluster)
+    let vg_max = 0
+    let vg_emoji_variant = no
+    let vg_i = 0
+    while vg_i < length of vg_cps
+      let vg_cp = vg_cps[vg_i]
+      if vg_cp == 65039 or vg_cp == 8419 then
+        set vg_emoji_variant to yes
+      end
+      let vg_w = codepoint_width(vg_cp)
+      if vg_w > vg_max then
+        set vg_max to vg_w
+      end
+      set vg_i to vg_i + 1
+    end
+    if vg_emoji_variant and vg_max > 0 then
+      give 2
+    end
+    give vg_max
+  end
+
+  to clusters_width(clusters)
+    let vw_total = 0
+    let vw_i = 0
+    while vw_i < length of clusters
+      set vw_total to vw_total + grapheme_width(clusters[vw_i])
+      set vw_i to vw_i + 1
+    end
+    give vw_total
+  end
+
+  to cell_width_range(clusters, start_index, stop_index)
+    let vr_a = clamp_whole(start_index, 0, 0, length of clusters)
+    let vr_b = clamp_whole(stop_index, vr_a, 0, length of clusters)
+    let vr_total = 0
+    let vr_i = vr_a
+    while vr_i < vr_b
+      set vr_total to vr_total + grapheme_width(clusters[vr_i])
+      set vr_i to vr_i + 1
+    end
+    give vr_total
+  end
+
+  to display_width_raw(value)
+    give clusters_width(text.graphemes(value))
+  end
+
+  to text_width(value)
+    give display_width_raw(sanitize_line(value))
+  end
+
+  to truncate_text(value, width)
+    let v13_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if v13_w == 0 then
+      give ""
+    end
+    let v13_line = sanitize_line(value)
+    let v13_clusters = text.graphemes(v13_line)
+    let v13_out = []
+    let v13_used = 0
+    let v13_i = 0
+    let v13_fit = yes
+    while v13_i < length of v13_clusters and v13_fit
+      let v13_gw = grapheme_width(v13_clusters[v13_i])
+      if v13_used + v13_gw > v13_w then
+        set v13_fit to no
+      else
+        set v13_out to push(v13_out, v13_clusters[v13_i])
+        set v13_used to v13_used + v13_gw
+        set v13_i to v13_i + 1
+      end
+    end
+    give join(v13_out, "")
+  end
+
+  to fit_text(value, width)
+    let v14_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if v14_w == 0 then
+      give ""
+    end
+    let v14_body = truncate_text(value, v14_w)
+    let v14_used = display_width_raw(v14_body)
+    let v14_pad = v14_w - v14_used
+    if v14_pad > 0 then
+      give v14_body + spaces(v14_pad)
+    end
+    give v14_body
+  end
+
+  // ---------------------------------------------------------------------------
+  // Text normalization and state clamping
+  // ---------------------------------------------------------------------------
+
+  to normalize_newlines(value)
+    let v15_out = safe_text(value)
+    if contains(v15_out, "\r") then
+      set v15_out to text.replace(v15_out, "\r\n", "\n")
+      set v15_out to text.replace(v15_out, "\r", "\n")
+    end
+    give v15_out
+  end
+
+  to raw_codepoint_cap(max_chars)
+    let v1599_n = clamp_whole(max_chars, 0, 0, max_text_length_value())
+    if v1599_n <= 0 then
+      give 0
+    end
+    give v1599_n * 8 + 64
+  end
+
+  to prepare_text_limited(value, multiline, max_chars)
+    let v16_out = safe_text_for(value, raw_codepoint_cap(max_chars))
+    if contains(v16_out, "\r") then
+      set v16_out to text.replace(v16_out, "\r\n", "\n")
+      set v16_out to text.replace(v16_out, "\r", "\n")
+    end
+    if multiline then
+      if contains(v16_out, "\n") then
+        let v16_parts = text.split(v16_out, "\n")
+        let v16_out_lines = []
+        let v16_i = 0
+        while v16_i < length of v16_parts
+          set v16_out_lines to push(v16_out_lines, strip_dangerous(v16_parts[v16_i]))
+          set v16_i to v16_i + 1
+        end
+        give join(v16_out_lines, "\n")
+      end
+      give strip_dangerous(v16_out)
+    end
+    if contains(v16_out, "\n") then
+      set v16_out to text.replace(v16_out, "\n", " ")
+    end
+    give strip_dangerous(v16_out)
+  end
+
+  to prepare_text(value, multiline)
+    give prepare_text_limited(value, multiline, max_text_length_value())
+  end
+
+  to prefix_graphemes(value, limit)
+    let vp_limit = clamp_whole(limit, 0, 0, max_text_length_value())
+    if vp_limit <= 0 then
+      give ""
+    end
+    let vp_n = length of value
+    if vp_n == 0 then
+      give ""
+    end
+    if text.grapheme_count(value) <= vp_limit then
+      give value
+    end
+    let vp_lo = 0
+    let vp_hi = vp_n
+    while vp_lo < vp_hi
+      let vp_mid = floor((vp_lo + vp_hi + 1) / 2)
+      if text.grapheme_count(text.slice(value, 0, vp_mid)) <= vp_limit then
+        set vp_lo to vp_mid
+      else
+        set vp_hi to vp_mid - 1
+      end
+    end
+    give text.slice(value, 0, vp_lo)
+  end
+
+  to truncate_to_limits(body, multiline, max_length, max_lines)
+    let v17_char_cap = clamp_whole(max_length, 0, 0, max_text_length_value())
+    let v17_line_cap = clamp_whole(max_lines, 1, 1, max_lines_value())
+    if v17_char_cap == 0 then
+      give ""
+    end
+    let v17_candidate = body
+    if multiline then
+      let v17_parts = text.split(v17_candidate, "\n")
+      if (length of v17_parts) > v17_line_cap then
+        set v17_candidate to join(slice_list(v17_parts, 0, v17_line_cap), "\n")
+      end
+    end
+    give prefix_graphemes(v17_candidate, v17_char_cap)
+  end
+
+  to pack_state(body, caret, anchor, multiline, max_length, max_lines, undo_stack, redo_stack)
+    give {text: body, caret: caret, anchor: anchor, multiline: multiline, max_length: max_length, max_lines: max_lines, undo: undo_stack, redo: redo_stack}
+  end
+
+  to clamp_snapshot(snap, multiline, max_length, max_lines)
+    if not (is_record(snap)) then
+      give {text: "", caret: 0, anchor: nothing}
+    end
+    let v19_body = truncate_to_limits(prepare_text_limited(snap.text, multiline, max_length), multiline, max_length, max_lines)
+    let v19_n = text.grapheme_count(v19_body)
+    let v19_caret = clamp_whole(snap.caret, 0, 0, v19_n)
+    let v19_anchor = nothing
+    if is_number(snap.anchor) then
+      if snap.anchor == snap.anchor then
+        let v19_a = clamp_whole(snap.anchor, 0, 0, v19_n)
+        if v19_a != v19_caret then
+          set v19_anchor to v19_a
+        end
+      end
+    end
+    give {text: v19_body, caret: v19_caret, anchor: v19_anchor}
+  end
+
+  to clamp_snapshot_prepared(snap, multiline, max_length, max_lines)
+    if not (is_record(snap)) then
+      give {text: "", caret: 0, anchor: nothing}
+    end
+    let v19p_body = truncate_to_limits(snap.text, multiline, max_length, max_lines)
+    let v19p_n = text.grapheme_count(v19p_body)
+    let v19p_caret = clamp_whole(snap.caret, 0, 0, v19p_n)
+    let v19p_anchor = nothing
+    if is_number(snap.anchor) then
+      if snap.anchor == snap.anchor then
+        let v19p_a = clamp_whole(snap.anchor, 0, 0, v19p_n)
+        if v19p_a != v19p_caret then
+          set v19p_anchor to v19p_a
+        end
+      end
+    end
+    give {text: v19p_body, caret: v19p_caret, anchor: v19p_anchor}
+  end
+
+  to bound_history(items)
+    let v200_out = []
+    if not (is_list(items)) then
+      give v200_out
+    end
+    let v200_n = length of items
+    let v200_budget = max_history_chars_value()
+    let v200_used = 0
+    let v200_i = v200_n - 1
+    let v200_keep = yes
+    while v200_i >= 0 and v200_keep
+      let v200_cost = snapshot_scan_cost(items[v200_i])
+      if v200_used + v200_cost > v200_budget and length of v200_out > 0 then
+        set v200_keep to no
+      else
+        set v200_out to push(v200_out, items[v200_i])
+        set v200_used to v200_used + v200_cost
+        set v200_i to v200_i - 1
+      end
+    end
+    let v200_ordered = []
+    let v200_j = (length of v200_out) - 1
+    while v200_j >= 0
+      set v200_ordered to push(v200_ordered, v200_out[v200_j])
+      set v200_j to v200_j - 1
+    end
+    give v200_ordered
+  end
+
+  to trim_history(stack)
+    if not (is_list(stack)) then
+      give []
+    end
+    let v95_start = (length of stack) - max_history_value()
+    if v95_start < 0 then
+      set v95_start to 0
+    end
+    let v95_sliced = slice_list(stack, v95_start, length of stack)
+    give bound_history(v95_sliced)
+  end
+
+
+  to text_is_safe_ascii(value, allow_newline, max_scan)
+    let va_bytes = bytes.from_text(value)
+    let va_i = 0
+    let va_n = length of va_bytes
+    if max_scan < va_n then
+      set va_n to max_scan
+    end
+    while va_i < va_n
+      let va_b = va_bytes[va_i]
+      if va_b < 32 then
+        if va_b == 9 then
+          set va_i to va_i + 1
+        else
+          if allow_newline and va_b == 10 then
+            set va_i to va_i + 1
+          else
+            give no
+          end
+        end
+      else
+        if va_b == 127 or va_b >= 128 then
+          give no
+        end
+        set va_i to va_i + 1
+      end
+    end
+    if va_n == length of va_bytes then
+      give yes
+    end
+    give yes
+  end
+
+  to snapshot_safe_count(snap, multiline, max_length, max_lines, budget_remaining)
+    if not (is_record(snap)) then
+      give 0 - 1
+    end
+    let v20s_body = snap.text
+    if not (is_text(v20s_body)) then
+      give 0 - 1
+    end
+    let v20s_raw = length of v20s_body
+    if v20s_raw > raw_codepoint_cap(max_length) then
+      give 0 - 1
+    end
+    if v20s_raw > (budget_remaining * 4 + 64) then
+      give 0 - 1
+    end
+    let v20s_limit = max_length
+    if budget_remaining < v20s_limit then
+      set v20s_limit to budget_remaining
+    end
+    let v20s_n = 0 - 1
+    let v20s_ascii = no
+    let v20s_ascii_ok = text_is_safe_ascii(v20s_body, multiline, v20s_limit + 1)
+    if v20s_ascii_ok then
+      if v20s_raw > v20s_limit then
+        give 0 - 1
+      end
+      set v20s_n to v20s_raw
+      set v20s_ascii to yes
+    else
+      if v20s_raw > (v20s_limit * 4 + 64) then
+        give 0 - 1
+      end
+      set v20s_n to text.grapheme_count(v20s_body)
+    end
+    if v20s_n > max_length then
+      give 0 - 1
+    end
+    if v20s_n > budget_remaining then
+      give 0 - 1
+    end
+    if not v20s_ascii then
+      if text_has_unsafe_codepoints(v20s_body, multiline) then
+        give 0 - 1
+      end
+    end
+    if multiline then
+      if (length of text.split(v20s_body, "\n")) > max_lines then
+        give 0 - 1
+      end
+    else
+      if contains(v20s_body, "\n") or contains(v20s_body, "\r") then
+        give 0 - 1
+      end
+    end
+    if not (is_number(snap.caret)) then
+      give 0 - 1
+    end
+    if snap.caret != snap.caret or snap.caret < 0 or snap.caret > v20s_n or snap.caret != floor(snap.caret) then
+      give 0 - 1
+    end
+    let v20s_anchor = snap.anchor
+    if v20s_anchor is nothing then
+      give v20s_n
+    end
+    if not (is_number(v20s_anchor)) then
+      give 0 - 1
+    end
+    if v20s_anchor != v20s_anchor or v20s_anchor < 0 or v20s_anchor > v20s_n or v20s_anchor != floor(v20s_anchor) then
+      give 0 - 1
+    end
+    if v20s_anchor == snap.caret then
+      give 0 - 1
+    end
+    give v20s_n
+  end
+
+  to snapshot_can_sanitize_small(snap, multiline, max_length, max_lines, budget_remaining)
+    if not (is_record(snap)) then
+      give yes
+    end
+    let v20c_raw = snap.text
+    if v20c_raw is nothing then
+      give yes
+    end
+    if is_text(v20c_raw) then
+      give yes
+    end
+    if is_number(v20c_raw) or type_of(v20c_raw) == "yes/no" then
+      give yes
+    end
+    give no
+  end
+
+  to clamp_history(items, multiline, max_length, max_lines)
+    let v20_out = []
+    if not (is_list(items)) then
+      give v20_out
+    end
+    let v20_n = length of items
+    let v20_start = v20_n - max_history_value()
+    if v20_start < 0 then
+      set v20_start to 0
+    end
+    let v20_budget = max_history_chars_value()
+    let v20_raw_budget = max_history_scan_value()
+    let v20_raw_used = 0
+    let v20_used = 0
+    let v20_i = v20_n - 1
+    let v20_keep = yes
+    let v20_newest_first = []
+    while v20_i >= v20_start and v20_keep
+      let v20_item = items[v20_i]
+      let v20_raw_cost = snapshot_scan_cost(v20_item)
+      if v20_raw_used + v20_raw_cost > v20_raw_budget and length of v20_newest_first > 0 then
+        set v20_keep to no
+      else
+        let v20_snap = nothing
+        let v20_budget_remain = v20_budget - v20_used
+        if v20_budget_remain < 0 then
+          set v20_budget_remain to 0
+        end
+        let v20_safe_n = snapshot_safe_count(v20_item, multiline, max_length, max_lines, v20_budget_remain)
+        let v20_cost = 0
+        if v20_safe_n >= 0 then
+          set v20_snap to {text: v20_item.text, caret: v20_item.caret, anchor: v20_item.anchor}
+          set v20_cost to v20_safe_n
+        else
+          let v20_can_sanitize = snapshot_can_sanitize_small(v20_item, multiline, max_length, max_lines, v20_budget_remain)
+          if v20_can_sanitize then
+            set v20_snap to clamp_snapshot(v20_item, multiline, max_length, max_lines)
+            set v20_cost to text.grapheme_count(v20_snap.text)
+          else
+            if (length of v20_newest_first) == 0 then
+              set v20_snap to {text: "", caret: 0, anchor: nothing}
+              set v20_cost to 0
+            else
+              set v20_keep to no
+              set v20_snap to nothing
+              set v20_cost to 0
+            end
+          end
+        end
+        if v20_snap is nothing then
+          set v20_keep to no
+        else
+          if v20_used + v20_cost > v20_budget and length of v20_newest_first > 0 then
+            set v20_keep to no
+          else
+            set v20_newest_first to push(v20_newest_first, v20_snap)
+            set v20_used to v20_used + v20_cost
+            set v20_raw_used to v20_raw_used + v20_raw_cost
+            set v20_i to v20_i - 1
+          end
+        end
+      end
+    end
+    let v20_j = (length of v20_newest_first) - 1
+    while v20_j >= 0
+      set v20_out to push(v20_out, v20_newest_first[v20_j])
+      set v20_j to v20_j - 1
+    end
+    give v20_out
+  end
+
+  to clamp_history_prepared(items, multiline, max_length, max_lines)
+    let v20p_out = []
+    if not (is_list(items)) then
+      give v20p_out
+    end
+    let v20p_n = length of items
+    let v20p_start = v20p_n - max_history_value()
+    if v20p_start < 0 then
+      set v20p_start to 0
+    end
+    let v20p_budget = max_history_chars_value()
+    let v20p_raw_budget = max_history_scan_value()
+    let v20p_raw_used = 0
+    let v20p_used = 0
+    let v20p_i = v20p_n - 1
+    let v20p_keep = yes
+    let v20p_newest_first = []
+    while v20p_i >= v20p_start and v20p_keep
+      let v20p_item = items[v20p_i]
+      let v20p_raw_cost = snapshot_scan_cost(v20p_item)
+      if v20p_raw_used + v20p_raw_cost > v20p_raw_budget and length of v20p_newest_first > 0 then
+        set v20p_keep to no
+      else
+        let v20p_budget_remain = v20p_budget - v20p_used
+        if v20p_budget_remain < 0 then
+          set v20p_budget_remain to 0
+        end
+        let v20p_safe_n = snapshot_safe_count(v20p_item, multiline, max_length, max_lines, v20p_budget_remain)
+        let v20p_snap = nothing
+        let v20p_cost = 0
+        if v20p_safe_n >= 0 then
+          set v20p_snap to {text: v20p_item.text, caret: v20p_item.caret, anchor: v20p_item.anchor}
+          set v20p_cost to v20p_safe_n
+        else
+          let v20p_can_sanitize = snapshot_can_sanitize_small(v20p_item, multiline, max_length, max_lines, v20p_budget_remain)
+          if v20p_can_sanitize then
+            set v20p_snap to clamp_snapshot_prepared(v20p_item, multiline, max_length, max_lines)
+            set v20p_cost to text.grapheme_count(v20p_snap.text)
+          else
+            if (length of v20p_newest_first) == 0 then
+              set v20p_snap to {text: "", caret: 0, anchor: nothing}
+              set v20p_cost to 0
+            else
+              set v20p_keep to no
+              set v20p_snap to nothing
+              set v20p_cost to 0
+            end
+          end
+        end
+        if v20p_snap is nothing then
+          set v20p_keep to no
+        else
+          if v20p_used + v20p_cost > v20p_budget and length of v20p_newest_first > 0 then
+            set v20p_keep to no
+          else
+            set v20p_newest_first to push(v20p_newest_first, v20p_snap)
+            set v20p_used to v20p_used + v20p_cost
+            set v20p_raw_used to v20p_raw_used + v20p_raw_cost
+            set v20p_i to v20p_i - 1
+          end
+        end
+      end
+    end
+    let v20p_j = (length of v20p_newest_first) - 1
+    while v20p_j >= 0
+      set v20p_out to push(v20p_out, v20p_newest_first[v20p_j])
+      set v20p_j to v20p_j - 1
+    end
+    give v20p_out
+  end
+
+  to clamp_state(state)
+    if not (is_record(state)) then
+      give pack_state("", 0, nothing, no, 4096, 1, [], [])
+    end
+    // Fast path: if state is already structurally safe, avoid re-clamping history.
+    if is_text(state.text) and is_list(state.undo) and is_list(state.redo) then
+      let v21f_multiline = no
+      if state.multiline == yes then
+        set v21f_multiline to yes
+      end
+      let v21f_max_len = clamp_whole(state.max_length, 4096, 0, max_text_length_value())
+      let v21f_line_default = 1
+      if v21f_multiline then
+        set v21f_line_default to max_lines_value()
+      end
+      let v21f_max_ln = clamp_whole(state.max_lines, v21f_line_default, 1, max_lines_value())
+      if not v21f_multiline then
+        set v21f_max_ln to 1
+      end
+      let v21f_body = state.text
+      let v21f_n = 0 - 1
+      let v21f_ascii = text_is_safe_ascii(v21f_body, v21f_multiline, v21f_max_len + 1)
+      if v21f_ascii then
+        if (length of v21f_body) <= v21f_max_len then
+          set v21f_n to length of v21f_body
+        end
+      else
+        if (length of v21f_body) <= (v21f_max_len * 4 + 64) then
+          if not text_has_unsafe_codepoints(v21f_body, v21f_multiline) then
+            set v21f_n to text.grapheme_count(v21f_body)
+          end
+        end
+      end
+      if v21f_n >= 0 and v21f_n <= v21f_max_len then
+        let v21f_lines_ok = yes
+        if v21f_multiline then
+          if (length of text.split(v21f_body, "\n")) > v21f_max_ln then
+            set v21f_lines_ok to no
+          end
+        else
+          if contains(v21f_body, "\n") or contains(v21f_body, "\r") then
+            set v21f_lines_ok to no
+          end
+        end
+        if v21f_lines_ok then
+          let v21f_caret = clamp_whole(state.caret, 0, 0, v21f_n)
+          let v21f_anchor = nothing
+          let v21f_anchor_ok = yes
+          if is_number(state.anchor) then
+            if state.anchor == state.anchor then
+              let v21f_a = clamp_whole(state.anchor, 0, 0, v21f_n)
+              if v21f_a != v21f_caret then
+                if state.anchor == v21f_a then
+                  set v21f_anchor to v21f_a
+                else
+                  set v21f_anchor_ok to no
+                end
+              end
+            else
+              set v21f_anchor_ok to no
+            end
+          else
+            if not (state.anchor is nothing) then
+              set v21f_anchor_ok to no
+            end
+          end
+          if v21f_anchor_ok and state.caret == v21f_caret then
+            if (length of state.undo) <= max_history_value() and (length of state.redo) <= max_history_value() then
+              // validate history cheaply with budgets; accept when already safe
+              let v21f_uok = yes
+              let v21f_ucost = 0
+              let v21f_uchars = 0
+              let v21f_ui = 0
+              while v21f_ui < length of state.undo and v21f_uok
+                let v21f_it = state.undo[v21f_ui]
+                set v21f_ucost to v21f_ucost + snapshot_scan_cost(v21f_it)
+                let v21f_urem = max_history_chars_value() - v21f_uchars
+                if v21f_urem < 0 then
+                  set v21f_urem to 0
+                end
+                let v21f_sn = snapshot_safe_count(v21f_it, v21f_multiline, v21f_max_len, v21f_max_ln, v21f_urem)
+                if v21f_sn < 0 then
+                  set v21f_uok to no
+                else
+                  set v21f_uchars to v21f_uchars + v21f_sn
+                  if v21f_ucost > max_history_scan_value() or v21f_uchars > max_history_chars_value() then
+                    set v21f_uok to no
+                  end
+                end
+                set v21f_ui to v21f_ui + 1
+              end
+              let v21f_rok = v21f_uok
+              let v21f_rcost = 0
+              let v21f_rchars = 0
+              let v21f_ri = 0
+              while v21f_ri < length of state.redo and v21f_rok
+                let v21f_it2 = state.redo[v21f_ri]
+                set v21f_rcost to v21f_rcost + snapshot_scan_cost(v21f_it2)
+                let v21f_rrem = max_history_chars_value() - v21f_rchars
+                if v21f_rrem < 0 then
+                  set v21f_rrem to 0
+                end
+                let v21f_sn2 = snapshot_safe_count(v21f_it2, v21f_multiline, v21f_max_len, v21f_max_ln, v21f_rrem)
+                if v21f_sn2 < 0 then
+                  set v21f_rok to no
+                else
+                  set v21f_rchars to v21f_rchars + v21f_sn2
+                  if v21f_rcost > max_history_scan_value() or v21f_rchars > max_history_chars_value() then
+                    set v21f_rok to no
+                  end
+                end
+                set v21f_ri to v21f_ri + 1
+              end
+              if v21f_rok then
+                give pack_state(v21f_body, v21f_caret, v21f_anchor, v21f_multiline, v21f_max_len, v21f_max_ln, state.undo, state.redo)
+              end
+            end
+          end
+        end
+      end
+    end
+    let v21_multiline = no
+    if is_record(state) and state.multiline == yes then
+      set v21_multiline to yes
+    end
+    let v21_max_len = clamp_whole(state.max_length, 4096, 0, max_text_length_value())
+    let v21_line_default = 1
+    if v21_multiline then
+      set v21_line_default to max_lines_value()
+    end
+    let v21_max_ln = clamp_whole(state.max_lines, v21_line_default, 1, max_lines_value())
+    if not v21_multiline then
+      set v21_max_ln to 1
+    end
+    let v21_body = truncate_to_limits(prepare_text_limited(state.text, v21_multiline, v21_max_len), v21_multiline, v21_max_len, v21_max_ln)
+    let v21_n = text.grapheme_count(v21_body)
+    let v21_caret = clamp_whole(state.caret, 0, 0, v21_n)
+    let v21_anchor = nothing
+    if is_number(state.anchor) then
+      if state.anchor == state.anchor then
+        let v21_a = clamp_whole(state.anchor, 0, 0, v21_n)
+        if v21_a != v21_caret then
+          set v21_anchor to v21_a
+        end
+      end
+    end
+    let v21_undo_stack = clamp_history(state.undo, v21_multiline, v21_max_len, v21_max_ln)
+    let v21_redo_stack = clamp_history(state.redo, v21_multiline, v21_max_len, v21_max_ln)
+    give pack_state(v21_body, v21_caret, v21_anchor, v21_multiline, v21_max_len, v21_max_ln, v21_undo_stack, v21_redo_stack)
+  end
+
+  to normalize_state(state)
+    give clamp_state(state)
+  end
+
+  to same_anchor(a, b)
+    if a is nothing then
+      if b is nothing then
+        give yes
+      end
+      give no
+    end
+    if b is nothing then
+      give no
+    end
+    if a == b then
+      give yes
+    end
+    give no
+  end
+
+  to edit_text_from_clamped(state, next_body, next_caret, next_anchor)
+    let v24_s = state
+    let v24_next_text = truncate_to_limits(prepare_text_limited(next_body, v24_s.multiline, v24_s.max_length), v24_s.multiline, v24_s.max_length, v24_s.max_lines)
+    let v24_n = text.grapheme_count(v24_next_text)
+    let v24_caret = clamp_whole(next_caret, v24_s.caret, 0, v24_n)
+    let v24_anchor = nothing
+    if is_number(next_anchor) then
+      if next_anchor == next_anchor then
+        let v24_a = clamp_whole(next_anchor, 0, 0, v24_n)
+        if v24_a != v24_caret then
+          set v24_anchor to v24_a
+        end
+      end
+    end
+    if v24_next_text == v24_s.text then
+      give pack_state(v24_s.text, v24_caret, v24_anchor, v24_s.multiline, v24_s.max_length, v24_s.max_lines, v24_s.undo, v24_s.redo)
+    end
+    let v24_snap = {text: v24_s.text, caret: v24_s.caret, anchor: v24_s.anchor}
+    let v24_undo_next = trim_history(push(v24_s.undo, v24_snap))
+    give pack_state(v24_next_text, v24_caret, v24_anchor, v24_s.multiline, v24_s.max_length, v24_s.max_lines, v24_undo_next, [])
+  end
+
+  to clamp_state_light(state)
+    if not (is_record(state)) then
+      give clamp_state(state)
+    end
+    if not (is_text(state.text)) then
+      give clamp_state(state)
+    end
+    if not (is_list(state.undo)) or not (is_list(state.redo)) then
+      give clamp_state(state)
+    end
+    if (length of state.undo) > max_history_value() or (length of state.redo) > max_history_value() then
+      give clamp_state(state)
+    end
+    let v21l_multiline = no
+    if state.multiline == yes then
+      set v21l_multiline to yes
+    end
+    let v21l_max_len = clamp_whole(state.max_length, 4096, 0, max_text_length_value())
+    let v21l_line_default = 1
+    if v21l_multiline then
+      set v21l_line_default to max_lines_value()
+    end
+    let v21l_max_ln = clamp_whole(state.max_lines, v21l_line_default, 1, max_lines_value())
+    if not v21l_multiline then
+      set v21l_max_ln to 1
+    end
+    let v21l_body = state.text
+    let v21l_n = text.grapheme_count(v21l_body)
+    if v21l_n > v21l_max_len then
+      give clamp_state(state)
+    end
+    if v21l_multiline then
+      if (length of text.split(v21l_body, "\n")) > v21l_max_ln then
+        give clamp_state(state)
+      end
+    else
+      if contains(v21l_body, "\n") or contains(v21l_body, "\r") then
+        give clamp_state(state)
+      end
+    end
+    if text_has_unsafe_codepoints(v21l_body, v21l_multiline) then
+      give clamp_state(state)
+    end
+    let v21l_caret = clamp_whole(state.caret, 0, 0, v21l_n)
+    let v21l_anchor = nothing
+    if is_number(state.anchor) then
+      if state.anchor == state.anchor then
+        let v21l_a = clamp_whole(state.anchor, 0, 0, v21l_n)
+        if v21l_a != v21l_caret then
+          set v21l_anchor to v21l_a
+        end
+      end
+    end
+    let v21l_char_budget = max_history_chars_value()
+    let v21l_undo_cost = 0
+    let v21l_undo_used = 0
+    let v21l_ui = 0
+    while v21l_ui < length of state.undo
+      let v21l_item = state.undo[v21l_ui]
+      if not (is_record(v21l_item)) or not (is_text(v21l_item.text)) then
+        give clamp_state(state)
+      end
+      set v21l_undo_cost to v21l_undo_cost + length of v21l_item.text
+      if v21l_undo_cost > max_history_scan_value() then
+        give clamp_state(state)
+      end
+      let v21l_undo_rem = v21l_char_budget - v21l_undo_used
+      if v21l_undo_rem < 0 then
+        set v21l_undo_rem to 0
+      end
+      let v21l_safe_count = snapshot_safe_count(v21l_item, v21l_multiline, v21l_max_len, v21l_max_ln, v21l_undo_rem)
+      if v21l_safe_count < 0 then
+        give clamp_state(state)
+      end
+      set v21l_undo_used to v21l_undo_used + v21l_safe_count
+      set v21l_ui to v21l_ui + 1
+    end
+    let v21l_redo_cost = 0
+    let v21l_redo_used = 0
+    let v21l_ri = 0
+    while v21l_ri < length of state.redo
+      let v21l_item2 = state.redo[v21l_ri]
+      if not (is_record(v21l_item2)) or not (is_text(v21l_item2.text)) then
+        give clamp_state(state)
+      end
+      set v21l_redo_cost to v21l_redo_cost + length of v21l_item2.text
+      if v21l_redo_cost > max_history_scan_value() then
+        give clamp_state(state)
+      end
+      let v21l_redo_rem = v21l_char_budget - v21l_redo_used
+      if v21l_redo_rem < 0 then
+        set v21l_redo_rem to 0
+      end
+      let v21l_safe_count2 = snapshot_safe_count(v21l_item2, v21l_multiline, v21l_max_len, v21l_max_ln, v21l_redo_rem)
+      if v21l_safe_count2 < 0 then
+        give clamp_state(state)
+      end
+      set v21l_redo_used to v21l_redo_used + v21l_safe_count2
+      set v21l_ri to v21l_ri + 1
+    end
+    give pack_state(v21l_body, v21l_caret, v21l_anchor, v21l_multiline, v21l_max_len, v21l_max_ln, state.undo, state.redo)
+  end
+
+  to edit_text(state, next_body, next_caret, next_anchor)
+    let v24_input = clamp_state_light(state)
+    give edit_text_from_clamped(v24_input, next_body, next_caret, next_anchor)
+  end
+
+
+  to new_single_line(value)
+    give clamp_state(pack_state(value, max_text_length_value(), nothing, no, 4096, 1, [], []))
+  end
+
+  to new_input(value)
+    give new_single_line(value)
+  end
+
+  to new_multi_line(value)
+    give clamp_state(pack_state(value, max_text_length_value(), nothing, yes, 4096, max_lines_value(), [], []))
+  end
+
+  to apply_limits_clamped(s, max_len, max_lines)
+    let v28a_cap_len = clamp_whole(max_len, s.max_length, 0, max_text_length_value())
+    let v28a_cap_lines = clamp_whole(max_lines, s.max_lines, 1, max_lines_value())
+    if not s.multiline then
+      set v28a_cap_lines to 1
+    end
+    let v28a_body = truncate_to_limits(s.text, s.multiline, v28a_cap_len, v28a_cap_lines)
+    let v28a_n = text.grapheme_count(v28a_body)
+    let v28a_caret = clamp_whole(s.caret, 0, 0, v28a_n)
+    let v28a_anchor = nothing
+    if is_number(s.anchor) then
+      if s.anchor == s.anchor then
+        let v28a_a = clamp_whole(s.anchor, 0, 0, v28a_n)
+        if v28a_a != v28a_caret then
+          set v28a_anchor to v28a_a
+        end
+      end
+    end
+    let v28a_undo_next = clamp_history_prepared(s.undo, s.multiline, v28a_cap_len, v28a_cap_lines)
+    let v28a_redo_next = clamp_history_prepared(s.redo, s.multiline, v28a_cap_len, v28a_cap_lines)
+    give pack_state(v28a_body, v28a_caret, v28a_anchor, s.multiline, v28a_cap_len, v28a_cap_lines, v28a_undo_next, v28a_redo_next)
+  end
+
+  to with_max_length(state, value)
+    let v28_s = clamp_state_light(state)
+    let v28_cap = clamp_whole(value, v28_s.max_length, 0, max_text_length_value())
+    if v28_cap == v28_s.max_length then
+      give v28_s
+    end
+    give apply_limits_clamped(v28_s, v28_cap, v28_s.max_lines)
+  end
+
+  to with_max_lines(state, value)
+    let v29_s = clamp_state_light(state)
+    let v29_cap = clamp_whole(value, v29_s.max_lines, 1, max_lines_value())
+    if not v29_s.multiline then
+      set v29_cap to 1
+    end
+    if v29_cap == v29_s.max_lines then
+      give v29_s
+    end
+    give apply_limits_clamped(v29_s, v29_s.max_length, v29_cap)
+  end
+
+  to with_limits(state, max_len, max_lines)
+    let v30_s = clamp_state_light(state)
+    let v30_len = clamp_whole(max_len, v30_s.max_length, 0, max_text_length_value())
+    let v30_lines = clamp_whole(max_lines, v30_s.max_lines, 1, max_lines_value())
+    if not v30_s.multiline then
+      set v30_lines to 1
+    end
+    if v30_len == v30_s.max_length and v30_lines == v30_s.max_lines then
+      give v30_s
+    end
+    give apply_limits_clamped(v30_s, v30_len, v30_lines)
+  end
+
+  to with_multiline(state, flag)
+    let v31_s = clamp_state_light(state)
+    let v31_multi = no
+    if flag == yes then
+      set v31_multi to yes
+    end
+    let v31_line_cap = v31_s.max_lines
+    if not v31_multi then
+      set v31_line_cap to 1
+    end
+    give clamp_state(pack_state(v31_s.text, v31_s.caret, v31_s.anchor, v31_multi, v31_s.max_length, v31_line_cap, [], []))
+  end
+
+  to set_text(state, value)
+    let v32_s = clamp_state_light(state)
+    let v32_prepared = prepare_text_limited(value, v32_s.multiline, v32_s.max_length)
+    let v32_trial = truncate_to_limits(v32_prepared, v32_s.multiline, v32_s.max_length, v32_s.max_lines)
+    let v32_end_pos = text.grapheme_count(v32_trial)
+    give pack_state(v32_trial, v32_end_pos, nothing, v32_s.multiline, v32_s.max_length, v32_s.max_lines, [], [])
+  end
+
+  to load_text(state, value)
+    let v33_s = clamp_state_light(state)
+    let v33_prepared = prepare_text_limited(value, v33_s.multiline, v33_s.max_length)
+    let v33_trial = truncate_to_limits(v33_prepared, v33_s.multiline, v33_s.max_length, v33_s.max_lines)
+    give pack_state(v33_trial, 0, nothing, v33_s.multiline, v33_s.max_length, v33_s.max_lines, [], [])
+  end
+
+  to replace_all(state, value)
+    let v34_s = clamp_state_light(state)
+    let v34_prepared = prepare_text_limited(value, v34_s.multiline, v34_s.max_length)
+    let v34_trial = truncate_to_limits(v34_prepared, v34_s.multiline, v34_s.max_length, v34_s.max_lines)
+    let v34_end_pos = text.grapheme_count(v34_trial)
+    give edit_text_from_clamped(v34_s, v34_trial, v34_end_pos, nothing)
+  end
+
+  to text_value(state)
+    give clamp_state_light(state).text
+  end
+
+  to caret_value(state)
+    give clamp_state_light(state).caret
+  end
+
+  to anchor_value(state)
+    give clamp_state_light(state).anchor
+  end
+
+  to is_multiline(state)
+    give clamp_state_light(state).multiline
+  end
+
+  // ---------------------------------------------------------------------------
+  // Selection
+  // ---------------------------------------------------------------------------
+
+  to sel_bounds_raw(s)
+    let v39_caret = s.caret
+    let v39_anchor = s.anchor
+    let v39_active = no
+    let v39_start = v39_caret
+    let v39_stop = v39_caret
+    if is_number(v39_anchor) then
+      if v39_anchor != v39_caret then
+        set v39_active to yes
+        if v39_anchor < v39_caret then
+          set v39_start to v39_anchor
+          set v39_stop to v39_caret
+        else
+          set v39_start to v39_caret
+          set v39_stop to v39_anchor
+        end
+      end
+    end
+    give {active: v39_active, start: v39_start, stop: v39_stop, count: v39_stop - v39_start}
+  end
+
+  to has_selection(state)
+    let v40_s = clamp_state_light(state)
+    give sel_bounds_raw(v40_s).active
+  end
+
+  to selection_bounds(state)
+    let v41_s = clamp_state_light(state)
+    let v41_b = sel_bounds_raw(v41_s)
+    let v41_body = v41_s.text
+    let v41_selected = ""
+    if v41_b.active then
+      let v41_clusters = text.graphemes(v41_body)
+      set v41_selected to join_range(v41_clusters, v41_b.start, v41_b.stop)
+    end
+    give {active: v41_b.active, start: v41_b.start, stop: v41_b.stop, count: v41_b.count, text: v41_selected}
+  end
+
+  to selection_range(state)
+    let v42_b = selection_bounds(state)
+    give {start: v42_b.start, stop: v42_b.stop}
+  end
+
+  to selected_text(state)
+    give selection_bounds(state).text
+  end
+
+  to copy_selection(state)
+    give selected_text(state)
+  end
+
+  to select(state, anchor, caret)
+    let v45_s = clamp_state_light(state)
+    let v45_n = text.grapheme_count(v45_s.text)
+    let v45_a = clamp_whole(anchor, v45_s.caret, 0, v45_n)
+    let v45_c = clamp_whole(caret, v45_s.caret, 0, v45_n)
+    let v45_next_anchor = v45_a
+    if v45_a == v45_c then
+      set v45_next_anchor to nothing
+    end
+    give pack_state(v45_s.text, v45_c, v45_next_anchor, v45_s.multiline, v45_s.max_length, v45_s.max_lines, v45_s.undo, v45_s.redo)
+  end
+
+  to select_range(state, start, stop)
+    give select(state, start, stop)
+  end
+
+  to select_all(state)
+    let v47_s = clamp_state_light(state)
+    let v47_n = text.grapheme_count(v47_s.text)
+    give select(v47_s, 0, v47_n)
+  end
+
+  to clear_selection(state)
+    let v48_s = clamp_state_light(state)
+    if v48_s.anchor is nothing then
+      give v48_s
+    end
+    give pack_state(v48_s.text, v48_s.caret, nothing, v48_s.multiline, v48_s.max_length, v48_s.max_lines, v48_s.undo, v48_s.redo)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Caret motion
+  // ---------------------------------------------------------------------------
+
+  to clamp_caret_index(s, index)
+    let v49_n = text.grapheme_count(s.text)
+    if not (is_number(index)) then
+      give s.caret
+    end
+    if index != index then
+      give s.caret
+    end
+    give clamp_whole(index, s.caret, 0, v49_n)
+  end
+
+  to move_caret_raw(s, index)
+    let v50_c = clamp_caret_index(s, index)
+    if v50_c == s.caret and s.anchor is nothing then
+      give s
+    end
+    give pack_state(s.text, v50_c, nothing, s.multiline, s.max_length, s.max_lines, s.undo, s.redo)
+  end
+
+  to move_caret(state, index)
+    let v50_s = clamp_state_light(state)
+    give move_caret_raw(v50_s, index)
+  end
+
+  to extend_caret_raw(s, index)
+    let v51_c = clamp_caret_index(s, index)
+    let v51_a = s.anchor
+    if not (is_number(v51_a)) then
+      set v51_a to s.caret
+    end
+    let v51_next_anchor = v51_a
+    if v51_a == v51_c then
+      set v51_next_anchor to nothing
+    end
+    give pack_state(s.text, v51_c, v51_next_anchor, s.multiline, s.max_length, s.max_lines, s.undo, s.redo)
+  end
+
+  to extend_caret(state, index)
+    let v51_s = clamp_state_light(state)
+    give extend_caret_raw(v51_s, index)
+  end
+
+  to move_left(state)
+    let v52_s = clamp_state_light(state)
+    let v52_b = sel_bounds_raw(v52_s)
+    let v52_target = v52_s.caret
+    if v52_b.active then
+      set v52_target to v52_b.start
+    else
+      if v52_s.caret > 0 then
+        set v52_target to v52_s.caret - 1
+      end
+    end
+    give move_caret_raw(v52_s, v52_target)
+  end
+
+  to move_right(state)
+    let v53_s = clamp_state_light(state)
+    let v53_b = sel_bounds_raw(v53_s)
+    let v53_n = text.grapheme_count(v53_s.text)
+    let v53_target = v53_s.caret
+    if v53_b.active then
+      set v53_target to v53_b.stop
+    else
+      if v53_s.caret < v53_n then
+        set v53_target to v53_s.caret + 1
+      end
+    end
+    give move_caret_raw(v53_s, v53_target)
+  end
+
+  to caret_position_raw(s)
+    let v54_clusters = text.graphemes(s.text)
+    let v54_n = length of v54_clusters
+    let v54_line = 0
+    let v54_col = 0
+    let v54_line_start = 0
+    let v54_i = 0
+    while v54_i < s.caret and v54_i < v54_n
+      if v54_clusters[v54_i] == "\n" then
+        set v54_line to v54_line + 1
+        set v54_col to 0
+        set v54_line_start to v54_i + 1
+      else
+        set v54_col to v54_col + grapheme_width(v54_clusters[v54_i])
+      end
+      set v54_i to v54_i + 1
+    end
+    let v54_j = v54_i
+    let v54_scanning = yes
+    while v54_scanning and v54_j < v54_n
+      if v54_clusters[v54_j] == "\n" then
+        set v54_scanning to no
+      else
+        set v54_j to v54_j + 1
+      end
+    end
+    give {line: v54_line, column: v54_col, line_start: v54_line_start, line_end: v54_j}
+  end
+
+  to line_spans_from(clusters)
+    let v55_spans = []
+    let v55_n = length of clusters
+    let v55_start = 0
+    let v55_i = 0
+    while v55_i < v55_n
+      if clusters[v55_i] == "\n" then
+        set v55_spans to push(v55_spans, {start: v55_start, stop: v55_i, text: join_range(clusters, v55_start, v55_i)})
+        set v55_start to v55_i + 1
+      end
+      set v55_i to v55_i + 1
+    end
+    set v55_spans to push(v55_spans, {start: v55_start, stop: v55_n, text: join_range(clusters, v55_start, v55_n)})
+    give v55_spans
+  end
+
+  to position_to_index_raw(s, line, column)
+    let v56_clusters = text.graphemes(s.text)
+    let v56_spans = line_spans_from(v56_clusters)
+    let v56_count = length of v56_spans
+    let v56_ln = clamp_whole(line, 0, 0, v56_count - 1)
+    let v56_span = v56_spans[v56_ln]
+    let v56_width = cell_width_range(v56_clusters, v56_span.start, v56_span.stop)
+    let v56_col = clamp_whole(column, 0, 0, v56_width)
+    let v56_acc = 0
+    let v56_i = v56_span.start
+    let v56_answer = v56_span.stop
+    let v56_found = no
+    while v56_i < v56_span.stop and not v56_found
+      if v56_col <= v56_acc then
+        set v56_answer to v56_i
+        set v56_found to yes
+      else
+        let v56_cw = grapheme_width(v56_clusters[v56_i])
+        if v56_col < v56_acc + v56_cw then
+          set v56_answer to v56_i
+          set v56_found to yes
+        else
+          set v56_acc to v56_acc + v56_cw
+          set v56_i to v56_i + 1
+        end
+      end
+    end
+    if not v56_found then
+      give v56_span.stop
+    end
+    give v56_answer
+  end
+
+  to caret_position(state)
+    let v57_s = clamp_state_light(state)
+    let v57_pos = caret_position_raw(v57_s)
+    let v57_spans = line_spans_from(text.graphemes(v57_s.text))
+    give {line: v57_pos.line, column: v57_pos.column, line_start: v57_pos.line_start, line_end: v57_pos.line_end, line_count: length of v57_spans}
+  end
+
+  to position_to_index(state, line, column)
+    let v58_s = clamp_state_light(state)
+    give position_to_index_raw(v58_s, line, column)
+  end
+
+  to line_count(state)
+    let v59_s = clamp_state_light(state)
+    give length of line_spans_from(text.graphemes(v59_s.text))
+  end
+
+  to line_spans(state)
+    let v60_s = clamp_state_light(state)
+    give line_spans_from(text.graphemes(v60_s.text))
+  end
+
+  to line_text(state, index)
+    let v61_spans = line_spans(state)
+    let v61_n = length of v61_spans
+    if v61_n == 0 then
+      give ""
+    end
+    let v61_idx = clamp_whole(index, 0, 0, v61_n - 1)
+    give v61_spans[v61_idx].text
+  end
+
+  to move_home(state)
+    let v62_s = clamp_state_light(state)
+    let v62_pos = caret_position_raw(v62_s)
+    give move_caret_raw(v62_s, v62_pos.line_start)
+  end
+
+  to move_end(state)
+    let v63_s = clamp_state_light(state)
+    let v63_pos = caret_position_raw(v63_s)
+    give move_caret_raw(v63_s, v63_pos.line_end)
+  end
+
+  to move_up(state)
+    let v64_s = clamp_state_light(state)
+    let v64_pos = caret_position_raw(v64_s)
+    if v64_pos.line <= 0 then
+      give v64_s
+    end
+    let v64_target = position_to_index_raw(v64_s, v64_pos.line - 1, v64_pos.column)
+    give move_caret_raw(v64_s, v64_target)
+  end
+
+  to move_down(state)
+    let v65_s = clamp_state_light(state)
+    let v65_pos = caret_position_raw(v65_s)
+    let v65_spans = line_spans_from(text.graphemes(v65_s.text))
+    if v65_pos.line + 1 >= length of v65_spans then
+      give v65_s
+    end
+    let v65_target = position_to_index_raw(v65_s, v65_pos.line + 1, v65_pos.column)
+    give move_caret_raw(v65_s, v65_target)
+  end
+
+  to extend_left(state)
+    let v66_s = clamp_state_light(state)
+    let v66_target = v66_s.caret
+    if v66_target > 0 then
+      set v66_target to v66_target - 1
+    end
+    give extend_caret_raw(v66_s, v66_target)
+  end
+
+  to extend_right(state)
+    let v67_s = clamp_state_light(state)
+    let v67_n = text.grapheme_count(v67_s.text)
+    let v67_target = v67_s.caret
+    if v67_target < v67_n then
+      set v67_target to v67_target + 1
+    end
+    give extend_caret_raw(v67_s, v67_target)
+  end
+
+  to extend_home(state)
+    let v68_s = clamp_state_light(state)
+    let v68_pos = caret_position_raw(v68_s)
+    give extend_caret_raw(v68_s, v68_pos.line_start)
+  end
+
+  to extend_end(state)
+    let v69_s = clamp_state_light(state)
+    let v69_pos = caret_position_raw(v69_s)
+    give extend_caret_raw(v69_s, v69_pos.line_end)
+  end
+
+  to extend_up(state)
+    let v70_s = clamp_state_light(state)
+    let v70_pos = caret_position_raw(v70_s)
+    if v70_pos.line <= 0 then
+      give v70_s
+    end
+    give extend_caret_raw(v70_s, position_to_index_raw(v70_s, v70_pos.line - 1, v70_pos.column))
+  end
+
+  to extend_down(state)
+    let v71_s = clamp_state_light(state)
+    let v71_pos = caret_position_raw(v71_s)
+    let v71_spans = line_spans_from(text.graphemes(v71_s.text))
+    if v71_pos.line + 1 >= length of v71_spans then
+      give v71_s
+    end
+    give extend_caret_raw(v71_s, position_to_index_raw(v71_s, v71_pos.line + 1, v71_pos.column))
+  end
+
+  // ---------------------------------------------------------------------------
+  // Edits and history
+  // ---------------------------------------------------------------------------
+
+  to insert_text(state, value)
+    let v72_s = clamp_state_light(state)
+    let v72_b = sel_bounds_raw(v72_s)
+    let v72_clusters = text.graphemes(v72_s.text)
+    let v72_n = length of v72_clusters
+    let v72_start = v72_b.start
+    let v72_stop = v72_b.stop
+    let v72_prepared = prepare_text_limited(value, v72_s.multiline, v72_s.max_length)
+    let v72_ins_clusters = text.graphemes(v72_prepared)
+    let v72_char_cap = clamp_whole(v72_s.max_length, 0, 0, max_text_length_value())
+    let v72_base_len = v72_start + (v72_n - v72_stop)
+    let v72_room = v72_char_cap - v72_base_len
+    if v72_room < 0 then
+      set v72_room to 0
+    end
+    if length of v72_ins_clusters > v72_room then
+      set v72_ins_clusters to slice_list(v72_ins_clusters, 0, v72_room)
+    end
+    let v72_inserted = join(v72_ins_clusters, "")
+    if v72_inserted == "" and not v72_b.active then
+      give v72_s
+    end
+    let v72_body = join_range(v72_clusters, 0, v72_start) + v72_inserted + join_range(v72_clusters, v72_stop, v72_n)
+    let v72_next_caret = v72_start + length of v72_ins_clusters
+    give edit_text_from_clamped(v72_s, v72_body, v72_next_caret, nothing)
+  end
+
+  to insert(state, value)
+    give insert_text(state, value)
+  end
+
+  to paste(state, value)
+    give insert_text(state, value)
+  end
+
+  to newline(state)
+    let v75_s = clamp_state_light(state)
+    if not v75_s.multiline then
+      give v75_s
+    end
+    give insert_text(v75_s, "\n")
+  end
+
+  to delete_selection(state)
+    let v76_s = clamp_state_light(state)
+    let v76_b = sel_bounds_raw(v76_s)
+    if not v76_b.active then
+      give v76_s
+    end
+    let v76_clusters = text.graphemes(v76_s.text)
+    let v76_body = join_range(v76_clusters, 0, v76_b.start) + join_range(v76_clusters, v76_b.stop, length of v76_clusters)
+    give edit_text_from_clamped(v76_s, v76_body, v76_b.start, nothing)
+  end
+
+  to backspace(state)
+    let v77_s = clamp_state_light(state)
+    let v77_b = sel_bounds_raw(v77_s)
+    let v77_clusters = text.graphemes(v77_s.text)
+    let v77_n = length of v77_clusters
+    if v77_b.active then
+      let v77_body = join_range(v77_clusters, 0, v77_b.start) + join_range(v77_clusters, v77_b.stop, v77_n)
+      give edit_text_from_clamped(v77_s, v77_body, v77_b.start, nothing)
+    end
+    if v77_s.caret <= 0 then
+      give v77_s
+    end
+    let v77_at = v77_s.caret
+    let v77_body = join_range(v77_clusters, 0, v77_at - 1) + join_range(v77_clusters, v77_at, v77_n)
+    give edit_text_from_clamped(v77_s, v77_body, v77_at - 1, nothing)
+  end
+
+  to delete_forward(state)
+    let v78_s = clamp_state_light(state)
+    let v78_b = sel_bounds_raw(v78_s)
+    let v78_clusters = text.graphemes(v78_s.text)
+    let v78_n = length of v78_clusters
+    if v78_b.active then
+      let v78_body = join_range(v78_clusters, 0, v78_b.start) + join_range(v78_clusters, v78_b.stop, v78_n)
+      give edit_text_from_clamped(v78_s, v78_body, v78_b.start, nothing)
+    end
+    if v78_s.caret >= v78_n then
+      give v78_s
+    end
+    let v78_at = v78_s.caret
+    let v78_body = join_range(v78_clusters, 0, v78_at) + join_range(v78_clusters, v78_at + 1, v78_n)
+    give edit_text_from_clamped(v78_s, v78_body, v78_at, nothing)
+  end
+
+  to cut(state)
+    let v79_s = clamp_state_light(state)
+    let v79_b = sel_bounds_raw(v79_s)
+    if not v79_b.active then
+      give {state: v79_s, text: ""}
+    end
+    let v79_clusters = text.graphemes(v79_s.text)
+    let v79_selected = join_range(v79_clusters, v79_b.start, v79_b.stop)
+    let v79_body = join_range(v79_clusters, 0, v79_b.start) + join_range(v79_clusters, v79_b.stop, length of v79_clusters)
+    let v79_next = edit_text_from_clamped(v79_s, v79_body, v79_b.start, nothing)
+    give {state: v79_next, text: v79_selected}
+  end
+
+  to copy(state)
+    give selected_text(state)
+  end
+
+  to trim_stack(stack)
+    give trim_history(stack)
+  end
+
+  to undo(state)
+    let v82_s = clamp_state_light(state)
+    let v82_count = length of v82_s.undo
+    if v82_count == 0 then
+      give v82_s
+    end
+    let v82_snap = v82_s.undo[v82_count - 1]
+    let v82_remain = slice_list(v82_s.undo, 0, v82_count - 1)
+    let v82_next_redo = trim_stack(push(v82_s.redo, {text: v82_s.text, caret: v82_s.caret, anchor: v82_s.anchor}))
+    give pack_state(v82_snap.text, v82_snap.caret, v82_snap.anchor, v82_s.multiline, v82_s.max_length, v82_s.max_lines, v82_remain, v82_next_redo)
+  end
+
+  to redo(state)
+    let v83_s = clamp_state_light(state)
+    let v83_count = length of v83_s.redo
+    if v83_count == 0 then
+      give v83_s
+    end
+    let v83_snap = v83_s.redo[v83_count - 1]
+    let v83_remain = slice_list(v83_s.redo, 0, v83_count - 1)
+    let v83_next_undo = trim_stack(push(v83_s.undo, {text: v83_s.text, caret: v83_s.caret, anchor: v83_s.anchor}))
+    give pack_state(v83_snap.text, v83_snap.caret, v83_snap.anchor, v83_s.multiline, v83_s.max_length, v83_s.max_lines, v83_next_undo, v83_remain)
+  end
+
+  to can_undo(state)
+    let v84_s = clamp_state_light(state)
+    if length of v84_s.undo > 0 then
+      give yes
+    end
+    give no
+  end
+
+  to can_redo(state)
+    let v85_s = clamp_state_light(state)
+    if length of v85_s.redo > 0 then
+      give yes
+    end
+    give no
+  end
+
+  to clear_history(state)
+    let v86_s = clamp_state_light(state)
+    give pack_state(v86_s.text, v86_s.caret, v86_s.anchor, v86_s.multiline, v86_s.max_length, v86_s.max_lines, [], [])
+  end
+
+  to undo_depth(state)
+    let v87_s = clamp_state_light(state)
+    give length of v87_s.undo
+  end
+
+  to redo_depth(state)
+    let v88_s = clamp_state_light(state)
+    give length of v88_s.redo
+  end
+
+  // ---------------------------------------------------------------------------
+  // Shared viewport geometry for TUI / framebuffer / WASM
+  // ---------------------------------------------------------------------------
+
+  to compute_view(state, width, height)
+    let v89_s = clamp_state_light(state)
+    let v89_w = clamp_whole(width, 0, 0, max_text_width_value())
+    let v89_h = clamp_whole(height, 0, 0, max_lines_value())
+    let v89_clusters = text.graphemes(v89_s.text)
+    let v89_spans = line_spans_from(v89_clusters)
+    let v89_lc = length of v89_spans
+    let v89_pos = caret_position_raw(v89_s)
+    let v89_top = 0
+    if v89_h > 0 and v89_pos.line >= v89_h then
+      set v89_top to v89_pos.line - v89_h + 1
+    end
+    let v89_max_top = v89_lc - v89_h
+    if v89_max_top < 0 then
+      set v89_max_top to 0
+    end
+    if v89_top > v89_max_top then
+      set v89_top to v89_max_top
+    end
+    if v89_top < 0 then
+      set v89_top to 0
+    end
+    let v89_scroll = 0
+    if v89_w > 0 and v89_pos.column >= v89_w then
+      set v89_scroll to v89_pos.column - v89_w + 1
+    end
+    give {width: v89_w, rows: v89_h, line_count: v89_lc, top_line: v89_top, scroll_col: v89_scroll, caret_line: v89_pos.line, caret_col: v89_pos.column, caret_line_start: v89_pos.line_start, caret_line_end: v89_pos.line_end, spans: v89_spans}
+  end
+
+  to row_text(spans, line_index, scroll_col, width)
+    let v90_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if v90_w == 0 then
+      give ""
+    end
+    if line_index < 0 or line_index >= length of spans then
+      give spaces(v90_w)
+    end
+    let v90_span = spans[line_index]
+    let v90_clusters = text.graphemes(v90_span.text)
+    let v90_scroll = clamp_whole(scroll_col, 0, 0, max_text_width_value() * 2)
+    let v90_view_start = v90_scroll
+    let v90_view_stop = v90_scroll + v90_w
+    let v90_parts = []
+    let v90_used = 0
+    let v90_pos = 0
+    let v90_i = 0
+    while v90_i < length of v90_clusters and v90_pos < v90_view_stop
+      let v90_cl = v90_clusters[v90_i]
+      if v90_cl == "\t" then
+        set v90_cl to " "
+      end
+      let v90_cw = grapheme_width(v90_cl)
+      let v90_a = v90_pos
+      let v90_b = v90_pos + v90_cw
+      set v90_pos to v90_b
+      if v90_cw > 0 and v90_b > v90_view_start and v90_a < v90_view_stop then
+        let v90_vis_start = v90_a
+        if v90_vis_start < v90_view_start then
+          set v90_vis_start to v90_view_start
+        end
+        let v90_vis_stop = v90_b
+        if v90_vis_stop > v90_view_stop then
+          set v90_vis_stop to v90_view_stop
+        end
+        if v90_a >= v90_view_start and v90_b <= v90_view_stop then
+          set v90_parts to push(v90_parts, v90_cl)
+          set v90_used to v90_used + v90_cw
+        else
+          let v90_part = v90_vis_stop - v90_vis_start
+          if v90_part > 0 then
+            set v90_parts to push(v90_parts, spaces(v90_part))
+            set v90_used to v90_used + v90_part
+          end
+        end
+      end
+      set v90_i to v90_i + 1
+    end
+    let v90_pad = v90_w - v90_used
+    if v90_pad > 0 then
+      set v90_parts to push(v90_parts, spaces(v90_pad))
+    end
+    give join(v90_parts, "")
+  end
+
+  to tui_rows(state, width, height)
+    let v91_s = clamp_state_light(state)
+    let v91_m = compute_view(v91_s, width, height)
+    let v91_rows = []
+    let v91_r = 0
+    while v91_r < v91_m.rows
+      set v91_rows to push(v91_rows, row_text(v91_m.spans, v91_m.top_line + v91_r, v91_m.scroll_col, v91_m.width))
+      set v91_r to v91_r + 1
+    end
+    give v91_rows
+  end
+
+  to tui_view(state, width, height)
+    let v92_s = clamp_state_light(state)
+    let v92_m = compute_view(v92_s, width, height)
+    let v92_rows = []
+    let v92_r = 0
+    while v92_r < v92_m.rows
+      set v92_rows to push(v92_rows, row_text(v92_m.spans, v92_m.top_line + v92_r, v92_m.scroll_col, v92_m.width))
+      set v92_r to v92_r + 1
+    end
+    let v92_sel = sel_bounds_raw(v92_s)
+    let v92_caret_screen_row = v92_m.caret_line - v92_m.top_line
+    let v92_caret_screen_col = v92_m.caret_col - v92_m.scroll_col
+    give {rows: v92_rows, line_count: v92_m.line_count, caret_row: v92_caret_screen_row, caret_col: v92_caret_screen_col, caret_line: v92_m.caret_line, caret_column: v92_m.caret_col, top_line: v92_m.top_line, scroll_col: v92_m.scroll_col, width: v92_m.width, height: v92_m.rows, selection_start: v92_sel.start, selection_end: v92_sel.stop}
+  end
+
+  to render_tui(state, width, height)
+    let v93_rows = tui_rows(state, width, height)
+    if length of v93_rows == 0 then
+      give ""
+    end
+    give join(v93_rows, "\n")
+  end
+
+  to render_tui_line(state, width)
+    let v94_rows = tui_rows(state, width, 1)
+    if length of v94_rows == 0 then
+      give ""
+    end
+    give v94_rows[0]
+  end
+
+  // ---------------------------------------------------------------------------
+  // rbos framebuffer / WASM command stream
+  // ---------------------------------------------------------------------------
+
+  to is_hex_color(value)
+    if not (is_text(value)) then
+      give no
+    end
+    if (length of value) > 9 then
+      give no
+    end
+    let v970_b = bytes.from_text(value)
+    let v970_n = length of v970_b
+    if v970_n != 4 and v970_n != 5 and v970_n != 7 and v970_n != 9 then
+      give no
+    end
+    if v970_b[0] != 35 then
+      give no
+    end
+    let v970_i = 1
+    while v970_i < v970_n
+      let v970_c = v970_b[v970_i]
+      let v970_ok = (v970_c >= 48 and v970_c <= 57) or (v970_c >= 65 and v970_c <= 70) or (v970_c >= 97 and v970_c <= 102)
+      if not v970_ok then
+        give no
+      end
+      set v970_i to v970_i + 1
+    end
+    give yes
+  end
+
+  to color_or(value, fallback)
+    if is_hex_color(value) then
+      give value
+    end
+    give fallback
+  end
+
+  to sanitize_layout(layout)
+    let v96_src = layout
+    if not (is_record(v96_src)) then
+      set v96_src to {}
+    end
+    let v96_x = clamp_whole(v96_src.x, 0, 0 - max_coord_value(), max_coord_value())
+    let v96_y = clamp_whole(v96_src.y, 0, 0 - max_coord_value(), max_coord_value())
+    let v96_width = clamp_whole(v96_src.width, 320, 0, max_text_width_value())
+    let v96_height = clamp_whole(v96_src.height, 1, 0, max_lines_value())
+    let v96_padding = clamp_whole(v96_src.padding, 0, 0, 64)
+    let v96_cursor_width = clamp_whole(v96_src.cursor_width, 1, 1, 16)
+    if v96_cursor_width > v96_width and v96_width > 0 then
+      set v96_cursor_width to v96_width
+    end
+    let v96_show_caret = yes
+    if v96_src.show_caret == no then
+      set v96_show_caret to no
+    end
+    let v96_show_selection = yes
+    if v96_src.show_selection == no then
+      set v96_show_selection to no
+    end
+    let v96_hint_raw = safe_text_for(v96_src.hint, max_text_width_value() * 8 + 64)
+    let v96_hint_clusters = text.graphemes(v96_hint_raw)
+    if length of v96_hint_clusters > max_text_width_value() then
+      set v96_hint_raw to join(slice_list(v96_hint_clusters, 0, max_text_width_value()), "")
+    end
+    let v96_hint = sanitize_line(v96_hint_raw)
+    if display_width_raw(v96_hint) > max_text_width_value() then
+      set v96_hint to truncate_text(v96_hint, max_text_width_value())
+    end
+    if display_width_raw(v96_hint) > max_text_width_value() then
+      set v96_hint to truncate_text(v96_hint, max_text_width_value())
+    end
+    if display_width_raw(v96_hint) > max_text_width_value() then
+      set v96_hint to truncate_text(v96_hint, max_text_width_value())
+    end
+    let v96_bg = color_or(v96_src.background, "#101418")
+    let v96_fg = color_or(v96_src.text_color, "#e6edf3")
+    let v96_sel_bg = color_or(v96_src.selection_background, "#2b6cb0")
+    let v96_sel_fg = color_or(v96_src.selection_text_color, "#ffffff")
+    let v96_caret_color = color_or(v96_src.caret_color, "#ffffff")
+    let v96_ph_color = color_or(v96_src.hint_color, "#6b7280")
+    give {x: v96_x, y: v96_y, width: v96_width, height: v96_height, padding: v96_padding, cursor_width: v96_cursor_width, show_caret: v96_show_caret, show_selection: v96_show_selection, hint: v96_hint, bg: v96_bg, fg: v96_fg, selection_bg: v96_sel_bg, selection_fg: v96_sel_fg, caret_color: v96_caret_color, hint_color: v96_ph_color}
+  end
+
+  to push_text_cells(cmds, clusters, cell_start, cell_stop, x_base, y, scroll_cells, color)
+    if cell_stop <= cell_start then
+      give cmds
+    end
+    let v971_pos = 0
+    let v971_i = 0
+    let v971_n = length of clusters
+    let v971_run_parts = []
+    let v971_run_start = 0
+    let v971_run_cells = 0
+    while v971_i < v971_n and v971_pos < cell_stop
+      let v971_cl = clusters[v971_i]
+      if v971_cl == "\t" then
+        set v971_cl to " "
+      end
+      let v971_cw = grapheme_width(v971_cl)
+      let v971_a = v971_pos
+      let v971_b = v971_pos + v971_cw
+      set v971_pos to v971_b
+      if v971_cw > 0 and v971_a >= cell_start and v971_b <= cell_stop then
+        if v971_run_cells == 0 then
+          set v971_run_parts to [v971_cl]
+          set v971_run_start to v971_a
+          set v971_run_cells to v971_cw
+        else
+          if v971_a == v971_run_start + v971_run_cells then
+            set v971_run_parts to push(v971_run_parts, v971_cl)
+            set v971_run_cells to v971_run_cells + v971_cw
+          else
+            set cmds to push(cmds, {op: "draw_text", x: x_base + (v971_run_start - scroll_cells), y: y, width: v971_run_cells, height: 1, text: join(v971_run_parts, ""), color: color})
+            set v971_run_parts to [v971_cl]
+            set v971_run_start to v971_a
+            set v971_run_cells to v971_cw
+          end
+        end
+      end
+      set v971_i to v971_i + 1
+    end
+    if v971_run_cells > 0 then
+      set cmds to push(cmds, {op: "draw_text", x: x_base + (v971_run_start - scroll_cells), y: y, width: v971_run_cells, height: 1, text: join(v971_run_parts, ""), color: color})
+    end
+    give cmds
+  end
+
+  to build_frame(target, state, layout)
+    let v98_s = clamp_state_light(state)
+    let v98_lay = sanitize_layout(layout)
+    let v98_sel = sel_bounds_raw(v98_s)
+    let v98_frame_w = v98_lay.width
+    let v98_frame_h = v98_lay.height
+    let v98_commands = []
+    let v98_content_w = v98_frame_w - v98_lay.padding * 2
+    if v98_content_w < 0 then
+      set v98_content_w to 0
+    end
+    let v98_content_h = v98_frame_h - v98_lay.padding * 2
+    if v98_content_h < 0 then
+      set v98_content_h to 0
+    end
+    let v98_m = compute_view(v98_s, v98_content_w, v98_content_h)
+    if v98_frame_w <= 0 or v98_frame_h <= 0 then
+      give {target: target, width: v98_frame_w, height: v98_frame_h, line_count: v98_m.line_count, caret_row: v98_m.caret_line, caret_col: v98_m.caret_col, top_line: v98_m.top_line, scroll_col: v98_m.scroll_col, selection_start: v98_sel.start, selection_end: v98_sel.stop, commands: v98_commands}
+    end
+    set v98_commands to push(v98_commands, {op: "fill_rect", x: v98_lay.x, y: v98_lay.y, width: v98_frame_w, height: v98_frame_h, color: v98_lay.bg})
+    set v98_commands to push(v98_commands, {op: "push_clip", x: v98_lay.x, y: v98_lay.y, width: v98_frame_w, height: v98_frame_h})
+    let v98_x0 = v98_lay.x + v98_lay.padding
+    let v98_y0 = v98_lay.y + v98_lay.padding
+    let v98_slot = 0
+    while v98_slot < v98_m.rows
+      let v98_li = v98_m.top_line + v98_slot
+      if v98_li < v98_m.line_count then
+        let v98_y = v98_y0 + v98_slot
+        let v98_span = v98_m.spans[v98_li]
+        let v98_clusters = text.graphemes(v98_span.text)
+        let v98_line_cells = clusters_width(v98_clusters)
+        let v98_v0 = v98_m.scroll_col
+        let v98_v1 = v98_v0 + v98_content_w
+        if v98_v1 > v98_line_cells then
+          set v98_v1 to v98_line_cells
+        end
+        if v98_v1 < v98_v0 then
+          set v98_v1 to v98_v0
+        end
+        if v98_content_w > 0 then
+          let v98_drawn_selection = no
+          if v98_lay.show_selection and v98_sel.active then
+            let v98_os = v98_span.start
+            if v98_sel.start > v98_os then
+              set v98_os to v98_sel.start
+            end
+            let v98_oe = v98_span.stop
+            if v98_sel.stop < v98_oe then
+              set v98_oe to v98_sel.stop
+            end
+            if v98_os < v98_oe then
+              let v98_sc0 = cell_width_range(v98_clusters, 0, v98_os - v98_span.start)
+              let v98_sc1 = cell_width_range(v98_clusters, 0, v98_oe - v98_span.start)
+              let v98_s0 = v98_sc0
+              if v98_s0 < v98_v0 then
+                set v98_s0 to v98_v0
+              end
+              let v98_s1 = v98_sc1
+              if v98_s1 > v98_v1 then
+                set v98_s1 to v98_v1
+              end
+              if v98_s0 < v98_s1 then
+                set v98_commands to push(v98_commands, {op: "fill_rect", x: v98_x0 + (v98_s0 - v98_v0), y: v98_y, width: v98_s1 - v98_s0, height: 1, color: v98_lay.selection_bg})
+                if v98_v0 < v98_s0 then
+                  set v98_commands to push_text_cells(v98_commands, v98_clusters, v98_v0, v98_s0, v98_x0, v98_y, v98_v0, v98_lay.fg)
+                end
+                set v98_commands to push_text_cells(v98_commands, v98_clusters, v98_s0, v98_s1, v98_x0, v98_y, v98_v0, v98_lay.selection_fg)
+                if v98_s1 < v98_v1 then
+                  set v98_commands to push_text_cells(v98_commands, v98_clusters, v98_s1, v98_v1, v98_x0, v98_y, v98_v0, v98_lay.fg)
+                end
+                set v98_drawn_selection to yes
+              end
+            end
+          end
+          if not v98_drawn_selection then
+            set v98_commands to push_text_cells(v98_commands, v98_clusters, v98_v0, v98_v1, v98_x0, v98_y, v98_v0, v98_lay.fg)
+          end
+          if v98_s.text == "" and v98_li == 0 and text.grapheme_count(v98_lay.hint) > 0 then
+            let v98_ph_text = truncate_text(v98_lay.hint, v98_content_w)
+            if text.grapheme_count(v98_ph_text) > 0 then
+              let v98_ph_width = display_width_raw(v98_ph_text)
+              set v98_commands to push(v98_commands, {op: "draw_text", x: v98_x0, y: v98_y, width: v98_ph_width, height: 1, text: v98_ph_text, color: v98_lay.hint_color})
+            end
+          end
+          if v98_lay.show_caret and v98_li == v98_m.caret_line then
+            let v98_cc = v98_m.caret_col - v98_v0
+            if v98_cc >= 0 and v98_cc < v98_content_w then
+              let v98_cw = v98_lay.cursor_width
+              if v98_cc + v98_cw > v98_content_w then
+                set v98_cw to v98_content_w - v98_cc
+              end
+              if v98_cw > 0 then
+                set v98_commands to push(v98_commands, {op: "fill_rect", x: v98_x0 + v98_cc, y: v98_y, width: v98_cw, height: 1, color: v98_lay.caret_color})
+              end
+            end
+          end
+        end
+      end
+      set v98_slot to v98_slot + 1
+    end
+    set v98_commands to push(v98_commands, {op: "pop_clip"})
+    give {target: target, width: v98_frame_w, height: v98_frame_h, line_count: v98_m.line_count, caret_row: v98_m.caret_line, caret_col: v98_m.caret_col, top_line: v98_m.top_line, scroll_col: v98_m.scroll_col, selection_start: v98_sel.start, selection_end: v98_sel.stop, commands: v98_commands}
+  end
+
+  to render_rbos_fb(state, layout)
+    give build_frame("rbos-fb", state, layout)
+  end
+
+  to render_wasm(state, layout)
+    give build_frame("wasm", state, layout)
+  end
+
+  to fb_frame(state, layout)
+    give render_rbos_fb(state, layout)
+  end
+
+  to wasm_frame(state, layout)
+    give render_wasm(state, layout)
+  end
+end
+
+test "gui_widget_input module smoke"
+  import gui_widget_input as inp
+  let s = inp.new_input("hello")
+  expect s.text to be "hello"
+  expect inp.caret_value(s) to be 5
+  expect inp.insert_text(s, "!").text to be "hello!"
+end

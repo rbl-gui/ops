@@ -1,0 +1,2440 @@
+test "input initialization single and multi line"
+  import gui_widget_input as inp
+  let single = inp.new_input("hello")
+  expect single.text to be "hello"
+  expect single.caret to be 5
+  expect (single.anchor is nothing) to be yes
+  expect single.multiline to be no
+  expect single.max_length to be 4096
+  expect single.max_lines to be 1
+  expect (single.undo is []) to be yes
+  expect (single.redo is []) to be yes
+  let s2 = inp.new_single_line("a\r\nb\rc\nd")
+  expect s2.text to be "a b c d"
+  let m = inp.new_multi_line("a\r\nb\rc")
+  expect m.text to be "a\nb\nc"
+  expect m.multiline to be yes
+  expect m.max_lines to be 1000
+  expect m.caret to be 5
+  expect (inp.is_multiline(m) is yes) to be yes
+  expect inp.text_value(m) to be "a\nb\nc"
+  expect inp.caret_value(m) to be 5
+  expect (inp.anchor_value(m) is nothing) to be yes
+  let empty = inp.new_input(nothing)
+  expect empty.text to be ""
+  expect empty.caret to be 0
+  let num = inp.new_input(42)
+  expect num.text to be "42"
+  expect num.caret to be 2
+end
+
+test "state normalization rejects malformed and clamps extreme values"
+  import gui_widget_input as inp
+  let a = inp.clamp_state(nothing)
+  expect a.text to be ""
+  expect a.caret to be 0
+  expect (a.anchor is nothing) to be yes
+  expect a.multiline to be no
+  expect a.max_length to be 4096
+  expect a.max_lines to be 1
+  expect a.undo to be []
+  expect a.redo to be []
+  let b = inp.clamp_state("bad")
+  expect b.text to be ""
+  expect b.max_length to be 4096
+  let c = inp.clamp_state({text: 123, caret: -9, anchor: -2, multiline: yes, max_length: -5, max_lines: -3, undo: "x", redo: nothing})
+  expect c.text to be ""
+  expect c.caret to be 0
+  expect (c.anchor is nothing) to be yes
+  expect c.multiline to be yes
+  expect c.max_length to be 0
+  expect c.max_lines to be 1
+  expect c.undo to be []
+  expect c.redo to be []
+  let d = inp.clamp_state({text: "hello", caret: 1e308, anchor: 1e308, multiline: yes, max_length: 1e308, max_lines: 1e308})
+  expect d.text to be "hello"
+  expect d.caret to be 5
+  expect d.anchor to be nothing
+  expect d.max_length to be 100000
+  expect d.max_lines to be 1000
+  let e = inp.clamp_state({text: "abc", caret: 1.9, anchor: 0.2, multiline: no, max_length: 10.7, max_lines: 99})
+  expect e.caret to be 1
+  expect e.anchor to be 0
+  expect e.max_length to be 10
+  expect e.max_lines to be 1
+  let f = inp.clamp_state({text: "abc", caret: "x", anchor: "x", max_length: "x", max_lines: "x"})
+  expect f.caret to be 0
+  expect (f.anchor is nothing) to be yes
+  expect f.max_length to be 4096
+  expect f.max_lines to be 1
+  let g = inp.clamp_state({text: "abcdefghi", caret: 999, anchor: 2, max_length: 5})
+  expect g.text to be "abcde"
+  expect g.caret to be 5
+  expect g.anchor to be 2
+  let h = inp.clamp_state({text: "a\nb\nc\nd", multiline: yes, max_lines: 2})
+  expect h.text to be "a\nb"
+end
+
+test "grapheme-safe insertion and deletion in UTF-8"
+  import gui_widget_input as inp
+  let s = inp.new_input("aé中🙂z")
+  expect s.caret to be 5
+  let at2 = inp.move_caret(s, 2)
+  expect at2.caret to be 2
+  let ins = inp.insert_text(at2, "X")
+  expect ins.text to be "aéX中🙂z"
+  expect ins.caret to be 3
+  expect inp.text_width(ins.text) to be 8
+  let del = inp.backspace(ins)
+  expect del.text to be "aé中🙂z"
+  expect del.caret to be 2
+  let fwd = inp.delete_forward(inp.move_caret(del, 1))
+  expect fwd.text to be "a中🙂z"
+  expect fwd.caret to be 1
+  let sel = inp.select(del, 0, 4)
+  expect inp.selected_text(sel) to be "aé中🙂"
+  let replaced = inp.insert_text(sel, "ω")
+  expect replaced.text to be "ωz"
+  expect replaced.caret to be 1
+  let back_end = inp.backspace(inp.new_input("é🙂"))
+  expect back_end.text to be "é"
+  expect back_end.caret to be 1
+  let fwd_end = inp.delete_forward(inp.move_caret(inp.new_input("é🙂"), 0))
+  expect fwd_end.text to be "🙂"
+  expect fwd_end.caret to be 0
+  let combine = inp.new_input("e\u0301x")
+  expect combine.caret to be 2
+  expect inp.insert_text(inp.move_caret(combine, 1), "!").text to be "e\u0301!x"
+  expect inp.backspace(inp.new_input("e\u0301x")).text to be "e\u0301"
+end
+
+test "single-line input normalizes newlines and blocks newline key"
+  import gui_widget_input as inp
+  let s = inp.new_input("")
+  expect inp.newline(s).text to be ""
+  expect inp.newline(s).caret to be 0
+  let pasted = inp.insert_text(s, "a\nb\r\nc\rd")
+  expect pasted.text to be "a b c d"
+  expect pasted.caret to be 7
+  let direct = inp.new_input("x\ny\tz")
+  expect direct.text to be "x y\tz"
+  let multi = inp.new_multi_line("")
+  let m1 = inp.newline(multi)
+  expect m1.text to be "\n"
+  expect m1.caret to be 1
+  let m2 = inp.insert_text(m1, "ab")
+  expect m2.text to be "\nab"
+  let m3 = inp.newline(inp.move_caret(m2, 1))
+  expect m3.text to be "\n\nab"
+  expect m3.caret to be 2
+end
+
+test "selection model bounds, copy, cut and delete"
+  import gui_widget_input as inp
+  let s = inp.new_multi_line("hello world")
+  let none = inp.selection_bounds(s)
+  expect none.active to be no
+  expect none.start to be 11
+  expect none.stop to be 11
+  expect none.count to be 0
+  expect none.text to be ""
+  expect (inp.has_selection(s) is no) to be yes
+  let backwards = inp.select(s, 6, 0)
+  expect inp.has_selection(backwards) to be yes
+  let b = inp.selection_bounds(backwards)
+  expect b.active to be yes
+  expect b.start to be 0
+  expect b.stop to be 6
+  expect b.count to be 6
+  expect b.text to be "hello "
+  expect inp.selected_text(backwards) to be "hello "
+  expect inp.copy_selection(backwards) to be "hello "
+  expect inp.copy(backwards) to be "hello "
+  let r = inp.selection_range(backwards)
+  expect r.start to be 0
+  expect r.stop to be 6
+  let forward = inp.select_range(s, 2, 5)
+  expect inp.selected_text(forward) to be "llo"
+  let all = inp.select_all(s)
+  expect inp.selected_text(all) to be "hello world"
+  expect inp.clear_selection(all).text to be "hello world"
+  expect (inp.has_selection(inp.clear_selection(all)) is no) to be yes
+  expect (inp.clear_selection(all).caret) to be 11
+  let deleted = inp.delete_selection(forward)
+  expect deleted.text to be "he world"
+  expect deleted.caret to be 2
+  expect (deleted.anchor is nothing) to be yes
+  let cut_res = inp.cut(backwards)
+  expect cut_res.text to be "hello "
+  expect cut_res.state.text to be "world"
+  expect cut_res.state.caret to be 0
+  let no_cut = inp.cut(s)
+  expect no_cut.text to be ""
+  expect no_cut.state.text to be "hello world"
+  let empty_all = inp.select_all(inp.new_input(""))
+  expect (empty_all.anchor is nothing) to be yes
+  expect empty_all.caret to be 0
+end
+
+test "caret movement across lines and UTF-8"
+  import gui_widget_input as inp
+  let m = inp.new_multi_line("ab\ncde\nf")
+  expect m.caret to be 8
+  let p = inp.caret_position(m)
+  expect p.line to be 2
+  expect p.column to be 1
+  expect p.line_start to be 7
+  expect p.line_end to be 8
+  expect p.line_count to be 3
+  let mid = inp.position_to_index(m, 1, 2)
+  expect mid to be 5
+  expect inp.position_to_index(m, 0, 99) to be 2
+  expect inp.position_to_index(m, 99, 99) to be 8
+  expect inp.position_to_index(m, "bad", "bad") to be 0
+  expect inp.caret_position(inp.move_caret(m, 0)).line to be 0
+  expect inp.caret_position(inp.move_caret(m, 2)).column to be 2
+  expect inp.caret_position(inp.move_caret(m, 3)).line to be 1
+  expect inp.caret_position(inp.move_caret(m, 3)).column to be 0
+  expect inp.caret_position(inp.move_caret(m, 6)).column to be 3
+  let left = inp.move_left(m)
+  expect left.caret to be 7
+  let right = inp.move_right(inp.move_caret(m, 4))
+  expect right.caret to be 5
+  expect inp.move_left(inp.move_caret(m, 0)).caret to be 0
+  expect inp.move_right(m).caret to be 8
+  expect inp.move_home(inp.move_caret(m, 5)).caret to be 3
+  expect inp.move_end(inp.move_caret(m, 3)).caret to be 6
+  expect inp.move_end(inp.move_caret(m, 0)).caret to be 2
+  expect inp.move_home(inp.move_caret(m, 5)).caret to be 3
+  expect inp.move_up(inp.move_caret(m, 5)).caret to be 2
+  expect inp.move_down(inp.move_caret(m, 4)).caret to be 8
+  let top = inp.move_caret(m, 1)
+  expect inp.move_up(top).caret to be 1
+  let bottom = inp.move_caret(m, 7)
+  expect inp.move_down(bottom).caret to be 7
+  let utf = inp.new_input("aé中🙂z")
+  expect inp.move_left(utf).caret to be 4
+  expect inp.move_right(inp.move_caret(utf, 0)).caret to be 1
+  expect inp.move_caret(inp.move_caret(utf, 2), 1e308).caret to be 5
+  expect inp.move_caret(utf, "bad").caret to be 5
+  expect inp.move_caret(utf, -10).caret to be 0
+  expect inp.move_caret(utf, 1.9).caret to be 1
+  let collapsed = inp.move_left(inp.select(utf, 0, 4))
+  expect collapsed.caret to be 0
+  expect (collapsed.anchor is nothing) to be yes
+  let collapsed_right = inp.move_right(inp.select(utf, 1, 3))
+  expect collapsed_right.caret to be 3
+end
+
+test "extend selection operations"
+  import gui_widget_input as inp
+  let s = inp.new_input("abcdef")
+  let e = inp.extend_left(inp.move_caret(s, 4))
+  expect e.caret to be 3
+  expect e.anchor to be 4
+  expect inp.selected_text(e) to be "d"
+  let er = inp.extend_right(inp.move_caret(s, 2))
+  expect er.caret to be 3
+  expect er.anchor to be 2
+  let eh = inp.extend_home(inp.move_caret(s, 4))
+  expect inp.selected_text(eh) to be "abcd"
+  let ee = inp.extend_end(inp.move_caret(s, 2))
+  expect inp.selected_text(ee) to be "cdef"
+  let ec = inp.extend_caret(inp.move_caret(s, 3), 3)
+  expect (ec.anchor is nothing) to be yes
+  let shrink = inp.extend_caret(e, 4)
+  expect (shrink.anchor is nothing) to be yes
+  let m = inp.new_multi_line("abc\ndef\nghi")
+  let down = inp.extend_down(inp.move_caret(m, 1))
+  expect down.caret to be 5
+  expect down.anchor to be 1
+  expect inp.selected_text(down) to be "bc\nd"
+  let up = inp.extend_up(inp.move_caret(m, 5))
+  expect up.caret to be 1
+  expect up.anchor to be 5
+  let at_top = inp.move_caret(m, 1)
+  expect inp.extend_up(at_top).caret to be 1
+  let at_bottom = inp.move_caret(m, 9)
+  expect inp.extend_down(at_bottom).caret to be 9
+  let empty = inp.new_input("")
+  expect inp.extend_left(empty).caret to be 0
+  expect inp.extend_right(empty).caret to be 0
+end
+
+test "line spans, line text and counts"
+  import gui_widget_input as inp
+  let s = inp.new_multi_line("ab\n\ncde\n")
+  expect inp.line_count(s) to be 4
+  expect inp.line_text(s, 0) to be "ab"
+  expect inp.line_text(s, 1) to be ""
+  expect inp.line_text(s, 2) to be "cde"
+  expect inp.line_text(s, 3) to be ""
+  expect inp.line_text(s, 99) to be ""
+  expect inp.line_text(s, -5) to be "ab"
+  let spans = inp.line_spans(s)
+  expect (length of spans) to be 4
+  expect spans[0].start to be 0
+  expect spans[0].stop to be 2
+  expect spans[1].start to be 3
+  expect spans[1].stop to be 3
+  expect spans[2].start to be 4
+  expect spans[2].stop to be 7
+  expect spans[3].start to be 8
+  expect spans[3].stop to be 8
+  expect inp.line_count(inp.new_input("")) to be 1
+  expect inp.line_count(inp.new_input("a\nb")) to be 1
+end
+
+test "max length and max lines truncation"
+  import gui_widget_input as inp
+  let s = inp.with_max_length(inp.new_input(""), 3)
+  expect s.max_length to be 3
+  let one = inp.insert_text(s, "abcdef")
+  expect one.text to be "abc"
+  expect one.caret to be 3
+  let full = inp.insert_text(one, "z")
+  expect full.text to be "abc"
+  expect full.caret to be 3
+  expect inp.undo_depth(full) to be 1
+  let with_sel = inp.insert_text(inp.select(one, 0, 2), "Z")
+  expect with_sel.text to be "Zc"
+  expect with_sel.caret to be 1
+  let m = inp.with_limits(inp.new_multi_line(""), 10, 2)
+  expect m.max_length to be 10
+  expect m.max_lines to be 2
+  let two = inp.insert_text(m, "a\nb\nc")
+  expect two.text to be "a\nb"
+  expect two.caret to be 3
+  let extra = inp.newline(two)
+  expect extra.text to be "a\nb"
+  expect extra.caret to be 3
+  let replaced = inp.insert_text(inp.select(two, 0, 3), "x\ny\nz\nw")
+  expect replaced.text to be "x\ny"
+  let single_limits = inp.with_max_length(inp.new_input("abc"), 0)
+  expect single_limits.max_length to be 0
+  expect single_limits.text to be ""
+  let long = inp.insert_text(single_limits, "123456")
+  expect long.text to be ""
+  expect long.caret to be 0
+  let read_only = inp.set_text(long, "abc")
+  expect read_only.text to be ""
+  expect inp.replace_all(long, "xyz").text to be ""
+  let disabled = inp.with_max_lines(inp.new_input("abc"), 5)
+  expect disabled.max_lines to be 1
+  let with_multi = inp.with_multiline(inp.new_input("a\nb"), yes)
+  expect with_multi.text to be "a b"
+  expect with_multi.multiline to be yes
+  let back_state = inp.with_multiline(inp.new_multi_line("a\nb"), no)
+  expect back_state.text to be "a b"
+  expect back_state.multiline to be no
+  expect back_state.max_lines to be 1
+end
+
+test "set_text, load_text and replace_all"
+  import gui_widget_input as inp
+  let base = inp.insert_text(inp.new_input("old"), "!")
+  let set_res = inp.set_text(base, "new\r\ntext")
+  expect set_res.text to be "new text"
+  expect set_res.caret to be 8
+  expect (set_res.anchor is nothing) to be yes
+  expect inp.undo_depth(set_res) to be 0
+  expect inp.redo_depth(set_res) to be 0
+  let loaded = inp.load_text(base, "fresh")
+  expect loaded.text to be "fresh"
+  expect loaded.caret to be 0
+  expect inp.undo_depth(loaded) to be 0
+  let replaced = inp.replace_all(base, "brand new")
+  expect replaced.text to be "brand new"
+  expect replaced.caret to be 9
+  expect inp.undo_depth(replaced) to be 2
+  let undone = inp.redo(inp.undo(replaced))
+  expect undone.text to be "brand new"
+  let same = inp.replace_all(base, "old!")
+  expect same.text to be "old!"
+  expect inp.undo_depth(same) to be 1
+  let mult = inp.replace_all(inp.new_multi_line("x"), "a\nb\nc")
+  expect mult.text to be "a\nb\nc"
+  expect mult.caret to be 5
+end
+
+test "undo redo history semantics and bounds"
+  import gui_widget_input as inp
+  let s0 = inp.new_input("")
+  expect inp.can_undo(s0) to be no
+  expect inp.can_redo(s0) to be no
+  expect inp.undo(s0).text to be ""
+  expect inp.redo(s0).text to be ""
+  let s1 = inp.insert_text(s0, "ab")
+  let s2 = inp.insert_text(s1, "c")
+  expect inp.undo_depth(s2) to be 2
+  expect inp.redo_depth(s2) to be 0
+  expect inp.can_undo(s2) to be yes
+  let u1 = inp.undo(s2)
+  expect u1.text to be "ab"
+  expect u1.caret to be 2
+  expect inp.undo_depth(u1) to be 1
+  expect inp.redo_depth(u1) to be 1
+  expect inp.can_redo(u1) to be yes
+  let u2 = inp.undo(u1)
+  expect u2.text to be ""
+  expect u2.caret to be 0
+  expect inp.undo_depth(u2) to be 0
+  let r1 = inp.redo(u2)
+  expect r1.text to be "ab"
+  expect r1.caret to be 2
+  let r2 = inp.redo(r1)
+  expect r2.text to be "abc"
+  expect r2.caret to be 3
+  let branched = inp.insert_text(u1, "x")
+  expect branched.text to be "abx"
+  expect branched.caret to be 3
+  expect inp.redo_depth(branched) to be 0
+  expect inp.can_redo(branched) to be no
+  let cut_src = inp.select(inp.new_multi_line("hello world"), 0, 5)
+  let cut_res = inp.cut(cut_src)
+  expect cut_res.state.text to be " world"
+  let restored = inp.undo(cut_res.state)
+  expect restored.text to be "hello world"
+  expect restored.caret to be 5
+  expect restored.anchor to be 0
+  expect inp.selected_text(restored) to be "hello"
+  let cleared = inp.clear_history(cut_res.state)
+  expect inp.undo_depth(cleared) to be 0
+  expect inp.redo_depth(cleared) to be 0
+  let typed = inp.new_input("")
+  let i = 0
+  while i < 105
+    set typed to inp.insert_text(typed, "a")
+    set i to i + 1
+  end
+  expect inp.undo_depth(typed) to be 100
+  let after = typed
+  let j = 0
+  while j < 105
+    set after to inp.undo(after)
+    set j to j + 1
+  end
+  expect inp.text_value(after) to be "aaaaa"
+  expect inp.undo_depth(after) to be 0
+end
+
+test "text helpers and UTF-8 sanitization"
+  import gui_widget_input as inp
+  expect inp.safe_text(nothing) to be ""
+  expect inp.safe_text("x") to be "x"
+  expect inp.safe_text(7) to be "7"
+  expect inp.safe_text(yes) to be "yes"
+  expect inp.safe_text(no) to be "no"
+  expect inp.safe_text([1, 2]) to be "[1, 2]"
+  expect inp.safe_text({a: 1}) to be "{a: 1}"
+  let fn = to(x)
+    give x
+  end
+  expect inp.safe_text(fn) to be ""
+  expect inp.sanitize_line("a\nb\tc\rd") to be "a b c d"
+  expect inp.spaces(3) to be "   "
+  expect inp.spaces(0) to be ""
+  expect inp.spaces(-4) to be ""
+  expect inp.spaces(1e308) to be inp.spaces(4096)
+  expect inp.text_width("héllo") to be 5
+  expect inp.truncate_text("aé中🙂z", 3) to be "aé"
+  expect inp.truncate_text("héllo", 0) to be ""
+  expect inp.fit_text("中", 4) to be "中  "
+  expect inp.fit_text("héllo", 4) to be "héll"
+  expect inp.fit_text("🙂🙂", 1) to be " "
+  expect inp.fit_text("héllo", -2) to be ""
+  expect inp.fit_text("héllo", 1e308) to be "héllo" + inp.spaces(4091)
+end
+
+test "TUI rows viewport and horizontal scrolling"
+  import gui_widget_input as inp
+  let s = inp.new_input("abcdef")
+  expect inp.tui_rows(s, 4, 1) to be ["def "]
+  let mid = inp.move_caret(s, 2)
+  expect inp.tui_rows(mid, 4, 1) to be ["abcd"]
+  expect inp.render_tui_line(s, 4) to be "def "
+  expect inp.render_tui(s, 4, 1) to be "def "
+  let m = inp.new_multi_line("ab\ncdef\ng")
+  expect inp.tui_rows(m, 4, 2) to be ["cdef", "g   "]
+  expect inp.render_tui(m, 4, 2) to be "cdef\ng   "
+  let top = inp.move_caret(m, 0)
+  expect inp.tui_rows(top, 4, 2) to be ["ab  ", "cdef"]
+  expect inp.tui_rows(s, 0, 2) to be ["", ""]
+  expect inp.render_tui(s, 0, 2) to be "\n"
+  expect inp.tui_rows(s, 5, 0) to be []
+  expect inp.render_tui(s, 5, 0) to be ""
+  expect inp.tui_rows(s, -5, -2) to be []
+  expect inp.compute_view(s, 1e308, 1e308).width to be 4096
+  expect inp.compute_view(s, 1e308, 1e308).rows to be 1000
+  expect inp.tui_view(m, 4, 2).caret_row to be 1
+  expect inp.tui_view(m, 4, 2).caret_col to be 1
+  expect inp.tui_view(m, 4, 2).caret_line to be 2
+  expect inp.tui_view(m, 4, 2).top_line to be 1
+  expect inp.tui_view(m, 4, 2).line_count to be 3
+  expect inp.tui_view(m, 4, 2).rows to be ["cdef", "g   "]
+  let hv = inp.tui_view(s, 4, 1)
+  expect hv.scroll_col to be 3
+  expect hv.caret_col to be 3
+  expect hv.caret_column to be 6
+end
+
+test "TUI caret and selection view metadata"
+  import gui_widget_input as inp
+  let s = inp.select(inp.new_multi_line("one\ntwo"), 0, 3)
+  let v = inp.tui_view(s, 5, 2)
+  expect v.caret_row to be 0
+  expect v.caret_col to be 3
+  expect v.selection_start to be 0
+  expect v.selection_end to be 3
+  expect v.rows[0] to be "one  "
+  expect v.rows[1] to be "two  "
+  let empty = inp.tui_view(inp.new_input(""), 4, 1)
+  expect empty.rows to be ["    "]
+  expect empty.caret_row to be 0
+  expect empty.caret_col to be 0
+  let zero = inp.tui_view(s, 0, 0)
+  expect zero.rows to be []
+  expect zero.height to be 0
+end
+
+test "rbos framebuffer single-line command stream"
+  import gui_widget_input as inp
+  let s = inp.new_input("ab")
+  let layout = {x: 10, y: 20, width: 10, height: 1}
+  let frame = inp.render_rbos_fb(s, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 10
+  expect frame.height to be 1
+  expect frame.line_count to be 1
+  expect frame.caret_row to be 0
+  expect frame.caret_col to be 2
+  expect frame.selection_start to be 2
+  expect frame.selection_end to be 2
+  let cmds = frame.commands
+  expect (length of cmds) to be 5
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 10
+  expect cmds[0].y to be 20
+  expect cmds[0].width to be 10
+  expect cmds[0].height to be 1
+  expect cmds[0].color to be "#101418"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[1].x to be 10
+  expect cmds[2].op to be "draw_text"
+  expect cmds[2].x to be 10
+  expect cmds[2].y to be 20
+  expect cmds[2].width to be 2
+  expect cmds[2].text to be "ab"
+  expect cmds[2].color to be "#e6edf3"
+  expect cmds[3].op to be "fill_rect"
+  expect cmds[3].x to be 12
+  expect cmds[3].y to be 20
+  expect cmds[3].width to be 1
+  expect cmds[3].height to be 1
+  expect cmds[3].color to be "#ffffff"
+  expect cmds[4].op to be "pop_clip"
+  expect inp.fb_frame(s, layout).target to be "rbos-fb"
+  let defaulted = inp.render_rbos_fb(s, {})
+  expect defaulted.width to be 320
+  expect defaulted.height to be 1
+end
+
+test "framebuffer selection highlight and custom colors"
+  import gui_widget_input as inp
+  let s = inp.select(inp.new_input("hello"), 4, 2)
+  let layout = {x: 0, y: 0, width: 10, height: 1, padding: 0, background: "#000000", text_color: "#111111", selection_background: "#222222", selection_text_color: "#333333", caret_color: "#444444"}
+  let frame = inp.render_rbos_fb(s, layout)
+  let cmds = frame.commands
+  expect cmds[0].color to be "#000000"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[2].x to be 2
+  expect cmds[2].width to be 2
+  expect cmds[2].color to be "#222222"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].text to be "he"
+  expect cmds[3].x to be 0
+  expect cmds[3].color to be "#111111"
+  expect cmds[4].op to be "draw_text"
+  expect cmds[4].text to be "ll"
+  expect cmds[4].x to be 2
+  expect cmds[4].color to be "#333333"
+  expect cmds[5].op to be "draw_text"
+  expect cmds[5].text to be "o"
+  expect cmds[5].x to be 4
+  expect cmds[5].color to be "#111111"
+  expect cmds[6].op to be "fill_rect"
+  expect cmds[6].x to be 2
+  expect cmds[6].color to be "#444444"
+  expect cmds[7].op to be "pop_clip"
+  let hidden = inp.render_rbos_fb(s, {width: 10, height: 1, show_selection: no, show_caret: no, selection_background: "#222222"})
+  expect (length of hidden.commands) to be 4
+  expect hidden.commands[2].op to be "draw_text"
+  expect hidden.commands[2].text to be "hello"
+  let clipped = inp.render_rbos_fb(s, {width: 3, height: 1, padding: 0})
+  expect clipped.scroll_col to be 0
+  expect ((length of clipped.commands) > 0) to be yes
+end
+
+test "framebuffer multiline scrolling and clipping"
+  import gui_widget_input as inp
+  let s = inp.new_multi_line("ab\ncdef\ng")
+  let frame = inp.render_rbos_fb(s, {x: 5, y: 6, width: 4, height: 2})
+  expect frame.line_count to be 3
+  expect frame.caret_row to be 2
+  expect frame.caret_col to be 1
+  expect frame.top_line to be 1
+  let draws = []
+  let i = 0
+  while i < length of frame.commands
+    if frame.commands[i].op == "draw_text" then
+      set draws to push(draws, frame.commands[i].text)
+    end
+    set i to i + 1
+  end
+  expect draws to be ["cdef", "g"]
+  expect frame.height to be 2
+end
+
+test "hint, padding and zero-size frames"
+  import gui_widget_input as inp
+  let empty = inp.new_input("")
+  let frame = inp.render_rbos_fb(empty, {width: 5, height: 1, hint: "type here", hint_color: "#abcdef"})
+  let cmds = frame.commands
+  expect (length of cmds) to be 5
+  expect cmds[2].op to be "draw_text"
+  expect cmds[2].text to be "type "
+  expect cmds[2].color to be "#abcdef"
+  expect cmds[2].width to be 5
+  expect cmds[3].op to be "fill_rect"
+  expect cmds[3].x to be 0
+  expect cmds[4].op to be "pop_clip"
+  let no_caret = inp.render_rbos_fb(empty, {width: 5, height: 1, hint: "hi", show_caret: no})
+  expect (length of no_caret.commands) to be 4
+  let padded = inp.render_rbos_fb(inp.new_input("abc"), {x: 2, y: 3, width: 8, height: 3, padding: 1})
+  let text_cmd = padded.commands[2]
+  expect text_cmd.x to be 3
+  expect text_cmd.y to be 4
+  expect text_cmd.text to be "abc"
+  expect padded.commands[3].x to be 6
+  expect padded.commands[3].y to be 4
+  let pad_bg = inp.render_rbos_fb(inp.new_input("abc"), {width: 2, height: 1, padding: 1})
+  expect (length of pad_bg.commands) to be 3
+  expect pad_bg.commands[0].op to be "fill_rect"
+  expect pad_bg.commands[1].op to be "push_clip"
+  expect pad_bg.commands[2].op to be "pop_clip"
+  let zero_w = inp.render_rbos_fb(inp.new_input("a"), {width: 0})
+  expect zero_w.width to be 0
+  expect zero_w.commands to be []
+  let zero_h = inp.render_rbos_fb(inp.new_input("a"), {height: -3})
+  expect zero_h.height to be 0
+  expect zero_h.commands to be []
+  let zero_both = inp.render_wasm(inp.new_input("a"), {width: -1, height: -1})
+  expect zero_both.target to be "wasm"
+  expect zero_both.width to be 0
+  expect zero_both.height to be 0
+  expect zero_both.commands to be []
+end
+
+test "WASM command stream matches framebuffer geometry"
+  import gui_widget_input as inp
+  let s = inp.select(inp.new_multi_line("aé\n中x"), 1, 4)
+  let layout = {x: 1, y: 2, width: 6, height: 2, padding: 0, background: "#000", text_color: "#fff", selection_background: "#00f", selection_text_color: "#ff0", caret_color: "#f00", cursor_width: 2}
+  let fb = inp.render_rbos_fb(s, layout)
+  let wasm = inp.render_wasm(s, layout)
+  expect wasm.target to be "wasm"
+  expect fb.target to be "rbos-fb"
+  expect wasm.width to be fb.width
+  expect wasm.height to be fb.height
+  expect wasm.commands to be fb.commands
+  expect inp.wasm_frame(s, layout).target to be "wasm"
+  expect inp.wasm_frame(s, layout).commands to be wasm.commands
+  let clipped = inp.render_wasm(inp.new_input("abcdef"), {width: 3, height: 1})
+  expect clipped.caret_col to be 6
+  expect clipped.scroll_col to be 4
+  let text_cmds = []
+  let i = 0
+  while i < length of clipped.commands
+    if clipped.commands[i].op == "draw_text" then
+      set text_cmds to push(text_cmds, clipped.commands[i].text)
+    end
+    set i to i + 1
+  end
+  expect text_cmds to be ["ef"]
+  expect clipped.commands[3].x to be 2
+  expect clipped.commands[3].width to be 1
+end
+
+test "layout sanitization defaults, bounds and malformed values"
+  import gui_widget_input as inp
+  let lay = inp.sanitize_layout(nothing)
+  expect lay.x to be 0
+  expect lay.y to be 0
+  expect lay.width to be 320
+  expect lay.height to be 1
+  expect lay.padding to be 0
+  expect lay.cursor_width to be 1
+  expect lay.show_caret to be yes
+  expect lay.show_selection to be yes
+  expect lay.hint to be ""
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#e6edf3"
+  expect lay.selection_bg to be "#2b6cb0"
+  expect lay.selection_fg to be "#ffffff"
+  expect lay.caret_color to be "#ffffff"
+  expect lay.hint_color to be "#6b7280"
+  let bad = inp.sanitize_layout({x: 1e308, y: -1e308, width: -4, height: 5000, padding: 500, cursor_width: 99, show_caret: no, show_selection: no, hint: "a\nb\tc", background: "", text_color: 5})
+  expect bad.x to be 1000000
+  expect bad.y to be -1000000
+  expect bad.width to be 0
+  expect bad.height to be 1000
+  expect bad.padding to be 64
+  expect bad.cursor_width to be 16
+  expect bad.show_caret to be no
+  expect bad.show_selection to be no
+  expect bad.hint to be "a b c"
+  expect bad.bg to be "#101418"
+  expect bad.fg to be "#e6edf3"
+  let frac = inp.sanitize_layout({x: 1.9, y: 2.2, width: 10.8, height: 2.9, padding: 1.5, cursor_width: 2.1})
+  expect frac.x to be 1
+  expect frac.y to be 2
+  expect frac.width to be 10
+  expect frac.height to be 2
+  expect frac.padding to be 1
+  expect frac.cursor_width to be 2
+end
+
+test "aliasing and mutation isolation"
+  import gui_widget_input as inp
+  let original = inp.new_input("abc")
+  let original_undo = original.undo
+  let inserted = inp.insert_text(original, "d")
+  let deleted = inp.backspace(inserted)
+  let selected = inp.select(deleted, 0, 2)
+  let moved = inp.move_caret(selected, 2)
+  expect original.text to be "abc"
+  expect original.caret to be 3
+  expect original.undo to be []
+  expect original.undo to be original_undo
+  expect inserted.text to be "abcd"
+  expect inserted.caret to be 4
+  expect (length of inserted.undo) to be 1
+  expect deleted.text to be "abc"
+  expect deleted.caret to be 3
+  expect selected.anchor to be 0
+  expect (moved.anchor is nothing) to be yes
+  let base = inp.clamp_state({text: "a\nb", okay: yes})
+  expect base.text to be "a b"
+  let layout = {width: 10, height: 2, padding: 0, x: 0, y: 0}
+  let snapshot = {width: 10, height: 2, padding: 0, x: 0, y: 0}
+  let frame = inp.render_rbos_fb(base, layout)
+  let wasm = inp.render_wasm(base, layout)
+  let tui = inp.render_tui(base, 6, 2)
+  expect layout to be snapshot
+  expect base.text to be "a b"
+  expect frame.target to be "rbos-fb"
+  expect wasm.target to be "wasm"
+  expect tui to be "a b   \n      "
+  let s = inp.new_multi_line("hello")
+  let fs = s.undo
+  let edited = inp.insert_text(s, "!")
+  expect s.undo to be fs
+  expect (length of s.undo) to be 0
+  expect inp.undo_depth(edited) to be 1
+end
+
+test "empty input edge operations"
+  import gui_widget_input as inp
+  let e = inp.new_input("")
+  expect inp.move_left(e).caret to be 0
+  expect inp.move_right(e).caret to be 0
+  expect inp.move_up(e).caret to be 0
+  expect inp.move_down(e).caret to be 0
+  expect inp.move_home(e).caret to be 0
+  expect inp.move_end(e).caret to be 0
+  expect inp.backspace(e).text to be ""
+  expect inp.delete_forward(e).text to be ""
+  expect inp.delete_selection(e).text to be ""
+  expect inp.insert_text(e, "").text to be ""
+  expect inp.undo(e).text to be ""
+  expect inp.redo(e).text to be ""
+  expect inp.line_count(e) to be 1
+  expect inp.line_text(e, 0) to be ""
+  let spaces_only = inp.insert_text(e, "   ")
+  expect spaces_only.text to be "   "
+  expect spaces_only.caret to be 3
+  let cut_empty = inp.cut(e)
+  expect cut_empty.text to be ""
+  let frame = inp.render_rbos_fb(e, {width: 4, height: 1})
+  expect (length of frame.commands) to be 4
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].x to be 0
+  let p = inp.caret_position(e)
+  expect p.line to be 0
+  expect p.column to be 0
+  expect p.line_count to be 1
+  expect inp.position_to_index(e, 0, 5) to be 0
+end
+
+test "large input boundaries remain bounded"
+  import gui_widget_input as inp
+  let s = inp.new_multi_line("")
+  let chunk = "abcdefghij"
+  let i = 0
+  while i < 100
+    set s to inp.insert_text(s, chunk)
+    set i to i + 1
+  end
+  expect inp.text_width(s.text) to be 1000
+  expect inp.caret_value(s) to be 1000
+  let p = inp.caret_position(s)
+  expect p.line to be 0
+  expect p.column to be 1000
+  let view = inp.compute_view(s, 10, 2)
+  expect view.scroll_col to be 991
+  expect view.caret_line to be 0
+  expect view.top_line to be 0
+  let rows = inp.tui_rows(s, 10, 1)
+  expect rows[0] to be "bcdefghij "
+  let limited = inp.with_max_length(inp.new_input(""), 5)
+  let capped = inp.insert_text(limited, chunk)
+  expect capped.text to be "abcde"
+  let huge_caret = inp.move_caret(inp.new_input("abc"), 1e308)
+  expect huge_caret.caret to be 3
+  let huge_anchor = inp.select(inp.new_input("abc"), -1e308, 1e308)
+  expect huge_anchor.anchor to be 0
+  expect huge_anchor.caret to be 3
+end
+
+test "display cells handle wide, combining and ZWJ graphemes"
+  import gui_widget_input as inp
+  expect inp.text_width("中") to be 2
+  expect inp.text_width("🙂") to be 2
+  expect inp.text_width("e\u0301") to be 1
+  expect inp.text_width("👨‍👩‍👧‍👦") to be 2
+  expect inp.text_width("🇺🇸") to be 2
+  expect inp.text_width("中a") to be 3
+  expect inp.text_width("e\u0301中") to be 3
+  expect inp.truncate_text("a中b", 2) to be "a"
+  expect inp.truncate_text("a中b", 3) to be "a中"
+  expect inp.fit_text("中", 5) to be "中   "
+  expect inp.fit_text("e\u0301", 3) to be "e\u0301  "
+  let s = inp.new_input("中a")
+  expect inp.tui_rows(s, 4, 1) to be ["中a "]
+  expect inp.text_width(inp.tui_rows(s, 4, 1)[0]) to be 4
+  let hv = inp.tui_view(s, 4, 1)
+  expect hv.caret_col to be 3
+  expect hv.rows[0] to be "中a "
+  let wide_view = inp.tui_view(inp.new_input("中中"), 3, 1)
+  expect wide_view.caret_column to be 4
+  expect wide_view.caret_col to be 2
+  expect wide_view.scroll_col to be 2
+  expect wide_view.rows[0] to be "中 "
+  let frame = inp.render_rbos_fb(s, {width: 6, height: 1, padding: 0})
+  expect frame.caret_col to be 3
+  expect frame.commands[2].op to be "draw_text"
+  expect frame.commands[2].text to be "中a"
+  expect frame.commands[2].width to be 3
+  expect frame.commands[3].op to be "fill_rect"
+  expect frame.commands[3].x to be 3
+  let sel_s = inp.select(s, 0, 1)
+  expect inp.selected_text(sel_s) to be "中"
+  let sf = inp.render_rbos_fb(sel_s, {width: 6, height: 1, padding: 0})
+  expect sf.commands[2].op to be "fill_rect"
+  expect sf.commands[2].x to be 0
+  expect sf.commands[2].width to be 2
+  expect sf.commands[3].op to be "draw_text"
+  expect sf.commands[3].text to be "中"
+  expect sf.commands[3].width to be 2
+  expect sf.commands[3].color to be "#ffffff"
+  expect sf.commands[4].op to be "draw_text"
+  expect sf.commands[4].text to be "a"
+  expect sf.commands[4].x to be 2
+  expect sf.commands[4].width to be 1
+  let hint_frame = inp.render_rbos_fb(inp.new_input(""), {width: 3, height: 1, padding: 0, hint: "中中中"})
+  expect hint_frame.commands[2].op to be "draw_text"
+  expect hint_frame.commands[2].text to be "中"
+  expect hint_frame.commands[2].width to be 2
+end
+
+test "ingress and layout sanitization removes control, bidi and injection"
+  import gui_widget_input as inp
+  let clean = inp.sanitize_line("a\u001b[31mb\u0007c\u202ed\u2066e\u0000f")
+  expect clean to be "a[31mbcdef"
+  expect (contains(clean, "\u001b") is no) to be yes
+  expect inp.new_input("a\u001b[2Jb\u202ec\td\r\ne").text to be "a[2Jbc\td e"
+  expect inp.new_multi_line("a\nb\u202ec").text to be "a\nbc"
+  let lay = inp.sanitize_layout({width: 4, background: "#fff;url(x)", text_color: "red\n", caret_color: "#12", selection_background: "#12345678", hint: "h\u001b[31mi\u202e"})
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#e6edf3"
+  expect lay.caret_color to be "#ffffff"
+  expect lay.selection_bg to be "#12345678"
+  expect lay.hint to be "h[31mi"
+  let invalid = inp.sanitize_layout({background: "#" + inp.spaces(5000), text_color: "#gggggg", selection_text_color: 123, hint_color: "#12345"})
+  expect invalid.bg to be "#101418"
+  expect invalid.fg to be "#e6edf3"
+  expect invalid.selection_fg to be "#ffffff"
+  expect invalid.hint_color to be "#6b7280"
+end
+
+test "zero max_length enforces read-only state and zero limits"
+  import gui_widget_input as inp
+  let empty = inp.with_max_length(inp.new_input("abc"), 0)
+  expect empty.max_length to be 0
+  expect empty.text to be ""
+  expect empty.caret to be 0
+  expect inp.insert_text(empty, "x").text to be ""
+  expect inp.paste(empty, "x\ny").text to be ""
+  expect inp.set_text(empty, "abc").text to be ""
+  expect inp.load_text(empty, "abc").text to be ""
+  expect inp.replace_all(empty, "abc").text to be ""
+  expect inp.backspace(empty).text to be ""
+  let m = inp.with_limits(inp.new_multi_line("abc"), 0, 4)
+  expect m.text to be ""
+  expect inp.insert_text(m, "a\nb").text to be ""
+  expect inp.newline(m).text to be ""
+  let clamped = inp.clamp_state({text: "hello", max_length: 0, multiline: yes, max_lines: 3})
+  expect clamped.text to be ""
+  expect clamped.caret to be 0
+  expect inp.with_max_length(inp.new_input(""), 3).max_length to be 3
+end
+
+test "malformed and oversized history is sanitized and bounded"
+  import gui_widget_input as inp
+  let bad = [nothing, "bad", {text: 123, caret: 99, anchor: -5}, {text: "a\nb", multiline: yes, caret: 1e308, anchor: 1e308}, {text: "abcdef", caret: -3, anchor: 2}]
+  let i = 0
+  while i < 110
+    set bad to push(bad, {text: "x\n\u001b[31m", caret: 999, anchor: 0})
+    set i to i + 1
+  end
+  let s = inp.clamp_state({text: "ok", multiline: yes, max_length: 3, max_lines: 2, caret: 99, anchor: -5, undo: bad, redo: bad})
+  expect s.text to be "ok"
+  expect s.caret to be 2
+  expect s.anchor to be 0
+  expect (length of s.undo <= 100) to be yes
+  expect (length of s.redo <= 100) to be yes
+  let j = 0
+  while j < length of s.undo
+    let snap = s.undo[j]
+    expect is_record(snap) to be yes
+    expect (text.grapheme_count(snap.text) <= 3) to be yes
+    expect (length of text.split(snap.text, "\n") <= 2) to be yes
+    expect (snap.caret >= 0 and snap.caret <= text.grapheme_count(snap.text)) to be yes
+    if snap.anchor is not nothing then
+      expect (snap.anchor >= 0 and snap.anchor <= text.grapheme_count(snap.text)) to be yes
+    end
+    set j to j + 1
+  end
+  let restored = inp.undo(s)
+  expect (text.grapheme_count(restored.text) <= 3) to be yes
+  expect (restored.caret >= 0) to be yes
+  let block = inp.spaces(2000)
+  let stack = []
+  let k = 0
+  while k < 100
+    set stack to push(stack, {text: block, caret: 0, anchor: nothing})
+    set k to k + 1
+  end
+  let h = inp.clamp_state({text: "", max_length: 100000, undo: stack, redo: stack})
+  expect (length of h.undo <= 50) to be yes
+  expect (length of h.redo <= 50) to be yes
+end
+
+test "property loop preserves editing and rendering invariants"
+  import gui_widget_input as inp
+  let seeds = [inp.new_input(""), inp.new_multi_line(""), inp.with_limits(inp.new_multi_line("中e\u0301"), 7, 3), inp.with_max_length(inp.new_input("abc"), 4), inp.with_max_length(inp.new_input(""), 0)]
+  let pieces = ["a", "中", "🙂", "e\u0301", "\n", "\t", "\u001b[31m", "\u202e", "👨‍👩‍👧‍👦", "x"]
+  let k = 0
+  while k < length of seeds
+    let s = seeds[k]
+    let r = 17 + k * 31
+    let i = 0
+    while i < 50
+      set r to (r * 1103515245 + 12345) % 2147483648
+      let op = r % 14
+      let piece = pieces[r % length of pieces]
+      if op == 0 then
+        set s to inp.insert_text(s, piece)
+      end
+      if op == 1 then
+        set s to inp.backspace(s)
+      end
+      if op == 2 then
+        set s to inp.delete_forward(s)
+      end
+      if op == 3 then
+        set s to inp.move_left(s)
+      end
+      if op == 4 then
+        set s to inp.move_right(s)
+      end
+      if op == 5 then
+        set s to inp.move_caret(s, r)
+      end
+      if op == 6 then
+        set s to inp.select(s, r, r - 7)
+      end
+      if op == 7 then
+        set s to inp.undo(s)
+      end
+      if op == 8 then
+        set s to inp.redo(s)
+      end
+      if op == 9 then
+        set s to inp.newline(s)
+      end
+      if op == 10 then
+        set s to inp.replace_all(s, piece + "z")
+      end
+      if op == 11 then
+        set s to inp.set_text(s, piece)
+      end
+      if op == 12 then
+        set s to inp.paste(s, piece)
+      end
+      if op == 13 then
+        set s to inp.extend_left(s)
+      end
+      let n = text.grapheme_count(s.text)
+      expect (s.caret >= 0 and s.caret <= n) to be yes
+      if s.anchor is not nothing then
+        expect (s.anchor >= 0 and s.anchor <= n) to be yes
+      end
+      expect (text.grapheme_count(s.text) <= s.max_length) to be yes
+      expect (length of s.undo <= 100) to be yes
+      expect (length of s.redo <= 100) to be yes
+      if s.multiline then
+        expect (length of text.split(s.text, "\n") <= s.max_lines) to be yes
+      else
+        expect (contains(s.text, "\n") is no) to be yes
+      end
+      let sel = inp.selection_bounds(s)
+      expect (sel.start >= 0 and sel.start <= sel.stop and sel.stop <= n) to be yes
+      let rows = inp.tui_rows(s, 3, 2)
+      expect (length of rows) to be 2
+      expect inp.text_width(rows[0]) to be 3
+      expect inp.text_width(rows[1]) to be 3
+      let frame = inp.render_rbos_fb(s, {width: 4, height: 2, padding: 0})
+      expect frame.width to be 4
+      expect (frame.caret_col >= 0) to be yes
+      set i to i + 1
+    end
+    set k to k + 1
+  end
+  let base = inp.new_multi_line("abc")
+  let e1 = inp.insert_text(base, "中")
+  let e2 = inp.backspace(e1)
+  let e3 = inp.insert_text(inp.move_caret(e2, 0), "x")
+  let back1 = inp.undo(e3)
+  expect back1.text to be "abc"
+  let back2 = inp.undo(back1)
+  expect back2.text to be "abc中"
+  let back3 = inp.undo(back2)
+  expect back3.text to be "abc"
+  let fwd1 = inp.redo(back3)
+  expect fwd1.text to be "abc中"
+  let fwd2 = inp.redo(fwd1)
+  expect fwd2.text to be "abc"
+  let fwd3 = inp.redo(fwd2)
+  expect fwd3.text to be "xabc"
+end
+
+test "tab display normalization and no raw controls in renderer commands"
+  import gui_widget_input as inp
+  let s = inp.new_input("a\tb")
+  expect s.text to be "a\tb"
+  expect inp.sanitize_line(s.text) to be "a b"
+  expect inp.text_width(s.text) to be 3
+  expect inp.caret_position(s).column to be 3
+  expect inp.tui_rows(s, 5, 1) to be ["a b  "]
+  expect inp.tui_view(s, 5, 1).caret_col to be 3
+  let f = inp.render_rbos_fb(s, {width: 5, height: 1, padding: 0})
+  expect f.commands[2].op to be "draw_text"
+  expect f.commands[2].text to be "a b"
+  expect f.commands[2].width to be 3
+  expect f.commands[3].x to be 3
+  let tabs = inp.new_input("\t\t\t\t\t")
+  expect inp.caret_position(tabs).column to be 5
+  let tf = inp.render_wasm(tabs, {width: 4, height: 1, padding: 0})
+  let i = 0
+  while i < length of tf.commands
+    if tf.commands[i].op == "draw_text" then
+      expect (contains(tf.commands[i].text, "\t") is no) to be yes
+      expect (tf.commands[i].x + tf.commands[i].width <= 4) to be yes
+    end
+    set i to i + 1
+  end
+end
+
+test "adversarial escape and bidi injection across ingress and rendering"
+  import gui_widget_input as inp
+  let evil = "\u001b]52;c;c2VjcmV0\u0007\u001b[31mhi\u202e\u2066\u0000\u009b31m\u2028\u2029\u007f"
+  let clean = "]52;c;c2VjcmV0[31mhi31m"
+  expect inp.sanitize_line(evil) to be clean
+  expect inp.new_input(evil).text to be clean
+  expect inp.new_multi_line(evil).text to be clean
+  expect inp.insert_text(inp.new_input("ok"), evil).text to be "ok" + clean
+  expect inp.paste(inp.new_input("ok"), evil).text to be "ok" + clean
+  expect inp.set_text(inp.new_input("ok"), evil).text to be clean
+  expect inp.replace_all(inp.new_input("ok"), evil).text to be clean
+  let lay = inp.sanitize_layout({width: 40, height: 1, hint: evil})
+  expect lay.hint to be clean
+  let frame = inp.render_rbos_fb(inp.new_input(evil), {width: 20, height: 1, hint: evil})
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect (contains(cmd.text, "\u001b") is no) to be yes
+      expect (contains(cmd.text, "\u202e") is no) to be yes
+      expect (contains(cmd.text, "\u0000") is no) to be yes
+      expect (contains(cmd.text, "\u2028") is no) to be yes
+      expect (cmd.width <= 20) to be yes
+      expect (cmd.x + cmd.width <= 20) to be yes
+    end
+    set i to i + 1
+  end
+  let rows = inp.tui_rows(inp.new_input(evil), 20, 1)
+  expect inp.text_width(rows[0]) to be 20
+  expect (contains(rows[0], "\u001b") is no) to be yes
+end
+
+test "display cell geometry keeps wide graphemes within viewport"
+  import gui_widget_input as inp
+  expect inp.text_width("中中中") to be 6
+  expect inp.truncate_text("中中中", 5) to be "中中"
+  expect inp.truncate_text("中中中", 3) to be "中"
+  expect inp.fit_text("中中中", 5) to be "中中 "
+  expect inp.fit_text("🙂中", 3) to be "🙂 "
+  expect inp.position_to_index(inp.new_input("中a"), 0, 1) to be 0
+  expect inp.position_to_index(inp.new_input("中a"), 0, 2) to be 1
+  let sel = inp.select(inp.new_input("中a中b"), 0, 3)
+  expect inp.selected_text(sel) to be "中a中"
+  let frame = inp.render_rbos_fb(sel, {width: 4, height: 1, padding: 0})
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect (cmd.x >= 0) to be yes
+      expect (cmd.x + cmd.width <= 4) to be yes
+    end
+    if cmd.op == "fill_rect" and cmd.color == "#2b6cb0" then
+      expect (cmd.x + cmd.width <= 4) to be yes
+    end
+    set i to i + 1
+  end
+  let hint_frame = inp.render_rbos_fb(inp.new_input(""), {width: 3, height: 1, padding: 0, hint: "中中"})
+  expect hint_frame.commands[2].text to be "中"
+  expect hint_frame.commands[2].width to be 2
+end
+
+test "oversized hints and colors remain bounded"
+  import gui_widget_input as inp
+  let huge = inp.spaces(20000)
+  let lay = inp.sanitize_layout({width: 8, height: 1, padding: 0, hint: "x" + huge, background: "#" + huge, text_color: "red" + huge, caret_color: "#1234567890" + huge, selection_background: "#abcdef"})
+  expect lay.hint to be "x" + inp.spaces(4095)
+  expect text.grapheme_count(lay.hint) to be 4096
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#e6edf3"
+  expect lay.caret_color to be "#ffffff"
+  expect lay.selection_bg to be "#abcdef"
+  let frame = inp.render_rbos_fb(inp.new_input(""), lay)
+  expect frame.commands[2].op to be "draw_text"
+  expect frame.commands[2].text to be "x" + inp.spaces(7)
+  expect frame.commands[2].width to be 8
+  let long_color = inp.sanitize_layout({background: "#" + inp.spaces(5000), hint_color: "#aabbccdd"})
+  expect long_color.bg to be "#101418"
+  expect long_color.hint_color to be "#aabbccdd"
+end
+
+test "large history and malformed snapshots stay bounded"
+  import gui_widget_input as inp
+  let block = inp.spaces(1200) + "中"
+  let bad_snap = {text: "\u001b[31m" + block, caret: 1e308, anchor: -1e308}
+  let junk = [nothing, "bad", 42, {text: nothing, caret: "x", anchor: 1e308}]
+  let stack = junk
+  let i = 0
+  while i < 150
+    set stack to push(stack, bad_snap)
+    set i to i + 1
+  end
+  let s = inp.clamp_state({text: block, multiline: yes, max_length: 2000, max_lines: 2, undo: stack, redo: stack, caret: 1e308})
+  expect (length of s.undo <= 100) to be yes
+  expect (length of s.redo <= 100) to be yes
+  expect s.caret to be text.grapheme_count(s.text)
+  let j = 0
+  while j < length of s.undo
+    expect is_record(s.undo[j]) to be yes
+    expect (text.grapheme_count(s.undo[j].text) <= 2000) to be yes
+    expect (contains(s.undo[j].text, "\u001b") is no) to be yes
+    expect (s.undo[j].caret >= 0 and s.undo[j].caret <= text.grapheme_count(s.undo[j].text)) to be yes
+    set j to j + 1
+  end
+  expect (length of text.split(inp.newline(s).text, "\n") <= 2) to be yes
+end
+
+test "adversarial fuzz preserves invariants and undo redo round trip"
+  import gui_widget_input as inp
+  let seeds = [inp.with_limits(inp.new_multi_line("中🙂"), 12, 3), inp.with_max_length(inp.new_input("a\tb"), 20), inp.with_max_length(inp.new_input(""), 0)]
+  let pieces = ["\u001b[2J", "\u202e", "\u0000", "\u007f", "\u009b", "\t", "\n", "中", "🙂", "👨‍👩‍👧‍👦", "e\u0301", "x"]
+  let r = 7919
+  let k = 0
+  while k < length of seeds
+    let s = seeds[k]
+    let i = 0
+    while i < 60
+      set r to (r * 1103515245 + 12345) % 2147483648
+      let op = r % 12
+      let piece = pieces[r % length of pieces]
+      if op == 0 then
+        set s to inp.insert_text(s, piece)
+      end
+      if op == 1 then
+        set s to inp.paste(s, piece)
+      end
+      if op == 2 then
+        set s to inp.delete_forward(s)
+      end
+      if op == 3 then
+        set s to inp.backspace(s)
+      end
+      if op == 4 then
+        set s to inp.move_caret(s, r)
+      end
+      if op == 5 then
+        set s to inp.select(s, r, 0 - r)
+      end
+      if op == 6 then
+        set s to inp.extend_right(s)
+      end
+      if op == 7 then
+        set s to inp.undo(s)
+      end
+      if op == 8 then
+        set s to inp.redo(s)
+      end
+      if op == 9 then
+        set s to inp.newline(s)
+      end
+      if op == 10 then
+        set s to inp.replace_all(s, piece)
+      end
+      if op == 11 then
+        set s to inp.set_text(s, piece)
+      end
+      let n = text.grapheme_count(s.text)
+      expect (s.caret >= 0 and s.caret <= n) to be yes
+      if s.anchor is not nothing then
+        expect (s.anchor >= 0 and s.anchor <= n) to be yes
+      end
+      expect (n <= s.max_length) to be yes
+      expect (length of s.undo <= 100) to be yes
+      expect (length of s.redo <= 100) to be yes
+      expect (contains(s.text, "\u001b") is no) to be yes
+      expect (contains(s.text, "\u202e") is no) to be yes
+      if s.multiline then
+        expect (length of text.split(s.text, "\n") <= s.max_lines) to be yes
+      else
+        expect (contains(s.text, "\n") is no) to be yes
+      end
+      let rows = inp.tui_rows(s, 5, 2)
+      let q = 0
+      while q < length of rows
+        expect inp.text_width(rows[q]) to be 5
+        set q to q + 1
+      end
+      let fr = inp.render_wasm(s, {width: 5, height: 2, padding: 0, hint: "中\u001b[31m"})
+      let m = 0
+      while m < length of fr.commands
+        let c = fr.commands[m]
+        if c.op == "draw_text" then
+          expect (contains(c.text, "\u001b") is no) to be yes
+          expect (c.x >= 0 and c.x + c.width <= 5) to be yes
+        end
+        set m to m + 1
+      end
+      set i to i + 1
+    end
+    set k to k + 1
+  end
+  let base = inp.new_multi_line("中🙂a")
+  let e1 = inp.insert_text(base, "\n中")
+  let u1 = inp.undo(e1)
+  expect u1.text to be base.text
+  expect u1.caret to be base.caret
+  let r1 = inp.redo(u1)
+  expect r1.text to be e1.text
+  expect r1.caret to be e1.caret
+end
+
+test "history scan budget bounds repeated oversized snapshots"
+  import gui_widget_input as inp
+  let block = inp.spaces(4096)
+  set block to block + block
+  set block to block + block
+  let stack = []
+  let i = 0
+  while i < 100
+    set stack to push(stack, {text: block, caret: 1e308, anchor: -1e308})
+    set i to i + 1
+  end
+  let s = inp.clamp_state({text: "abc", multiline: yes, max_length: 8, max_lines: 2, caret: 1e308, anchor: -5, undo: stack, redo: stack})
+  expect s.text to be "abc"
+  expect (length of s.undo > 0) to be yes
+  expect (length of s.undo <= 100) to be yes
+  expect (length of s.redo > 0) to be yes
+  expect (length of s.redo <= 100) to be yes
+  let j = 0
+  while j < length of s.undo
+    let snap = s.undo[j]
+    expect is_record(snap) to be yes
+    expect (text.grapheme_count(snap.text) <= 8) to be yes
+    expect (snap.caret >= 0 and snap.caret <= 8) to be yes
+    expect (snap.anchor >= 0 and snap.anchor <= 8) to be yes
+    set j to j + 1
+  end
+  let edited = inp.insert_text(s, "z")
+  expect (text.grapheme_count(edited.text) <= 8) to be yes
+  expect (length of edited.undo <= 100) to be yes
+  let limited = inp.with_limits(s, 4, 1)
+  expect (text.grapheme_count(limited.text) <= 4) to be yes
+  expect limited.max_length to be 4
+  expect limited.max_lines to be 1
+  expect (length of limited.undo <= 100) to be yes
+  expect (length of limited.redo <= 100) to be yes
+end
+
+test "non-text coercion is bounded before truncation"
+  import gui_widget_input as inp
+  let big = inp.spaces(4096)
+  set big to big + big
+  set big to big + big
+  set big to big + big
+  set big to big + big
+  set big to big + big
+  let huge_list = [big, big, big]
+  let coerced = inp.safe_text(huge_list)
+  expect (length of coerced <= 100000) to be yes
+  expect (length of coerced > 0) to be yes
+  let from_list = inp.new_input(huge_list)
+  expect (text.grapheme_count(from_list.text) <= from_list.max_length) to be yes
+  expect from_list.max_length to be 4096
+  let huge_record = {a: {b: huge_list}}
+  let coerced_record = inp.safe_text(huge_record)
+  expect (length of coerced_record <= 100000) to be yes
+  expect (length of coerced_record > 0) to be yes
+  let deep = "x"
+  let i = 0
+  while i < 12
+    set deep to [deep]
+    set i to i + 1
+  end
+  let coerced_deep = inp.safe_text(deep)
+  expect (length of coerced_deep > 0) to be yes
+  expect (length of coerced_deep <= 100000) to be yes
+  expect (contains(coerced_deep, "...") is yes) to be yes
+  let num_text = inp.safe_text(12345)
+  expect num_text to be "12345"
+  let flag = inp.safe_text(yes)
+  expect flag to be "yes"
+end
+
+test "strict layout colors, zero-limit immutability and wide clipping edges"
+  import gui_widget_input as inp
+  let lay = inp.sanitize_layout({background: "#abc", text_color: "#abcd", selection_background: "#a1B2c3", selection_text_color: "#a1b2c3d4", caret_color: "#1234567", hint_color: "#12g456", hint: "#ff0000"})
+  expect lay.bg to be "#abc"
+  expect lay.fg to be "#abcd"
+  expect lay.selection_bg to be "#a1B2c3"
+  expect lay.selection_fg to be "#a1b2c3d4"
+  expect lay.caret_color to be "#ffffff"
+  expect lay.hint_color to be "#6b7280"
+  expect lay.hint to be "#ff0000"
+  let bad = inp.sanitize_layout({background: "#abc\u0000", text_color: "#abc\u202e", selection_background: " #abc", selection_text_color: "#abc ", caret_color: "#abc\n", hint_color: "#abc\t"})
+  expect bad.bg to be "#101418"
+  expect bad.fg to be "#e6edf3"
+  expect bad.selection_bg to be "#2b6cb0"
+  expect bad.selection_fg to be "#ffffff"
+  expect bad.caret_color to be "#ffffff"
+  expect bad.hint_color to be "#6b7280"
+  let zero = inp.with_limits(inp.new_multi_line("中a\n🙂b"), 0, 3)
+  expect zero.max_length to be 0
+  expect zero.max_lines to be 3
+  expect zero.text to be ""
+  expect zero.caret to be 0
+  expect inp.paste(zero, "中\n🙂").text to be ""
+  expect inp.newline(zero).text to be ""
+  expect inp.select_all(zero).text to be ""
+  expect inp.select_all(zero).caret to be 0
+  expect (inp.has_selection(inp.select_all(zero)) is no) to be yes
+  let cut_zero = inp.cut(inp.select_all(zero))
+  expect cut_zero.text to be ""
+  expect cut_zero.state.text to be ""
+  let undo_zero = inp.undo(inp.insert_text(zero, "x"))
+  expect undo_zero.text to be ""
+  expect inp.line_count(zero) to be 1
+  expect inp.tui_rows(zero, 4, 1) to be ["    "]
+  let wide = inp.new_input("中中")
+  let partial = inp.render_rbos_fb(wide, {width: 3, height: 1, padding: 0})
+  let i = 0
+  while i < length of partial.commands
+    let cmd = partial.commands[i]
+    if cmd.op == "draw_text" then
+      expect (cmd.x >= 0) to be yes
+      expect (cmd.x + cmd.width <= 3) to be yes
+    end
+    set i to i + 1
+  end
+  let keycap = "1\uFE0F\u20E3"
+  expect inp.text_width(keycap) to be 2
+  expect inp.truncate_text(keycap + "z", 2) to be keycap
+  expect inp.fit_text(keycap, 4) to be keycap + "  "
+end
+
+test "direct edit_text with coercible history stays bounded"
+  import gui_widget_input as inp
+  let huge = inp.spaces(4096)
+  set huge to huge + huge
+  set huge to huge + huge
+  set huge to huge + huge
+  let coercible = [huge, huge, huge, huge]
+  let stack = [nothing, "junk", 42, {text: coercible, caret: 1e308, anchor: -1e308}]
+  let i = 0
+  while i < 100
+    set stack to push(stack, {text: coercible, caret: 1e308, anchor: -1e308})
+    set i to i + 1
+  end
+  let raw = {text: "ab", caret: 2, anchor: nothing, multiline: yes, max_length: 6, max_lines: 2, undo: stack, redo: stack}
+  let edited = inp.edit_text(raw, "中🙂", 2, nothing)
+  expect edited.text to be "中🙂"
+  expect edited.caret to be 2
+  expect (length of edited.undo <= 100) to be yes
+  expect (length of edited.redo <= 100) to be yes
+  let safe = inp.clamp_state(edited)
+  let j = 0
+  let total = 0
+  while j < length of safe.undo
+    let snap = safe.undo[j]
+    expect is_record(snap) to be yes
+    let n = text.grapheme_count(snap.text)
+    expect (n <= 6) to be yes
+    expect (snap.caret >= 0 and snap.caret <= n) to be yes
+    if snap.anchor is not nothing then
+      expect (snap.anchor >= 0 and snap.anchor <= n) to be yes
+    end
+    expect (contains(snap.text, "\u001b") is no) to be yes
+    set total to total + n
+    set j to j + 1
+  end
+  expect (total <= 100000) to be yes
+  let undone = inp.undo(safe)
+  expect (text.grapheme_count(undone.text) <= 6) to be yes
+  expect (undone.caret >= 0 and undone.caret <= text.grapheme_count(undone.text)) to be yes
+end
+
+test "frame commands enforce strict hex colors and control-free text under fuzz"
+  import gui_widget_input as inp
+  let hex = "0123456789abcdefABCDEF"
+  let evil = "\u001b]52;c;c2VjcmV0\u0007\u001b[31m中\u202e\u2066\u0000\u009b31m\u2028\u2029\u007f🙂\t"
+  let layouts = [
+    {width: 8, height: 2, padding: 0, hint: evil, background: "#fff;evil\n", text_color: "#abc", selection_background: "#12345678", selection_text_color: "rgb(1,2,3)", caret_color: "#12", hint_color: "#abcdef"},
+    {width: 5, height: 2, padding: 0, hint: "中🙂\u001b[31m", background: "#00000000", text_color: "#abcde", selection_background: "#aBcD", selection_text_color: "#f00", caret_color: "#0f0", hint_color: "#00f"},
+    {width: 3, height: 1, padding: 2, hint: evil, background: "\u001b[31m", text_color: "#gggggg", selection_background: "#123", selection_text_color: "#12345", caret_color: "#1234567", hint_color: "#123456789"}
+  ]
+  let seeds = [inp.new_input(""), inp.with_limits(inp.new_multi_line("中🙂"), 14, 3)]
+  let pieces = [evil, "中", "🙂", "e\u0301", "👨‍👩‍👧‍👦", "\n", "\t", "x"]
+  let r = 104729
+  let k = 0
+  while k < length of seeds
+    let s = seeds[k]
+    let i = 0
+    while i < 25
+      set r to (r * 1103515245 + 12345) % 2147483648
+      let op = r % 6
+      let piece = pieces[r % length of pieces]
+      if op == 0 then
+        set s to inp.insert_text(s, piece)
+      end
+      if op == 1 then
+        set s to inp.paste(s, piece)
+      end
+      if op == 2 then
+        set s to inp.backspace(s)
+      end
+      if op == 3 then
+        set s to inp.delete_forward(s)
+      end
+      if op == 4 then
+        set s to inp.select(s, r, r - 3)
+      end
+      if op == 5 then
+        set s to inp.set_text(s, piece)
+      end
+      let lay = layouts[r % length of layouts]
+      let frame = inp.render_wasm(s, lay)
+      let m = 0
+      while m < length of frame.commands
+        let cmd = frame.commands[m]
+        if cmd.op == "draw_text" or cmd.op == "fill_rect" then
+          let col = cmd.color
+          expect (length of bytes.from_text(col) <= 9) to be yes
+          expect (text.slice(col, 0, 1)) to be "#"
+          let c = 1
+          while c < text.grapheme_count(col)
+            expect (contains(hex, text.slice(col, c, 1)) is yes) to be yes
+            set c to c + 1
+          end
+        end
+        if cmd.op == "draw_text" then
+          let bs = bytes.from_text(cmd.text)
+          let b = 0
+          while b < length of bs
+            expect (bs[b] >= 32 and bs[b] != 127) to be yes
+            set b to b + 1
+          end
+          expect (contains(cmd.text, "\u001b") is no) to be yes
+          expect (contains(cmd.text, "\u202e") is no) to be yes
+          expect (contains(cmd.text, "\u009b") is no) to be yes
+          expect (cmd.x >= 0 and cmd.x + cmd.width <= lay.width) to be yes
+          expect (cmd.width <= lay.width) to be yes
+        end
+        set m to m + 1
+      end
+      let rows = inp.tui_rows(s, 4, 2)
+      let q = 0
+      while q < length of rows
+        expect inp.text_width(rows[q]) to be 4
+        expect (contains(rows[q], "\u001b") is no) to be yes
+        expect (contains(rows[q], "\u202e") is no) to be yes
+        set q to q + 1
+      end
+      set i to i + 1
+    end
+    set k to k + 1
+  end
+end
+
+test "maximum viewport and hint remain bounded"
+  import gui_widget_input as inp
+  let empty = inp.new_input("")
+  let frame = inp.render_rbos_fb(empty, {width: 4096, height: 1000, padding: 0, hint: "中" + inp.spaces(4095)})
+  expect frame.width to be 4096
+  expect frame.height to be 1000
+  expect (length of frame.commands <= 8) to be yes
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect (cmd.x >= 0 and cmd.x + cmd.width <= 4096) to be yes
+      expect inp.text_width(cmd.text) to be cmd.width
+    end
+    set i to i + 1
+  end
+  let full = inp.new_multi_line("中🙂")
+  let big = inp.render_wasm(full, {width: 4096, height: 1000, padding: 64})
+  expect big.width to be 4096
+  expect big.height to be 1000
+  expect (length of big.commands <= 8) to be yes
+  expect inp.spaces(4096) to be inp.spaces(1e308)
+end
+
+test "bounded huge snapshots and zero-limit mutations stay read-only"
+  import gui_widget_input as inp
+  let huge = inp.spaces(4096)
+  let d = 0
+  while d < 6
+    set huge to huge + huge
+    set d to d + 1
+  end
+  let stack = [nothing, "bad", 42, {text: 123, caret: 99, anchor: -5}]
+  let j = 0
+  while j < 20
+    set stack to push(stack, {text: huge, caret: 1e308, anchor: -1e308})
+    set j to j + 1
+  end
+  let s = inp.clamp_state({text: "ab\ncd", multiline: yes, max_length: 8, max_lines: 2, caret: 1e308, anchor: 1e308, undo: stack, redo: stack})
+  expect s.text to be "ab\ncd"
+  expect s.caret to be 5
+  expect (s.anchor is nothing) to be yes
+  expect (length of s.undo > 0) to be yes
+  expect (length of s.undo <= 100) to be yes
+  let k = 0
+  while k < length of s.undo
+    let snap = s.undo[k]
+    expect is_record(snap) to be yes
+    expect (text.grapheme_count(snap.text) <= 8) to be yes
+    expect (snap.caret >= 0 and snap.caret <= text.grapheme_count(snap.text)) to be yes
+    expect (snap.anchor is nothing or (snap.anchor >= 0 and snap.anchor <= text.grapheme_count(snap.text))) to be yes
+    set k to k + 1
+  end
+  let zero = inp.with_max_length(inp.new_multi_line("中🙂\nab"), 0)
+  expect zero.max_length to be 0
+  expect zero.text to be ""
+  expect zero.caret to be 0
+  expect (zero.anchor is nothing) to be yes
+  expect inp.insert_text(zero, "中\n🙂").text to be ""
+  expect inp.paste(zero, "a\u001b[31m\nb").text to be ""
+  expect inp.newline(zero).text to be ""
+  expect inp.backspace(zero).text to be ""
+  expect inp.delete_forward(zero).text to be ""
+  expect inp.set_text(zero, "abc").text to be ""
+  expect inp.load_text(zero, "abc").text to be ""
+  expect inp.replace_all(zero, "abc").text to be ""
+  expect inp.undo(zero).text to be ""
+  expect inp.redo(zero).text to be ""
+  let direct = inp.edit_text(zero, "abc", 3, 0)
+  expect direct.text to be ""
+  expect direct.caret to be 0
+  expect (direct.anchor is nothing) to be yes
+  let clamped_zero = inp.clamp_state({text: "中🙂", max_length: 0, multiline: yes, undo: [{text: "long\n中", caret: 99, anchor: -1}], redo: [{text: "long", caret: 1e308, anchor: 1e308}]})
+  expect clamped_zero.text to be ""
+  expect clamped_zero.caret to be 0
+  expect (length of clamped_zero.undo) to be 1
+  expect clamped_zero.undo[0].text to be ""
+  expect clamped_zero.undo[0].caret to be 0
+  expect (clamped_zero.undo[0].anchor is nothing) to be yes
+  expect (length of clamped_zero.redo) to be 1
+  expect clamped_zero.redo[0].text to be ""
+  let neg = inp.with_max_length(inp.new_multi_line("abc"), -7)
+  expect neg.max_length to be 0
+  expect neg.text to be ""
+  let one_line = inp.with_max_lines(inp.new_multi_line("abc"), 0)
+  expect one_line.max_lines to be 1
+  expect one_line.text to be "abc"
+end
+
+test "display cluster geometry and ingress control edge cases"
+  import gui_widget_input as inp
+  expect inp.sanitize_line("a\uFEFFb\uFFF9c\u206Ad\u206Fe") to be "abcde"
+  expect inp.text_width("\uFEFF中") to be 2
+  expect inp.text_width("a\u200Bb") to be 2
+  expect inp.truncate_text("e\u0301中", 1) to be "e\u0301"
+  expect inp.truncate_text("e\u0301中", 2) to be "e\u0301"
+  expect inp.truncate_text("e\u0301中", 3) to be "e\u0301中"
+  let keycap = "1\uFE0F\u20E3"
+  expect inp.truncate_text(keycap + "z", 1) to be ""
+  expect inp.truncate_text(keycap + "z", 2) to be keycap
+  let family = "👨‍👩‍👧‍👦"
+  expect inp.truncate_text(family + "a", 2) to be family
+  expect inp.text_width(inp.fit_text("e\u0301中", 4)) to be 4
+  let tricky = inp.new_input("e\u0301" + keycap + family + "中a")
+  let rows = inp.tui_rows(tricky, 5, 1)
+  expect inp.text_width(rows[0]) to be 5
+  let frame = inp.render_wasm(tricky, {width: 5, height: 1, padding: 0})
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect inp.text_width(cmd.text) to be cmd.width
+      expect (cmd.x >= 0 and cmd.x + cmd.width <= 5) to be yes
+    end
+    set i to i + 1
+  end
+  let sel = inp.select(tricky, 1, 4)
+  expect inp.selected_text(sel) to be keycap + family + "中"
+  let sf = inp.render_rbos_fb(sel, {width: 5, height: 1, padding: 0})
+  let j = 0
+  while j < length of sf.commands
+    let c = sf.commands[j]
+    if c.op == "draw_text" then
+      expect inp.text_width(c.text) to be c.width
+      expect (c.x >= 0 and c.x + c.width <= 5) to be yes
+    end
+    set j to j + 1
+  end
+end
+
+test "strict byte-level layout colors and bounded wide hints"
+  import gui_widget_input as inp
+  let lay = inp.sanitize_layout({background: "#ABCdef12", text_color: "#A1b2C3d4", selection_background: "#abc\u00e9", selection_text_color: "#\uff11\uff12\uff13", caret_color: "#abc\u0000", hint_color: "#abcd ", hint: "#ff0000"})
+  expect lay.bg to be "#ABCdef12"
+  expect lay.fg to be "#A1b2C3d4"
+  expect lay.selection_bg to be "#2b6cb0"
+  expect lay.selection_fg to be "#ffffff"
+  expect lay.caret_color to be "#ffffff"
+  expect lay.hint_color to be "#6b7280"
+  expect lay.hint to be "#ff0000"
+  let wide_hint = "中"
+  let k = 0
+  while k < 13
+    set wide_hint to wide_hint + wide_hint
+    set k to k + 1
+  end
+  let clipped_lay = inp.sanitize_layout({width: 8, height: 1, padding: 0, hint: wide_hint})
+  expect (text.grapheme_count(clipped_lay.hint) <= 4096) to be yes
+  let frame = inp.render_rbos_fb(inp.new_input(""), clipped_lay)
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect (cmd.width <= 8) to be yes
+      expect inp.text_width(cmd.text) to be cmd.width
+      expect (cmd.x >= 0 and cmd.x + cmd.width <= 8) to be yes
+    end
+    set i to i + 1
+  end
+  let max_rows = inp.tui_rows(inp.new_input("中a"), 4096, 1000)
+  expect (length of max_rows) to be 1000
+  expect inp.text_width(max_rows[0]) to be 4096
+  expect inp.text_width(max_rows[999]) to be 4096
+end
+
+test "invisible format characters are stripped across ingress and rendering"
+  import gui_widget_input as inp
+  let invisible = "a\u00ad\u0600\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2\u180e\ufeff\ufff9\ufffbb"
+  let clean = "ab"
+  expect inp.sanitize_line(invisible) to be clean
+  expect inp.text_width(invisible) to be 2
+  expect inp.fit_text(invisible, 4) to be "ab  "
+  expect inp.new_input(invisible).text to be clean
+  expect inp.new_multi_line(invisible).text to be clean
+  expect inp.insert_text(inp.new_input("X"), invisible).text to be "Xab"
+  expect inp.paste(inp.new_input("X"), invisible).text to be "Xab"
+  expect inp.set_text(inp.new_input("X"), invisible).text to be clean
+  expect inp.load_text(inp.new_input("X"), invisible).text to be clean
+  expect inp.replace_all(inp.new_input("X"), invisible).text to be clean
+  expect inp.text_width("\u00ad中") to be 2
+  expect inp.text_width("中\u00ada") to be 3
+  expect inp.text_width("a\u200b\u200cb") to be 2
+  expect inp.text_width(inp.fit_text("a\u200b\u200cb", 4)) to be 4
+  let lay = inp.sanitize_layout({width: 6, height: 1, hint: invisible})
+  expect lay.hint to be clean
+  let rows = inp.tui_rows(inp.new_input(invisible), 6, 1)
+  expect inp.text_width(rows[0]) to be 6
+  expect (contains(rows[0], "\u00ad") is no) to be yes
+  expect (contains(rows[0], "\u0600") is no) to be yes
+  let frame = inp.render_rbos_fb(inp.new_input(""), {width: 6, height: 1, padding: 0, hint: invisible})
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect (contains(cmd.text, "\u00ad") is no) to be yes
+      expect (contains(cmd.text, "\u061c") is no) to be yes
+      expect inp.text_width(cmd.text) to be cmd.width
+      expect (cmd.x >= 0 and cmd.x + cmd.width <= 6) to be yes
+    end
+    set i to i + 1
+  end
+end
+
+test "caret and position conversions round trip across mixed display cells"
+  import gui_widget_input as inp
+  let body = "a中e\u0301🙂👨‍👩‍👧‍👦z\n中🙂x"
+  let base = inp.new_multi_line(body)
+  let n = text.grapheme_count(base.text)
+  let i = 0
+  while i <= n
+    let moved = inp.move_caret(base, i)
+    expect moved.caret to be i
+    let pos = inp.caret_position(moved)
+    expect inp.position_to_index(moved, pos.line, pos.column) to be i
+    let view = inp.tui_view(moved, 6, 3)
+    expect (view.caret_row >= 0 and view.caret_row < 3) to be yes
+    expect (view.caret_col >= 0 and view.caret_col < 6) to be yes
+    expect (inp.position_to_index(moved, pos.line, pos.column + 1) <= n) to be yes
+    set i to i + 1
+  end
+  expect inp.position_to_index(inp.new_input("e\u0301中🙂"), 0, 0) to be 0
+  expect inp.position_to_index(inp.new_input("e\u0301中🙂"), 0, 1) to be 1
+  expect inp.position_to_index(inp.new_input("e\u0301中🙂"), 0, 2) to be 1
+  expect inp.position_to_index(inp.new_input("e\u0301中🙂"), 0, 3) to be 2
+  expect inp.position_to_index(inp.new_input("e\u0301中🙂"), 0, 4) to be 2
+  expect inp.position_to_index(inp.new_input("e\u0301中🙂"), 0, 5) to be 3
+end
+
+test "zero max_length holds read-only invariants across every mutation"
+  import gui_widget_input as inp
+  let zero = inp.with_max_length(inp.new_multi_line("中🙂\nab"), 0)
+  expect zero.max_length to be 0
+  expect zero.text to be ""
+  expect zero.caret to be 0
+  expect (zero.anchor is nothing) to be yes
+  expect (inp.has_selection(zero) is no) to be yes
+  expect inp.copy(zero) to be ""
+  let a = inp.select_all(zero)
+  expect (a.text == "" and a.caret == 0 and a.anchor is nothing) to be yes
+  expect inp.selected_text(a) to be ""
+  expect inp.cut(a).text to be ""
+  expect inp.cut(a).state.text to be ""
+  expect inp.delete_selection(a).text to be ""
+  expect inp.insert_text(a, "中🙂").text to be ""
+  expect inp.paste(a, "abc").text to be ""
+  expect inp.newline(a).text to be ""
+  expect inp.backspace(a).text to be ""
+  expect inp.delete_forward(a).text to be ""
+  expect inp.set_text(zero, "abc").text to be ""
+  expect inp.load_text(zero, "abc").text to be ""
+  expect inp.replace_all(zero, "abc").text to be ""
+  expect inp.edit_text(zero, "abc", 3, 0).text to be ""
+  expect inp.extend_right(zero).caret to be 0
+  expect inp.with_limits(zero, 0, 0).max_length to be 0
+  expect inp.with_max_lines(zero, 0).text to be ""
+  expect inp.with_multiline(zero, yes).text to be ""
+  expect inp.clear_history(zero).text to be ""
+  expect inp.undo(zero).text to be ""
+  expect inp.redo(zero).text to be ""
+  expect (inp.can_undo(zero) is no) to be yes
+  expect (inp.can_redo(zero) is no) to be yes
+end
+
+test "adversarial layout numerics and non-text hints stay strictly bounded"
+  import gui_widget_input as inp
+  let nested = {a: [1, "x", {b: "\u001b[31m中"}], c: inp.spaces(9000)}
+  let lay = inp.sanitize_layout({x: 1e308, y: -1e308, width: 1e308, height: 1e308, padding: -99, cursor_width: 1e308, show_caret: "bad", show_selection: 42, hint: nested, background: "#12345\n", text_color: "#ffffff\u0000", selection_background: "#abc", selection_text_color: "#12345678", caret_color: "#123456789", hint_color: "#0000"})
+  expect lay.x to be 1000000
+  expect lay.y to be -1000000
+  expect lay.width to be 4096
+  expect lay.height to be 1000
+  expect lay.padding to be 0
+  expect lay.cursor_width to be 16
+  expect lay.show_caret to be yes
+  expect lay.show_selection to be yes
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#e6edf3"
+  expect lay.selection_bg to be "#abc"
+  expect lay.selection_fg to be "#12345678"
+  expect lay.caret_color to be "#ffffff"
+  expect lay.hint_color to be "#0000"
+  expect (text.grapheme_count(lay.hint) <= 4096) to be yes
+  expect (contains(lay.hint, "\u001b") is no) to be yes
+  expect (contains(lay.hint, "\u0000") is no) to be yes
+  let frame = inp.render_wasm(inp.new_multi_line("中🙂"), lay)
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect inp.text_width(cmd.text) to be cmd.width
+      expect (cmd.x >= -1000000 and cmd.x + cmd.width <= 1004096) to be yes
+      expect (contains(cmd.text, "\u001b") is no) to be yes
+    end
+    if cmd.op == "fill_rect" then
+      expect (cmd.x >= -1000000 and cmd.x + cmd.width <= 1004096) to be yes
+    end
+    set i to i + 1
+  end
+end
+
+test "max history corpus remains bounded under clamping and editing"
+  import gui_widget_input as inp
+  let block = inp.spaces(500) + "中🙂"
+  let stack = []
+  let i = 0
+  while i < 140
+    set stack to push(stack, {text: block, caret: 100000, anchor: -1})
+    set i to i + 1
+  end
+  let s = inp.clamp_state({text: "start", multiline: yes, max_length: 100000, max_lines: 1000, caret: 100000, anchor: 100000, undo: stack, redo: stack})
+  expect (length of s.undo <= 100) to be yes
+  expect (length of s.redo <= 100) to be yes
+  expect s.caret to be 5
+  expect (s.anchor is nothing) to be yes
+  let total = 0
+  let j = 0
+  while j < length of s.undo
+    let snap = s.undo[j]
+    set total to total + text.grapheme_count(snap.text)
+    expect (snap.caret >= 0 and snap.caret <= text.grapheme_count(snap.text)) to be yes
+    if snap.anchor is nothing then
+      expect yes to be yes
+    else
+      expect (snap.anchor >= 0 and snap.anchor <= text.grapheme_count(snap.text)) to be yes
+    end
+    set j to j + 1
+  end
+  expect (total <= 100000) to be yes
+  let edited = inp.insert_text(s, "!")
+  expect edited.text to be "start!"
+  expect (length of edited.undo <= 100) to be yes
+  let restored = inp.undo(edited)
+  expect restored.text to be "start"
+  let again = inp.redo(restored)
+  expect again.text to be "start!"
+end
+
+test "max history corpus of 100 large snapshots clamps in bounded work"
+  import gui_widget_input as inp
+  let block = inp.spaces(4096)
+  let d = 0
+  while d < 5
+    set block to block + block
+    set d to d + 1
+  end
+  expect text.grapheme_count(block) to be 131072
+  let stack = []
+  let i = 0
+  while i < 100
+    set stack to push(stack, {text: block, caret: 1e308, anchor: -1e308})
+    set i to i + 1
+  end
+  let s = inp.clamp_state({text: "ok", multiline: yes, max_length: 100000, max_lines: 1000, caret: 99, anchor: 99, undo: stack, redo: stack})
+  expect s.text to be "ok"
+  expect s.caret to be 2
+  expect (s.anchor is nothing) to be yes
+  expect (length of s.undo >= 1) to be yes
+  expect (length of s.undo <= 100) to be yes
+  expect (length of s.redo >= 1) to be yes
+  expect (length of s.redo <= 100) to be yes
+  let total = 0
+  let j = 0
+  while j < length of s.undo
+    let snap = s.undo[j]
+    expect is_record(snap) to be yes
+    let n = text.grapheme_count(snap.text)
+    expect (n <= 100000) to be yes
+    expect (snap.caret >= 0 and snap.caret <= n) to be yes
+    expect (snap.anchor is nothing or (snap.anchor >= 0 and snap.anchor <= n)) to be yes
+    set total to total + n
+    set j to j + 1
+  end
+  expect (total <= 100000) to be yes
+  let edited = inp.edit_text(s, "中🙂", 2, 0)
+  expect edited.text to be "中🙂"
+  expect (length of edited.undo <= 100) to be yes
+  expect (length of edited.redo) to be 0
+end
+
+test "deep branching non-text coercion with empty reprs stays bounded"
+  import gui_widget_input as inp
+  let leaf = to(x)
+    give x
+  end
+  let branch = []
+  let i = 0
+  while i < 32
+    set branch to push(branch, leaf)
+    set i to i + 1
+  end
+  let nested = branch
+  let d = 0
+  while d < 8
+    set nested to [nested, nested, nested, nested, nested, nested, nested, nested]
+    set d to d + 1
+  end
+  let coerced = inp.safe_text(nested)
+  expect (length of coerced <= 100000) to be yes
+  expect (contains(coerced, "...") is yes) to be yes
+  let rec_out = inp.safe_text({a: nested, b: nested, c: nested})
+  expect (length of rec_out <= 100000) to be yes
+  expect (contains(rec_out, "...") is yes) to be yes
+  let as_input = inp.new_multi_line(nested)
+  expect (text.grapheme_count(as_input.text) <= as_input.max_length) to be yes
+  expect (text.grapheme_count(as_input.text) <= 4096) to be yes
+end
+
+test "in-range history snapshots are sanitized before undo or redo restores them"
+  import gui_widget_input as inp
+  let evil = "a\u001b[31m\u202e\u0007\nb\rc"
+  let state = inp.clamp_state({
+    text: "safe\nbody",
+    multiline: yes,
+    max_length: 50,
+    max_lines: 3,
+    caret: 2,
+    anchor: nothing,
+    undo: [
+      {text: evil, caret: 1, anchor: 0},
+      {text: "tab\tok", caret: 6, anchor: nothing}
+    ],
+    redo: [
+      {text: "\u0000x\r\ny", caret: 99, anchor: -5}
+    ]
+  })
+  expect (length of state.undo) to be 2
+  expect (length of state.redo) to be 1
+  let u0 = state.undo[0]
+  expect u0.text to be "a[31m\nb\nc"
+  expect (contains(u0.text, "\u001b") is no) to be yes
+  expect (contains(u0.text, "\u202e") is no) to be yes
+  expect (contains(u0.text, "\r") is no) to be yes
+  expect (u0.caret >= 0 and u0.caret <= text.grapheme_count(u0.text)) to be yes
+  expect (u0.anchor is nothing or (u0.anchor >= 0 and u0.anchor <= text.grapheme_count(u0.text))) to be yes
+  let u1 = state.undo[1]
+  expect u1.text to be "tab\tok"
+  let r0 = state.redo[0]
+  expect r0.text to be "x\ny"
+  expect (contains(r0.text, "\r") is no) to be yes
+  expect (contains(r0.text, "\u0000") is no) to be yes
+  expect (r0.caret >= 0 and r0.caret <= text.grapheme_count(r0.text)) to be yes
+  let restored = inp.undo(state)
+  expect restored.text to be "tab\tok"
+  expect (inp.text_value(restored) == "tab\tok") to be yes
+  let again = inp.undo(inp.undo(state))
+  expect again.text to be "a[31m\nb\nc"
+  expect (contains(again.text, "\u001b") is no) to be yes
+  expect (contains(again.text, "\u202e") is no) to be yes
+  let redo_one = inp.redo(state)
+  expect redo_one.text to be "x\ny"
+  expect (contains(redo_one.text, "\r") is no) to be yes
+  let single = inp.clamp_state({text: "ok", max_length: 20, undo: [{text: "x\ry\u001b[31m", caret: 1, anchor: nothing}]})
+  expect single.undo[0].text to be "x y[31m"
+  expect (contains(single.undo[0].text, "\r") is no) to be yes
+  expect (contains(single.undo[0].text, "\u001b") is no) to be yes
+  expect inp.undo(single).text to be "x y[31m"
+end
+
+test "oversized hostile history snapshots are dropped without blocking edits"
+  import gui_widget_input as inp
+  let block = inp.spaces(5000)
+  let d = 0
+  while d < 3
+    set block to block + block
+    set d to d + 1
+  end
+  expect (text.grapheme_count(block) > 20000) to be yes
+  let stack = []
+  let i = 0
+  while i < 100
+    set stack to push(stack, {text: block, caret: 1e308, anchor: -1e308})
+    set i to i + 1
+  end
+  let s = inp.clamp_state({text: "ok", caret: 2, max_length: 100, undo: stack, redo: stack})
+  expect s.text to be "ok"
+  expect (length of s.undo <= 100) to be yes
+  expect (length of s.redo <= 100) to be yes
+  let j = 0
+  while j < length of s.undo
+    expect (text.grapheme_count(s.undo[j].text) <= 100) to be yes
+    set j to j + 1
+  end
+  let edited = inp.insert_text(s, "!")
+  expect edited.text to be "ok!"
+  expect edited.caret to be 3
+  expect (text.grapheme_count(edited.text) <= 100) to be yes
+  let undone = inp.undo(edited)
+  expect (text.grapheme_count(undone.text) <= 100) to be yes
+
+  let bad_stack = []
+  let k = 0
+  while k < 20
+    set bad_stack to push(bad_stack, {text: [block, block], caret: "x", anchor: "y"})
+    set k to k + 1
+  end
+  let s2 = inp.clamp_state({text: "hi", caret: 2, max_length: 20, undo: bad_stack, redo: bad_stack})
+  expect s2.text to be "hi"
+  let e2 = inp.insert_text(s2, "!")
+  expect e2.text to be "hi!"
+end
+
+test "history snapshots with control chars are sanitized even when in range"
+  import gui_widget_input as inp
+  let s = inp.clamp_state({text: "ok", max_length: 50, undo: [{text: "a\u0007b\u202ec", caret: 1, anchor: nothing}]})
+  expect (length of s.undo) to be 1
+  expect s.undo[0].text to be "abc"
+  expect inp.undo(s).text to be "abc"
+end
+
+test "edit operations avoid redundant history re-clamp on clean state"
+  import gui_widget_input as inp
+  let s = inp.new_input("")
+  let i = 0
+  while i < 20
+    set s to inp.insert_text(s, "a")
+    set i to i + 1
+  end
+  expect s.text to be "aaaaaaaaaaaaaaaaaaaa"
+  expect inp.undo_depth(s) to be 20
+  let u = s
+  let j = 0
+  while j < 5
+    set u to inp.undo(u)
+    set j to j + 1
+  end
+  expect u.text to be "aaaaaaaaaaaaaaa"
+  expect inp.redo_depth(u) to be 5
+  let r = inp.redo(u)
+  expect r.text to be "aaaaaaaaaaaaaaaa"
+end
+
+test "direct raw history is validated before edits and undo redo restore"
+  import gui_widget_input as inp
+  let raw = {text: "ok", caret: 2, anchor: nothing, multiline: no, max_length: 50, max_lines: 1, undo: [{text: "a\u001b[31m\u202eb", caret: 999, anchor: -5}], redo: [{text: "x\ry\tz", caret: 1e308, anchor: 1e308}]}
+  let u = inp.undo(raw)
+  expect u.text to be "a[31mb"
+  expect (contains(u.text, "\u001b") is no) to be yes
+  expect (contains(u.text, "\u202e") is no) to be yes
+  expect (u.caret >= 0 and u.caret <= text.grapheme_count(u.text)) to be yes
+  expect (u.anchor is nothing or (u.anchor >= 0 and u.anchor <= text.grapheme_count(u.text))) to be yes
+  let r = inp.redo(raw)
+  expect r.text to be "x y\tz"
+  expect (contains(r.text, "\r") is no) to be yes
+  expect r.caret to be 5
+  expect (r.anchor is nothing) to be yes
+  let edited = inp.insert_text(raw, "!")
+  expect edited.text to be "ok!"
+  let j = 0
+  while j < length of edited.undo
+    let snap = edited.undo[j]
+    expect (contains(snap.text, "\u001b") is no) to be yes
+    expect (text.grapheme_count(snap.text) <= 50) to be yes
+    expect (snap.caret >= 0 and snap.caret <= text.grapheme_count(snap.text)) to be yes
+    if snap.anchor is nothing then
+      expect yes to be yes
+    else
+      expect (snap.anchor >= 0 and snap.anchor <= text.grapheme_count(snap.text)) to be yes
+    end
+    set j to j + 1
+  end
+  let big = inp.spaces(200) + "中"
+  let raw_big = {text: "ok", caret: 2, anchor: nothing, multiline: no, max_length: 10, max_lines: 1, undo: [{text: big, caret: 500, anchor: 0}], redo: [{text: "bad\u001b\rz", caret: 99, anchor: -1}]}
+  let e2 = inp.insert_text(raw_big, "!")
+  expect e2.text to be "ok!"
+  let k = 0
+  while k < length of e2.undo
+    let snap2 = e2.undo[k]
+    expect (text.grapheme_count(snap2.text) <= 10) to be yes
+    expect (snap2.caret >= 0 and snap2.caret <= text.grapheme_count(snap2.text)) to be yes
+    if snap2.anchor is nothing then
+      expect yes to be yes
+    else
+      expect (snap2.anchor >= 0 and snap2.anchor <= text.grapheme_count(snap2.text)) to be yes
+    end
+    set k to k + 1
+  end
+  let redo2 = inp.redo(raw_big)
+  expect (text.grapheme_count(redo2.text) <= 10) to be yes
+  expect (contains(redo2.text, "\u001b") is no) to be yes
+  expect (redo2.caret >= 0 and redo2.caret <= text.grapheme_count(redo2.text)) to be yes
+end
+
+test "zero and tiny limits stay read-only across direct raw mutations"
+  import gui_widget_input as inp
+  let zero = {text: "abc", caret: 3, anchor: 0, multiline: yes, max_length: 0, max_lines: 3, undo: [{text: "x", caret: 9, anchor: 0}], redo: [{text: "y", caret: 9, anchor: 0}]}
+  expect inp.insert_text(zero, "中\n🙂").text to be ""
+  expect inp.paste(zero, "中\n🙂").text to be ""
+  expect inp.set_text(zero, "中").text to be ""
+  expect inp.replace_all(zero, "中").text to be ""
+  expect inp.edit_text(zero, "中", 1, 0).text to be ""
+  expect inp.undo(zero).text to be ""
+  expect inp.redo(zero).text to be ""
+  expect inp.backspace(zero).text to be ""
+  expect inp.delete_forward(zero).text to be ""
+  expect inp.newline(zero).text to be ""
+  expect inp.cut(inp.select_all(zero)).text to be ""
+  expect inp.tui_rows(zero, 4, 2) to be ["    ", "    "]
+  let tiny = inp.with_max_length(inp.new_input("中🙂"), 3)
+  expect tiny.text to be "中🙂"
+  expect inp.insert_text(tiny, "🙂a").text to be "中🙂🙂"
+  expect inp.insert_text(tiny, "z").text to be "中🙂z"
+  expect inp.insert_text(tiny, "q").text to be "中🙂q"
+  expect inp.text_width(tiny.text) to be 4
+end
+
+test "max_length zero is strict read-only and cannot be bypassed"
+  import gui_widget_input as inp
+  let s = inp.with_max_length(inp.new_input("abc"), 0)
+  expect s.max_length to be 0
+  expect s.text to be ""
+  expect s.caret to be 0
+  expect inp.insert_text(s, "x").text to be ""
+  expect inp.insert_text(s, "x").caret to be 0
+  expect inp.paste(s, "hello").text to be ""
+  expect inp.replace_all(s, "hello").text to be ""
+  expect inp.set_text(s, "hello").text to be ""
+  expect inp.load_text(s, "hello").text to be ""
+  let m = inp.with_max_length(inp.new_multi_line("a\nb"), 0)
+  expect m.text to be ""
+  expect inp.newline(m).text to be ""
+  let sel = inp.select(inp.with_max_length(inp.new_input(""), 0), 0, 0)
+  expect inp.insert_text(sel, "z").text to be ""
+  let cl = inp.clamp_state({text: "abc", caret: 2, anchor: 1, multiline: no, max_length: 0, max_lines: 1, undo: [], redo: []})
+  expect cl.text to be ""
+  expect cl.caret to be 0
+  expect (cl.anchor is nothing) to be yes
+end
+
+test "control chars ANSI and bidi are stripped from input"
+  import gui_widget_input as inp
+  let ansi = inp.new_input("a\u001b[31mb")
+  expect (contains(ansi.text, "\u001b") is no) to be yes
+  expect (contains(ansi.text, "a") is yes) to be yes
+  expect (contains(ansi.text, "b") is yes) to be yes
+  let c0 = inp.new_input("a\u0000\u0007\u001f b")
+  expect c0.text to be "a b"
+  let bidi = inp.new_input("A\u202eB\u202dC\u2066D\u200fE")
+  expect bidi.text to be "ABCDE"
+  let delc = inp.new_input("a\u007fb")
+  expect delc.text to be "ab"
+  let bom = inp.new_input("\ufeffhi")
+  expect bom.text to be "hi"
+  let multi = inp.new_multi_line("a\u0001b\nc\u202ed")
+  expect multi.text to be "ab\ncd"
+  let pasted = inp.insert_text(inp.new_input(""), "x\u001b[2Jy\nz")
+  expect (contains(pasted.text, "\u001b") is no) to be yes
+  expect (contains(pasted.text, "\n") is no) to be yes
+  let lay = inp.sanitize_layout({hint: "hi\u001b[31m\nthere"})
+  expect (contains(lay.hint, "\u001b") is no) to be yes
+  expect (contains(lay.hint, "\n") is no) to be yes
+end
+
+test "wide grapheme caret columns and viewport use display cells"
+  import gui_widget_input as inp
+  let s = inp.new_input("a中🙂b")
+  expect s.caret to be 4
+  let p0 = inp.caret_position(inp.move_caret(s, 0))
+  expect p0.column to be 0
+  let p1 = inp.caret_position(inp.move_caret(s, 1))
+  expect p1.column to be 1
+  let p2 = inp.caret_position(inp.move_caret(s, 2))
+  expect p2.column to be 3
+  let p3 = inp.caret_position(inp.move_caret(s, 3))
+  expect p3.column to be 5
+  let p4 = inp.caret_position(inp.move_caret(s, 4))
+  expect p4.column to be 6
+  expect inp.position_to_index(s, 0, 0) to be 0
+  expect inp.position_to_index(s, 0, 1) to be 1
+  expect inp.position_to_index(s, 0, 2) to be 1
+  expect inp.position_to_index(s, 0, 3) to be 2
+  expect inp.position_to_index(s, 0, 4) to be 2
+  expect inp.position_to_index(s, 0, 5) to be 3
+  expect inp.position_to_index(s, 0, 6) to be 4
+  let view = inp.tui_view(inp.move_caret(s, 2), 4, 1)
+  expect view.caret_col to be 3
+  expect view.caret_column to be 3
+  expect view.rows[0] to be "a中 "
+  let view2 = inp.tui_view(s, 4, 1)
+  expect view2.caret_col to be 3
+  expect view2.scroll_col to be 3
+  expect view2.rows[0] to be "🙂b "
+end
+
+test "render commands respect display cell widths for wide chars"
+  import gui_widget_input as inp
+  let s = inp.new_input("a中b")
+  let frame = inp.render_rbos_fb(s, {x: 0, y: 0, width: 10, height: 1, padding: 0})
+  // text is "a中b" width 4 cells
+  let cmds = frame.commands
+  expect cmds[2].op to be "draw_text"
+  expect cmds[2].text to be "a中b"
+  expect cmds[2].width to be 4
+  expect cmds[3].op to be "fill_rect"
+  expect cmds[3].x to be 4
+  expect cmds[3].width to be 1
+  let sel = inp.select(inp.new_input("a中b"), 1, 2)
+  let f2 = inp.render_rbos_fb(sel, {x: 0, y: 0, width: 10, height: 1, padding: 0})
+  // selection highlight should cover 2 cells for 中
+  expect f2.commands[2].op to be "fill_rect"
+  expect f2.commands[2].x to be 1
+  expect f2.commands[2].width to be 2
+end
+
+test "layout color sanitization rejects malformed values"
+  import gui_widget_input as inp
+  let bad = inp.sanitize_layout({background: "red", text_color: "#12", selection_background: "#gggggg", selection_text_color: "rgb(0,0,0)", caret_color: "#12345", hint_color: "#00000000\n", hint: "ok"})
+  expect bad.bg to be "#101418"
+  expect bad.fg to be "#e6edf3"
+  expect bad.selection_bg to be "#2b6cb0"
+  expect bad.selection_fg to be "#ffffff"
+  expect bad.caret_color to be "#ffffff"
+  expect bad.hint_color to be "#6b7280"
+  let ok = inp.sanitize_layout({background: "#abc", text_color: "#AABBCC", selection_background: "#abcd", selection_text_color: "#AABBCCDD", caret_color: "#fff", hint_color: "#000"})
+  expect ok.bg to be "#abc"
+  expect ok.fg to be "#AABBCC"
+  expect ok.selection_bg to be "#abcd"
+  expect ok.selection_fg to be "#AABBCCDD"
+  expect ok.caret_color to be "#fff"
+  expect ok.hint_color to be "#000"
+end
+
+test "malformed history snapshots are clamped safely"
+  import gui_widget_input as inp
+  let s = inp.clamp_state({text: "ok", caret: 2, anchor: nothing, multiline: no, max_length: 10, max_lines: 1, undo: [{text: "bad\u0001", caret: 3, anchor: 1}, "junk", {text: "x", caret: 99, anchor: 0}, {text: "y", caret: 0, anchor: nothing}], redo: [{text: "z\u202e", caret: 1, anchor: nothing}]})
+  expect s.text to be "ok"
+  expect s.caret to be 2
+  // unsafe/malformed history entries must not survive as unsafe; clamp_state should sanitize or drop
+  let u0 = s.undo[0]
+  expect (contains(u0.text, "\u0001")) to be no
+  expect (u0.caret >= 0) to be yes
+  expect (u0.caret <= inp.text_width(u0.text) + 10) to be yes
+  // ensure no crash and invariants hold
+  let undone = inp.undo(s)
+  expect (is_text(undone.text)) to be yes
+  expect (undone.caret >= 0) to be yes
+end
+
+test "history budget bounds oversized snapshots"
+  import gui_widget_input as inp
+  let big = ""
+  let i = 0
+  while i < 500
+    set big to big + "abcdefghij"
+    set i to i + 1
+  end
+  let undo_stack = []
+  let j = 0
+  while j < 120
+    set undo_stack to push(undo_stack, {text: big, caret: 5000, anchor: nothing})
+    set j to j + 1
+  end
+  let s = inp.clamp_state({text: "ok", caret: 2, anchor: nothing, multiline: no, max_length: 10000, max_lines: 1, undo: undo_stack, redo: []})
+  expect s.text to be "ok"
+  expect (length of s.undo) <= 100 to be yes
+  let total = 0
+  let k = 0
+  while k < length of s.undo
+    set total to total + (length of s.undo[k].text)
+    set k to k + 1
+  end
+  expect (total <= 110000) to be yes
+end
+
+test "state invariants hold after adversarial edits"
+  import gui_widget_input as inp
+  let s = inp.new_multi_line("")
+  set s to inp.with_limits(s, 20, 3)
+  let inputs = ["hello", "\n", "world", "\u0000", "\u202e", "🙂中", "\n\n\n", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]
+  let i = 0
+  while i < length of inputs
+    set s to inp.insert_text(s, inputs[i])
+    expect (is_text(inp.text_value(s))) to be yes
+    expect (inp.caret_value(s) >= 0) to be yes
+    expect (inp.caret_value(s) <= (length of text.graphemes(inp.text_value(s)))) to be yes
+    let a = inp.anchor_value(s)
+    if is_number(a) then
+      expect (a >= 0) to be yes
+      expect (a <= (length of text.graphemes(inp.text_value(s)))) to be yes
+      expect (a == inp.caret_value(s)) to be no
+    end
+    expect (inp.line_count(s) <= 3) to be yes
+    expect ((length of text.graphemes(inp.text_value(s))) <= 20) to be yes
+    set i to i + 1
+  end
+  let prev_state = s
+  let steps = 0
+  while inp.can_undo(prev_state) and steps < 50
+    set prev_state to inp.undo(prev_state)
+    expect (inp.caret_value(prev_state) >= 0) to be yes
+    expect (inp.caret_value(prev_state) <= (length of text.graphemes(inp.text_value(prev_state)))) to be yes
+    set steps to steps + 1
+  end
+  let next_state = prev_state
+  let steps2 = 0
+  while inp.can_redo(next_state) and steps2 < 50
+    set next_state to inp.redo(next_state)
+    expect (inp.caret_value(next_state) >= 0) to be yes
+    expect (inp.caret_value(next_state) <= (length of text.graphemes(inp.text_value(next_state)))) to be yes
+    set steps2 to steps2 + 1
+  end
+  expect inp.text_value(next_state) to be inp.text_value(s)
+end
+test "hardening NaN/Inf/nil and malformed API inputs"
+  import gui_widget_input as inp
+  let s = inp.new_input("hello")
+  let inf = 1e308
+  let ninf = 0 - inf
+  expect inp.move_caret(s, inf).caret to be 5
+  expect inp.move_caret(s, ninf).caret to be 0
+  expect inp.select(s, ninf, inf).caret to be 5
+  expect inp.select(s, ninf, inf).anchor to be 0
+  expect inp.select(s, "bad", "bad").caret to be 5
+  expect (inp.select(s, "bad", "bad").anchor is nothing) to be yes
+  expect inp.with_max_length(s, inf).max_length to be 100000
+  expect inp.with_max_length(s, ninf).max_length to be 0
+  expect inp.with_max_lines(inp.new_multi_line("a\nb"), ninf).max_lines to be 1
+  expect inp.with_max_lines(inp.new_multi_line("a\nb"), "x").max_lines to be 1000
+  // Malformed state: inf caret / -inf anchor normalize to bounds; selection covers whole text then insert replaces it.
+  let bad_state = inp.insert_text({text: "ab", caret: inf, anchor: ninf, multiline: yes, max_length: 10, max_lines: 10, undo: [], redo: []}, "Z")
+  expect bad_state.text to be "Z"
+  expect bad_state.caret to be 1
+  expect (bad_state.anchor is nothing) to be yes
+  expect inp.undo_depth(bad_state) to be 1
+  // Missing fields normalize safely (defaults applied).
+  let missing_fields = inp.insert_text({text: "xy"}, "!")
+  expect missing_fields.text to be "!xy"
+  expect missing_fields.caret to be 1
+  expect (missing_fields.anchor is nothing) to be yes
+  // Nil/empty/malformed API inputs do not crash and stay bounded.
+  let nil_state = inp.insert_text(nothing, "ok")
+  expect nil_state.text to be "ok"
+  expect nil_state.caret to be 2
+  expect inp.text_value(nothing) to be ""
+  expect inp.caret_value(nothing) to be 0
+  expect (inp.anchor_value(nothing) is nothing) to be yes
+  expect inp.is_multiline(nothing) to be no
+  expect inp.undo_depth(nothing) to be 0
+  expect inp.redo_depth(nothing) to be 0
+end
+
+test "hardening read-only, oversize, and selection edge cases"
+  import gui_widget_input as inp
+  let ro = inp.with_max_length(inp.new_input("hi"), 0)
+  expect ro.text to be ""
+  expect ro.max_length to be 0
+  let ro_ins = inp.insert_text(ro, "hello")
+  expect ro_ins.text to be ""
+  let ro_paste = inp.paste(inp.select(ro, 0, 0), "x")
+  expect ro_paste.text to be ""
+  let ro_nl = inp.newline(inp.with_multiline(ro, yes))
+  expect ro_nl.text to be ""
+  let limited = inp.with_max_length(inp.new_input("abcd"), 3)
+  expect limited.text to be "abc"
+  let sel_replace = inp.insert_text(inp.select(limited, 0, 3), "zzzz")
+  expect sel_replace.text to be "zzz"
+  expect sel_replace.caret to be 3
+  let m = inp.with_max_lines(inp.new_multi_line(""), 1)
+  expect inp.insert_text(m, "a\nb").text to be "a"
+  let mm = inp.with_max_lines(inp.new_multi_line(""), 2)
+  let mm2 = inp.insert_text(mm, "1\n2\n3\n4")
+  expect mm2.text to be "1\n2"
+  expect inp.line_count(mm2) to be 2
+  let single_nl = inp.new_input("a\nb\nc")
+  expect single_nl.text to be "a b c"
+  expect inp.is_multiline(single_nl) to be no
+  let neg_sel = inp.select(inp.new_input("hello"), -99, 2)
+  expect inp.selected_text(neg_sel) to be "he"
+end
+
+test "hardening render with malformed layout and no mutation of outputs"
+  import gui_widget_input as inp
+  let s = inp.select(inp.new_input("hello"), 1, 4)
+  let layout = {x: -5, y: -2, width: 6, height: 1, padding: 1, cursor_width: 99, show_caret: yes, show_selection: yes, hint: "x\ny\tz", background: "bad", text_color: 1, selection_background: nothing, selection_text_color: "", caret_color: "nope", hint_color: 2}
+  let frame = inp.render_rbos_fb(s, layout)
+  expect frame.width to be 6
+  expect frame.height to be 1
+  expect frame.commands[0].color to be "#101418"
+  let has_pop = no
+  let i = 0
+  while i < length of frame.commands
+    if frame.commands[i].op == "pop_clip" then
+      set has_pop to yes
+    end
+    set i to i + 1
+  end
+  expect has_pop to be yes
+  let frame2 = inp.render_wasm(s, layout)
+  expect frame2.target to be "wasm"
+  expect frame2.width to be 6
+  let rows = inp.tui_rows(inp.new_input("abcdef"), 3, 1)
+  expect rows to be ["ef "]
+  let rows2 = inp.tui_rows(inp.new_input("abcdef"), 3, 1)
+  expect rows2 to be rows
+  let neg = inp.render_rbos_fb(inp.new_input("x"), {width: -10, height: -1, x: 0, y: 0})
+  expect neg.commands to be []
+  expect neg.width to be 0
+  expect neg.height to be 0
+end
+
+test "zero-width format controls are stripped and CRLF boundaries stay bounded"
+  import gui_widget_input as inp
+  let hidden = "\u200B\u200C\u2060\u2061\u2062\u2063\u2064"
+  expect inp.sanitize_line("a" + hidden + "b") to be "ab"
+  expect inp.new_input("a" + hidden + "b").text to be "ab"
+  expect inp.new_multi_line("a" + hidden + "\r\nb\rc").text to be "a\nb\nc"
+  expect inp.insert_text(inp.new_input("x"), "y" + hidden + "\tz").text to be "xy\tz"
+  expect inp.paste(inp.new_input("x"), hidden + "q").text to be "xq"
+  expect inp.set_text(inp.new_input("x"), "a" + hidden + "b").text to be "ab"
+  expect inp.sanitize_layout({hint: "h" + hidden + "i"}).hint to be "hi"
+  expect inp.text_width("a" + hidden + "b") to be 2
+  expect inp.text_width("e\u0301\u0302中") to be 3
+  expect inp.truncate_text("e\u0301\u0302中", 1) to be "e\u0301\u0302"
+  expect inp.fit_text("中", 1) to be " "
+  expect inp.fit_text("中中", 3) to be "中 "
+  let frame = inp.render_wasm(inp.new_input("中"), {width: 1, height: 1, padding: 0, hint: "中"})
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect (cmd.width <= 1) to be yes
+      expect inp.text_width(cmd.text) to be cmd.width
+      expect (cmd.x >= 0 and cmd.x + cmd.width <= 1) to be yes
+    end
+    set i to i + 1
+  end
+end

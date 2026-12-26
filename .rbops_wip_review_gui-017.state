@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2026-12-24T12:21:30.731Z level=INFO run=96a53dd6 message="watcher started" path=/home/runner/CLAUDE.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T12:21:30.744Z level=INFO run=96a53dd6 message="watcher started" path=/home/runner/.config/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T12:21:30.745Z level=INFO run=96a53dd6 message="watcher started" path=/home/runner/.config/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T12:21:30.745Z level=INFO run=96a53dd6 message="watcher started" path=/home/runner/.opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T12:21:30.746Z level=INFO run=96a53dd6 message="watcher started" path=/home/runner/.opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-24T12:21:30.760Z level=INFO run=96a53dd6 message=event event.id=evt_2a7ffd408001vAp7QBuErSOrl3 event.created=1798114890760 event.type=provider.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=473 role=server
+timestamp=2026-12-24T12:21:30.772Z level=INFO run=96a53dd6 message=event event.id=evt_2a7ffd414001DelQHZ9wxunxVe event.created=1798114890772 event.type=model.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=485 role=server
+timestamp=2026-12-24T12:21:30.788Z level=INFO run=96a53dd6 message=event event.id=evt_2a7ffd424001R8jUadM3ng5hZx event.created=1798114890788 event.type=agent.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=501 role=server
+timestamp=2026-12-24T12:21:30.788Z level=INFO run=96a53dd6 message=event event.id=evt_2a7ffd424002JHPYT7YLcZasnl event.created=1798114890788 event.type=command.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=501 role=server
+timestamp=2026-12-24T12:21:30.831Z level=INFO run=96a53dd6 message="watcher started" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=544 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const r = await tools.glob({pattern:\"**/gui_widget_input/**\"}); return r;"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_widget_input/src/gui_widget_input.rbl 
+[0m→ [0mRead components/gui_widget_input/tests/gui_widget_input_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+- **[BLOCKER] Control/terminal escape injection:** `sanitize_line` only replaces `\r`, `\n`, and `\t` (`src/gui_widget_input.rbl:192-198`); `prepare_text`/`normalize_newlines` likewise preserve all C0/C1 controls, ESC/CSI/OSC, DEL, NUL, NEL/U+2028/U+2029, and bidi controls (`src/gui_widget_input.rbl:247-260`). `render_tui` returns these raw (`src/gui_widget_input.rbl:1079-1084`, via `row_text` at `src/gui_widget_input.rbl:1033-1050`), and hints have the same issue (`src/gui_widget_input.rbl:1127-1130`). Pasted untrusted text can inject terminal sequences/title/OSC 52/clipboard or spoof UI, and framebuffer commands receive invalid control glyphs. No test covers ESC/C0/bidi (`tests/gui_widget_input_test.rbl:416-442`).
+
+- **[BLOCKER] Layout color fields are unvalidated, unbounded command-stream injection:** `color_or` accepts any non-empty text with no format validation and no length cap (`src/gui_widget_input.rbl:1099-1105`), then `sanitize_layout` forwards those strings into BG/FG/selection/caret/hint commands (`src/gui_widget_input.rbl:1131-1136`, emitted at `src/gui_widget_input.rbl:1170-1171`, `1210-1244`). A hostile layout can inject arbitrary text/newlines/control sequences into downstream fb/WASM serialization or amplify command payloads arbitrarily. Tests only check empty/non-text fallback (`tests/gui_widget_input_test.rbl:663-700`).
+
+- **[MAJOR] Algorithmic DoS via repeated history re-clamping:** `clamp_state` re-runs `clamp_history` over up to 100 snapshots (`src/gui_widget_input.rbl:332-381`), with each snapshot independently re-grapheming/reserializing text; `edit_text` calls `clamp_state` at least three more times (`src/gui_widget_input.rbl:404-416`). A valid state with 100 × 100,000-grapheme snapshots triggers millions of grapheme operations per keystroke. Also, `spaces` builds padding by repeated string concatenation up to 4096 (`src/gui_widget_input.rbl:200-209`), called per row in `tui_rows` (`src/gui_widget_input.rbl:1052-1062`), giving O(width²) work at 4096×1000. Non-text coercion (`safe_text` → `to_text`, `src/gui_widget_input.rbl:169-190`) happens before truncation too. The “large boundary” test only reaches 1000 chars (`tests/gui_widget_input_test.rbl:774-802`).
+
+- **[MAJOR] Grapheme-count geometry confuses code points with display cells:** `text_width`, truncation, padding, clipping, and command widths all use `text.grapheme_count` (`src/gui_widget_input.rbl:211-241`, `src/gui_widget_input.rbl:1033-1049`, `src/gui_widget_input.rbl:1140-1146`, `src/gui_widget_input.rbl:1180-1186`). Wide CJK/emoji/combining sequences occupy different terminal/framebuffer cell widths, causing overflow, misaligned caret/selection, and clipped output. Tests encode the wrong behavior (`fit_text("中", 4)` → 3 spaces, `tests/gui_widget_input_test.rbl:435-441`).
+
+- **[MAJOR] `max_length = 0` silently disables validation:** both `truncate_to_limits` (`src/gui_widget_input.rbl:262-265`) and `insert_text` (`src/gui_widget_input.rbl:839-842`) treat `0` as “use global 100000 cap,” so a caller configuring `with_max_length(state, 0)` expecting “accept nothing/read-only” receives up to 100,000 characters. This is explicitly codified by tests (`tests/gui_widget_input_test.rbl:313-316`), while `max_lines = 0` means one line (`src/gui_widget_input.rbl:363`, `440-443`), making the limit semantics inconsistent and bypass-prone.
+
+- **[MAJOR] Tests are self-consistent but not adversarial:** they verify happy-path/helper behavior, but contain no property/fuzz checks for invariant preservation (caret/anchor bounds, undo/redo round-trip, limit enforcement) and no malicious inputs for ANSI/control/bidi chars, color strings, wide/ZWJ graphemes, malformed history snapshots, or maximum-size states (`tests/gui_widget_input_test.rbl:416-442`, `663-700`, `741-802`). They therefore certify several unsafe behaviors above rather than catching them.
+
+No file/path traversal, crypto, or constant-time surfaces exist in this component.
+
+NEEDS_MORE_SLICES: Harden ingress/rendering sanitization and display-cell width handling, strictly validate/cap layout colors, make state clamping/O(n) bounded for max history, define zero-limit semantics safely, and add adversarial property/fuzz tests.
+timestamp=2026-12-24T12:23:16.957Z level=INFO run=96a53dd6 message="Sent HTTP response" http.span=106553 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:23:16.965Z level=INFO run=96a53dd6 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:23:16.966Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=106679 role=server
+timestamp=2026-12-24T12:23:16.969Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:23:16.969Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:23:16.969Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:23:16.969Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:23:16.972Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:23:16.972Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:23:16.972Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:23:16.972Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:23:16.972Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:23:16.973Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:23:16.973Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:23:16.973Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:23:16.973Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:23:16.973Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:23:16.973Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/etc type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/ type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.984Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=106697 role=server
+timestamp=2026-12-24T12:23:16.988Z level=INFO run=96a53dd6 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=106701 role=server
