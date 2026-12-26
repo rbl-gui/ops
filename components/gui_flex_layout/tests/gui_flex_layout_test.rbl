@@ -1,0 +1,2165 @@
+test "finite number, rect, and padding sanitization"
+  import gui_flex_layout as fl
+  expect fl.is_finite_number(0) to be yes
+  expect fl.is_finite_number(-12.5) to be yes
+  expect fl.is_finite_number(1e308) to be yes
+  expect fl.is_finite_number("1") to be no
+  expect fl.is_finite_number(nothing) to be no
+  expect fl.is_finite_number(yes) to be no
+  let r = fl.sanitize_rect({x: -5.9, y: 12.4, width: 30.8, height: -2})
+  expect r.x to be -6
+  expect r.y to be 12
+  expect r.width to be 30
+  expect r.height to be 0
+  let lr = fl.sanitize_rect([1, 2, 3, 4])
+  expect lr.x to be 1
+  expect lr.y to be 2
+  expect lr.width to be 3
+  expect lr.height to be 4
+  let big = fl.sanitize_rect({x: 1e308, y: -1e308, width: 1e308, height: 1e308})
+  expect big.x to be 1000000
+  expect big.y to be -1000000
+  expect big.width to be 1000000
+  expect big.height to be 1000000
+  let p0 = fl.sanitize_padding(nothing)
+  expect p0.top to be 0
+  expect p0.right to be 0
+  expect p0.bottom to be 0
+  expect p0.left to be 0
+  let p1 = fl.sanitize_padding(5)
+  expect p1.top to be 5
+  expect p1.left to be 5
+  let p2 = fl.sanitize_padding([1, 2])
+  expect p2.top to be 1
+  expect p2.right to be 2
+  expect p2.bottom to be 1
+  expect p2.left to be 2
+  let p4 = fl.sanitize_padding([1, 2, 3, 4])
+  expect p4.top to be 1
+  expect p4.right to be 2
+  expect p4.bottom to be 3
+  expect p4.left to be 4
+  let pr = fl.sanitize_padding({all: 2, top: 7, right: -3})
+  expect pr.top to be 7
+  expect pr.right to be 0
+  expect pr.bottom to be 2
+  expect pr.left to be 2
+end
+
+test "layout option normalization and bounds"
+  import gui_flex_layout as fl
+  let d = fl.sanitize_layout(nothing)
+  expect d.x to be 0
+  expect d.y to be 0
+  expect d.width to be 320
+  expect d.height to be 200
+  expect d.direction to be "row"
+  expect d.wrap to be "nowrap"
+  expect d.justify to be "start"
+  expect d.align_items to be "stretch"
+  expect d.align_content to be "stretch"
+  expect d.row_gap to be 0
+  expect d.column_gap to be 0
+  let custom = fl.sanitize_layout({x: 1e308, y: -1e308, width: 1e308, height: "x", direction: "COLUMN-REVERSE", wrap: "WRAP-REVERSE", justify: "SPACE-EVENLY", align: "FLEX-END", align_content: "space-around", gap: 10, row_gap: 3, padding: 4})
+  expect custom.x to be 1000000
+  expect custom.y to be -1000000
+  expect custom.width to be 1000000
+  expect custom.height to be 200
+  expect custom.direction to be "column-reverse"
+  expect custom.wrap to be "wrap-reverse"
+  expect custom.justify to be "space-evenly"
+  expect custom.align_items to be "end"
+  expect custom.align_content to be "space-around"
+  expect custom.row_gap to be 3
+  expect custom.column_gap to be 10
+  expect custom.padding.top to be 4
+  let aliases = fl.sanitize_layout({direction: "horizontal", wrap: "wrap_reverse", justify: "flex-end", align_items: "centre", align_content: "flex-start", gap: -5})
+  expect aliases.direction to be "row"
+  expect aliases.wrap to be "wrap-reverse"
+  expect aliases.justify to be "end"
+  expect aliases.align_items to be "center"
+  expect aliases.align_content to be "start"
+  expect aliases.gap to be 0
+end
+
+test "row layout basics and item construction"
+  import gui_flex_layout as fl
+  let a = fl.make_item("a", {width: 50, height: 20})
+  let b = fl.make_item("b", [50, 30])
+  let c = fl.make_item("c", 30)
+  expect a.id to be "a"
+  expect a.width to be 50
+  expect a.height to be 20
+  expect a.shrink to be 1
+  expect a.grow to be 0
+  expect b.height to be 30
+  expect c.width to be 30
+  expect c.height to be 30
+  let res = fl.layout([a, b], {x: 10, y: 20, width: 200, height: 100, direction: "row", align_items: "start", justify: "start"})
+  expect res.direction to be "row"
+  expect res.item_count to be 2
+  expect res.line_count to be 1
+  expect res.content_x to be 10
+  expect res.content_y to be 20
+  expect res.content_width to be 200
+  expect res.content_height to be 100
+  expect res.items[0].id to be "a"
+  expect res.items[0].x to be 10
+  expect res.items[0].y to be 20
+  expect res.items[0].width to be 50
+  expect res.items[0].height to be 20
+  expect res.items[1].x to be 60
+  expect res.items[1].y to be 20
+  expect res.items[1].height to be 30
+  expect fl.find_item(res, "b").width to be 50
+  expect (fl.find_item(res, "missing") is nothing) to be yes
+  expect fl.item_rect(res, "a").x to be 10
+  expect (fl.item_rect(res, "missing") is nothing) to be yes
+  let rows = fl.layout_row([a, b], {width: 200, height: 100, align_items: "start"})
+  expect rows.direction to be "row"
+  expect rows.items[0].width to be 50
+end
+
+test "column layout basics"
+  import gui_flex_layout as fl
+  let a = fl.make_item("a", {width: 20, height: 30})
+  let b = fl.make_item("b", {width: 40, height: 20})
+  let res = fl.layout([a, b], {direction: "column", width: 100, height: 100, align_items: "start", justify: "start"})
+  expect res.items[0].x to be 0
+  expect res.items[0].y to be 0
+  expect res.items[0].width to be 20
+  expect res.items[0].height to be 30
+  expect res.items[1].x to be 0
+  expect res.items[1].y to be 30
+  expect res.items[1].width to be 40
+  expect res.items[1].height to be 20
+  let col = fl.layout_column([a, b], {width: 100, height: 100, align_items: "end", justify: "end"})
+  expect col.direction to be "column"
+  expect col.items[0].y to be 50
+  expect col.items[1].y to be 80
+  expect col.items[0].x to be 80
+  expect col.items[1].x to be 60
+end
+
+test "justify-content variants"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 10, height: 10}), fl.make_item("b", {width: 20, height: 10})]
+  let start = fl.layout(items, {width: 90, height: 20, align_items: "start", justify: "start"})
+  expect start.items[0].x to be 0
+  expect start.items[1].x to be 10
+  let endres = fl.layout(items, {width: 90, height: 20, align_items: "start", justify: "end"})
+  expect endres.items[0].x to be 60
+  expect endres.items[1].x to be 70
+  let center = fl.layout(items, {width: 90, height: 20, align_items: "start", justify: "center"})
+  expect center.items[0].x to be 30
+  expect center.items[1].x to be 40
+  let between = fl.layout(items, {width: 90, height: 20, align_items: "start", justify: "space-between"})
+  expect between.items[0].x to be 0
+  expect between.items[1].x to be 70
+  let around = fl.layout(items, {width: 90, height: 20, align_items: "start", justify: "space-around"})
+  expect around.items[0].x to be 15
+  expect around.items[1].x to be 55
+  let evenly = fl.layout(items, {width: 90, height: 20, align_items: "start", justify: "space-evenly"})
+  expect evenly.items[0].x to be 20
+  expect evenly.items[1].x to be 50
+  let single = fl.layout([fl.make_item("solo", {width: 10, height: 10})], {width: 90, height: 20, align_items: "start", justify: "space-between"})
+  expect single.items[0].x to be 0
+end
+
+test "gaps, padding, and margins"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 20, height: 10}), fl.make_item("b", {width: 20, height: 10}), fl.make_item("c", {width: 20, height: 10})]
+  let g = fl.layout(items, {width: 100, height: 20, gap: 10, align_items: "start", justify: "start"})
+  expect g.items[0].x to be 0
+  expect g.items[1].x to be 30
+  expect g.items[2].x to be 60
+  let sb = fl.layout(items, {width: 100, height: 20, gap: 10, align_items: "start", justify: "space-between"})
+  expect sb.items[0].x to be 0
+  expect sb.items[1].x to be 40
+  expect sb.items[2].x to be 80
+  let padded = fl.layout(items, {x: 10, y: 20, width: 100, height: 50, padding: {top: 5, right: 10, bottom: 5, left: 10}, gap: 4, align_items: "start"})
+  expect padded.content_x to be 20
+  expect padded.content_y to be 25
+  expect padded.content_width to be 80
+  expect padded.content_height to be 40
+  expect padded.items[0].x to be 20
+  expect padded.items[1].x to be 44
+  expect padded.items[2].x to be 68
+  let margins = [fl.make_item("m1", {width: 40, height: 10}, {margin_left: 10, margin_right: 5}), fl.make_item("m2", {width: 20, height: 10}, {margin_left: 5})]
+  let mr = fl.layout(margins, {width: 100, height: 20, align_items: "start"})
+  expect mr.items[0].x to be 10
+  expect mr.items[0].width to be 40
+  expect mr.items[1].x to be 60
+  let both = fl.layout([fl.make_item("x", {width: 10, height: 10}, {margin: [1, 2, 3, 4]})], {direction: "column", width: 50, height: 50, align_items: "start"})
+  expect both.items[0].x to be 4
+  expect both.items[0].y to be 1
+end
+
+test "wrap line breaking and align-content"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 40, height: 10}), fl.make_item("b", {width: 40, height: 20}), fl.make_item("c", {width: 40, height: 15})]
+  let res = fl.layout(items, {width: 100, height: 100, wrap: "wrap", align_items: "start", align_content: "start"})
+  expect res.line_count to be 2
+  expect res.lines[0].indices to be [0, 1]
+  expect res.lines[1].indices to be [2]
+  expect res.lines[0].cross_size to be 20
+  expect res.lines[1].cross_size to be 15
+  expect res.lines[0].y to be 0
+  expect res.lines[1].y to be 20
+  expect res.items[0].x to be 0
+  expect res.items[1].x to be 40
+  expect res.items[2].x to be 0
+  expect res.items[2].y to be 20
+  expect res.items[2].line to be 1
+  let stretched = fl.layout(items, {width: 100, height: 55, wrap: "wrap", align_items: "start", align_content: "stretch"})
+  expect stretched.lines[0].cross_size to be 30
+  expect stretched.lines[1].cross_size to be 25
+  expect stretched.lines[1].y to be 30
+  let centered = fl.layout(items, {width: 100, height: 65, wrap: "wrap", align_items: "start", align_content: "center", row_gap: 5})
+  expect centered.lines[0].cross_size to be 20
+  expect centered.lines[1].cross_size to be 15
+  expect centered.lines[0].y to be 12.5
+  expect centered.lines[1].y to be 37.5
+  let even = fl.layout(items, {width: 100, height: 75, wrap: "wrap", align_items: "start", align_content: "space-between"})
+  expect even.lines[0].y to be 0
+  expect even.lines[1].y to be 60
+  let reversed = fl.layout(items, {width: 100, height: 100, wrap: "wrap-reverse", align_items: "start", align_content: "start"})
+  expect reversed.lines[0].y to be 80
+  expect reversed.lines[1].y to be 65
+  expect reversed.items[2].y to be 65
+end
+
+test "grow distribution and max-width clamping"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 50, height: 10}, {grow: 1}), fl.make_item("b", {width: 50, height: 10}, {grow: 2}), fl.make_item("c", {width: 50, height: 10}, {grow: 1})]
+  let res = fl.layout(items, {width: 300, height: 20, align_items: "start"})
+  expect res.items[0].width to be 87.5
+  expect res.items[1].width to be 125
+  expect res.items[2].width to be 87.5
+  expect res.items[0].x to be 0
+  expect res.items[1].x to be 87.5
+  expect res.items[2].x to be 212.5
+  let capped_items = [fl.make_item("a", {width: 20, height: 10}, {grow: 1, max_width: 50}), fl.make_item("b", {width: 20, height: 10}, {grow: 1})]
+  let capped = fl.layout(capped_items, {width: 200, height: 20, align_items: "start"})
+  expect capped.items[0].width to be 50
+  expect capped.items[1].width to be 150
+  expect capped.items[1].x to be 50
+  let no_grow = fl.layout([fl.make_item("a", {width: 30, height: 10})], {width: 100, height: 20, align_items: "start", justify: "end"})
+  expect no_grow.items[0].x to be 70
+end
+
+test "shrink distribution and min-width clamping"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 100, height: 10}), fl.make_item("b", {width: 100, height: 10})]
+  let res = fl.layout(items, {width: 150, height: 20, align_items: "start"})
+  expect res.items[0].width to be 75
+  expect res.items[1].width to be 75
+  expect res.items[0].x to be 0
+  expect res.items[1].x to be 75
+  let clamped_items = [fl.make_item("a", {width: 80, height: 10}, {min_width: 70}), fl.make_item("b", {width: 80, height: 10})]
+  let clamped = fl.layout(clamped_items, {width: 100, height: 20, align_items: "start"})
+  expect clamped.items[0].width to be 70
+  expect clamped.items[1].width to be 30
+  expect clamped.items[1].x to be 70
+  let no_shrink = [fl.make_item("a", {width: 80, height: 10}, {shrink: 0}), fl.make_item("b", {width: 80, height: 10}, {shrink: 1})]
+  let ns = fl.layout(no_shrink, {width: 100, height: 20, align_items: "start"})
+  expect ns.items[0].width to be 80
+  expect ns.items[1].width to be 20
+  let basis_items = [fl.make_item("a", {width: 10, height: 10}, {basis: 40, grow: 1}), fl.make_item("b", {width: 10, height: 10})]
+  let basis = fl.layout(basis_items, {width: 100, height: 20, align_items: "start"})
+  expect basis.items[0].width to be 90
+  expect basis.items[1].width to be 10
+end
+
+test "reverse directions and margins"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 20, height: 10}), fl.make_item("b", {width: 30, height: 10})]
+  let rev = fl.layout(items, {width: 100, height: 20, direction: "row-reverse", align_items: "start", justify: "start"})
+  expect rev.items[0].id to be "b"
+  expect rev.items[0].x to be 70
+  expect rev.items[1].id to be "a"
+  expect rev.items[1].x to be 50
+  let rev_end = fl.layout(items, {width: 100, height: 20, direction: "row-reverse", align_items: "start", justify: "end"})
+  expect rev_end.items[0].x to be 20
+  expect rev_end.items[1].x to be 0
+  let col_items = [fl.make_item("a", {width: 10, height: 20}), fl.make_item("b", {width: 10, height: 30})]
+  let crev = fl.layout(col_items, {width: 50, height: 100, direction: "column-reverse", align_items: "start", justify: "start"})
+  expect crev.items[0].id to be "b"
+  expect crev.items[0].y to be 70
+  expect crev.items[1].id to be "a"
+  expect crev.items[1].y to be 50
+  let marg = [fl.make_item("m", {width: 20, height: 10}, {margin_left: 5, margin_right: 7})]
+  let rmarg = fl.layout(marg, {width: 100, height: 20, direction: "row-reverse", align_items: "start"})
+  expect rmarg.items[0].x to be 73
+  expect rmarg.items[0].width to be 20
+end
+
+test "cross-axis align, stretch, and item overrides"
+  import gui_flex_layout as fl
+  let fixed = [fl.make_item("a", {width: 10, height: 20}), fl.make_item("b", {width: 10, height: 30})]
+  let center = fl.layout(fixed, {width: 100, height: 100, align_items: "center"})
+  expect center.items[0].y to be 40
+  expect center.items[1].y to be 35
+  let endres = fl.layout(fixed, {width: 100, height: 100, align_items: "end"})
+  expect endres.items[0].y to be 80
+  expect endres.items[1].y to be 70
+  let auto = [fl.make_item("auto", {width: 10}), fl.make_item("fixed", {width: 10, height: 20})]
+  let stretched = fl.layout(auto, {width: 100, height: 80, align_items: "stretch"})
+  expect stretched.items[0].height to be 80
+  expect stretched.items[1].height to be 20
+  let force = [fl.make_item("force", {width: 10, height: 20}, {stretch: yes})]
+  let forced = fl.layout(force, {width: 100, height: 80, align_items: "start"})
+  expect forced.items[0].height to be 80
+  let capped = [fl.make_item("capped", {width: 10}, {max_height: 40})]
+  let capres = fl.layout(capped, {width: 100, height: 80, align_items: "stretch"})
+  expect capres.items[0].height to be 40
+  let overrides = [fl.make_item("a", {width: 10, height: 20}, {align_self: "end"}), fl.make_item("b", {width: 10, height: 20}, {align_self: "center"})]
+  let ov = fl.layout(overrides, {width: 100, height: 100, align_items: "start"})
+  expect ov.items[0].y to be 80
+  expect ov.items[1].y to be 40
+  let col_auto = fl.layout([fl.make_item("col", {height: 10})], {direction: "column", width: 60, height: 40, align_items: "stretch"})
+  expect col_auto.items[0].width to be 60
+end
+
+test "zero, negative, and malformed layout inputs"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 20, height: 10})]
+  let zero = fl.layout(items, {x: 5, y: 6, width: -100, height: -5})
+  expect zero.width to be 0
+  expect zero.height to be 0
+  expect zero.content_width to be 0
+  expect zero.content_height to be 0
+  expect zero.item_count to be 1
+  let none = fl.layout(items, nothing)
+  expect none.width to be 320
+  expect none.height to be 200
+  expect none.items[0].width to be 20
+  let bad = fl.layout([nothing, "x", 5, {id: "ok", width: 15, height: 12, grow: -5, shrink: -2, min_width: -3}, {id: 7, width: "w"}], {width: 50, height: 50, align_items: "start"})
+  expect bad.item_count to be 2
+  expect bad.items[0].id to be "ok"
+  expect bad.items[0].width to be 15
+  expect bad.items[0].height to be 12
+  expect bad.items[0].grow to be 0
+  expect bad.items[0].shrink to be 0
+  expect bad.items[1].id to be "7"
+  expect bad.items[1].width to be 0
+  let empty = fl.layout([], {width: 100, height: 100})
+  expect empty.item_count to be 0
+  expect empty.line_count to be 0
+  expect empty.items to be []
+  expect empty.lines to be []
+  let bad_opts = fl.layout(items, "bad")
+  expect bad_opts.direction to be "row"
+  let huge = fl.layout([{id: "h", x: 1e308, y: 1e308, width: 1e308, height: 1e308}], {x: 1e308, y: 1e308, width: 1e308, height: 1e308})
+  expect huge.x to be 1000000
+  expect huge.width to be 1000000
+  expect huge.items[0].width to be 1000000
+end
+
+test "item sanitization aliases and bounds"
+  import gui_flex_layout as fl
+  let item = fl.make_item("x", {w: 12, h: 14}, {width: 16, grow: 1.5, shrink: 0.5, basis: 20, margin: 2, margin_top: 3, min_width: 5, max_width: 100, align_self: "END"})
+  expect item.width to be 16
+  expect item.height to be 14
+  expect item.grow to be 1.5
+  expect item.shrink to be 0.5
+  expect item.basis to be 20
+  expect item.margin_top to be 3
+  expect item.margin_right to be 2
+  expect item.min_width to be 5
+  expect item.max_width to be 100
+  expect item.align_self to be "end"
+  expect item.width_auto to be no
+  expect item.height_auto to be no
+  let auto = fl.make_item("auto", nothing, {stretch_cross: yes})
+  expect auto.width to be 0
+  expect auto.height to be 0
+  expect auto.width_auto to be yes
+  expect auto.height_auto to be yes
+  expect auto.stretch to be yes
+  expect (auto.basis is nothing) to be yes
+  expect (auto.max_width is nothing) to be yes
+  let junk = fl.make_item("j", {width: 1e308, height: -50}, {grow: 1e308, shrink: 1e308, basis: 1e308, min_width: 1e308, max_width: 1e308, margin: 1e308})
+  expect junk.width to be 1000000
+  expect junk.height to be 0
+  expect junk.grow to be 1000000
+  expect junk.basis to be 1000000
+  expect junk.min_width to be 1000000
+  expect junk.max_width to be 1000000
+  expect junk.margin_top to be 1000000
+  let raw = fl.sanitize_item(nothing)
+  expect raw.id to be ""
+  expect raw.shrink to be 1
+  expect raw.stretch to be no
+end
+
+test "UTF-8 ids, text width, and TUI output"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("按钮🙂", {width: 40, height: 20}), fl.make_item("é\nx", {width: 30, height: 10})]
+  let res = fl.layout(items, {width: 90, height: 30, align_items: "start", justify: "start"})
+  expect fl.find_item(res, "按钮🙂").x to be 0
+  expect fl.find_item(res, "é x").x to be 40
+  let text_out = fl.render_tui(res, 80)
+  let expected_tui = fl.fit_text("flex row wrap=nowrap justify=start align=start items=2 lines=1 rect=0,0,90,30", 80) + "\n" + fl.fit_text("item 0 按钮🙂 line=0 rect=0,0,40,20", 80) + "\n" + fl.fit_text("item 1 é x line=0 rect=40,0,30,10", 80)
+  expect text_out to be expected_tui
+  let narrow = fl.render_tui(res, 10)
+  let out_lines = fl.tui_lines(res, 10)
+  expect (length of out_lines) to be 3
+  expect fl.text_width(out_lines[0]) to be 10
+  expect fl.text_width(out_lines[1]) to be 10
+  expect fl.text_width(out_lines[2]) to be 10
+  expect fl.render_tui(res, 0) to be ""
+  expect fl.render_tui(nothing, 80) to be ""
+  expect fl.tui_lines(res, -5) to be []
+  expect fl.sanitize_line("a\tb\nc\rd") to be "a b c d"
+  // Wide emoji/CJK use terminal column width (2), not grapheme count.
+  expect fl.fit_text("🙂🙂🙂", 2) to be "🙂"
+  expect fl.fit_text("🙂🙂🙂", 4) to be "🙂🙂"
+  expect fl.fit_text("🙂🙂", 3) to be "🙂 "
+  expect fl.text_width("🙂") to be 2
+  expect fl.text_width("中") to be 2
+  expect fl.text_width("A中🙂") to be 5
+  expect fl.fit_text("按钮", 2) to be "按"
+  expect fl.text_width("按钮") to be 4
+  expect fl.text_width(fl.fit_text("按钮x", 5)) to be 5
+  expect fl.fit_text("e\u0301", 1) to be "e\u0301"
+  expect fl.fit_text("abc", 5) to be "abc  "
+  expect fl.fit_text("abc", 0) to be ""
+  expect fl.safe_text(nothing) to be ""
+  expect fl.safe_text("ok") to be "ok"
+end
+
+test "hit testing layout items"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 40, height: 20}), fl.make_item("b", {width: 40, height: 20})]
+  let res = fl.layout(items, {width: 80, height: 20, align_items: "start"})
+  let hit = fl.hit_item(res, 5, 5)
+  expect hit.found to be yes
+  expect hit.item.id to be "a"
+  expect fl.hit_item(res, 50, 5).item.id to be "b"
+  expect fl.hit_item(res, 40, 5).item.id to be "b"
+  expect fl.hit_item(res, 80, 5).found to be no
+  expect fl.hit_item(res, 5, 20).found to be no
+  expect fl.hit_item(res, "x", 5).found to be no
+  expect fl.hit_item(res, 5, nothing).found to be no
+  expect fl.hit_item(nothing, 5, 5).found to be no
+end
+
+test "rbos framebuffer command stream"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 50, height: 40}), fl.make_item("b", {width: 50, height: 40})]
+  let res = fl.layout(items, {x: 10, y: 20, width: 100, height: 40, align_items: "start"})
+  let frame = fl.render_rbos_fb(res, {background: "#000000", item_background: "#ff0000", alternate_background: "#00ff00", border_color: "#ffffff", show_border: no, show_labels: no, clip: no})
+  expect frame.target to be "rbos-fb"
+  expect frame.x to be 10
+  expect frame.y to be 20
+  expect frame.width to be 100
+  expect frame.height to be 40
+  expect frame.item_count to be 2
+  expect frame.line_count to be 1
+  expect (length of frame.commands) to be 3
+  expect frame.commands[0].op to be "fill_rect"
+  expect frame.commands[0].x to be 10
+  expect frame.commands[0].width to be 100
+  expect frame.commands[0].color to be "#000000"
+  expect frame.commands[1].x to be 10
+  expect frame.commands[1].width to be 50
+  expect frame.commands[1].color to be "#ff0000"
+  expect frame.commands[2].x to be 60
+  expect frame.commands[2].width to be 50
+  expect frame.commands[2].color to be "#00ff00"
+  let full = fl.render_rbos_fb(res, {padding: 2})
+  expect full.commands[1].op to be "push_clip"
+  expect full.commands[2].op to be "fill_rect"
+  expect full.commands[3].op to be "draw_text"
+  expect full.commands[3].text to be fl.fit_text("a", 46)
+  expect full.commands[6].op to be "pop_clip"
+  expect full.commands[7].op to be "fill_rect"
+  expect (length of full.commands) to be 11
+  expect fl.fb_frame(res, {}).target to be "rbos-fb"
+  let zero = fl.layout(items, {width: 0, height: 40})
+  expect (length of fl.render_rbos_fb(zero, {}).commands) to be 0
+  let neg = fl.layout(items, {width: -10, height: -10})
+  expect (length of fl.render_rbos_fb(neg, {}).commands) to be 0
+  expect (length of fl.render_rbos_fb(nothing, {}).commands) to be 0
+end
+
+test "WASM command stream"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("a", {width: 30, height: 10}), fl.make_item("b", {width: 40, height: 10})]
+  let res = fl.layout(items, {x: 2, y: 3, width: 100, height: 20, align_items: "start", justify: "end"})
+  let cmds = fl.wasm_commands(res)
+  expect (length of cmds) to be 3
+  expect cmds[0].op to be "layout"
+  expect cmds[0].x to be 2
+  expect cmds[0].y to be 3
+  expect cmds[0].width to be 100
+  expect cmds[0].height to be 20
+  expect cmds[0].direction to be "row"
+  expect cmds[0].item_count to be 2
+  expect cmds[1].op to be "place"
+  expect cmds[1].id to be "a"
+  expect cmds[1].x to be 32
+  expect cmds[1].width to be 30
+  expect cmds[2].id to be "b"
+  expect cmds[2].x to be 62
+  let frame = fl.render_wasm(res, {background: "#111111", item_background: "#222222"})
+  expect frame.target to be "wasm"
+  expect frame.width to be 100
+  expect frame.background to be "#111111"
+  expect frame.item_color to be "#222222"
+  expect (length of frame.commands) to be 3
+  expect fl.wasm_frame(res, {}).target to be "wasm"
+  expect fl.wasm_commands(nothing) to be []
+  expect fl.render_wasm(nothing, {}).commands to be []
+  let zero = fl.layout(items, {width: 0, height: 20})
+  expect fl.wasm_commands(zero) to be []
+  expect fl.render_wasm(zero, {}).commands to be []
+end
+
+test "immutability and aliasing isolation"
+  import gui_flex_layout as fl
+  let raw_a = {id: "a", width: 20, height: 10, grow: 1}
+  let raw_b = {id: "b", width: 30, height: 10}
+  let raw_items = [raw_a, raw_b]
+  let opts = {x: 1, y: 2, width: 100, height: 50, direction: "row", align_items: "start"}
+  let res1 = fl.layout(raw_items, opts)
+  let res2 = fl.layout(raw_items, opts)
+  expect raw_a.width to be 20
+  expect raw_a.grow to be 1
+  expect raw_b.width to be 30
+  expect opts.width to be 100
+  expect raw_items[0].width to be 20
+  expect res1.items[0].width to be res2.items[0].width
+  expect res1.items[0].x to be res2.items[0].x
+  let item = fl.make_item("s", {width: 10, height: 10}, {shrink: 1})
+  let before = {width: item.width, height: item.height, shrink: item.shrink}
+  let out = fl.layout([item, item], {width: 10, height: 10, align_items: "start"})
+  expect out.items[0].width to be 5
+  expect item.width to be before.width
+  expect item.shrink to be before.shrink
+  let list_snapshot = [item]
+  let empty = fl.layout(list_snapshot, {width: 10, height: 10})
+  expect (length of list_snapshot) to be 1
+  expect empty.item_count to be 1
+end
+
+test "wrap line gaps and oversized item"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("big", {width: 150, height: 10}, {shrink: 0}), fl.make_item("s", {width: 20, height: 10})]
+  let res = fl.layout(items, {width: 100, height: 50, wrap: "wrap", align_items: "start", align_content: "start", row_gap: 5})
+  expect res.line_count to be 2
+  expect res.items[0].width to be 150
+  expect res.items[0].x to be 0
+  expect res.items[1].y to be 15
+  let tight = fl.layout([fl.make_item("a", {width: 80, height: 10}), fl.make_item("b", {width: 80, height: 10})], {width: 100, height: 20, align_items: "start"})
+  expect tight.items[0].width to be 50
+  expect tight.items[1].width to be 50
+end
+
+test "bounded item count across sanitizer and render targets"
+  import gui_flex_layout as fl
+  let big = []
+  let i = 0
+  while i < 4100
+    set big to push(big, fl.make_item("i" + to_text(i), {width: 1, height: 1}))
+    set i to i + 1
+  end
+  let sanitized = fl.sanitize_items(big)
+  expect (length of sanitized) to be 4096
+  expect fl.max_items() to be 4096
+  let forged = {x: 0, y: 0, width: 100, height: 100, line_count: 10000, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: big}
+  let tui = fl.tui_lines(forged, 20)
+  expect (length of tui) to be 4097
+  let frame = fl.render_rbos_fb(forged, {show_border: no, show_labels: no, clip: no})
+  expect frame.item_count to be 4096
+  expect (length of frame.commands) to be 4097
+  let wc = fl.wasm_commands(forged)
+  expect (length of wc) to be 4097
+  expect wc[0].item_count to be 4096
+  expect wc[0].line_count to be 4096
+  let wasm = fl.render_wasm(forged, {})
+  expect wasm.item_count to be 4096
+  expect (length of wasm.commands) to be 4097
+end
+
+test "control, bidi, id caps, and outbound schema hardening"
+  import gui_flex_layout as fl
+  import text
+  let dirty = "safe\u001b[31mRED\u0007\u009b2J\u202e\u2066\u2028x\ufeff"
+  let clean = fl.sanitize_line(dirty)
+  expect text.contains(clean, "\u001b") to be no
+  expect text.contains(clean, "\u0007") to be no
+  expect text.contains(clean, "\u009b") to be no
+  expect text.contains(clean, "\u202e") to be no
+  expect text.contains(clean, "\u2066") to be no
+  expect text.contains(clean, "\u2028") to be no
+  expect text.contains(clean, "\ufeff") to be no
+  let long_id = ""
+  let i = 0
+  while i < 400
+    set long_id to long_id + "a"
+    set i to i + 1
+  end
+  let item = fl.make_item(long_id, {width: 20, height: 10})
+  expect text.grapheme_count(item.id) to be 256
+  let res = fl.layout([item], {width: 40, height: 20, align_items: "start"})
+  expect fl.find_item(res, item.id).width to be 20
+  let safe_id = fl.sanitize_id(dirty)
+  expect text.contains(safe_id, "\u001b") to be no
+  expect text.contains(fl.render_tui(res, 20), "\u001b") to be no
+  let frame = fl.render_rbos_fb(res, {item_background: "\u001b[31m", border_color: "#12", text_color: "#abc"})
+  expect frame.commands[2].color to be "#2b6cb0"
+  expect frame.commands[3].color to be "#abc"
+  expect frame.commands[5].color to be "#4a5568"
+  expect text.contains(frame.commands[3].text, "\u001b") to be no
+  let layout_cmd = fl.wasm_commands({x: 0, y: 0, width: 50, height: 20, direction: dirty, wrap: "evil", justify: dirty, align_items: "\u001b", align_content: "bad", line_count: 1e308, items: [{id: dirty, index: 1e308, line: 1e308, x: 1e308, y: 1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: 1e308}]})
+  expect layout_cmd[0].direction to be "row"
+  expect layout_cmd[0].wrap to be "nowrap"
+  expect layout_cmd[0].justify to be "start"
+  expect layout_cmd[0].align_items to be "stretch"
+  expect layout_cmd[0].align_content to be "stretch"
+  expect layout_cmd[0].line_count to be 4096
+  expect layout_cmd[1].index to be 1000000
+  expect layout_cmd[1].line to be 4096
+  expect layout_cmd[1].x to be 1000000
+  expect layout_cmd[1].width to be 1000000
+  expect layout_cmd[1].main_size to be 1000000
+  expect text.contains(layout_cmd[1].id, "\u001b") to be no
+  expect fl.fit_text(long_id, 10) to be "aaaaaaaaaa"
+  let huge_text = fl.fit_text(long_id + long_id + long_id, 4096)
+  expect fl.text_width(huge_text) to be 4096
+end
+
+test "numeric sanitizer invariants and constraint reconciliation"
+  import gui_flex_layout as fl
+  expect fl.clamp_whole(5, 0, 10, 0) to be 0
+  expect fl.clamp_whole(5, 1e308, 0, 3) to be 3
+  expect fl.clamp_whole("bad", 7.9, 0, 10) to be 7
+  expect fl.clamp_float(5, 0, 10, 0) to be 0
+  expect fl.clamp_float(-5, 0, 0, 10) to be 0
+  expect fl.clamp_float("bad", 7.5, 0, 10) to be 7.5
+  expect fl.clamp_whole(3, 0, 0, 1e308) to be 3
+  let item = fl.make_item("c", {width: 50, height: 20}, {min_width: 80, max_width: 40, min_height: 30, max_height: 10})
+  expect item.max_width to be 80
+  expect item.max_height to be 30
+  let res = fl.layout([item], {width: 100, height: 100, align_items: "start"})
+  expect res.items[0].width to be 80
+  expect res.items[0].height to be 30
+  let huge = fl.layout([fl.make_item("x", {width: 20, height: 10}, {margin_left: 1000000, margin_right: 1000000})], {x: 1000000, y: 1000000, width: 50, height: 50, padding: 500000, align_items: "start"})
+  expect huge.content_x to be 1000000
+  expect huge.items[0].x to be 1000000
+  expect (huge.items[0].x <= 1000000) to be yes
+  expect (huge.items[0].width <= 1000000) to be yes
+  let forged = fl.render_wasm({x: 1e308, y: 1e308, width: 1e308, height: 1e308, line_count: 1e308, direction: "row", items: [{id: "wide", index: 1e308, line: 1e308, x: 1e308, y: 1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: 1e308}]}, {})
+  expect forged.commands[0].x to be 1000000
+  expect forged.commands[0].width to be 1000000
+  expect forged.commands[1].x to be 1000000
+  expect forged.commands[1].width to be 1000000
+  expect forged.commands[1].main_size to be 1000000
+  let frac = fl.render_wasm({x: 0, y: 0, width: 10, height: 10, direction: "row", items: [{id: "f", index: 0, line: 0, x: 0.6, y: 0.4, width: 2.6, height: 2.6, main_size: 2.6, cross_size: 2.6}]}, {})
+  expect frac.commands[1].x to be 1
+  expect frac.commands[1].y to be 0
+  expect frac.commands[1].width to be 2
+  expect frac.commands[1].height to be 3
+end
+
+test "unique ids, baseline alignment, and result copy isolation"
+  import gui_flex_layout as fl
+  import text
+  let items = [fl.make_item("dup", {width: 10, height: 10}), fl.make_item("dup", {width: 20, height: 10}), fl.make_item("", {width: 30, height: 10})]
+  let res = fl.layout(items, {width: 100, height: 20, align_items: "start"})
+  expect res.item_count to be 3
+  expect res.items[0].id to be "dup"
+  expect (res.items[1].id != res.items[0].id) to be yes
+  expect (text.grapheme_count(res.items[2].id) > 0) to be yes
+  expect fl.find_item(res, res.items[1].id).width to be 20
+  let hit = fl.hit_item(res, 15, 5)
+  expect hit.found to be yes
+  expect hit.item.id to be res.items[1].id
+  expect hit.item.index to be 1
+  let hit_item = hit.item
+  set hit_item.width to 999
+  expect fl.find_item(res, res.items[1].id).width to be 20
+  expect res.items[1].width to be 20
+  let found = fl.find_item(res, "dup")
+  set found.x to 999
+  expect res.items[0].x to be 0
+  let forged = {items: [{id: "d", index: 0, x: 0, y: 0, width: 10, height: 10}, {id: "d", index: 1, x: 20, y: 0, width: 10, height: 10}]}
+  let fhit = fl.hit_item(forged, 25, 5)
+  expect fhit.found to be yes
+  expect fhit.item.index to be 0
+  expect fl.find_item(forged, "d").index to be 0
+  // baseline is not implemented; normalize to start for deterministic layout
+  expect fl.normalize_align("first-baseline") to be "start"
+  let base_items = [fl.make_item("a", {width: 10, height: 20}), fl.make_item("b", {width: 10, height: 30})]
+  let base = fl.layout(base_items, {width: 100, height: 100, align_items: "baseline"})
+  expect base.items[0].y to be 0
+  expect base.items[1].y to be 0
+end
+
+test "adversarial unicode widths, combining marks, and control stripping"
+  import gui_flex_layout as fl
+  import text
+  expect fl.text_width("🇺🇸") to be 2
+  expect fl.text_width("\u0301\u0302") to be 0
+  expect fl.fit_text("abc\u0301\u0302", 3) to be "abc\u0301\u0302"
+  expect fl.fit_text("abc\u0301\u0302", 2) to be "ab"
+  expect fl.fit_text("按钮🙂", 4) to be "按钮"
+  expect fl.fit_text("🙂🙂🙂", 5) to be "🙂🙂 "
+  let many_emoji = ""
+  let i = 0
+  while i < 200
+    set many_emoji to many_emoji + "🙂"
+    set i to i + 1
+  end
+  let emoji_fit = fl.fit_text(many_emoji, 10)
+  expect fl.text_width(emoji_fit) to be 10
+  expect text.grapheme_count(emoji_fit) to be 5
+  let long_cjk = ""
+  set i to 0
+  while i < 5000
+    set long_cjk to long_cjk + "按"
+    set i to i + 1
+  end
+  expect fl.text_width(fl.fit_text(long_cjk, 8)) to be 8
+  expect fl.text_width(fl.fit_text(long_cjk, 4096)) to be 4096
+  expect fl.text_width(fl.fit_text("abc", 4096)) to be 4096
+  let dirty = "按\u001b[31m钮\u009b2J\u202e🙂\u0007\u2028x\ufeff"
+  let fitted = fl.fit_text(dirty, 20)
+  expect fl.text_width(fitted) to be 20
+  expect text.contains(fitted, "\u001b") to be no
+  expect text.contains(fitted, "\u009b") to be no
+  expect text.contains(fitted, "\u202e") to be no
+  expect text.contains(fitted, "\u2028") to be no
+  expect text.contains(fitted, "\u0007") to be no
+  expect text.contains(fitted, "\ufeff") to be no
+  let huge_flag_text = fl.fit_text(dirty + long_cjk, 12)
+  expect fl.text_width(huge_flag_text) to be 12
+  expect text.contains(huge_flag_text, "\u001b") to be no
+  expect fl.sanitize_id(dirty) to be "按 [31m钮 2J 🙂  x"
+end
+
+test "extreme clamp bounds and signed margin coordinate invariants"
+  import gui_flex_layout as fl
+  // invalid bound ordering/fallback contracts are rejected safely
+  expect fl.clamp_whole(5, 1e308, 1e308, 0) to be 0
+  expect fl.clamp_float(5, 1e308, 1e308, 0) to be 0
+  expect fl.clamp_whole(1e308, 0, 0, 1e308) to be 1000000
+  expect fl.clamp_float(1e308, 0, 0, 1e308) to be 1000000
+  expect fl.clamp_whole("bad", 1e308, 0, 10) to be 0
+  expect fl.clamp_float("bad", -1e308, 0, 10) to be 0
+  // valid bounds still clamp
+  expect fl.clamp_whole(-1e308, 7, -1e308, 1e308) to be -1000000
+  expect fl.clamp_float(-1e308, 7, -1e308, 1e308) to be -1000000
+  let item = fl.make_item("edge", {width: 1e308, height: -1e308}, {min_width: 80, max_width: 40, min_height: 30, max_height: 10, margin_top: -1000000, margin_right: 1e308, margin_bottom: -1e308, margin_left: 1000000, grow: 1e308, shrink: -1e308, basis: 1e308})
+  expect item.width to be 80
+  expect item.height to be 30
+  expect item.min_width to be 80
+  expect item.max_width to be 80
+  expect item.min_height to be 30
+  expect item.max_height to be 30
+  // margins are clamped non-negative
+  expect item.margin_top to be 0
+  expect item.margin_right to be 1000000
+  expect item.margin_bottom to be 0
+  expect item.margin_left to be 1000000
+  expect item.grow to be 1000000
+  expect item.shrink to be 0
+  expect item.basis to be 1000000
+  let res = fl.layout([item], {x: -1000000, y: 1000000, width: 1e308, height: 1e308, padding: 1000000, align_items: "baseline"})
+  expect fl.is_finite_number(res.content_x) to be yes
+  expect fl.is_finite_number(res.content_y) to be yes
+  expect res.content_x >= -1000000 to be yes
+  expect res.content_x <= 1000000 to be yes
+  expect res.content_y >= -1000000 to be yes
+  expect res.content_y <= 1000000 to be yes
+  expect res.content_width <= 1000000 to be yes
+  expect res.content_height <= 1000000 to be yes
+  expect res.items[0].x >= -1000000 to be yes
+  expect res.items[0].x <= 1000000 to be yes
+  expect res.items[0].y >= -1000000 to be yes
+  expect res.items[0].y <= 1000000 to be yes
+  expect res.items[0].width <= 1000000 to be yes
+  expect res.items[0].height <= 1000000 to be yes
+  expect res.items[0].main_size <= 1000000 to be yes
+  expect res.items[0].cross_size <= 1000000 to be yes
+end
+
+test "forged renderer boundaries, duplicate ids, and hit overflow"
+  import gui_flex_layout as fl
+  import text
+  let huge_dir = "column"
+  let i = 0
+  while i < 2000
+    set huge_dir to huge_dir + "x"
+    set i to i + 1
+  end
+  expect fl.normalize_direction(huge_dir) to be "row"
+  expect fl.normalize_justify(huge_dir) to be "start"
+  expect fl.normalize_wrap(huge_dir) to be "nowrap"
+  let forged = {x: 1e308, y: -1e308, width: 1e308, height: 1e308, line_count: 1e308, direction: huge_dir, wrap: "wrap", justify: "end", align_items: "baseline", align_content: "space-evenly", items: [{id: "dup\u001b", index: 1e308, line: 1e308, x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: -1e308, cross_size: 1e308}, {id: "dup\u001b", index: -1e308, line: -1e308, x: -1000000, y: -1000000, width: 1000000, height: 1000000, main_size: 1e308, cross_size: 1e308}]}
+  let fb = fl.render_rbos_fb(forged, {padding: "bad", show_background: yes, show_labels: yes, show_border: yes, clip: yes, background: "\u001b[31m", border_color: "#12"})
+  let k = 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      if cmd.op != "draw_text" then
+        expect fl.is_finite_number(cmd.height) to be yes
+      end
+      expect cmd.x >= -1000000 to be yes
+      expect cmd.x <= 1000000 to be yes
+      expect cmd.y >= -1000000 to be yes
+      expect cmd.y <= 1000000 to be yes
+      expect cmd.width <= 1000000 to be yes
+      if cmd.op != "draw_text" then
+        expect cmd.height <= 1000000 to be yes
+      end
+      if cmd.op == "draw_text" then
+        expect cmd.width <= 4096 to be yes
+        expect fl.text_width(cmd.text) <= 4096 to be yes
+        expect text.contains(cmd.text, "\u001b") to be no
+      end
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 3
+  expect wc[0].item_count to be 2
+  expect wc[0].line_count to be 4096
+  expect wc[1].index to be 1000000
+  expect wc[1].line to be 4096
+  expect text.contains(wc[1].id, "\u001b") to be no
+  expect fl.is_finite_number(wc[1].main_size) to be yes
+  expect fl.is_finite_number(wc[1].cross_size) to be yes
+  let lines = fl.tui_lines(forged, 24)
+  expect length of lines to be 3
+  set k to 0
+  while k < length of lines
+    expect fl.text_width(lines[k]) to be 24
+    expect text.contains(lines[k], "\u001b") to be no
+    set k to k + 1
+  end
+  expect fl.hit_item(forged, 1e308, 1e308).found to be no
+  expect fl.hit_item(forged, -1e308, -1e308).found to be no
+  let hit_hi = fl.hit_item(forged, 1000000, -1000000)
+  expect hit_hi.found to be yes
+  expect hit_hi.item.index to be 1000000
+  let hi_copy = hit_hi.item
+  set hi_copy.width to 999
+  expect fl.find_item(forged, "dup").width to be 1000000
+  let hit_lo = fl.hit_item(forged, -1000000, -1000000)
+  expect hit_lo.found to be yes
+  expect hit_lo.item.index to be 1000000
+  expect hit_lo.item.x to be 1000000
+  expect fl.hit_item(forged, "bad", 5).found to be no
+  let rect = fl.item_rect(forged, "dup")
+  expect rect.x to be 1000000
+
+  // snap_rect overflow: extreme position+size must stay finite and within global bounds
+  let extreme = {x: 1000000, y: 1000000, width: 1000000, height: 1000000, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "e", index: 0, line: 0, x: 1000000, y: 1000000, width: 1000000, height: 1000000, main_size: 1000000, cross_size: 1000000}]}
+  let efb = fl.render_rbos_fb(extreme, {show_border: no, show_labels: no, clip: no, show_background: no})
+  let ei = 0
+  while ei < length of efb.commands
+    let ec = efb.commands[ei]
+    if ec.op != "pop_clip" then
+      expect fl.is_finite_number(ec.x) to be yes
+      expect fl.is_finite_number(ec.y) to be yes
+      expect fl.is_finite_number(ec.width) to be yes
+      expect ec.x >= -1000000 to be yes
+      expect ec.x <= 1000000 to be yes
+      expect ec.y >= -1000000 to be yes
+      expect ec.y <= 1000000 to be yes
+      expect ec.width >= 0 to be yes
+      expect ec.width <= 1000000 to be yes
+      if ec.op != "draw_text" then
+        expect fl.is_finite_number(ec.height) to be yes
+        expect ec.height >= 0 to be yes
+        expect ec.height <= 1000000 to be yes
+      end
+    end
+    set ei to ei + 1
+  end
+  let ewc = fl.wasm_commands(extreme)
+  expect ewc[1].x >= -1000000 to be yes
+  expect ewc[1].x <= 1000000 to be yes
+  expect ewc[1].y >= -1000000 to be yes
+  expect ewc[1].y <= 1000000 to be yes
+  expect ewc[1].width >= 0 to be yes
+  expect ewc[1].width <= 1000000 to be yes
+  expect ewc[1].height >= 0 to be yes
+  expect ewc[1].height <= 1000000 to be yes
+  expect fl.is_finite_number(ewc[1].main_size) to be yes
+  expect fl.is_finite_number(ewc[1].cross_size) to be yes
+  expect rect.width to be 1000000
+end
+
+test "sanitizer nonfinite and invalid-bound hardening"
+  import gui_flex_layout as fl
+  // non-finite / invalid fallbacks and bounds must never leak through
+  expect fl.clamp_whole(5, 1e308, 0, 10) to be 5
+  expect fl.clamp_whole("x", 3, 0, 10) to be 3
+  expect fl.clamp_whole(5, 0, "bad", 10) to be 0
+  expect fl.clamp_whole(5, 0, 0, "bad") to be 0
+  expect fl.clamp_float(5, 1e308, 0, 10) to be 5
+  expect fl.clamp_float("x", 3.5, 0, 10) to be 3.5
+  expect fl.clamp_float(5, 0, "bad", 10) to be 0
+  expect fl.clamp_float(5, 0, 0, "bad") to be 0
+  expect fl.clamp_whole("x", "y", "z", "w") to be 0
+  expect fl.clamp_float("x", "y", "z", "w") to be 0
+  expect fl.is_finite_number(nothing) to be no
+  expect fl.is_finite_number("nan") to be no
+  // sanitize_item clamps negative/invalid margins and reconciles bounds
+  let item = fl.make_item("m", {width: 10, height: 10}, {margin_top: -5, margin_right: -1, margin_bottom: -9, margin_left: -2, min_width: 20, max_width: 10})
+  expect item.margin_top to be 0
+  expect item.margin_right to be 0
+  expect item.margin_bottom to be 0
+  expect item.margin_left to be 0
+  expect item.min_width to be 20
+  expect item.max_width to be 20
+  expect item.width to be 20
+  // forged invalid/non-number numeric fields are sanitized by renderers/hit/find paths
+  let forged = {x: "x", y: nothing, width: 100, height: 40, line_count: "n", direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "a", index: "i", line: "l", x: "x", y: "y", width: "w", height: "h", main_size: "m", cross_size: "c"}]}
+  let tui = fl.tui_lines(forged, 30)
+  expect (length of tui) to be 2
+  expect fl.text_width(tui[0]) to be 30
+  let wc = fl.wasm_commands(forged)
+  expect wc[0].x to be 0
+  expect wc[0].width to be 100
+  expect wc[0].line_count to be 0
+  // invalid/zero-size placed item is omitted (no place command)
+  expect (length of wc) to be 1
+  let hit = fl.hit_item(forged, 0, 0)
+  expect hit.found to be no
+  let found = fl.find_item(forged, "a")
+  expect found.index to be 0
+  expect found.line to be 0
+  expect found.main_size to be 0
+  expect found.cross_size to be 0
+  // invalid frame collapses to empty wasm command stream
+  let bad_frame = {x: "x", y: "y", width: "w", height: "h", items: [{id: "a", x: 0, y: 0, width: 10, height: 10}]}
+  expect fl.wasm_commands(bad_frame) to be []
+end
+
+test "remaining edge cases: padding, baseline, zero-width, and long-id collisions"
+  import gui_flex_layout as fl
+  import text
+  let p3 = fl.sanitize_padding([1, 2, 3])
+  expect p3.top to be 1
+  expect p3.right to be 2
+  expect p3.left to be 2
+  expect p3.bottom to be 3
+  expect fl.normalize_align("last-baseline") to be "start"
+  expect fl.fit_text("\u0301\u0302", 2) to be "\u0301\u0302  "
+  expect fl.fit_text("a按b", 3) to be "a按"
+  let many = []
+  let i = 0
+  while i < 30
+    set many to push(many, fl.make_item("same", {width: 1, height: 1}))
+    set i to i + 1
+  end
+  let clean = fl.sanitize_items(many)
+  expect length of clean to be 30
+  set i to 0
+  while i < 30
+    expect fl.find_item({items: clean}, clean[i].id).index to be i
+    set i to i + 1
+  end
+  let long_base = ""
+  set i to 0
+  while i < 300
+    set long_base to long_base + "z"
+    set i to i + 1
+  end
+  let dup_long = fl.sanitize_items([fl.make_item(long_base, {width: 1, height: 1}), fl.make_item(long_base, {width: 1, height: 1})])
+  expect dup_long[0].id != dup_long[1].id to be yes
+  expect text.grapheme_count(dup_long[0].id) <= 256 to be yes
+  expect text.grapheme_count(dup_long[1].id) <= 256 to be yes
+  let adv = fl.make_item("a", {width: 10, height: 10}, {align_self: "start"})
+  set adv.align_self to "end"
+  let adv_res = fl.layout([adv], {width: 100, height: 40, align_items: "center", padding: {top: 5, right: 7, bottom: 5, left: 7}})
+  expect adv_res.items[0].align_self to be "end"
+  expect adv_res.items[0].y to be 25
+  expect adv_res.items[0].x to be 7
+end
+
+test "unique ids at capacity with duplicate and empty inputs"
+  import gui_flex_layout as fl
+  import text
+  let big = []
+  let i = 0
+  while i < 4200
+    if i - floor(i / 3) * 3 == 0 and i < 12 then
+      set big to push(big, fl.make_item("", {width: 1, height: 1}))
+    else
+      if i - floor(i / 3) * 3 == 1 and i < 12 then
+        set big to push(big, fl.make_item("same", {width: 1, height: 1}))
+      else
+        if i - floor(i / 3) * 3 == 2 and i < 12 then
+          set big to push(big, fl.make_item("same\u001b\u202e", {width: 1, height: 1}))
+        else
+          set big to push(big, fl.make_item("id" + to_text(i), {width: 1, height: 1}))
+        end
+      end
+    end
+    set i to i + 1
+  end
+  let clean = fl.sanitize_items(big)
+  expect length of clean to be 4096
+  let k = 0
+  while k < 4096
+    let id = clean[k].id
+    expect text.grapheme_count(id) > 0 to be yes
+    expect text.grapheme_count(id) <= 256 to be yes
+    expect text.contains(id, "\u001b") to be no
+    expect text.contains(id, "\u202e") to be no
+    set k to k + 1
+  end
+  let sample = []
+  set k to 0
+  while k < 12
+    set sample to push(sample, clean[k])
+    set k to k + 1
+  end
+  let sample_res = {items: sample}
+  set k to 0
+  while k < 12
+    expect fl.find_item(sample_res, sample[k].id).index to be k
+    set k to k + 1
+  end
+end
+
+test "invisible format characters, lone joiners, and display-column invariants"
+  import gui_flex_layout as fl
+  import text
+  let invis = "\u200b\u200c\u00ad\u2060\ufeff\u061c"
+  expect fl.sanitize_line(invis) to be "      "
+  expect fl.text_width(invis) to be 6
+  expect fl.sanitize_id("a" + invis + "b") to be "a      b"
+  expect fl.text_width("\u200d") to be 0
+  expect fl.text_width("\ufe0f") to be 0
+  expect fl.text_width("\u200d\ufe0f") to be 0
+  let format_only = fl.fit_text("\u200d\ufe0f", 2)
+  expect fl.text_width(format_only) to be 2
+  expect text.contains(format_only, "\u001b") to be no
+  expect fl.text_width("👩\u200d💻") to be 2
+  expect fl.fit_text("👩\u200d💻🙂", 3) to be "👩\u200d💻 "
+  expect fl.fit_text("按", 0) to be ""
+  expect fl.fit_text("按", 1) to be " "
+  expect fl.text_width(fl.fit_text("\u200b按\u200c", 2)) to be 2
+  expect fl.normalize_justify("\u200bend") to be "start"
+  expect fl.normalize_align_content("\u202estretch") to be "stretch"
+end
+
+test "malformed and nonnumeric forged fields across all boundaries"
+  import gui_flex_layout as fl
+  import text
+  let bad_item = {id: "\u200b\u001b", index: "bad", line: yes, x: "bad", y: nothing, width: [], height: {}, main_size: yes, cross_size: "x", grow: "bad", shrink: nothing, align_self: "\u001b"}
+  let forged = {x: "bad", y: nothing, width: yes, height: [], line_count: {a: 1}, direction: ["column"], wrap: yes, justify: 1e308, align_items: "\u001b", align_content: nothing, items: [bad_item]}
+  let lines = fl.tui_lines(forged, 12)
+  expect length of lines to be 2
+  let k = 0
+  while k < length of lines
+    expect fl.text_width(lines[k]) to be 12
+    expect text.contains(lines[k], "\u001b") to be no
+    expect text.contains(lines[k], "\u200b") to be no
+    set k to k + 1
+  end
+  let fb = fl.render_rbos_fb(forged, {background: "#zzzzzz", text_color: "\u001b[31m"})
+  expect length of fb.commands to be 0
+  let forged_frame = {x: 0, y: 0, width: 50, height: 20, line_count: "bad", direction: "\u001b", wrap: "bad", justify: "bad", align_items: "bad", align_content: "bad", items: [bad_item]}
+  let fb2 = fl.render_rbos_fb(forged_frame, {background: "#zzzzzz", text_color: "\u001b[31m", border_color: "#12345"})
+  expect length of fb2.commands > 0 to be yes
+  set k to 0
+  while k < length of fb2.commands
+    let cmd = fb2.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      expect cmd.width <= 1000000 to be yes
+    end
+    if cmd.op == "draw_text" then
+      expect text.contains(cmd.text, "\u001b") to be no
+      expect text.contains(cmd.text, "\u200b") to be no
+      expect cmd.color to be "#ffffff"
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(forged_frame)
+  expect length of wc to be 1
+  expect wc[0].item_count to be 1
+  expect wc[0].line_count to be 0
+  expect wc[0].direction to be "row"
+  expect wc[0].align_items to be "stretch"
+  expect wc[0].align_content to be "stretch"
+  let malformed_fields = {id: "\u200b\u001b", index: "bad", line: yes, x: 2, y: 3, width: 10, height: 12, main_size: yes, cross_size: "x", grow: "bad", shrink: nothing, align_self: "\u001b"}
+  let fields_frame = {x: 0, y: 0, width: 50, height: 20, line_count: 1e308, direction: "row", items: [malformed_fields]}
+  let wc2 = fl.wasm_commands(fields_frame)
+  expect length of wc2 to be 2
+  expect wc2[0].line_count to be 4096
+  expect wc2[1].id to be ""
+  expect fl.is_finite_number(wc2[1].index) to be yes
+  expect fl.is_finite_number(wc2[1].line) to be yes
+  expect fl.is_finite_number(wc2[1].main_size) to be yes
+  expect fl.is_finite_number(wc2[1].cross_size) to be yes
+  expect wc2[1].main_size to be 0
+  expect wc2[1].cross_size to be 0
+  expect fl.find_item(forged_frame, "\u001b") to be nothing
+  expect fl.hit_item(forged_frame, "x", 0).found to be no
+  expect fl.hit_item(forged_frame, 0, "x").found to be no
+  expect fl.item_rect(forged_frame, "\u200b") to be nothing
+  expect fl.item_rect(forged_frame, " ") to be nothing
+  let named_frame = {x: 0, y: 0, width: 50, height: 20, items: [{id: "alpha", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10}]}
+  let rect = fl.item_rect(named_frame, "alpha")
+  expect rect.width to be 10
+  set rect.x to 999
+  expect fl.find_item(named_frame, "alpha").x to be 0
+end
+
+test "generated-id collisions, exact cap boundary, and style/clamp fallbacks"
+  import gui_flex_layout as fl
+  let colliding = fl.sanitize_items([fl.make_item("", {width: 1, height: 1}), fl.make_item("item-0", {width: 1, height: 1}), fl.make_item("item-0#1", {width: 1, height: 1})])
+  expect colliding[0].id to be "item-0"
+  expect colliding[1].id to be "item-0#1"
+  expect colliding[2].id to be "item-0#1#1"
+  let res = {items: colliding}
+  expect fl.find_item(res, "item-0#1#1").index to be 2
+  let exact = []
+  let i = 0
+  while i < 4096
+    set exact to push(exact, fl.make_item("e" + to_text(i), {width: 1, height: 1}))
+    set i to i + 1
+  end
+  let exact_res = fl.layout(exact, {width: 4096, height: 100})
+  expect length of exact_res.items to be 4096
+  expect length of fl.tui_lines(exact_res, 16) to be 4097
+  expect fl.render_rbos_fb(exact_res, {show_labels: no, show_border: no, clip: no}).item_count to be 4096
+  expect length of fl.wasm_commands(exact_res) to be 4097
+  let over = fl.sanitize_items(push(exact, fl.make_item("extra", {width: 1, height: 1})))
+  expect length of over to be 4096
+  let st = fl.sanitize_style({background: "#ABCDEF", item_background: "#zzzzzz", text_color: "#1234567890", border_color: 123, padding: 1e308})
+  expect st.background to be "#ABCDEF"
+  expect st.item_background to be "#2b6cb0"
+  expect st.text_color to be "#ffffff"
+  expect st.border_color to be "#4a5568"
+  expect st.padding to be 64
+  // invalid bounds contract => safe fallback
+  expect fl.clamp_whole(5, 3, "bad", 10) to be 3
+  expect fl.clamp_float(5, 3, 10, "bad") to be 3
+  expect fl.text_width(fl.fit_text("abc", 4100)) to be 4096
+end
+
+test "capacity duplicate IDs generate deterministic unique suffix ids"
+  import gui_flex_layout as fl
+  import text
+  let many = []
+  let i = 0
+  while i < 4096
+    set many to push(many, fl.make_item("same", {width: 1, height: 1}))
+    set i to i + 1
+  end
+  let clean = fl.sanitize_items(many)
+  expect length of clean to be 4096
+  expect clean[0].id to be "same"
+  expect clean[1].id to be "same#1"
+  expect clean[2048].id to be "same#2048"
+  expect clean[4095].id to be "same#4095"
+  expect text.grapheme_count(clean[4095].id) <= 256 to be yes
+  let long_base = ""
+  set i to 0
+  while i < 300
+    set long_base to long_base + "按"
+    set i to i + 1
+  end
+  let long_dups = fl.sanitize_items([fl.make_item(long_base, {width: 1, height: 1}), fl.make_item(long_base, {width: 1, height: 1})])
+  expect long_dups[0].id != long_dups[1].id to be yes
+  expect text.grapheme_count(long_dups[0].id) <= 256 to be yes
+  expect text.grapheme_count(long_dups[1].id) <= 256 to be yes
+  expect fl.find_item({items: long_dups}, long_dups[1].id).index to be 1
+end
+
+test "unicode flags, keycaps, modifiers, and mixed-width fitting"
+  import gui_flex_layout as fl
+  import text
+  expect fl.text_width("🇺🇸") to be 2
+  expect fl.text_width("👍🏽") to be 2
+  expect fl.text_width("1\ufe0f\u20e3") to be 2
+  expect fl.text_width("🏳\u200d🌈") to be 2
+  expect fl.text_width("e\u0301") to be 1
+  expect fl.fit_text("🇺🇸🇨🇳", 2) to be "🇺🇸"
+  expect fl.fit_text("👍🏽x", 1) to be " "
+  expect fl.fit_text("1\ufe0f\u20e3x", 3) to be "1\ufe0f\u20e3x"
+  expect fl.fit_text("按a🙂e\u0301", 4) to be "按a "
+  let mixed = "按🙂🇺🇸e\u0301\u001b[31m1\ufe0f\u20e3"
+  let i = 0
+  while i < 200
+    set mixed to mixed + "按🙂e\u0301"
+    set i to i + 1
+  end
+  let fitted = fl.fit_text(mixed, 17)
+  expect fl.text_width(fitted) to be 17
+  expect text.contains(fitted, "\u001b") to be no
+  expect fl.text_width(fl.fit_text(mixed, 4096)) to be 4096
+end
+
+test "strict sanitizer ordering, fallbacks, and per-item baseline"
+  import gui_flex_layout as fl
+  let item = fl.sanitize_item({id: "c", min_width: 10, max_width: 5, min_height: 12, max_height: 1e308})
+  expect item.min_width to be 10
+  expect item.max_width to be 10
+  expect item.min_height to be 12
+  expect item.max_height to be 1000000
+  // invalid fallback/bounds contract is rejected safely
+  expect fl.clamp_whole(5, "bad", -1e308, 1e308) to be 5
+  expect fl.clamp_whole("bad", "bad", 0, 10) to be 0
+  expect fl.clamp_whole("bad", 1e308, 0, 10) to be 0
+  expect fl.clamp_float(5, [], 0, 10) to be 5
+  expect fl.clamp_float("bad", 1e308, 0, 10) to be 0
+  // invalid bound ordering: hardened contract returns safe fallback (0)
+  expect fl.clamp_float(5, 0, 10, 0) to be 0
+  let base = fl.layout([fl.make_item("a", {width: 10, height: 20}, {align_self: "baseline"}), fl.make_item("b", {width: 10, height: 30}, {align_self: "last-baseline"})], {width: 100, height: 100, align_items: "start"})
+  // baseline modes are not implemented; sanitizer normalizes to start
+  expect base.items[0].align_self to be "start"
+  expect base.items[1].align_self to be "start"
+  expect base.items[0].y to be 0
+  expect base.items[1].y to be 0
+end
+
+test "forged TUI numeric bounds and hit snap overflow boundaries"
+  import gui_flex_layout as fl
+  import text
+  let forged = {x: -1e308, y: 1e308, width: -1e308, height: 1e308, line_count: -1e308, direction: "\u001b", wrap: "\u009b", justify: "\u202e", align_items: "\u2066", items: []}
+  let lines = fl.tui_lines(forged, 12)
+  expect length of lines to be 1
+  expect fl.text_width(lines[0]) to be 12
+  expect text.contains(lines[0], "\u001b") to be no
+  expect text.contains(lines[0], "\u009b") to be no
+  let frame = fl.render_rbos_fb(forged, {show_labels: yes})
+  expect length of frame.commands to be 0
+  let noitems = {x: 0, y: 0, width: 10, height: 10, items: []}
+  expect fl.render_rbos_fb(noitems, {show_background: no, show_border: no, clip: no}).commands to be []
+  let edge = {x: -1e308, y: 1e308, width: 1e308, height: 1e308, line_count: 1e308, direction: "row", items: [{id: "e", index: -1e308, line: 1e308, x: -1000000, y: -1000000, width: 1000000, height: 1000000, main_size: -1e308, cross_size: 1e308}]}
+  let hit = fl.hit_item(edge, -1000000, -1000000)
+  expect hit.found to be yes
+  expect hit.item.index to be 0
+  expect hit.item.line to be 4096
+  expect fl.hit_item(edge, 1e308, 1e308).found to be no
+  let cmds = fl.wasm_commands(edge)
+  expect length of cmds to be 2
+  expect cmds[1].x to be -1000000
+  expect cmds[1].y to be -1000000
+  expect cmds[1].width to be 1000000
+  expect cmds[1].height to be 1000000
+  expect cmds[1].main_size to be 0
+  expect cmds[1].cross_size to be 1000000
+end
+
+test "multicodepoint control clusters cannot inject CRLF, ESC, C1, or bidi"
+  import gui_flex_layout as fl
+  import text
+  expect fl.sanitize_line("x\r\ny") to be "x  y"
+  expect fl.sanitize_line("\u2028\u2029") to be "  "
+  let escaped = fl.fit_text("按\r\n🙂", 8)
+  expect fl.text_width(escaped) to be 8
+  expect text.contains(escaped, "\r") to be no
+  expect text.contains(escaped, "\n") to be no
+  let joined = fl.fit_text("\u001b\u0301\u202e\u0301\u009b2J", 10)
+  expect fl.text_width(joined) to be 10
+  expect text.contains(joined, "\u001b") to be no
+  expect text.contains(joined, "\u202e") to be no
+  expect text.contains(joined, "\u009b") to be no
+  expect text.contains(joined, "\r") to be no
+  let zwj_crlf = fl.fit_text("\u200d\r\n按", 6)
+  expect fl.text_width(zwj_crlf) to be 6
+  expect text.contains(zwj_crlf, "\r") to be no
+  expect text.contains(zwj_crlf, "\n") to be no
+  let dirty_id = fl.sanitize_id("a\u202e\u0301b\r\nc\u001b[31m")
+  expect text.contains(dirty_id, "\u202e") to be no
+  expect text.contains(dirty_id, "\u001b") to be no
+  expect text.contains(dirty_id, "\r") to be no
+  expect text.contains(dirty_id, "\n") to be no
+  let forged = {x: 0, y: 0, width: 60, height: 20, line_count: 1, direction: "row", items: [{id: "a\r\nb\u001b\u0301\u202e\u0301", index: 0, line: 0, x: 0, y: 0, width: 20, height: 10}, {id: "按\u009b2J\r\n🙂", index: 1, line: 0, x: 20, y: 0, width: 20, height: 10}]}
+  let lines = fl.tui_lines(forged, 16)
+  expect length of lines to be 3
+  let k = 0
+  while k < length of lines
+    expect fl.text_width(lines[k]) to be 16
+    expect text.contains(lines[k], "\r") to be no
+    expect text.contains(lines[k], "\n") to be no
+    expect text.contains(lines[k], "\u001b") to be no
+    expect text.contains(lines[k], "\u009b") to be no
+    expect text.contains(lines[k], "\u202e") to be no
+    set k to k + 1
+  end
+  let fb = fl.render_rbos_fb(forged, {show_labels: yes})
+  set k to 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op == "draw_text" then
+      expect text.contains(cmd.text, "\r") to be no
+      expect text.contains(cmd.text, "\n") to be no
+      expect text.contains(cmd.text, "\u001b") to be no
+      expect text.contains(cmd.text, "\u009b") to be no
+      expect text.contains(cmd.text, "\u202e") to be no
+      expect fl.text_width(cmd.text) to be cmd.width
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 3
+  expect text.contains(wc[1].id, "\r") to be no
+  expect text.contains(wc[1].id, "\u001b") to be no
+  expect text.contains(wc[2].id, "\n") to be no
+  expect text.contains(wc[2].id, "\u009b") to be no
+end
+
+test "full-cap forged command streams with wide unicode control IDs and overflow geometry"
+  import gui_flex_layout as fl
+  import text
+  let big = []
+  let i = 0
+  while i < 4100
+    if i < 2 then
+      set big to push(big, {id: "按\r\n🙂\u001b\u0301\u202e" + to_text(i), index: 1e308, line: 1e308, x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: -1e308})
+    else
+      set big to push(big, {id: "按\r\n🙂\u001b\u0301\u202e" + to_text(i), index: 1e308, line: 1e308, x: 1e308, y: -1e308, width: 6, height: 6, main_size: 1e308, cross_size: -1e308})
+    end
+    set i to i + 1
+  end
+  let forged = {x: 1e308, y: -1e308, width: 1e308, height: 1e308, line_count: 1e308, direction: "row", items: big}
+  let lines = fl.tui_lines(forged, 18)
+  expect length of lines to be 4097
+  expect fl.text_width(lines[0]) to be 18
+  expect text.contains(lines[0], "inf") to be no
+  expect text.contains(lines[0], "nan") to be no
+  expect text.contains(lines[1], "\r") to be no
+  expect text.contains(lines[1], "\u001b") to be no
+  let fb = fl.render_rbos_fb(forged, {show_labels: yes, show_border: yes, clip: yes})
+  expect fb.item_count to be 4096
+  expect fb.line_count to be 4096
+  expect length of fb.commands > 4096 to be yes
+  let k = 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      expect cmd.x >= -1000000 to be yes
+      expect cmd.x <= 1000000 to be yes
+      expect cmd.y >= -1000000 to be yes
+      expect cmd.y <= 1000000 to be yes
+      expect cmd.width <= 1000000 to be yes
+      if cmd.op == "draw_text" then
+        expect cmd.width <= 4096 to be yes
+        expect fl.text_width(cmd.text) to be cmd.width
+        expect text.contains(cmd.text, "\r") to be no
+        expect text.contains(cmd.text, "\n") to be no
+        expect text.contains(cmd.text, "\u001b") to be no
+        expect text.contains(cmd.text, "\u202e") to be no
+      else
+        expect fl.is_finite_number(cmd.height) to be yes
+        expect cmd.height <= 1000000 to be yes
+      end
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 4097
+  expect wc[0].item_count to be 4096
+  expect wc[0].line_count to be 4096
+  expect wc[1].main_size to be 1000000
+  expect wc[1].cross_size to be 0
+  expect text.contains(wc[1].id, "\r") to be no
+  expect text.contains(wc[1].id, "\u001b") to be no
+  expect fl.hit_item(forged, 1e308, -1e308).found to be no
+  expect fl.hit_item(forged, 1000000, -1000000).found to be yes
+end
+
+test "display-column invariants across mixed widths and format characters"
+  import gui_flex_layout as fl
+  import text
+  let mixed = "按🙂e\u0301🇺🇸👩\u200d💻👍🏽1\ufe0f\u20e3🏳\u200d🌈\u001b[31m\r\n\u202e\u009b2J\u180b\u180f"
+  let controls = fl.control_chars()
+  let w = 0
+  while w <= 24
+    let fitted = fl.fit_text(mixed, w)
+    expect fl.text_width(fitted) to be w
+    let c = 0
+    while c < text.length(controls)
+      expect text.contains(fitted, text.slice(controls, c, 1)) to be no
+      set c to c + 1
+    end
+    set w to w + 1
+  end
+  expect fl.sanitize_line("\u180b\u180c\u180d\u180f") to be "    "
+  expect fl.text_width("\u180b\u180c\u180d\u180f") to be 4
+  expect fl.fit_text("a\u180b\u001b\u0301", 3) to be "a  \u0301"
+  expect fl.text_width(fl.fit_text("a\u180b\u001b\u0301", 3)) to be 3
+  expect fl.fit_text("按🙂", 1) to be " "
+  expect fl.fit_text("按🙂", 3) to be "按 "
+  expect fl.text_width(fl.fit_text("按🙂", 3)) to be 3
+  let long_marks = ""
+  let i = 0
+  while i < 400
+    set long_marks to long_marks + "\u001b\u0301\u202e"
+    set i to i + 1
+  end
+  let cleaned_marks = fl.sanitize_line(long_marks)
+  expect text.contains(cleaned_marks, "\u001b") to be no
+  expect text.contains(cleaned_marks, "\u202e") to be no
+  expect fl.text_width(fl.fit_text(long_marks, 8)) to be 8
+end
+
+test "control-collision ids, malformed item lists, and bounded rounding extremes"
+  import gui_flex_layout as fl
+  import text
+  let collided = fl.sanitize_items([fl.make_item("a\u001b", {width: 5, height: 5}), fl.make_item("a", {width: 7, height: 5}), fl.make_item("a\u0007", {width: 9, height: 5}), fl.make_item("\u202ea\u0301", {width: 11, height: 5})])
+  expect collided[0].id to be "a"
+  expect collided[1].id to be "a#1"
+  expect collided[2].id to be "a#2"
+  expect collided[3].id to be "a\u0301"
+  expect fl.find_item({items: collided}, "a").width to be 5
+  expect fl.find_item({items: collided}, "a#1").width to be 7
+  expect fl.find_item({items: collided}, "a#2").width to be 9
+  expect fl.find_item({items: collided}, "a\u0301").width to be 11
+  let short_rect = fl.sanitize_rect([3, 4])
+  expect short_rect.x to be 3
+  expect short_rect.y to be 4
+  expect short_rect.width to be 0
+  expect short_rect.height to be 0
+  expect fl.sanitize_rect({}) to be {x: 0, y: 0, width: 0, height: 0}
+  let bad_pad = fl.sanitize_padding({all: 1e308, top: -1e308, left: 1e308})
+  expect bad_pad.top to be 0
+  expect bad_pad.right to be 1000000
+  expect bad_pad.bottom to be 1000000
+  expect bad_pad.left to be 1000000
+  expect fl.sanitize_padding([1e308, -1e308, "bad", 3]) to be {top: 1000000, right: 0, bottom: 0, left: 3}
+  expect fl.num_text(-0.004) to be "0"
+  expect fl.num_text(0.005) to be "0.01"
+  expect fl.num_text(999999.999) to be "1000000"
+  expect fl.num_text(1e308) to be "1000000"
+  expect fl.num_text(0 - 1e308) to be "-1000000"
+  let malformed = {x: 0, y: 0, width: 40, height: 20, line_count: 1, direction: "row", items: ["junk", 42, nothing, {id: "\u001b[31m", index: 1e308, line: 1e308, x: 0 - 1e308, y: 1e308, width: 1e308, height: 1e308, main_size: 0 - 1e308, cross_size: 1e308}]}
+  let tui = fl.tui_lines(malformed, 24)
+  expect length of tui to be 5
+  let k = 0
+  while k < length of tui
+    expect fl.text_width(tui[k]) to be 24
+    expect text.contains(tui[k], "\u001b") to be no
+    set k to k + 1
+  end
+  let fb = fl.render_rbos_fb(malformed, {show_labels: yes, clip: yes, show_border: yes})
+  expect fb.item_count to be 4
+  set k to 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      if cmd.op == "draw_text" then
+        expect fl.text_width(cmd.text) to be cmd.width
+        expect text.contains(cmd.text, "\u001b") to be no
+      else
+        expect fl.is_finite_number(cmd.height) to be yes
+      end
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(malformed)
+  expect wc[0].item_count to be 4
+  expect length of wc >= 2 to be yes
+  expect fl.hit_item(malformed, 0, 15).found to be no
+  expect fl.find_item(malformed, "\u001b") to be nothing
+  let no_items = {x: 0, y: 0, width: 40, height: 20, items: "not-a-list"}
+  expect fl.find_item(no_items, "a") to be nothing
+  expect fl.hit_item(no_items, 0, 0).found to be no
+  expect fl.tui_lines(no_items, 12) to be [fl.fit_text("flex row wrap=nowrap justify=start align=stretch items=0 lines=0 rect=0,0,40,20", 12)]
+  expect fl.render_rbos_fb(no_items, {}).item_count to be 0
+  expect length of fl.wasm_commands(no_items) to be 1
+  expect fl.wasm_commands(no_items)[0].item_count to be 0
+end
+
+test "forged copy isolation, canonical id agreement, and extreme margin geometry"
+  import gui_flex_layout as fl
+  import text
+  let forged = {items: [
+    {id: "same\u001b", index: 1e308, line: 1e308, x: 0, y: 0, width: 20, height: 10, main_size: 1e308, cross_size: -1e308, grow: 1e308, shrink: 1e308},
+    {id: "same", index: 0 - 1e308, line: 0 - 1e308, x: 30, y: 0, width: 20, height: 10, main_size: -1e308, cross_size: 1e308, grow: -1e308, shrink: -1e308}
+  ]}
+  let hit = fl.hit_item(forged, 35, 5)
+  expect hit.found to be yes
+  expect hit.item.id to be "same"
+  expect hit.item.index to be 1000000
+  expect hit.item.main_size to be 1000000
+  expect hit.item.cross_size to be 0
+  expect hit.item.grow to be 1000000
+  expect hit.item.shrink to be 1000000
+  let hit_copy = hit.item
+  set hit_copy.x to 999
+  expect fl.find_item(forged, "same").x to be 0
+  expect forged.items[0].x to be 0
+  let found = fl.find_item(forged, "same")
+  set found.line to 999
+  set found.width to 999
+  expect fl.find_item(forged, "same").line to be 4096
+  expect forged.items[0].line to be 1e308
+  expect forged.items[0].width to be 20
+  let rect = fl.item_rect(forged, "same")
+  set rect.width to 999
+  expect fl.item_rect(forged, "same").width to be 20
+  let extreme = fl.layout([
+    fl.make_item("neg", {width: 100, height: 10}, {margin_left: -1000000, margin_right: 1000000, margin_top: -1000000, margin_bottom: 1000000}),
+    fl.make_item("pos", {width: 50, height: 10}, {margin_left: 1000000, margin_right: -1000000})
+  ], {x: -1000000, y: -1000000, width: 1e308, height: 1e308, padding: 1000000, align_items: "baseline"})
+  expect fl.is_finite_number(extreme.items[0].x) to be yes
+  expect fl.is_finite_number(extreme.items[0].y) to be yes
+  expect extreme.items[0].x >= -1000000 to be yes
+  expect extreme.items[0].x <= 1000000 to be yes
+  expect extreme.items[0].y >= -1000000 to be yes
+  expect extreme.items[0].y <= 1000000 to be yes
+  expect extreme.items[1].width <= 1000000 to be yes
+  let styled = fl.render_rbos_fb(extreme, {background: "#zzz\u001b", item_background: "#12345", alternate_background: "#AABBCC", border_color: "\u001b[31m", text_color: "#ab\u202ecd"})
+  let k = 0
+  while k < length of styled.commands
+    let cmd = styled.commands[k]
+    if cmd.op == "draw_text" then
+      expect cmd.color to be "#ffffff"
+      expect fl.text_width(cmd.text) to be cmd.width
+    else
+      if cmd.op == "fill_rect" then
+        expect fl.is_finite_number(cmd.x) to be yes
+        expect fl.is_finite_number(cmd.y) to be yes
+        expect fl.is_finite_number(cmd.width) to be yes
+        expect fl.is_finite_number(cmd.height) to be yes
+      end
+    end
+    set k to k + 1
+  end
+  expect styled.commands[0].color to be "#101418"
+  expect styled.commands[3].color to be "#4a5568"
+  expect styled.commands[6].color to be "#4a5568"
+  let rendered_wasm = fl.render_wasm(extreme, {background: "#zzz\u001b", item_background: "#12345", text_color: "#abc"})
+  expect rendered_wasm.background to be "#101418"
+  expect rendered_wasm.item_color to be "#2b6cb0"
+  expect rendered_wasm.text_color to be "#abc"
+end
+
+test "control sweep, long-id uniqueness, cap query parity, and rect/style bounds"
+  import gui_flex_layout as fl
+  import text
+  let controls = fl.control_chars()
+  let c = 0
+  while c < text.length(controls)
+    let ch = text.slice(controls, c, 1)
+    expect text.contains(fl.sanitize_line("a" + ch + "b"), ch) to be no
+    expect text.contains(fl.sanitize_id("a" + ch + "b"), ch) to be no
+    expect text.contains(fl.fit_text("按" + ch + "🙂", 5), ch) to be no
+    set c to c + 1
+  end
+  let long_id = ""
+  let i = 0
+  while i < 300
+    set long_id to long_id + "按"
+    set i to i + 1
+  end
+  let long_items = []
+  set i to 0
+  while i < 32
+    set long_items to push(long_items, fl.make_item(long_id + to_text(i), {width: 1, height: 1}))
+    set i to i + 1
+  end
+  let clean_long = fl.sanitize_items(long_items)
+  expect length of clean_long to be 32
+  expect (clean_long[0].id != clean_long[31].id) to be yes
+  expect text.grapheme_count(clean_long[31].id) <= 256 to be yes
+  expect fl.find_item({items: clean_long}, clean_long[31].id).index to be 31
+  let tail_items = []
+  set i to 0
+  while i < 4100
+    set tail_items to push(tail_items, {id: "t" + to_text(i), index: i, line: 0, x: i, y: 0, width: 1, height: 1})
+    set i to i + 1
+  end
+  let tail_forged = {x: 0, y: 0, width: 5000, height: 10, line_count: 1, direction: "row", items: tail_items}
+  expect fl.find_item(tail_forged, "t4099") to be nothing
+  expect fl.find_item(tail_forged, "t4095").index to be 4095
+  expect fl.hit_item(tail_forged, 4098, 0).found to be no
+  expect fl.hit_item(tail_forged, 4095, 0).item.index to be 4095
+  let st = fl.sanitize_style({background: "#ABC", item_background: "#abc", alternate_background: "#00000000", text_color: "#12", border_color: "#ABCDEF", padding: -5})
+  expect st.background to be "#ABC"
+  expect st.item_background to be "#abc"
+  expect st.alternate_background to be "#1f4f82"
+  expect st.text_color to be "#ffffff"
+  expect st.border_color to be "#ABCDEF"
+  expect st.padding to be 0
+  let rect = fl.sanitize_rect({x: 1e308, y: -1e308, width: 1e308, height: -1e308})
+  expect rect.x to be 1000000
+  expect rect.y to be -1000000
+  expect rect.width to be 1000000
+  expect rect.height to be 0
+  // invalid bounds: hardened contract returns finite fallback clamped to global range
+  expect fl.clamp_whole(100, 50, "bad", "bad") to be 50
+  expect fl.clamp_float(100, 50, [], {}) to be 50
+  let small = fl.layout([fl.make_item("a", {width: 10, height: 5})], {width: 20, height: 10, align_items: "start"})
+  expect fl.text_width(fl.tui_lines(small, "bad")[0]) to be 80
+end
+
+test "clamp_whole and clamp_float reject invalid fallbacks and bound ordering"
+  import gui_flex_layout as fl
+  // invalid fallback (non-finite) with valid bounds: clamp the value, never leak bad fallback
+  expect fl.clamp_whole(5, "x", 0, 10) to be 5
+  expect fl.clamp_float(5, "x", 0, 10) to be 5
+  // invalid bounds ordering should not be trusted (return safe fallback)
+  expect fl.clamp_whole(5, 1, 10, 0) to be 1
+  expect fl.clamp_float(5.5, 1.0, 10.0, 0.0) to be 1
+  // non-numeric value uses finite fallback
+  expect fl.clamp_whole("bad", 3, 0, 10) to be 3
+  expect fl.clamp_float(nothing, 2.5, 0, 10) to be 2.5
+  // out of range clamped
+  expect fl.clamp_whole(999, 0, 0, 10) to be 10
+  expect fl.clamp_whole(-5, 0, 0, 10) to be 0
+end
+
+test "fractional inverted clamp bounds still reject to bounded fallback"
+  import gui_flex_layout as fl
+  // Reversed bounds must be rejected before flooring/saturation can hide the inversion.
+  expect fl.clamp_whole(5, 7, 0.9, 0.1) to be 7
+  expect fl.clamp_float(5.5, 7.5, 0.9, 0.1) to be 7.5
+  expect fl.clamp_whole(5, 0, 10.9, 10.1) to be 0
+  expect fl.clamp_float(5, 0, 10.9, 10.1) to be 0
+  // Non-inverted fractional bounds remain valid and clamp correctly.
+  expect fl.clamp_whole(5, 0, 0.1, 0.9) to be 0
+  expect fl.clamp_float(5.5, 0, 1.5, 2.5) to be 2.5
+end
+
+test "sanitize_item reconciles contradictory min/max and clamps margins"
+  import gui_flex_layout as fl
+  let bad = fl.sanitize_item({id: "x", width: 5, height: 5, min_width: 20, max_width: 10, min_height: 30, max_height: 5, margin_top: -9, margin_left: -1, margin_right: -2, margin_bottom: -3})
+  expect bad.min_width <= bad.max_width to be yes
+  expect bad.min_height <= bad.max_height to be yes
+  expect bad.max_width to be 20
+  expect bad.max_height to be 30
+  expect bad.margin_top to be 0
+  expect bad.margin_left to be 0
+  expect bad.margin_right to be 0
+  expect bad.margin_bottom to be 0
+  // width/height clamped to reconciled bounds
+  expect bad.width >= bad.min_width to be yes
+  expect bad.height >= bad.min_height to be yes
+end
+
+test "duplicate and empty ids are uniqued and lookup/hit agree"
+  import gui_flex_layout as fl
+  let items = [fl.make_item("", {width: 10, height: 10}), fl.make_item("", {width: 10, height: 10}), fl.make_item("dup", {width: 10, height: 10}), fl.make_item("dup", {width: 10, height: 10})]
+  let res = fl.layout(items, {width: 100, height: 20, align_items: "start"})
+  // no empty ids
+  expect text.grapheme_count(res.items[0].id) > 0 to be yes
+  expect text.grapheme_count(res.items[1].id) > 0 to be yes
+  // duplicates made unique
+  expect (res.items[2].id == res.items[3].id) to be no
+  expect res.items[2].id to be "dup"
+  // find returns first match; hit returns canonical copy matching find
+  let hit = fl.hit_item(res, 25, 5)
+  expect hit.found to be yes
+  let found = fl.find_item(res, hit.item.id)
+  expect (found is nothing) to be no
+  expect found.id to be hit.item.id
+  expect found.x to be hit.item.x
+end
+
+test "find_item and hit_item return copies not internal records"
+  import gui_flex_layout as fl
+  let res = fl.layout([fl.make_item("a", {width: 10, height: 10})], {width: 20, height: 20, align_items: "start"})
+  let a = fl.find_item(res, "a")
+  expect a.id to be "a"
+  // mutate returned copy
+  set a to {id: "mutated", x: 999}
+  let b = fl.find_item(res, "a")
+  expect b.id to be "a"
+  expect b.x to be 0
+  let h = fl.hit_item(res, 1, 1)
+  expect h.found to be yes
+  let hid = h.item.id
+  set h to {found: no, item: nothing}
+  let h2 = fl.hit_item(res, 1, 1)
+  expect h2.item.id to be hid
+end
+
+test "renderers sanitize forged results and cap oversized item lists"
+  import gui_flex_layout as fl
+  // forged result with out-of-range/non-numeric fields (no runtime inf/nan construction)
+  let forged = {x: 1e308, y: 0 - 1e308, width: 1e308, height: -5, direction: "ROW", wrap: "WRAP", justify: "SPACE-BETWEEN", align_items: "CENTER", align_content: "END", line_count: 999999, items: [
+    {id: "a\tb\n", index: 1e308, line: -5, x: 1e308, y: "nan", width: -1, height: 1e308, main_size: "x", cross_size: 1e308},
+    {id: "", index: -1, line: 1e308, x: "x", y: "y", width: "w", height: "h", main_size: 0, cross_size: 0}
+  ]}
+  let tui = fl.tui_lines(forged, 60)
+  expect (length of tui) to be 3
+  expect fl.text_width(tui[0]) to be 60
+  expect fl.text_width(tui[1]) to be 60
+  let fb = fl.render_rbos_fb(forged, {show_border: no, show_labels: yes})
+  expect fb.width to be 1000000
+  expect fb.height to be 0
+  expect fb.item_count to be 2
+  let wasm = fl.render_wasm(forged, nothing)
+  expect wasm.item_count to be 2
+  // oversized list capped by renderers
+  let many = []
+  let i = 0
+  while i < 4105
+    set many to push(many, {id: "i" + to_text(i), index: i, line: 0, x: i, y: 0, width: 1, height: 1, main_size: 1, cross_size: 1})
+    set i to i + 1
+  end
+  let big = {x: 0, y: 0, width: 5000, height: 10, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", line_count: 1, items: many}
+  let fb2 = fl.fb_frame(big, {show_background: no, show_border: no, show_labels: no, clip: no})
+  expect fb2.item_count to be fl.max_items()
+  let wasm2 = fl.wasm_frame(big, {})
+  expect wasm2.item_count to be fl.max_items()
+  // commands should not include more than max_items places (+layout)
+  let places = 0
+  let j = 0
+  while j < length of wasm2.commands
+    if wasm2.commands[j].op == "place" then
+      set places to places + 1
+    end
+    set j to j + 1
+  end
+  expect places <= fl.max_items() to be yes
+end
+
+test "adversarial hit_item and text handling"
+  import gui_flex_layout as fl
+  // non-finite hit coords
+  let res = fl.layout([fl.make_item("a", {width: 10, height: 10})], {width: 20, height: 20, align_items: "start"})
+  let hnan = fl.hit_item(res, "nan", 1)
+  expect hnan.found to be no
+  let hmissing = fl.hit_item(res, nothing, 1)
+  expect hmissing.found to be no
+  // huge/unsafe id and control chars sanitized
+  let weird = fl.make_item("a\u0001\u001b[31m\u202eX", {width: 10, height: 10})
+  expect (text.contains(weird.id, "\u001b")) to be no
+  expect (text.contains(weird.id, "\u0001")) to be no
+  // fit_text with huge width request is bounded
+  let padded = fl.fit_text("x", 999999)
+  expect fl.text_width(padded) <= fl.max_coord() to be yes
+  // CJK width respected
+  expect fl.text_width("漢字") to be 4
+  expect fl.fit_text("漢字", 3) to be "漢 "
+end
+
+test "normalize_align maps baseline to start and sanitizer invariants hold"
+  import gui_flex_layout as fl
+  expect fl.normalize_align("baseline") to be "start"
+  expect fl.normalize_align("first-baseline") to be "start"
+  expect fl.normalize_align("last-baseline") to be "start"
+  let lay = fl.sanitize_layout({align_items: "baseline"})
+  expect lay.align_items to be "start"
+end
+
+
+test "clamp bounds are globally saturated and fallback returns stay bounded"
+  import gui_flex_layout as fl
+  // Bounds beyond the global range saturate instead of leaking or rejecting.
+  expect fl.clamp_whole(5, 0, 2000000, 3000000) to be 1000000
+  expect fl.clamp_float(5, 0, 2000000, 3000000) to be 1000000
+  expect fl.clamp_whole(5, 0, 0 - 1e308, 0 - 1e307) to be 0 - 1000000
+  expect fl.clamp_float(5, 0, 0 - 1e308, 0 - 1e307) to be 0 - 1000000
+  // Invalid fallback is never leaked, including on invalid ordering.
+  expect fl.clamp_whole("bad", 2000000, 0, 10) to be 0
+  expect fl.clamp_float("bad", 2000000, 0, 10) to be 0
+  expect fl.clamp_whole(5, 0 - 2000000, 10, 0) to be 0
+  expect fl.clamp_float(5, 0 - 2000000, 10, 0) to be 0
+  // Valid fallback is clamped into valid bounds for nonfinite inputs.
+  expect fl.clamp_whole("bad", 9999999, 0, 10) to be 0
+  expect fl.clamp_whole("bad", 100, 0, 10) to be 10
+  expect fl.clamp_float("bad", 100.5, 0, 10) to be 10
+end
+
+test "forged alignment fields normalize consistently on lookup and hit copies"
+  import gui_flex_layout as fl
+  let forged = {items: [{id: "b", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10, grow: 0, shrink: 1, align_self: "baseline"}]}
+  expect fl.find_item(forged, "b").align_self to be "start"
+  expect fl.hit_item(forged, 1, 1).item.align_self to be "start"
+  let odd = {items: [{id: "o", align_self: "first-baseline", x: 0, y: 0, width: 5, height: 5}]}
+  expect fl.find_item(odd, "o").align_self to be "start"
+  let bad = {items: [{id: "x", align_self: "bogus", x: 0, y: 0, width: 5, height: 5}]}
+  expect fl.find_item(bad, "x").align_self to be "stretch"
+end
+
+test "layout output rectangles, lines, and content stay globally bounded"
+  import gui_flex_layout as fl
+  let items = [
+    fl.make_item("a", {width: 1e308, height: 1e308}, {margin_left: 1000000, margin_right: 1000000, margin_top: 1000000, margin_bottom: 1000000, min_width: 80, max_width: 40}),
+    fl.make_item("b", {width: 1e308, height: 1e308}, {margin_left: 1000000, margin_right: 1000000, margin_top: 1000000, margin_bottom: 1000000})
+  ]
+  let res = fl.layout(items, {x: -1000000, y: -1000000, width: 1e308, height: 1e308, padding: 1000000, wrap: "wrap-reverse", align_items: "baseline", align_content: "space-evenly", row_gap: 1000000, column_gap: 1000000})
+  expect fl.is_finite_number(res.content_x) to be yes
+  expect fl.is_finite_number(res.content_y) to be yes
+  expect fl.is_finite_number(res.content_width) to be yes
+  expect fl.is_finite_number(res.content_height) to be yes
+  expect res.content_x >= -1000000 to be yes
+  expect res.content_x <= 1000000 to be yes
+  expect res.content_y >= -1000000 to be yes
+  expect res.content_y <= 1000000 to be yes
+  expect res.content_width >= 0 to be yes
+  expect res.content_width <= 1000000 to be yes
+  expect res.content_height >= 0 to be yes
+  expect res.content_height <= 1000000 to be yes
+  let k = 0
+  while k < length of res.items
+    let it = res.items[k]
+    expect fl.is_finite_number(it.x) to be yes
+    expect fl.is_finite_number(it.y) to be yes
+    expect fl.is_finite_number(it.width) to be yes
+    expect fl.is_finite_number(it.height) to be yes
+    expect fl.is_finite_number(it.main_size) to be yes
+    expect fl.is_finite_number(it.cross_size) to be yes
+    expect it.x >= -1000000 to be yes
+    expect it.x <= 1000000 to be yes
+    expect it.y >= -1000000 to be yes
+    expect it.y <= 1000000 to be yes
+    expect it.width >= 0 to be yes
+    expect it.width <= 1000000 to be yes
+    expect it.height >= 0 to be yes
+    expect it.height <= 1000000 to be yes
+    expect it.main_size >= 0 to be yes
+    expect it.main_size <= 1000000 to be yes
+    expect it.cross_size >= 0 to be yes
+    expect it.cross_size <= 1000000 to be yes
+    expect it.line >= 0 to be yes
+    expect it.line <= fl.max_items() to be yes
+    set k to k + 1
+  end
+  set k to 0
+  while k < length of res.lines
+    let ln = res.lines[k]
+    expect fl.is_finite_number(ln.x) to be yes
+    expect fl.is_finite_number(ln.y) to be yes
+    expect ln.x >= -1000000 to be yes
+    expect ln.x <= 1000000 to be yes
+    expect ln.y >= -1000000 to be yes
+    expect ln.y <= 1000000 to be yes
+    expect ln.width >= 0 to be yes
+    expect ln.width <= 1000000 to be yes
+    expect ln.height >= 0 to be yes
+    expect ln.height <= 1000000 to be yes
+    expect ln.main_size >= 0 to be yes
+    expect ln.main_size <= 1000000 to be yes
+    expect ln.cross_size >= 0 to be yes
+    expect ln.cross_size <= 1000000 to be yes
+    expect ln.cross_pos >= 0 to be yes
+    expect ln.cross_pos <= 1000000 to be yes
+    set k to k + 1
+  end
+  // Renderers always see snapped, finite, capped rectangles from the same layout.
+  let fb = fl.render_rbos_fb(res, {show_labels: yes, show_border: yes, clip: yes})
+  set k to 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      expect cmd.x >= -1000000 to be yes
+      expect cmd.x <= 1000000 to be yes
+      expect cmd.y >= -1000000 to be yes
+      expect cmd.y <= 1000000 to be yes
+      expect cmd.width >= 0 to be yes
+      expect cmd.width <= 1000000 to be yes
+      if cmd.op != "draw_text" then
+        expect fl.is_finite_number(cmd.height) to be yes
+        expect cmd.height >= 0 to be yes
+        expect cmd.height <= 1000000 to be yes
+      end
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(res)
+  expect length of wc >= 2 to be yes
+  expect wc[1].x >= -1000000 to be yes
+  expect wc[1].x <= 1000000 to be yes
+  expect wc[1].width >= 0 to be yes
+  expect wc[1].width <= 1000000 to be yes
+  expect wc[1].main_size >= 0 to be yes
+  expect wc[1].main_size <= 1000000 to be yes
+end
+
+test "combining-heavy text is not truncated by per-width scan caps"
+  import gui_flex_layout as fl
+  import text
+  let cluster = "a\u0301\u0302\u0303\u0304\u0305"
+  let heavy = ""
+  let i = 0
+  while i < 500
+    set heavy to heavy + cluster
+    set i to i + 1
+  end
+  let fitted = fl.fit_text(heavy, 300)
+  expect fl.text_width(fitted) to be 300
+  expect (text.length(fitted) > 1500) to be yes
+  expect text.slice(fitted, 0, 1) to be "a"
+  expect fl.fit_text(heavy, 0) to be ""
+  expect fl.text_width("\u0651") to be 0
+  expect fl.text_width("\u0591") to be 0
+  expect fl.text_width("\u093c") to be 0
+  expect fl.text_width("a\u0651") to be 1
+  expect fl.fit_text("a\u0651b", 2) to be "a\u0651b"
+  expect fl.fit_text("\u0651", 2) to be "\u0651  "
+end
+
+test "baseline is not treated as end and renderer caps apply on forged oversized input"
+  import gui_flex_layout as fl
+  import text
+  // baseline should behave as start fallback, not end
+  let items = [fl.make_item("a", {width: 10, height: 10}), fl.make_item("b", {width: 10, height: 30})]
+  let base = fl.layout(items, {width: 100, height: 40, align_items: "baseline"})
+  expect base.items[0].y to be 0
+  expect base.items[1].y to be 0
+  let endres = fl.layout(items, {width: 100, height: 40, align_items: "end"})
+  expect endres.items[0].y to be 30
+  expect endres.items[1].y to be 10
+  // forged oversized result must be capped by ALL renderers/commands
+  let big = []
+  let i = 0
+  while i < 5000
+    set big to push(big, {id: "id" + to_text(i) + "\u001b\u202e", index: "bad", line: "bad", x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: "bad", cross_size: 1e308})
+    set i to i + 1
+  end
+  let forged = {x: -1e308, y: 1e308, width: 1e308, height: 1e308, line_count: 999999, direction: "\u001b", wrap: "bad", justify: "bad", align_items: "bad", align_content: "bad", items: big}
+  let tui = fl.tui_lines(forged, 20)
+  expect length of tui to be 4097
+  expect fl.text_width(tui[1]) to be 20
+  expect text.contains(tui[1], "\u001b") to be no
+  expect text.contains(tui[1], "\u202e") to be no
+  let fb = fl.render_rbos_fb(forged, {show_labels: yes, show_border: yes, clip: yes})
+  expect fb.item_count to be 4096
+  expect fb.line_count to be 4096
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 4097
+  expect wc[0].item_count to be 4096
+  let wf = fl.render_wasm(forged, {background: "\u001b", item_background: "bad", text_color: "bad"})
+  expect wf.item_count to be 4096
+  expect wf.background to be "#101418"
+  expect wf.item_color to be "#2b6cb0"
+  expect wf.text_color to be "#ffffff"
+  // hit_item on oversized forged list respects cap and returns copy
+  let hit = fl.hit_item(forged, 1000000, -1000000)
+  expect hit.found to be yes
+  expect hit.item.index >= 0 to be yes
+  let hit_copy = hit.item
+  set hit_copy.id to "mutated"
+  let hit2 = fl.hit_item(forged, 1000000, -1000000)
+  expect (hit2.item.id == "mutated") to be no
+  // find_item respects cap
+  expect fl.find_item(forged, "id5000\u001b\u202e") to be nothing
+end
+
+
+test "id collisions, width-bounded fit, and min-max width reconciliation"
+  import gui_flex_layout as fl
+  import text
+  // duplicate/empty IDs must be unique and deterministic
+  let items = [fl.make_item("", {width: 10, height: 10}), fl.make_item("", {width: 10, height: 10}), fl.make_item("x", {width: 10, height: 10}), fl.make_item("x", {width: 10, height: 10})]
+  let res = fl.layout(items, {width: 100, height: 20, align_items: "start"})
+  expect res.items[0].id to be "item-0"
+  expect res.items[1].id to be "item-1"
+  expect res.items[2].id to be "x"
+  expect (res.items[3].id == "x") to be no
+  expect fl.find_item(res, "item-1").index to be 1
+  expect fl.find_item(res, res.items[3].id).index to be 3
+  // explicit width/height must respect reconciled min/max
+  let it = fl.make_item("r", {width: 5, height: 100}, {min_width: 20, max_width: 10, min_height: 10, max_height: 50})
+  expect it.width to be 20
+  expect it.height to be 50
+  let laid = fl.layout([it], {width: 100, height: 100, align_items: "start"})
+  expect laid.items[0].width to be 20
+  expect laid.items[0].height to be 50
+  // fit_text must not split wide chars and must cap width
+  expect fl.fit_text("A🙂B中C", 3) to be "A🙂"
+  expect fl.fit_text("A🙂B中C", 4) to be "A🙂B"
+  expect fl.fit_text("A🙂B中C", 5) to be "A🙂B "
+  expect fl.fit_text("A🙂B中C", 6) to be "A🙂B中"
+  expect fl.text_width(fl.fit_text("A🙂B中C", 5)) <= 5 to be yes
+  // C1/bidi/control chars are stripped in sanitize/fit
+  let dirty = "ok\u0085\u202d\u202c\u2060no"
+  let clean = fl.sanitize_line(dirty)
+  expect text.contains(clean, "\u0085") to be no
+  expect text.contains(clean, "\u202d") to be no
+  expect text.contains(clean, "\u202c") to be no
+  expect text.contains(clean, "\u2060") to be no
+  expect fl.fit_text(dirty, 20) to be fl.fit_text(clean, 20)
+end
+
+test "adversarial sanitization and renderer hardening"
+  import gui_flex_layout as fl
+  // non-finite fallbacks / bounds ordering
+  expect fl.clamp_whole(nothing, nothing, 0, 10) to be 0
+  expect fl.clamp_whole(5, 1, 10, 0) to be 1
+  expect fl.clamp_float(nothing, nothing, 0, 10) to be 0
+  expect fl.clamp_float(5, 1, 10, 0) to be 1
+  expect fl.clamp_whole("x", 2, 0, 10) to be 2
+  expect fl.clamp_float("x", 3, 0, 10) to be 3
+
+  // contradictory min/max reconciled
+  let bad = fl.sanitize_item({id: "x", width: 5, min_width: 20, max_width: 10, min_height: 8, max_height: 2, height: 1})
+  expect bad.min_width to be 20
+  expect bad.max_width to be 20
+  expect bad.width to be 20
+  expect bad.min_height to be 8
+  expect bad.max_height to be 8
+  expect bad.height to be 8
+
+  // negative margins clamped
+  let m = fl.sanitize_item({id: "m", width: 1, height: 1, margin_top: -9, margin_right: -1, margin_bottom: -2, margin_left: -3, margin: [1,2,3,4]})
+  expect m.margin_top to be 0
+  expect m.margin_right to be 0
+  expect m.margin_bottom to be 0
+  expect m.margin_left to be 0
+
+  // duplicate IDs made unique and deterministic
+  let dup = fl.sanitize_items([{id: "a", width: 1, height: 1}, {id: "a", width: 2, height: 2}, {id: "", width: 3, height: 3}, {id: "a", width: 4, height: 4}])
+  expect dup[0].id to be "a"
+  expect dup[1].id to be "a#1"
+  expect dup[2].id to be "item-2"
+  expect dup[3].id to be "a#2"
+
+  // hit/find return copies, not internal aliases
+  let res = fl.layout([fl.make_item("a", {width: 10, height: 10}), fl.make_item("b", {width: 10, height: 10})], {width: 20, height: 10, align_items: "start"})
+  let found = fl.find_item(res, "a")
+  expect found.id to be "a"
+  set found to {id: "MUTATED", x: 999}
+  let found2 = fl.find_item(res, "a")
+  expect found2.id to be "a"
+  expect found2.x to be 0
+  let hit = fl.hit_item(res, 1, 1)
+  expect hit.found to be yes
+  set hit to {found: yes, item: {id: "BAD", width: 777}}
+  let hit2 = fl.hit_item(res, 1, 1)
+  expect hit2.item.id to be "a"
+  expect hit2.item.width to be 10
+  // forged duplicate IDs: hit should resolve to canonical first-match by id
+  let forged_dup = {x: 0, y: 0, width: 20, height: 10, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "x", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10}, {id: "x", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10}]}
+  let hdup = fl.hit_item(forged_dup, 15, 1)
+  expect hdup.found to be yes
+  expect hdup.item.index to be 0
+  expect hdup.item.x to be 0
+end
+
+test "adversarial text/control/unicode and render boundaries"
+  import gui_flex_layout as fl
+  // ESC/C1/bidi/control chars sanitized (controls become spaces, printable preserved)
+  let weird = fl.sanitize_line("A[31mBC‮D E")
+  expect weird to be "A [31mB C D E"
+  expect fl.text_width(weird) to be 13
+  expect fl.sanitize_id("  id‪  ") to be "id"
+  expect fl.sanitize_line("x y") to be "x y"
+
+  // wide unicode and combining
+  expect fl.text_width("A中🙂e\u0301") to be 6
+  expect fl.fit_text("A中🙂e\u0301", 4) to be "A中 "
+  expect fl.fit_text("A中🙂e\u0301", 5) to be "A中🙂"
+  // huge input should not break and is bounded
+  let bigs = "abcdefghijklmnopqrstuvwxyz"
+  let i = 0
+  while i < 8
+    set bigs to bigs + bigs
+    set i to i + 1
+  end
+  let fitted = fl.fit_text(bigs, 10)
+  expect fl.text_width(fitted) to be 10
+  let tw = fl.text_width(bigs)
+  expect tw <= 4096 to be yes
+
+  // forged renderer inputs: nonfinite/oversized fields and >4096 items
+  let huge_id = "id"
+  let j = 0
+  while j < 10
+    set huge_id to huge_id + huge_id
+    set j to j + 1
+  end
+  let bad_items = []
+  let k = 0
+  while k < 4105
+    set bad_items to push(bad_items, {id: huge_id, index: 1e308, line: 1e308, x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: -5})
+    set k to k + 1
+  end
+  let forged = {x: 1e308, y: -1e308, width: 1e308, height: 1e308, line_count: 999999, direction: "ROW", wrap: "WRAP", justify: "SPACE-BETWEEN", align_items: "END", align_content: "CENTER", items: bad_items}
+  let cmds = fl.wasm_commands(forged)
+  expect (length of cmds) to be 4097
+  expect cmds[0].item_count to be 4096
+  expect cmds[0].line_count to be 4096
+  expect cmds[0].width to be 1000000
+  expect cmds[0].x to be 1000000
+  expect cmds[0].y to be -1000000
+  expect cmds[1].index <= 1000000 to be yes
+  expect cmds[1].line <= 4096 to be yes
+  expect cmds[1].width <= 1000000 to be yes
+  expect cmds[1].cross_size to be 0
+  expect (text.grapheme_count(cmds[1].id) <= 256) to be yes
+
+  let fb = fl.render_rbos_fb(forged, {background: "bad", item_background: "#zzzzzz", text_color: "nope", border_color: "x", padding: 999999})
+  expect fb.item_count to be 4096
+  expect fb.width to be 1000000
+  expect fb.height to be 1000000
+  expect (length of fb.commands) > 0 to be yes
+  // first command is background fill with sanitized default color
+  expect fb.commands[0].op to be "fill_rect"
+  expect fb.commands[0].color to be "#101418"
+
+  let tui = fl.tui_lines(forged, 30)
+  expect (length of tui) to be 4097
+  expect fl.text_width(tui[0]) to be 30
+  expect fl.text_width(tui[4096]) to be 30
+
+  // hit_item on forged nonfinite/huge values
+  expect fl.hit_item(forged, 1e308, 0).found to be no
+  expect fl.hit_item(forged, 0, -1e308).found to be no
+  let nanhit = fl.hit_item({items: [{id: "q", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10}]}, "nan", 1)
+  expect nanhit.found to be no
+end
+
+test "alignment baseline fallback and snap/num hardening"
+  import gui_flex_layout as fl
+  // baseline aliases accepted but mapped to start (no crash/unimplemented branch)
+  expect fl.normalize_align("baseline") to be "start"
+  expect fl.normalize_align("first-baseline") to be "start"
+  expect fl.normalize_align("last-baseline") to be "start"
+  let items = [fl.make_item("a", {width: 10, height: 10}), fl.make_item("b", {width: 10, height: 20})]
+  let res = fl.layout(items, {width: 40, height: 30, align_items: "baseline"})
+  expect res.align_items to be "start"
+  expect res.items[1].y to be 0
+
+  // snap_rect clamps extremes
+  let frame = fl.render_rbos_fb({x: 0, y: 0, width: 10, height: 10, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "z", index: 0, line: 0, x: 1e308, y: -1e308, width: 1e308, height: 1e308}]}, {show_labels: no, show_border: no, clip: no})
+  expect frame.item_count to be 1
+  // should have background + one item rect, all bounded
+  expect frame.commands[1].op to be "fill_rect"
+  expect frame.commands[1].x <= 1000000 to be yes
+  expect frame.commands[1].width <= 1000000 to be yes
+
+  // num_text handles nonfinite/huge
+  let bad_num = {x: 0, y: 0, width: 10, height: 10, line_count: 0, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "n", index: 0, line: 0, x: 1e308, y: 0, width: 1, height: 1}]}
+  let lines = fl.tui_lines(bad_num, 80)
+  expect (length of lines) to be 2
+  expect (text.contains(lines[1], "1000000")) to be yes
+end
+
+test "extreme layout coordinates remain finite and bounded"
+  import gui_flex_layout as fl
+  let far = fl.layout([fl.make_item("a", {width: 100, height: 100})], {x: 999950, y: 999950, width: 500, height: 500, align_items: "start"})
+  expect far.items[0].x <= 1000000 to be yes
+  expect far.items[0].y <= 1000000 to be yes
+  expect far.items[0].width <= 1000000 to be yes
+  expect far.items[0].height <= 1000000 to be yes
+  let padded = fl.layout([fl.make_item("p", {width: 100, height: 100})], {x: 500000, y: 500000, width: 1000000, height: 1000000, padding: 500000, align_items: "start"})
+  expect padded.content_x <= 1000000 to be yes
+  expect padded.content_y <= 1000000 to be yes
+  expect padded.content_width <= 1000000 to be yes
+  expect padded.content_height <= 1000000 to be yes
+  expect padded.items[0].width <= 1000000 to be yes
+  expect padded.items[0].height <= 1000000 to be yes
+end
