@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       worker_id:
-        description: "Worker slot (1..6)"
+        description: "Worker slot (1..12)"
         required: false
         default: "1"
       key_slot:
@@ -166,7 +166,10 @@ jobs:
       - name: Install System Utilities & OpenCode CLI (latest)
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq jq ripgrep curl
-          curl -fsSL https://opencode.ai/install | bash
+          for _i in 1 2 3 4 5; do
+            curl -fsSL --retry 4 --retry-delay 5 https://opencode.ai/install | bash && break
+            sleep 5
+          done
           "$HOME/.opencode/bin/opencode" --version
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
 
@@ -762,7 +765,7 @@ jobs:
                 if [ "$PENDING_LEFT" -gt 0 ]; then
                   echo "No claimable phase while $PENDING_LEFT pending (deps/busy/time budget); triggering auditor synthesis."
                   gh workflow run auditor.yml -f force=true -R "$GITHUB_REPOSITORY" 2>/dev/null || true
-                elif [ "$PENDING_LEFT" -le 12 ]; then
+                elif [ "$PENDING_LEFT" -le 6 ]; then
                   gh workflow run auditor.yml -R "$GITHUB_REPOSITORY" 2>/dev/null || true
                 fi
               fi
@@ -846,7 +849,7 @@ jobs:
           PY
           )
           REMAINING=$((PENDING + IN_PROGRESS))
-          LOW_WATERMARK=12
+          LOW_WATERMARK=6
           [ "$LOW_WATERMARK" -lt 2 ] && LOW_WATERMARK=2
           WID="${{ needs.prepare.outputs.worker_id || '1' }}"
           KSLOT="${{ needs.prepare.outputs.key_slot || '1' }}"
@@ -876,9 +879,9 @@ jobs:
             else
               sleep 5
               gh workflow run worker.yml -f worker_id="$WID" -f key_slot="$KSLOT" -f quota_streak="0" -R "$GITHUB_REPOSITORY" || echo "::warning::Auto-retrigger dispatch failed."
-              if [ "$WID" = "1" ] && [ "12" -gt 1 ] && { [ "${{ github.event_name }}" = "schedule" ] || [ "$QSTREAK" -gt 0 ]; }; then
-                echo "Quota healthy on worker 1; waking workers 2..12."
-                for W in $(seq 2 12); do
+              if [ "$WID" = "1" ] && [ "6" -gt 1 ] && { [ "${{ github.event_name }}" = "schedule" ] || [ "$QSTREAK" -gt 0 ]; }; then
+                echo "Quota healthy on worker 1; waking workers 2..6."
+                for W in $(seq 2 6); do
                   WK=$(( ((W - 1) % MKEYS) + 1 ))
                   gh workflow run worker.yml -f worker_id="$W" -f key_slot="$WK" -f quota_streak="0" -R "$GITHUB_REPOSITORY" || true
                 done

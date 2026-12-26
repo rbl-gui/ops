@@ -1,6 +1,6 @@
 # rbl-gui/ops
 
-Autonomous orchestrator for [`rbl-gui/gui`](https://github.com/rbl-gui/gui) (Redblue Pure-.rbl GUI Components (12-Worker Track)).
+Autonomous orchestrator for [`rbl-gui/gui`](https://github.com/rbl-gui/gui) (Redblue Pure-.rbl GUI Components (6-Worker Track)).
 
 ## Workflows
 - `.github/workflows/worker.yml`: Up to 18 parallel OpenCode workers (2 reserved CI slots), executing `ops-core/dispatch.sh`.
