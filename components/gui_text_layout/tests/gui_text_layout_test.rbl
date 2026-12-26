@@ -1,0 +1,3292 @@
+test "component metadata and targets"
+  import gui_text_layout as gtl
+  set info to gtl.component_info()
+  expect info.name to be "gui_text_layout"
+  expect info.id to be "gui-010"
+  expect info.targets to be ["tui", "rbos-fb", "wasm"]
+  expect gtl.targets() to be ["tui", "rbos-fb", "wasm"]
+  expect len(gtl.targets()) to be 3
+end
+
+test "utf8 counts and display widths"
+  import gui_text_layout as gtl
+  expect gtl.grapheme_count("héllo") to be 5
+  expect gtl.codepoint_count("héllo") to be 5
+  expect gtl.byte_length("héllo") to be 6
+  expect gtl.byte_length("") to be 0
+  expect gtl.byte_length(nothing) to be 0
+  expect gtl.byte_length("😀") to be 4
+  expect gtl.grapheme_count("e\u0301x") to be 2
+  expect gtl.codepoint_count("e\u0301x") to be 3
+  expect gtl.grapheme_count(nothing) to be 0
+
+  expect gtl.char_width("a") to be 1
+  expect gtl.char_width("é") to be 1
+  expect gtl.char_width("中") to be 2
+  expect gtl.char_width("😀") to be 2
+  expect gtl.char_width("\u0301") to be 0
+  expect gtl.char_width("\n") to be 0
+  expect gtl.char_width(nothing) to be 0
+  expect gtl.string_width("abc") to be 3
+  expect gtl.string_width("héllo") to be 5
+  expect gtl.string_width("中a😀") to be 5
+  expect gtl.string_width(nothing) to be 0
+  expect gtl.string_width_with_tabs("a\tb", 4) to be 5
+  expect gtl.string_width_with_tabs("ab\tc", 4) to be 5
+  expect gtl.string_width_with_tabs("x", nothing) to be 1
+end
+
+test "utf8 offset conversions clamp and never split characters"
+  import gui_text_layout as gtl
+  set s to "hé😀z"
+  expect gtl.codepoint_count(s) to be 4
+  expect gtl.byte_length(s) to be 8
+  expect gtl.char_offset_to_byte_offset(s, 0) to be 0
+  expect gtl.char_offset_to_byte_offset(s, 1) to be 1
+  expect gtl.char_offset_to_byte_offset(s, 2) to be 3
+  expect gtl.char_offset_to_byte_offset(s, 3) to be 7
+  expect gtl.char_offset_to_byte_offset(s, 4) to be 8
+  expect gtl.char_offset_to_byte_offset(s, -3) to be 0
+  expect gtl.char_offset_to_byte_offset(s, 99) to be 8
+  expect gtl.char_offset_to_byte_offset(s, nothing) to be 0
+
+  expect gtl.byte_offset_to_char_offset(s, 0) to be 0
+  expect gtl.byte_offset_to_char_offset(s, 1) to be 1
+  expect gtl.byte_offset_to_char_offset(s, 2) to be 1
+  expect gtl.byte_offset_to_char_offset(s, 3) to be 2
+  expect gtl.byte_offset_to_char_offset(s, 5) to be 2
+  expect gtl.byte_offset_to_char_offset(s, 7) to be 3
+  expect gtl.byte_offset_to_char_offset(s, 99) to be 4
+  expect gtl.byte_offset_to_char_offset(s, -1) to be 0
+
+  expect gtl.grapheme_offset_to_char_offset("e\u0301x", 0) to be 0
+  expect gtl.grapheme_offset_to_char_offset("e\u0301x", 1) to be 2
+  expect gtl.grapheme_offset_to_char_offset("e\u0301x", 2) to be 3
+  expect gtl.grapheme_offset_to_char_offset("e\u0301x", 9) to be 3
+  expect gtl.char_offset_to_grapheme_offset("e\u0301x", 0) to be 0
+  expect gtl.char_offset_to_grapheme_offset("e\u0301x", 1) to be 0
+  expect gtl.char_offset_to_grapheme_offset("e\u0301x", 2) to be 1
+  expect gtl.char_offset_to_grapheme_offset("e\u0301x", 3) to be 2
+  expect gtl.char_offset_to_grapheme_offset("e\u0301x", -4) to be 0
+end
+
+test "basic word wrapping and exact width"
+  import gui_text_layout as gtl
+  expect gtl.wrap_text("hello world", 5) to be ["hello", "world"]
+  expect gtl.wrap_text("hello world", 8) to be ["hello", "world"]
+  expect gtl.wrap_text("hi there", 8) to be ["hi there"]
+  expect gtl.wrap_text("a b c", 3) to be ["a b", "c"]
+  expect gtl.wrap_text("one two three four", 7) to be ["one two", "three", "four"]
+  expect gtl.wrap_text("exact", 5) to be ["exact"]
+  expect gtl.wrap_text("a b", 1) to be ["a", "b"]
+end
+
+test "long words hard break and utf8 grapheme safety"
+  import gui_text_layout as gtl
+  expect gtl.wrap_text("abcdefgh", 3) to be ["abc", "def", "gh"]
+  expect gtl.wrap_text("abcde fg", 3) to be ["abc", "de", "fg"]
+  expect gtl.wrap_text("中中中", 4) to be ["中中", "中"]
+  expect gtl.wrap_text("中中中", 1) to be ["中", "中", "中"]
+  expect gtl.wrap_text("a😀b", 2) to be ["a", "😀", "b"]
+  expect gtl.wrap_text("e\u0301e\u0301e\u0301", 2) to be ["e\u0301e\u0301", "e\u0301"]
+  expect gtl.wrap_text("hello", 1000000) to be ["hello"]
+end
+
+test "newlines, blank paragraphs, spaces, and invalid inputs"
+  import gui_text_layout as gtl
+  expect gtl.wrap_text("a\nb", 5) to be ["a", "b"]
+  expect gtl.wrap_text("a\n\nb", 5) to be ["a", "", "b"]
+  expect gtl.wrap_text("\n", 5) to be ["", ""]
+  expect gtl.wrap_text("a\r\nb", 5) to be ["a", "b"]
+  expect gtl.wrap_text("  lead", 5) to be ["lead"]
+  expect gtl.wrap_text("trail  ", 5) to be ["trail"]
+  expect gtl.wrap_text("   ", 2) to be ["  ", " "]
+  expect gtl.wrap_text("", 5) to be []
+  expect gtl.wrap_text(nothing, 5) to be []
+  expect gtl.wrap_text("abc", 0) to be []
+  expect gtl.wrap_text("abc", -4) to be []
+  expect gtl.wrap_text("abc", nothing) to be []
+  expect gtl.wrap_text(42, 5) to be []
+end
+
+test "wrap spans carry source offsets"
+  import gui_text_layout as gtl
+  set spans to gtl.wrap_text_spans("héllo world", 6)
+  expect len(spans) to be 2
+  expect spans[0].text to be "héllo"
+  expect spans[0].start to be 0
+  expect spans[0].stop to be 5
+  expect spans[0].width to be 5
+  expect spans[1].text to be "world"
+  expect spans[1].start to be 6
+  expect spans[1].stop to be 11
+  expect gtl.wrap_text_spans("", 5) to be []
+  expect gtl.wrap_text_spans("abc", 0) to be []
+end
+
+test "ellipsis single line"
+  import gui_text_layout as gtl
+  expect gtl.ellipsize_text("hello", 5, "…") to be "hello"
+  expect gtl.ellipsize_text("hello", 4, "…") to be "hel…"
+  expect gtl.ellipsize_text("hello", 2, "..") to be ".."
+  expect gtl.ellipsize_text("hello", 1, "…") to be "…"
+  expect gtl.ellipsize_text("hello world", 8, "…") to be "hello w…"
+  expect gtl.ellipsize_text("hello", 0, "…") to be ""
+  expect gtl.ellipsize_text("hello", -2, "…") to be ""
+  expect gtl.ellipsize_text(nothing, 5, "…") to be ""
+  expect gtl.ellipsize_text("line1\nline2", 8, "...") to be "line1..."
+  expect gtl.ellipsize_text("hello", 3, nothing) to be "he…"
+  expect gtl.ellipsize_text("中中中", 4, "…") to be "中…"
+end
+
+test "wrap with ellipsis line limit"
+  import gui_text_layout as gtl
+  expect gtl.wrap_with_ellipsis("hello world", 5, 3, "…") to be ["hello", "world"]
+  expect gtl.wrap_with_ellipsis("hello world foo", 5, 2, "…") to be ["hello", "worl…"]
+  expect gtl.wrap_with_ellipsis("hello world", 5, 1, "…") to be ["hell…"]
+  expect gtl.wrap_with_ellipsis("hello", 5, 0, "…") to be []
+  expect gtl.wrap_with_ellipsis("hello", 5, -1, "…") to be []
+  expect gtl.wrap_with_ellipsis("", 5, 2, "…") to be []
+  expect gtl.wrap_with_ellipsis("hello", 0, 2, "…") to be []
+  expect gtl.wrap_with_ellipsis("hello", 5, nothing, "…") to be []
+end
+
+test "layout record lines, spans, and truncation"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("héllo world", 6, 5, "…")
+  expect l.line_count to be 2
+  expect l.height to be 2
+  expect l.texts to be ["héllo", "world"]
+  expect l.truncated to be no
+  expect l.max_width to be 6
+  expect l.max_line_width to be 5
+  expect l.source_length to be 11
+  expect l.source_graphemes to be 11
+  expect l.byte_length to be 12
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 5
+  expect l.lines[1].start to be 6
+  expect l.lines[1].grapheme_start to be 6
+  expect l.lines[1].grapheme_end to be 11
+  expect l.lines[1].index to be 1
+
+  set cut to gtl.layout_text("hello world foo", 5, 2, "…")
+  expect cut.truncated to be yes
+  expect cut.line_count to be 2
+  expect cut.texts to be ["hello", "worl…"]
+  expect cut.lines[1].stop to be 10
+
+  set all to gtl.layout_all("a b c d", 3, "…")
+  expect all.texts to be ["a b", "c d"]
+  expect gtl.layout_text("", 5, 2, "…").lines to be []
+  expect gtl.layout_text("abc", 0, 2, "…").lines to be []
+  expect gtl.layout_text("abc", 5, 0, "…").lines to be []
+  expect gtl.layout_text(nothing, 5, 2, "…").lines to be []
+  expect gtl.layout_text("abc", nothing, nothing, "…").lines to be []
+end
+
+test "line metrics and measured layout"
+  import gui_text_layout as gtl
+  set m to gtl.line_metrics("hé", 2, 10, 20, 14, 11, 3)
+  expect m.index to be 2
+  expect m.text to be "hé"
+  expect m.width to be 2
+  expect m.x to be 10
+  expect m.y to be 20
+  expect m.height to be 14
+  expect m.line_height to be 14
+  expect m.ascent to be 11
+  expect m.descent to be 3
+  expect m.leading to be 0
+  expect m.baseline to be 31
+
+  set clamped to gtl.line_metrics("x", -2, 0, 0, 10, 50, 50)
+  expect clamped.index to be 0
+  expect clamped.ascent to be 10
+  expect clamped.descent to be 10
+  expect clamped.leading to be 0
+  expect clamped.baseline to be 10
+
+  set l to gtl.layout_text("hello world", 5, 2, "…")
+  set metrics to gtl.layout_line_metrics(l, 14, 11, 3, 5, 100)
+  expect len(metrics) to be 2
+  expect metrics[0].x to be 5
+  expect metrics[0].y to be 100
+  expect metrics[0].baseline to be 111
+  expect metrics[0].start to be 0
+  expect metrics[0].stop to be 5
+  expect metrics[1].y to be 114
+  expect metrics[1].baseline to be 125
+  expect metrics[1].grapheme_start to be 6
+
+  set summary to gtl.measure_layout(l, 14, 11, 3)
+  expect summary.width to be 5
+  expect summary.height to be 28
+  expect summary.line_count to be 2
+  expect summary.line_height to be 14
+  expect summary.ascent to be 11
+  expect summary.descent to be 3
+  expect summary.leading to be 0
+  expect summary.baseline to be 11
+  expect summary.truncated to be no
+
+  expect gtl.layout_line_metrics(nothing, 14, 11, 3, 0, 0) to be []
+  set empty_m to gtl.measure_layout(nothing, 14, 11, 3)
+  expect empty_m.width to be 0
+  expect empty_m.height to be 0
+  expect empty_m.line_count to be 0
+  set bad_lh to gtl.measure_layout(l, -5, -2, -3)
+  expect bad_lh.line_height to be 1
+  expect bad_lh.height to be 2
+end
+
+test "caret rectangles and line column mapping"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("héllo world", 6, 3, "…")
+  set c0 to gtl.caret_rect(l, 0, 10, 8, 2, 0, 0)
+  expect c0.valid to be yes
+  expect c0.line_index to be 0
+  expect c0.x to be 0
+  expect c0.y to be 0
+  expect c0.height to be 10
+  expect c0.baseline to be 8
+  expect c0.column to be 0
+  expect c0.char_offset to be 0
+  expect c0.clamped to be no
+
+  set c2 to gtl.caret_rect(l, 2, 10, 8, 2, 4, 20)
+  expect c2.line_index to be 0
+  expect c2.x to be 6
+  expect c2.y to be 20
+  expect c2.baseline to be 28
+  expect c2.column to be 2
+  expect c2.char_offset to be 2
+
+  set c6 to gtl.caret_rect(l, 6, 10, 8, 2, 0, 0)
+  expect c6.line_index to be 1
+  expect c6.x to be 0
+  expect c6.y to be 10
+  expect c6.char_offset to be 6
+  expect c6.line_start to be 6
+  expect c6.line_end to be 11
+
+  set cend to gtl.caret_rect(l, 99, 10, 8, 2, 0, 0)
+  expect cend.line_index to be 1
+  expect cend.x to be 5
+  expect cend.char_offset to be 11
+  expect cend.clamped to be yes
+  set cneg to gtl.caret_rect(l, -5, 10, 8, 2, 0, 0)
+  expect cneg.char_offset to be 0
+  expect cneg.clamped to be yes
+
+  set info to gtl.line_column_at_offset(l, 99)
+  expect info.valid to be yes
+  expect info.line_index to be 1
+  expect info.column to be 5
+  expect info.char_offset to be 11
+  expect info.clamped to be yes
+  set invalid_info to gtl.line_column_at_offset(nothing, 3)
+  expect invalid_info.valid to be no
+  expect invalid_info.clamped to be yes
+end
+
+test "grapheme caret mapping and caret offset map"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("e\u0301e\u0301x", 2, 3, "…")
+  expect l.line_count to be 2
+  expect l.texts[0] to be "e\u0301e\u0301"
+  expect l.texts[1] to be "x"
+  expect l.source_graphemes to be 3
+  expect l.source_length to be 5
+
+  set g0 to gtl.caret_rect_for_grapheme(l, 0, 10, 8, 2, 0, 0)
+  expect g0.x to be 0
+  expect g0.char_offset to be 0
+  set g1 to gtl.caret_rect_for_grapheme(l, 1, 10, 8, 2, 0, 0)
+  expect g1.line_index to be 0
+  expect g1.x to be 1
+  expect g1.char_offset to be 2
+  expect g1.grapheme_column to be 1
+  set g2 to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect g2.line_index to be 0
+  expect g2.x to be 2
+  expect g2.char_offset to be 4
+  set g3 to gtl.caret_rect_for_grapheme(l, 3, 10, 8, 2, 0, 0)
+  expect g3.line_index to be 1
+  expect g3.x to be 1
+  expect g3.char_offset to be 5
+  set gbad to gtl.caret_rect_for_grapheme(l, 99, 10, 8, 2, 0, 0)
+  expect gbad.line_index to be 1
+  expect gbad.char_offset to be 5
+  expect gbad.clamped to be yes
+  set gnone to gtl.caret_rect_for_grapheme(nothing, 0, 10, 8, 2, 0, 0)
+  expect gnone.valid to be no
+
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 4
+  expect cmap[0].char_offset to be 0
+  expect cmap[0].x to be 0
+  expect cmap[1].char_offset to be 2
+  expect cmap[2].x to be 2
+  expect cmap[2].line_index to be 0
+  expect cmap[3].line_index to be 1
+  expect cmap[3].char_offset to be 5
+  expect gtl.caret_offset_map(nothing, 10, 8, 2, 0, 0) to be []
+end
+
+test "point hit testing and clamping"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("hello world", 5, 2, "…")
+  set h0 to gtl.offset_at_point(l, 0, 0, 10, 8, 2, 0, 0)
+  expect h0.valid to be yes
+  expect h0.line_index to be 0
+  expect h0.char_offset to be 0
+  expect h0.grapheme_column to be 0
+  expect h0.trailing to be no
+
+  set h2 to gtl.offset_at_point(l, 2, 0, 10, 8, 2, 0, 0)
+  expect h2.char_offset to be 2
+  expect h2.column to be 2
+
+  set hfar to gtl.offset_at_point(l, 99, 0, 10, 8, 2, 0, 0)
+  expect hfar.line_index to be 0
+  expect hfar.char_offset to be 5
+  expect hfar.grapheme_column to be 5
+  expect hfar.trailing to be yes
+
+  set hline1 to gtl.offset_at_point(l, 1, 15, 10, 8, 2, 0, 0)
+  expect hline1.line_index to be 1
+  expect hline1.char_offset to be 7
+  expect hline1.line_start to be 6
+  expect hline1.line_end to be 11
+
+  set hneg to gtl.offset_at_point(l, -4, -5, 10, 8, 2, 0, 0)
+  expect hneg.line_index to be 0
+  expect hneg.char_offset to be 0
+  expect hneg.clamped to be yes
+
+  set hbeyond to gtl.offset_at_point(l, 100, 100, 10, 8, 2, 0, 0)
+  expect hbeyond.line_index to be 1
+  expect hbeyond.char_offset to be 11
+  expect hbeyond.clamped to be yes
+  expect hbeyond.trailing to be yes
+
+  set h01 to gtl.offset_at_point(l, 1, 0, 10, 8, 2, 0, 0)
+  expect h01.char_offset to be 1
+  set h05 to gtl.offset_at_point(l, 1, 0, 10, 8, 2, 0, 0)
+  expect h05.grapheme_column to be 1
+
+  set hnone to gtl.offset_at_point(nothing, 0, 0, 10, 8, 2, 0, 0)
+  expect hnone.valid to be no
+  expect hnone.clamped to be yes
+end
+
+test "caret and hit testing honor origin offsets"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("ab cd", 2, 3, "…")
+  expect l.texts to be ["ab", "cd"]
+  set c to gtl.caret_rect(l, 3, 12, 9, 3, 100, 200)
+  expect c.line_index to be 1
+  expect c.x to be 100
+  expect c.y to be 212
+  expect c.baseline to be 221
+  set hit to gtl.offset_at_point(l, 101, 212, 12, 9, 3, 100, 200)
+  expect hit.line_index to be 1
+  expect hit.char_offset to be 4
+  expect hit.line_start to be 3
+  expect hit.line_end to be 5
+  expect hit.clamped to be no
+end
+
+test "target command streams for tui, framebuffer, and wasm"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("hello world", 5, 2, "…")
+  set tui to gtl.tui_commands(l, 0, 0, 10, "white")
+  expect len(tui) to be 2
+  expect tui[0].target to be "tui"
+  expect tui[0].op to be "draw_text"
+  expect tui[0].line_index to be 0
+  expect tui[0].text to be "hello"
+  expect tui[0].row to be 0
+  expect tui[0].col to be 0
+  expect tui[0].foreground to be "white"
+  expect tui[0].utf8 to be yes
+  expect tui[1].row to be 10
+  expect tui[1].start to be 6
+  expect tui[1].stop to be 11
+
+  set fb to gtl.framebuffer_commands(l, 2, 3, 12, "#fff", "#000")
+  expect len(fb) to be 2
+  expect fb[0].target to be "rbos-fb"
+  expect fb[0].pixel_x to be 2
+  expect fb[0].pixel_y to be 3
+  expect fb[0].pixel_aligned to be yes
+  expect fb[0].foreground to be "#fff"
+  expect fb[0].background to be "#000"
+  expect fb[1].pixel_y to be 15
+
+  set wasm to gtl.wasm_commands(l, 1, 2, 10, "fg", "bg")
+  expect len(wasm) to be 2
+  expect wasm[0].target to be "wasm"
+  expect wasm[0].op to be "draw_text"
+  expect wasm[0].x to be 1
+  expect wasm[0].y to be 2
+  expect wasm[0].pixel_aligned to be no
+  expect wasm[1].baseline to be 12
+
+  set generic to gtl.draw_commands(l, "bogus", 0, 0, 10, 8, 2, "c", "d")
+  expect len(generic) to be 2
+  expect generic[0].target to be "tui"
+  expect generic[0].baseline to be 8
+  expect generic[0].background to be "d"
+  expect gtl.draw_commands(nothing, "tui", 0, 0, 10, 8, 2, "c", "d") to be []
+  expect gtl.tui_commands(l, 0, 0, 10, nothing)[0].foreground to be ""
+end
+
+test "negative rects, invalid metrics, and zero width commands"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("a b c", 1, 5, "…")
+  expect l.texts to be ["a", "b", "c"]
+  set cmds to gtl.framebuffer_commands(l, -10, -20, 0, "f", "b")
+  expect len(cmds) to be 3
+  expect cmds[0].pixel_x to be -10
+  expect cmds[0].pixel_y to be -20
+  expect cmds[0].height to be 1
+  set zero to gtl.layout_text("abc", 0, 5, "…")
+  expect zero.lines to be []
+  expect gtl.tui_commands(zero, 0, 0, 10, "w") to be []
+  set neg_h to gtl.line_metrics("x", 0, 0, 0, -5, -1, -2)
+  expect neg_h.height to be 1
+  expect neg_h.ascent to be 0
+  expect neg_h.descent to be 0
+end
+
+test "extreme limits are bounded and deterministic"
+  import gui_text_layout as gtl
+  set long_word to "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz"
+  set wrapped to gtl.wrap_text(long_word, 7)
+  expect len(wrapped) to be 12
+  expect wrapped[0] to be "abcdefg"
+  expect wrapped[11] to be "z"
+  set big to gtl.layout_text(long_word, 5, 1000000000, "…")
+  expect big.line_count to be 16
+  set capped to gtl.layout_text(long_word, 5, 2, "…")
+  expect capped.line_count to be 2
+  expect capped.truncated to be yes
+  expect capped.texts[1] to be "fghi…"
+  set tiny to gtl.layout_text("hello", 1, 2, "…")
+  expect tiny.line_count to be 2
+  expect tiny.truncated to be yes
+  expect tiny.texts[1] to be "…"
+end
+
+test "values are not aliased or mutated by layout queries"
+  import gui_text_layout as gtl
+  set text_in to "héllo world"
+  set l to gtl.layout_text(text_in, 6, 2, "…")
+  set before_lines to l.texts
+  set before_width to l.max_line_width
+  set c1 to gtl.caret_rect(l, 4, 10, 8, 2, 0, 0)
+  set c2 to gtl.caret_rect(l, 4, 10, 8, 2, 0, 0)
+  set h1 to gtl.offset_at_point(l, 3, 0, 10, 8, 2, 0, 0)
+  set h2 to gtl.offset_at_point(l, 3, 0, 10, 8, 2, 0, 0)
+  set cmds to gtl.tui_commands(l, 0, 0, 10, "w")
+  set m to gtl.measure_layout(l, 10, 8, 2)
+  set l2 to gtl.layout_text(text_in, 6, 2, "…")
+  expect text_in to be "héllo world"
+  expect l.texts to be before_lines
+  expect l.max_line_width to be before_width
+  expect l2.texts to be before_lines
+  expect c1.x to be c2.x
+  expect c1.char_offset to be c2.char_offset
+  expect h1.char_offset to be h2.char_offset
+  expect h1.grapheme_column to be h2.grapheme_column
+  expect len(cmds) to be len(l.lines)
+  expect m.line_count to be l.line_count
+end
+
+test "integration layout metrics caret and command stream agree"
+  import gui_text_layout as gtl
+  set src to "The quick brown fox jumps over the lazy dog"
+  set l to gtl.layout_text(src, 12, 3, "…")
+  expect l.line_count to be 3
+  expect l.truncated to be yes
+  set metrics to gtl.layout_line_metrics(l, 16, 12, 4, 0, 0)
+  set cmds to gtl.wasm_commands(l, 0, 0, 16, "#ffffff", "#000000")
+  set full_cmds to gtl.draw_commands(l, "wasm", 0, 0, 16, 12, 4, "#ffffff", "#000000")
+  expect len(metrics) to be l.line_count
+  expect len(cmds) to be l.line_count
+  expect metrics[1].y to be 16
+  expect cmds[1].y to be 16
+  expect cmds[2].text to be l.texts[2]
+  expect full_cmds[2].baseline to be metrics[2].baseline
+  set end_caret to gtl.caret_rect(l, l.source_length, 16, 12, 4, 0, 0)
+  expect end_caret.line_index to be l.line_count - 1
+  expect end_caret.y to be metrics[l.line_count - 1].y
+  set hit_end to gtl.offset_at_point(l, end_caret.x, end_caret.y + 1, 16, 12, 4, 0, 0)
+  expect hit_end.line_index to be end_caret.line_index
+  set summary to gtl.measure_layout(l, 16, 12, 4)
+  expect summary.height to be l.line_count * 16
+  expect summary.truncated to be yes
+  expect summary.width to be l.max_line_width
+end
+
+test "non-finite numbers cannot enter the VM and extreme numbers stay bounded"
+  import gui_text_layout as gtl
+  set caught to no
+  try
+    set caught to (1e400 > 0)
+  catch err
+    set caught to yes
+  end
+  expect caught to be yes
+
+  set huge to 1e300
+  set tiny to -1e300
+  expect gtl.wrap_text("abc", huge) to be ["abc"]
+  expect gtl.wrap_text("abc", tiny) to be []
+  expect gtl.ellipsize_text("abcdef", huge, "…") to be "abcdef"
+  expect gtl.ellipsize_text("abcdef", tiny, "…") to be ""
+  expect gtl.layout_text("hello world", huge, huge, "…").line_count to be 1
+  expect gtl.layout_text("hello world", tiny, tiny, "…").lines to be []
+  set m to gtl.line_metrics("ab", huge, huge, huge, huge, huge, huge)
+  expect m.height to be 1000000
+  expect m.ascent to be 1000000
+  expect m.descent to be 1000000
+  expect m.leading to be 0
+  expect gtl.string_width_with_tabs("a\tb", tiny) to be 9
+  expect gtl.string_width_with_tabs("a\tb", huge) to be 1000001
+  set l to gtl.layout_text("hello world", 5, 2, "…")
+  set c to gtl.caret_rect(l, huge, huge, huge, huge, huge, huge)
+  expect c.valid to be yes
+  expect c.char_offset to be 11
+  expect c.height to be 1000000
+  set cneg to gtl.caret_rect(l, tiny, tiny, tiny, tiny, tiny, tiny)
+  expect cneg.valid to be yes
+  expect cneg.char_offset to be 0
+  expect cneg.clamped to be yes
+  set h to gtl.offset_at_point(l, huge, huge, tiny, 0, 0, tiny, tiny)
+  expect h.valid to be yes
+  expect h.line_index to be 1
+  expect h.clamped to be yes
+  expect h.trailing to be yes
+  set hsame to gtl.offset_at_point(l, huge, huge, tiny, 0, 0, huge, huge)
+  expect hsame.line_index to be 0
+  expect hsame.clamped to be no
+  set hneg to gtl.offset_at_point(l, tiny, tiny, huge, 10, 2, 0, 0)
+  expect hneg.valid to be yes
+  expect hneg.line_index to be 0
+  expect hneg.clamped to be yes
+end
+
+test "non-number arguments are sanitized across the whole API"
+  import gui_text_layout as gtl
+  set bad to "not-a-number"
+  expect gtl.grapheme_count(bad) to be 12
+  expect gtl.grapheme_count([]) to be 0
+  expect gtl.codepoint_count({}) to be 0
+  expect gtl.byte_length([]) to be 0
+  expect gtl.char_width([]) to be 0
+  expect gtl.string_width({}) to be 0
+  expect gtl.string_width_with_tabs("a\tb", bad) to be 9
+  expect gtl.string_width_with_tabs("a\tb", []) to be 9
+  expect gtl.char_offset_to_byte_offset("héllo", bad) to be 0
+  expect gtl.byte_offset_to_char_offset("héllo", "3") to be 0
+  expect gtl.grapheme_offset_to_char_offset("e\u0301x", {}) to be 0
+  expect gtl.char_offset_to_grapheme_offset("e\u0301x", []) to be 0
+  expect gtl.wrap_text("hello world", bad) to be []
+  expect gtl.wrap_text(123, 5) to be []
+  expect gtl.wrap_text_spans({}, 5) to be []
+  expect gtl.ellipsize_text([], 5, "…") to be ""
+  expect gtl.wrap_with_ellipsis("hello world", 5, "2", "…") to be []
+  expect gtl.layout_text("hello", 5, "2", "…").lines to be []
+  expect gtl.layout_text("hello", 5, 2, 42).ellipsis to be "…"
+  expect gtl.line_metrics(42, bad, bad, bad, bad, bad, bad).line_height to be 1
+  expect gtl.measure_layout({}, bad, bad, bad).line_height to be 1
+  expect gtl.caret_rect({}, bad, bad, bad, bad, bad, bad).valid to be no
+  expect gtl.caret_rect_for_grapheme({}, bad, bad, bad, bad, bad, bad).valid to be no
+  expect gtl.offset_at_point({}, bad, bad, bad, bad, bad, bad, bad).valid to be no
+  expect gtl.caret_offset_map({}, bad, bad, bad, bad, bad) to be []
+  expect gtl.draw_commands({}, 42, bad, bad, bad, bad, bad, 12, []) to be []
+end
+
+test "utf8 byte char and grapheme offsets never split sequences"
+  import gui_text_layout as gtl
+  set s to "a中e\u0301😀b"
+  expect gtl.codepoint_count(s) to be 6
+  expect gtl.grapheme_count(s) to be 5
+  expect gtl.byte_length(s) to be 12
+  expect gtl.char_offset_to_byte_offset(s, 0) to be 0
+  expect gtl.char_offset_to_byte_offset(s, 1) to be 1
+  expect gtl.char_offset_to_byte_offset(s, 2) to be 4
+  expect gtl.char_offset_to_byte_offset(s, 3) to be 5
+  expect gtl.char_offset_to_byte_offset(s, 4) to be 7
+  expect gtl.char_offset_to_byte_offset(s, 5) to be 11
+  expect gtl.char_offset_to_byte_offset(s, 6) to be 12
+  expect gtl.byte_offset_to_char_offset(s, 2) to be 1
+  expect gtl.byte_offset_to_char_offset(s, 3) to be 1
+  expect gtl.byte_offset_to_char_offset(s, 5) to be 3
+  expect gtl.byte_offset_to_char_offset(s, 9) to be 4
+  expect gtl.byte_offset_to_char_offset(s, 11) to be 5
+  expect gtl.byte_offset_to_char_offset(s, 12) to be 6
+  expect gtl.grapheme_offset_to_char_offset(s, 2) to be 2
+  expect gtl.grapheme_offset_to_char_offset(s, 3) to be 4
+  expect gtl.char_offset_to_grapheme_offset(s, 3) to be 2
+  expect gtl.char_offset_to_grapheme_offset(s, 4) to be 3
+
+  set l to gtl.layout_text(s, 4, 10, "…")
+  expect l.texts[0] to be "a中e\u0301"
+  expect l.texts[1] to be "😀b"
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 4
+  expect l.lines[0].grapheme_start to be 0
+  expect l.lines[0].grapheme_end to be 3
+  expect l.lines[1].start to be 4
+  expect l.lines[1].stop to be 6
+  expect l.lines[1].grapheme_start to be 3
+  expect l.lines[1].grapheme_end to be 5
+  set spans_ok to yes
+  set i to 0
+  while i < len(l.lines)
+    set ln to l.lines[i]
+    if gtl.char_offset_to_grapheme_offset(s, ln.start) != ln.grapheme_start then
+      set spans_ok to no
+    end
+    if gtl.char_offset_to_grapheme_offset(s, ln.stop) != ln.grapheme_end then
+      set spans_ok to no
+    end
+    set i to i + 1
+  end
+  expect spans_ok to be yes
+end
+
+test "unicode whitespace and tabs wrap deterministically"
+  import gui_text_layout as gtl
+  expect gtl.wrap_text("a\tb", 8) to be ["a b"]
+  expect gtl.wrap_text("a\u00a0b", 1) to be ["a", "b"]
+  expect gtl.wrap_text("a\u3000b", 2) to be ["a", "b"]
+  expect gtl.wrap_text("a\u2028b", 5) to be ["a", "b"]
+  expect gtl.wrap_text("a\u2029b", 5) to be ["a", "b"]
+  expect gtl.string_width_with_tabs("abcd\nef", 4) to be 4
+  expect gtl.string_width_with_tabs("a\tb\tc", 4) to be 9
+  expect gtl.string_width_with_tabs("中\ta", 4) to be 5
+  set l to gtl.layout_text("a\tb c", 3, 5, "…")
+  expect l.texts to be ["a b", "c"]
+  expect l.source_length to be 5
+  expect l.lines[0].width to be 3
+end
+
+test "malformed layout records are handled without exceptions"
+  import gui_text_layout as gtl
+  set bad to {
+    lines: ["oops", {}, {text: 42, start: "x", stop: [], grapheme_start: nothing, grapheme_end: "y"}]
+  }
+  set metrics to gtl.layout_line_metrics(bad, 12, 9, 3, 0, 0)
+  expect len(metrics) to be 2
+  expect metrics[0].text to be ""
+  expect metrics[0].start to be 0
+  expect metrics[0].grapheme_end to be 0
+  expect metrics[1].text to be ""
+  expect metrics[1].baseline to be 33
+
+  set summary to gtl.measure_layout(bad, 12, 9, 3)
+  expect summary.line_count to be 3
+  expect summary.height to be 36
+  set info to gtl.line_column_at_offset(bad, 2)
+  expect info.valid to be yes
+  expect info.column to be 0
+  expect info.char_offset to be 0
+  set c to gtl.caret_rect(bad, 2, 12, 9, 3, 0, 0)
+  expect c.valid to be yes
+  expect c.x to be 0
+  set g to gtl.caret_rect_for_grapheme(bad, 2, 12, 9, 3, 0, 0)
+  expect g.valid to be yes
+  expect g.y to be 0
+  expect g.char_offset to be 0
+  set h to gtl.offset_at_point(bad, 7, 30, 12, 9, 3, 0, 0)
+  expect h.valid to be yes
+  expect h.line_index to be 2
+  expect h.char_offset to be 0
+  expect len(gtl.caret_offset_map(bad, 12, 9, 3, 0, 0)) to be 1
+  set bad_cmds to gtl.draw_commands(bad, "tui", 0, 0, 12, 9, 3, "f", "b")
+  expect len(bad_cmds) to be 2
+  expect bad_cmds[0].text to be ""
+  expect bad_cmds[1].baseline to be 33
+
+  expect gtl.layout_line_metrics({lines: "not-a-list"}, 12, 9, 3, 0, 0) to be []
+  expect gtl.caret_rect("not-a-layout", 0, 12, 9, 3, 0, 0).valid to be no
+  expect gtl.measure_layout({lines: []}, 12, 9, 3).line_count to be 0
+end
+
+test "extreme inputs terminate with bounded deterministic output"
+  import gui_text_layout as gtl
+  set wide to "中中中中中中中中中中"
+  expect gtl.wrap_text(wide, 1) to be ["中", "中", "中", "中", "中", "中", "中", "中", "中", "中"]
+  set long_word to "abcdefghijklmnopqrstuvwxyz"
+  set broken to gtl.wrap_text(long_word, 1)
+  expect len(broken) to be 26
+  expect broken[0] to be "a"
+  expect broken[25] to be "z"
+  set big to gtl.layout_text(long_word, 1, 1000000000, "…")
+  expect big.line_count to be 26
+  expect big.truncated to be no
+  expect len(gtl.caret_offset_map(big, 10, 8, 2, 0, 0)) to be 27
+  set blanks to gtl.wrap_text("a\n\n\n\nb", 5)
+  expect blanks to be ["a", "", "", "", "b"]
+  set spaces to gtl.wrap_text("          ", 3)
+  expect spaces to be ["   ", "   ", "   ", " "]
+  set tiny_ell to gtl.layout_text("hello", 1, 1000000000, "…")
+  expect tiny_ell.texts to be ["h", "e", "l", "l", "o"]
+end
+
+test "ellipsis edge cases with wide graphemes and custom marks"
+  import gui_text_layout as gtl
+  expect gtl.ellipsize_text("中中中", 3, "…") to be "中…"
+  expect gtl.ellipsize_text("中中中", 1, "…") to be "…"
+  expect gtl.ellipsize_text("hello", 4, "") to be "hell"
+  expect gtl.ellipsize_text("hello", 4, "😀😀") to be "😀😀"
+  expect gtl.ellipsize_text("hello", 3, "😀😀") to be "😀"
+  expect gtl.ellipsize_text("e\u0301e\u0301e\u0301", 2, "…") to be "e\u0301…"
+  expect gtl.wrap_with_ellipsis("中中中\n中中中\n中中中", 4, 2, "…") to be ["中中", "中…"]
+  expect gtl.layout_text("中中中", 4, 1, "…").texts to be ["中…"]
+  expect gtl.layout_text("中中中", 4, 1, "…").truncated to be yes
+  expect gtl.wrap_text("e\u0301e\u0301e\u0301", 1) to be ["e\u0301", "e\u0301", "e\u0301"]
+end
+
+test "caret offset map and hit testing round trip on mixed utf8"
+  import gui_text_layout as gtl
+  set src to "a中e\u0301😀b c中"
+  set l to gtl.layout_text(src, 4, 10, "…")
+  expect l.truncated to be no
+  set cmap to gtl.caret_offset_map(l, 12, 9, 3, 0, 0)
+  expect len(cmap) to be l.source_graphemes + 1
+  set ok to yes
+  set i to 0
+  while i < len(cmap)
+    set entry to cmap[i]
+    if entry.grapheme_offset != i then
+      set ok to no
+    end
+    if i > 0 then
+      if entry.char_offset < cmap[i - 1].char_offset then
+        set ok to no
+      end
+      if entry.y < cmap[i - 1].y then
+        set ok to no
+      end
+    end
+    set r to gtl.caret_rect_for_grapheme(l, i, 12, 9, 3, 0, 0)
+    if r.char_offset != entry.char_offset then
+      set ok to no
+    end
+    if r.x != entry.x or r.y != entry.y then
+      set ok to no
+    end
+    set h to gtl.offset_at_point(l, entry.x, entry.y + 1, 12, 9, 3, 0, 0)
+    if h.char_offset != entry.char_offset then
+      set ok to no
+    end
+    if h.grapheme_offset != i then
+      set ok to no
+    end
+    set i to i + 1
+  end
+  expect ok to be yes
+  set last to cmap[len(cmap) - 1]
+  expect last.char_offset to be l.source_length
+  expect last.grapheme_offset to be l.source_graphemes
+end
+
+test "target commands sanitize invalid metadata and negative origins"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("héllo", 3, 5, "…")
+  expect l.texts to be ["hél", "lo"]
+  set cmds to gtl.draw_commands(l, 99, -5, -7, -3, -1, -2, [], 42)
+  expect len(cmds) to be 2
+  expect cmds[0].target to be "tui"
+  expect cmds[0].row to be -7
+  expect cmds[0].col to be -5
+  expect cmds[0].pixel_x to be -5
+  expect cmds[0].pixel_y to be -7
+  expect cmds[0].height to be 1
+  expect cmds[0].baseline to be -7
+  expect cmds[0].foreground to be ""
+  expect cmds[0].background to be ""
+  expect cmds[0].utf8 to be yes
+  expect cmds[1].row to be -6
+  expect gtl.framebuffer_commands(gtl.layout_text("", 5, 2, "…"), 0, 0, 10, "f", "b") to be []
+  expect gtl.wasm_commands(nothing, 0, 0, 10, "f", "b") to be []
+end
+
+test "repeated queries do not mutate inputs or layout state"
+  import gui_text_layout as gtl
+  set src to "hello world café"
+  set l1 to gtl.layout_text(src, 6, 3, "…")
+  set snap_lines to l1.texts
+  set snap_count to l1.line_count
+  set snap_width to l1.max_line_width
+  set snap_bytes to l1.byte_length
+  set c1 to gtl.caret_rect(l1, 5, 12, 9, 3, 0, 0)
+  set g1 to gtl.caret_rect_for_grapheme(l1, 5, 12, 9, 3, 0, 0)
+  set h1 to gtl.offset_at_point(l1, 2, 0, 12, 9, 3, 0, 0)
+  set cmds to gtl.wasm_commands(l1, 0, 0, 12, "#fff", "#000")
+  set m1 to gtl.measure_layout(l1, 12, 9, 3)
+  set l2 to gtl.layout_text(src, 6, 3, "…")
+  expect src to be "hello world café"
+  expect l1.texts to be snap_lines
+  expect l1.line_count to be snap_count
+  expect l1.max_line_width to be snap_width
+  expect l1.byte_length to be snap_bytes
+  expect l2.texts to be snap_lines
+  expect l2.lines to be l1.lines
+  expect c1.char_offset to be g1.char_offset
+  expect h1.valid to be yes
+  expect len(cmds) to be snap_count
+  expect m1.line_count to be snap_count
+end
+
+test "trimmed whitespace and truncated spans report clamped offsets"
+  import gui_text_layout as gtl
+  set trailing to gtl.layout_text("lead  ", 20, 2, "…")
+  expect trailing.texts to be ["lead"]
+  expect trailing.lines[0].start to be 0
+  expect trailing.lines[0].stop to be 4
+  set lc_end to gtl.line_column_at_offset(trailing, 6)
+  expect lc_end.valid to be yes
+  expect lc_end.char_offset to be 4
+  expect lc_end.clamped to be yes
+  set c_end to gtl.caret_rect(trailing, 6, 10, 8, 2, 0, 0)
+  expect c_end.char_offset to be 4
+  expect c_end.clamped to be yes
+  set g_end to gtl.caret_rect_for_grapheme(trailing, 6, 10, 8, 2, 0, 0)
+  expect g_end.char_offset to be 4
+  expect g_end.clamped to be yes
+  set hit_end to gtl.offset_at_point(trailing, 50, 1, 10, 8, 2, 0, 0)
+  expect hit_end.char_offset to be 4
+  expect hit_end.clamped to be yes
+  set tmap to gtl.caret_offset_map(trailing, 10, 8, 2, 0, 0)
+  expect len(tmap) to be 7
+  expect tmap[6].char_offset to be 4
+  expect tmap[6].clamped to be yes
+
+  set leading to gtl.layout_text("  lead", 4, 2, "…")
+  expect leading.texts to be ["lead"]
+  expect leading.lines[0].start to be 2
+  set lc_start to gtl.line_column_at_offset(leading, 0)
+  expect lc_start.valid to be yes
+  expect lc_start.char_offset to be 2
+  expect lc_start.clamped to be yes
+  set c_start to gtl.caret_rect(leading, 0, 10, 8, 2, 0, 0)
+  expect c_start.char_offset to be 2
+  expect c_start.clamped to be yes
+  set g_start to gtl.caret_rect_for_grapheme(leading, 0, 10, 8, 2, 0, 0)
+  expect g_start.char_offset to be 2
+  expect g_start.clamped to be yes
+  set lmap to gtl.caret_offset_map(leading, 10, 8, 2, 0, 0)
+  expect len(lmap) to be 7
+  expect lmap[0].char_offset to be 2
+  expect lmap[0].clamped to be yes
+  expect lmap[2].char_offset to be 2
+  expect lmap[2].clamped to be no
+
+  set cut to gtl.layout_text("hello world foo", 5, 2, "…")
+  expect cut.truncated to be yes
+  expect cut.texts to be ["hello", "worl…"]
+  expect cut.lines[1].stop to be 10
+  set lc_cut to gtl.line_column_at_offset(cut, 15)
+  expect lc_cut.char_offset to be 10
+  expect lc_cut.clamped to be yes
+  set c_cut to gtl.caret_rect(cut, 15, 10, 8, 2, 0, 0)
+  expect c_cut.char_offset to be 10
+  expect c_cut.clamped to be yes
+  set g_cut to gtl.caret_rect_for_grapheme(cut, 15, 10, 8, 2, 0, 0)
+  expect g_cut.char_offset to be 10
+  expect g_cut.clamped to be yes
+  set h_cut to gtl.offset_at_point(cut, 99, 11, 10, 8, 2, 0, 0)
+  expect h_cut.line_index to be 1
+  expect h_cut.char_offset to be 10
+  expect h_cut.clamped to be yes
+  set cmap_cut to gtl.caret_offset_map(cut, 10, 8, 2, 0, 0)
+  expect len(cmap_cut) to be 16
+  expect cmap_cut[15].char_offset to be 10
+  expect cmap_cut[15].clamped to be yes
+end
+
+test "large single-line layout preserves offsets beyond 100k"
+  import gui_text_layout as gtl
+  set chunk to "aaaaaaaaaa"
+  set total to 10
+  while total < 100005
+    set chunk to chunk + chunk
+    set total to total * 2
+  end
+  set big_src to text.slice(chunk, 0, 100005)
+  expect gtl.codepoint_count(big_src) to be 100005
+  set big_layout to gtl.layout_text(big_src, 200000, 2, "…")
+  expect big_layout.line_count to be 1
+  expect big_layout.truncated to be no
+  expect big_layout.source_length to be 100005
+  expect big_layout.source_graphemes to be 100005
+  set lc to gtl.line_column_at_offset(big_layout, 100005)
+  expect lc.valid to be yes
+  expect lc.char_offset to be 100005
+  expect lc.clamped to be no
+  set c to gtl.caret_rect(big_layout, 100005, 10, 8, 2, 0, 0)
+  expect c.valid to be yes
+  expect c.char_offset to be 100005
+  expect c.clamped to be no
+  expect c.x to be 100005
+  set g to gtl.caret_rect_for_grapheme(big_layout, 100005, 10, 8, 2, 0, 0)
+  expect g.char_offset to be 100005
+  expect g.clamped to be no
+  expect g.x to be 100005
+  set cmap to gtl.caret_offset_map(big_layout, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 100006
+  expect cmap[100005].char_offset to be 100005
+  expect cmap[100005].clamped to be no
+  expect cmap[100005].x to be 100005
+  set synthetic to {
+    lines: [{text: "xy", start: 100000, stop: 100002, grapheme_start: 100000, grapheme_end: 100002, index: 0}],
+    source_length: 100002,
+    source_graphemes: 100002,
+    max_line_width: 2,
+    truncated: no
+  }
+  set slc to gtl.line_column_at_offset(synthetic, 100001)
+  expect slc.char_offset to be 100001
+  expect slc.clamped to be no
+  set sc to gtl.caret_rect(synthetic, 100001, 10, 8, 2, 0, 0)
+  expect sc.char_offset to be 100001
+  expect sc.clamped to be no
+  set sg to gtl.caret_rect_for_grapheme(synthetic, 100001, 10, 8, 2, 0, 0)
+  expect sg.char_offset to be 100001
+  expect sg.clamped to be no
+  set sh to gtl.offset_at_point(synthetic, 1, 1, 10, 8, 2, 0, 0)
+  expect sh.char_offset to be 100001
+  expect sh.clamped to be no
+  set lc_past to gtl.line_column_at_offset(big_layout, 100006)
+  expect lc_past.char_offset to be 100005
+  expect lc_past.clamped to be yes
+end
+
+test "unicode widths and strict utf8 decoding cover edge ranges"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.string_width("a🇺🇸b") to be 4
+  expect gtl.char_width("🇺") to be 2
+  expect gtl.char_width("⌚") to be 2
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.char_width("\u064B") to be 0
+  expect gtl.char_width("\u093C") to be 0
+  expect gtl.char_width("\u0E31") to be 0
+  expect gtl.char_width("\u20D0") to be 0
+  expect gtl.char_width("\uFE20") to be 0
+  expect gtl.char_width("a\u05B0") to be 1
+  expect gtl.decode_codepoint("") to be 0
+  expect gtl.decode_codepoint("A") to be 65
+  expect gtl.decode_codepoint("é") to be 233
+  expect gtl.decode_codepoint("中") to be 20013
+  expect gtl.decode_codepoint("😀") to be 128512
+end
+
+test "multi-codepoint and wide whitespace preserve span alignment"
+  import gui_text_layout as gtl
+  set cluster_src to "a \u0301b"
+  expect gtl.char_width(" \u0301") to be 1
+  expect gtl.string_width(cluster_src) to be 3
+  set cl to gtl.layout_text(cluster_src, 10, 2, "…")
+  expect cl.texts to be ["a \u0301b"]
+  expect cl.source_length to be 4
+  expect cl.source_graphemes to be 3
+  expect cl.lines[0].start to be 0
+  expect cl.lines[0].stop to be 4
+  expect cl.lines[0].width to be 3
+  set cmap to gtl.caret_offset_map(cl, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 4
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[2].char_offset to be 3
+  expect cmap[3].char_offset to be 4
+  set g2 to gtl.caret_rect_for_grapheme(cl, 2, 10, 8, 2, 0, 0)
+  expect g2.char_offset to be 3
+  expect g2.column to be 2
+
+  set wide_src to "x\u3000y"
+  expect gtl.char_width("\u3000") to be 2
+  expect gtl.string_width(wide_src) to be 4
+  set wl to gtl.layout_text(wide_src, 10, 1, "…")
+  expect wl.texts to be [wide_src]
+  expect wl.source_length to be 3
+  expect wl.lines[0].width to be 4
+  expect wl.max_line_width to be 4
+  set wrapped to gtl.wrap_text(wide_src, 4)
+  expect wrapped to be [wide_src]
+end
+
+
+test "mark and wide classifiers cover boundary ranges"
+  import gui_text_layout as gtl
+  expect gtl.is_combining_codepoint(768) to be yes
+  expect gtl.is_combining_codepoint(879) to be yes
+  expect gtl.is_combining_codepoint(880) to be no
+  expect gtl.is_combining_codepoint(1425) to be yes
+  expect gtl.is_combining_codepoint(1611) to be yes
+  expect gtl.is_combining_codepoint(65) to be no
+  expect gtl.is_combining_codepoint(917999) to be yes
+  expect gtl.is_wide_codepoint(4352) to be yes
+  expect gtl.is_wide_codepoint(4447) to be yes
+  expect gtl.is_wide_codepoint(4351) to be no
+  expect gtl.is_wide_codepoint(127462) to be yes
+  expect gtl.is_wide_codepoint(127487) to be yes
+  expect gtl.is_wide_codepoint(127744) to be yes
+  expect gtl.is_wide_codepoint(127279) to be no
+  expect gtl.is_wide_codepoint(262141) to be yes
+  expect gtl.is_wide_codepoint(262142) to be no
+  expect gtl.decode_codepoint("e\u0301") to be 101
+  expect gtl.decode_codepoint("🇺🇸") to be 127482
+  expect gtl.decode_codepoint("\u0000") to be 0
+  expect gtl.char_width("\u0301") to be 0
+  expect gtl.char_width("\uFE0F") to be 0
+  expect gtl.string_width("a\u0301") to be 1
+end
+
+test "expanded mark and wide classifier regression ranges"
+  import gui_text_layout as gtl
+  expect gtl.char_width("\u0897") to be 0
+  expect gtl.char_width("\u2CEF") to be 0
+  expect gtl.char_width("\u2D7F") to be 0
+  expect gtl.char_width("\uA6F0") to be 0
+  expect gtl.char_width("𞄰") to be 0
+  expect gtl.char_width("𝅧") to be 0
+  expect gtl.string_width("a\u2CEFb") to be 2
+  expect gtl.is_wide_codepoint(126980) to be yes
+  expect gtl.char_width("🀄") to be 2
+  expect gtl.is_wide_codepoint(94176) to be yes
+  expect gtl.is_wide_codepoint(100343) to be yes
+  expect gtl.is_wide_codepoint(110592) to be yes
+  expect gtl.is_wide_codepoint(119638) to be yes
+  expect gtl.is_wide_codepoint(0) to be no
+  expect gtl.is_wide_codepoint(1114111) to be no
+end
+
+test "truncated span boundaries clamp intermediate offsets"
+  import gui_text_layout as gtl
+  set cut to gtl.layout_text("hello world foo", 5, 2, "…")
+  expect cut.lines[1].start to be 6
+  expect cut.lines[1].stop to be 10
+  set i to 11
+  while i <= 15
+    set lc to gtl.line_column_at_offset(cut, i)
+    expect lc.valid to be yes
+    expect lc.char_offset to be 10
+    expect lc.clamped to be yes
+    set c to gtl.caret_rect(cut, i, 10, 8, 2, 0, 0)
+    expect c.char_offset to be 10
+    expect c.clamped to be yes
+    set g to gtl.caret_rect_for_grapheme(cut, i, 10, 8, 2, 0, 0)
+    expect g.char_offset to be 10
+    expect g.clamped to be yes
+    set i to i + 1
+  end
+  set lc_ok to gtl.line_column_at_offset(cut, 10)
+  expect lc_ok.char_offset to be 10
+  expect lc_ok.clamped to be no
+  set g_ok to gtl.caret_rect_for_grapheme(cut, 10, 10, 8, 2, 0, 0)
+  expect g_ok.char_offset to be 10
+  expect g_ok.clamped to be no
+  set h_edge to gtl.offset_at_point(cut, 4, 11, 10, 8, 2, 0, 0)
+  expect h_edge.char_offset to be 10
+  expect h_edge.clamped to be no
+  set h_after to gtl.offset_at_point(cut, 5, 11, 10, 8, 2, 0, 0)
+  expect h_after.char_offset to be 10
+  expect h_after.clamped to be yes
+end
+
+test "trimmed whitespace point hits and grapheme maps clamp"
+  import gui_text_layout as gtl
+  set leading to gtl.layout_text("  lead", 4, 2, "…")
+  set h_far to gtl.offset_at_point(leading, 99, 1, 10, 8, 2, 0, 0)
+  expect h_far.line_index to be 0
+  expect h_far.char_offset to be 6
+  expect h_far.clamped to be yes
+  set lmap to gtl.caret_offset_map(leading, 10, 8, 2, 0, 0)
+  expect lmap[0].char_offset to be 2
+  expect lmap[0].clamped to be yes
+  expect lmap[1].char_offset to be 2
+  expect lmap[1].clamped to be yes
+  expect lmap[2].char_offset to be 2
+  expect lmap[2].clamped to be no
+  expect lmap[6].char_offset to be 6
+  expect lmap[6].clamped to be no
+  set trailing to gtl.layout_text("lead  ", 20, 2, "…")
+  set tmap to gtl.caret_offset_map(trailing, 10, 8, 2, 0, 0)
+  expect tmap[4].char_offset to be 4
+  expect tmap[4].clamped to be no
+  expect tmap[5].char_offset to be 4
+  expect tmap[5].clamped to be yes
+end
+
+test "dropped multi-codepoint whitespace preserves later source alignment"
+  import gui_text_layout as gtl
+  set src to "a \u0301b"
+  set l to gtl.layout_text(src, 1, 3, "…")
+  expect l.texts to be ["a", "b"]
+  expect l.line_count to be 2
+  expect l.source_length to be 4
+  expect l.source_graphemes to be 3
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 1
+  expect l.lines[1].start to be 3
+  expect l.lines[1].stop to be 4
+  expect l.lines[1].grapheme_start to be 2
+  expect l.lines[1].grapheme_end to be 3
+  set lc_mid to gtl.line_column_at_offset(l, 2)
+  expect lc_mid.char_offset to be 1
+  expect lc_mid.clamped to be yes
+  set c_b to gtl.caret_rect(l, 3, 10, 8, 2, 0, 0)
+  expect c_b.line_index to be 1
+  expect c_b.char_offset to be 3
+  expect c_b.clamped to be no
+  set g_b to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect g_b.line_index to be 1
+  expect g_b.char_offset to be 3
+  expect g_b.clamped to be no
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 4
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[2].char_offset to be 3
+  expect cmap[3].char_offset to be 4
+  set wide to gtl.layout_text("x\u3000y", 4, 1, "…")
+  expect wide.texts to be ["x\u3000y"]
+  expect wide.lines[0].width to be 4
+  expect wide.max_line_width to be 4
+  set wrapped to gtl.wrap_text("x\u3000y", 3)
+  expect wrapped to be ["x", "y"]
+end
+
+test "dropped multi-codepoint whitespace across wrap lines clamps every caret view"
+  import gui_text_layout as gtl
+  set src to "ab \u0301 \u0301cd"
+  set l to gtl.layout_text(src, 2, 4, "…")
+  expect l.texts to be ["ab", "cd"]
+  expect l.source_length to be 8
+  expect l.source_graphemes to be 6
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 2
+  expect l.lines[0].grapheme_start to be 0
+  expect l.lines[0].grapheme_end to be 2
+  expect l.lines[1].start to be 6
+  expect l.lines[1].stop to be 8
+  expect l.lines[1].grapheme_start to be 4
+  expect l.lines[1].grapheme_end to be 6
+
+  set off to 3
+  while off <= 5
+    set lc to gtl.line_column_at_offset(l, off)
+    expect lc.line_index to be 0
+    expect lc.char_offset to be 2
+    expect lc.grapheme_offset to be 2
+    expect lc.clamped to be yes
+    set cr to gtl.caret_rect(l, off, 10, 8, 2, 0, 0)
+    expect cr.char_offset to be 2
+    expect cr.clamped to be yes
+    set off to off + 1
+  end
+  set c6 to gtl.line_column_at_offset(l, 6)
+  expect c6.line_index to be 1
+  expect c6.char_offset to be 6
+  expect c6.clamped to be no
+  set c8 to gtl.line_column_at_offset(l, 8)
+  expect c8.char_offset to be 8
+  expect c8.clamped to be no
+
+  set g2 to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect g2.line_index to be 0
+  expect g2.char_offset to be 2
+  expect g2.clamped to be no
+  set g3 to gtl.caret_rect_for_grapheme(l, 3, 10, 8, 2, 0, 0)
+  expect g3.char_offset to be 2
+  expect g3.clamped to be yes
+  set g4 to gtl.caret_rect_for_grapheme(l, 4, 10, 8, 2, 0, 0)
+  expect g4.line_index to be 1
+  expect g4.char_offset to be 6
+  expect g4.clamped to be no
+  set g6 to gtl.caret_rect_for_grapheme(l, 6, 10, 8, 2, 0, 0)
+  expect g6.char_offset to be 8
+  expect g6.clamped to be no
+  set g7 to gtl.caret_rect_for_grapheme(l, 7, 10, 8, 2, 0, 0)
+  expect g7.char_offset to be 8
+  expect g7.clamped to be yes
+
+  set h0 to gtl.offset_at_point(l, 0, 10, 10, 8, 2, 0, 0)
+  expect h0.line_index to be 1
+  expect h0.char_offset to be 6
+  expect h0.grapheme_offset to be 4
+  expect h0.clamped to be no
+  set h2 to gtl.offset_at_point(l, 2, 10, 10, 8, 2, 0, 0)
+  expect h2.char_offset to be 8
+  expect h2.grapheme_offset to be 6
+  expect h2.clamped to be no
+  set h3 to gtl.offset_at_point(l, 3, 10, 10, 8, 2, 0, 0)
+  expect h3.char_offset to be 8
+  expect h3.clamped to be yes
+  set h_prev to gtl.offset_at_point(l, 9, 1, 10, 8, 2, 0, 0)
+  expect h_prev.line_index to be 0
+  expect h_prev.char_offset to be 2
+  expect h_prev.clamped to be yes
+
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 7
+  expect cmap[2].char_offset to be 2
+  expect cmap[2].clamped to be no
+  expect cmap[3].line_index to be 1
+  expect cmap[3].char_offset to be 6
+  expect cmap[3].clamped to be yes
+  expect cmap[4].char_offset to be 6
+  expect cmap[4].clamped to be no
+  expect cmap[6].char_offset to be 8
+  expect cmap[6].clamped to be no
+end
+
+test "leading and trailing mixed-width whitespace clusters clamp caret offsets"
+  import gui_text_layout as gtl
+  set src to " \u0301\u3000lead\u3000 \u0301"
+  set l to gtl.layout_text(src, 4, 2, "…")
+  expect l.texts to be ["lead"]
+  expect l.source_length to be 10
+  expect l.source_graphemes to be 8
+  expect l.lines[0].start to be 3
+  expect l.lines[0].stop to be 7
+  expect l.lines[0].grapheme_start to be 2
+  expect l.lines[0].grapheme_end to be 6
+  expect l.lines[0].width to be 4
+
+  set off to 0
+  while off <= 2
+    set lc to gtl.line_column_at_offset(l, off)
+    expect lc.char_offset to be 3
+    expect lc.clamped to be yes
+    set cr to gtl.caret_rect(l, off, 10, 8, 2, 0, 0)
+    expect cr.char_offset to be 3
+    expect cr.clamped to be yes
+    set off to off + 1
+  end
+  set gr0 to gtl.caret_rect_for_grapheme(l, 0, 10, 8, 2, 0, 0)
+  expect gr0.char_offset to be 3
+  expect gr0.clamped to be yes
+  set gr1 to gtl.caret_rect_for_grapheme(l, 1, 10, 8, 2, 0, 0)
+  expect gr1.char_offset to be 3
+  expect gr1.clamped to be yes
+  set gr2 to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect gr2.char_offset to be 3
+  expect gr2.clamped to be no
+  set lc_end to gtl.line_column_at_offset(l, 7)
+  expect lc_end.char_offset to be 7
+  expect lc_end.clamped to be no
+  set lc_past to gtl.line_column_at_offset(l, 10)
+  expect lc_past.char_offset to be 7
+  expect lc_past.clamped to be yes
+  set h_left to gtl.offset_at_point(l, 0, 1, 10, 8, 2, 0, 0)
+  expect h_left.char_offset to be 3
+  expect h_left.clamped to be no
+  set h_right to gtl.offset_at_point(l, 99, 1, 10, 8, 2, 0, 0)
+  expect h_right.char_offset to be 7
+  expect h_right.clamped to be yes
+
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 9
+  expect cmap[0].char_offset to be 3
+  expect cmap[0].clamped to be yes
+  expect cmap[1].char_offset to be 3
+  expect cmap[1].clamped to be yes
+  expect cmap[2].char_offset to be 3
+  expect cmap[2].clamped to be no
+  expect cmap[6].char_offset to be 7
+  expect cmap[6].clamped to be no
+  expect cmap[7].char_offset to be 7
+  expect cmap[7].clamped to be yes
+  expect cmap[8].char_offset to be 7
+  expect cmap[8].clamped to be yes
+end
+
+test "ellipsized spans with custom and multi-codepoint marks clamp tail offsets"
+  import gui_text_layout as gtl
+  set cut to gtl.layout_text("abcdefgh", 4, 1, "…")
+  expect cut.texts to be ["abc…"]
+  expect cut.lines[0].start to be 0
+  expect cut.lines[0].stop to be 3
+  expect cut.lines[0].grapheme_end to be 3
+  expect cut.lines[0].width to be 4
+  set lc3 to gtl.line_column_at_offset(cut, 3)
+  expect lc3.char_offset to be 3
+  expect lc3.clamped to be no
+  set lc4 to gtl.line_column_at_offset(cut, 4)
+  expect lc4.char_offset to be 3
+  expect lc4.clamped to be yes
+  set g3 to gtl.caret_rect_for_grapheme(cut, 3, 10, 8, 2, 0, 0)
+  expect g3.char_offset to be 3
+  expect g3.clamped to be no
+  set g4 to gtl.caret_rect_for_grapheme(cut, 4, 10, 8, 2, 0, 0)
+  expect g4.char_offset to be 3
+  expect g4.clamped to be yes
+  set h3 to gtl.offset_at_point(cut, 3, 1, 10, 8, 2, 0, 0)
+  expect h3.char_offset to be 3
+  expect h3.clamped to be no
+  set h4 to gtl.offset_at_point(cut, 4, 1, 10, 8, 2, 0, 0)
+  expect h4.char_offset to be 3
+  expect h4.clamped to be yes
+  set cmap to gtl.caret_offset_map(cut, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 9
+  expect cmap[3].char_offset to be 3
+  expect cmap[3].clamped to be no
+  expect cmap[4].char_offset to be 3
+  expect cmap[4].clamped to be yes
+  expect cmap[8].char_offset to be 3
+  expect cmap[8].clamped to be yes
+
+  set cluster to gtl.layout_text("abcdefgh", 3, 1, "e\u0301")
+  expect cluster.texts to be ["abe\u0301"]
+  expect cluster.lines[0].stop to be 2
+  expect cluster.lines[0].width to be 3
+  set cm_cl to gtl.caret_offset_map(cluster, 10, 8, 2, 0, 0)
+  expect len(cm_cl) to be 9
+  expect cm_cl[2].char_offset to be 2
+  expect cm_cl[2].clamped to be no
+  expect cm_cl[3].char_offset to be 2
+  expect cm_cl[3].clamped to be yes
+  expect gtl.caret_rect(cluster, 8, 10, 8, 2, 0, 0).char_offset to be 2
+
+  set wide to gtl.layout_text("abcdef", 2, 1, "ab")
+  expect wide.texts to be ["ab"]
+  expect wide.lines[0].stop to be 0
+  set cm_w to gtl.caret_offset_map(wide, 10, 8, 2, 0, 0)
+  expect len(cm_w) to be 7
+  expect cm_w[0].char_offset to be 0
+  expect cm_w[0].clamped to be no
+  expect cm_w[1].char_offset to be 0
+  expect cm_w[1].clamped to be yes
+  expect gtl.offset_at_point(wide, 5, 1, 10, 8, 2, 0, 0).clamped to be yes
+end
+
+test "flag emoji standalone marks and utf8 boundaries stay grapheme aligned"
+  import gui_text_layout as gtl
+  expect gtl.is_combining_codepoint(1456) to be yes
+  expect gtl.is_combining_codepoint(1611) to be yes
+  expect gtl.is_combining_codepoint(2364) to be yes
+  expect gtl.is_combining_codepoint(3633) to be yes
+  expect gtl.is_combining_codepoint(8400) to be yes
+  expect gtl.is_combining_codepoint(65056) to be yes
+  expect gtl.is_combining_codepoint(767) to be no
+  expect gtl.is_combining_codepoint(918000) to be no
+  expect gtl.is_wide_codepoint(127461) to be no
+  expect gtl.is_wide_codepoint(127462) to be yes
+  expect gtl.is_wide_codepoint(127487) to be yes
+  expect gtl.is_wide_codepoint(127744) to be yes
+  expect gtl.is_wide_codepoint(127743) to be no
+  expect gtl.char_width("🇺🇸️") to be 2
+  expect gtl.char_width("👩‍💻") to be 2
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.char_width("\u064B") to be 0
+  expect gtl.char_width("\u093C") to be 0
+  expect gtl.char_width("\u0E31") to be 0
+  expect gtl.decode_codepoint("\u0080") to be 128
+  expect gtl.decode_codepoint("\u07FF") to be 2047
+  expect gtl.decode_codepoint("\u0800") to be 2048
+  expect gtl.decode_codepoint("\uFFFF") to be 65535
+  expect gtl.decode_codepoint("😀") to be 128512
+
+  set src to "a🇺🇸\u05B0b"
+  expect gtl.codepoint_count(src) to be 5
+  expect gtl.grapheme_count(src) to be 3
+  expect gtl.string_width(src) to be 4
+  expect gtl.grapheme_offset_to_char_offset(src, 3) to be 5
+  expect gtl.char_offset_to_grapheme_offset(src, 5) to be 3
+  set l to gtl.layout_text(src, 10, 2, "…")
+  expect l.texts to be [src]
+  expect l.lines[0].width to be 4
+  expect l.lines[0].stop to be 5
+  expect l.lines[0].grapheme_end to be 3
+  set cm to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cm) to be 4
+  expect cm[1].char_offset to be 1
+  expect cm[1].x to be 1
+  expect cm[2].char_offset to be 4
+  expect cm[2].x to be 3
+  expect cm[3].char_offset to be 5
+  expect cm[3].x to be 4
+end
+
+test "decode_codepoint validates boundaries and malformed inputs safely"
+  import gui_text_layout as gtl
+  expect gtl.decode_codepoint("") to be 0
+  expect gtl.decode_codepoint(nothing) to be 0
+  expect gtl.decode_codepoint(42) to be 0
+  expect gtl.decode_codepoint("\u0000") to be 0
+  expect gtl.decode_codepoint("A") to be 65
+  expect gtl.decode_codepoint("\u007F") to be 127
+  expect gtl.decode_codepoint("\u0080") to be 128
+  expect gtl.decode_codepoint("\u07FF") to be 2047
+  expect gtl.decode_codepoint("\u0800") to be 2048
+  expect gtl.decode_codepoint("\uD7FF") to be 55295
+  expect gtl.decode_codepoint("\uE000") to be 57344
+  expect gtl.decode_codepoint("\uFFFF") to be 65535
+  expect gtl.decode_codepoint("😀") to be 128512
+  expect gtl.decode_codepoint("\uFFFD") to be 65533
+  expect gtl.decode_codepoint("e\u0301") to be 101
+  expect gtl.decode_codepoint("🇺🇸") to be 127482
+  expect gtl.byte_length("\u007F") to be 1
+  expect gtl.byte_length("\u0080") to be 2
+  expect gtl.byte_length("\u0800") to be 3
+  expect gtl.byte_length("😀") to be 4
+end
+
+test "trimmed whitespace caret round trips report clamping at every offset"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("  lead  ", 4, 2, "…")
+  expect l.texts to be ["lead"]
+  expect l.source_length to be 8
+  expect l.source_graphemes to be 8
+  expect l.lines[0].start to be 2
+  expect l.lines[0].stop to be 6
+  expect l.lines[0].grapheme_start to be 2
+  expect l.lines[0].grapheme_end to be 6
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 9
+  set off to 0
+  while off <= 8
+    set expected_char to off
+    set expected_clamped to no
+    if off < 2 then
+      set expected_char to 2
+      set expected_clamped to yes
+    end
+    if off > 6 then
+      set expected_char to 6
+      set expected_clamped to yes
+    end
+    set lc to gtl.line_column_at_offset(l, off)
+    expect lc.char_offset to be expected_char
+    expect lc.clamped to be expected_clamped
+    set cr to gtl.caret_rect(l, off, 10, 8, 2, 0, 0)
+    expect cr.char_offset to be expected_char
+    expect cr.clamped to be expected_clamped
+    set gr to gtl.caret_rect_for_grapheme(l, off, 10, 8, 2, 0, 0)
+    expect gr.char_offset to be expected_char
+    expect gr.clamped to be expected_clamped
+    expect cmap[off].char_offset to be expected_char
+    expect cmap[off].clamped to be expected_clamped
+    set off to off + 1
+  end
+  set hit_left to gtl.offset_at_point(l, 0, 1, 10, 8, 2, 0, 0)
+  expect hit_left.char_offset to be 2
+  expect hit_left.grapheme_offset to be 2
+  expect hit_left.clamped to be no
+  set hit_right to gtl.offset_at_point(l, 4, 1, 10, 8, 2, 0, 0)
+  expect hit_right.char_offset to be 6
+  expect hit_right.clamped to be no
+  set hit_past to gtl.offset_at_point(l, 5, 1, 10, 8, 2, 0, 0)
+  expect hit_past.char_offset to be 6
+  expect hit_past.clamped to be yes
+
+  set lead to gtl.layout_text("lead  ", 4, 2, "…")
+  expect lead.texts to be ["lead"]
+  expect gtl.line_column_at_offset(lead, 6).char_offset to be 4
+  expect gtl.line_column_at_offset(lead, 6).clamped to be yes
+  expect gtl.caret_rect(lead, 6, 10, 8, 2, 0, 0).clamped to be yes
+  expect gtl.caret_rect_for_grapheme(lead, 6, 10, 8, 2, 0, 0).clamped to be yes
+  expect gtl.offset_at_point(lead, 4, 1, 10, 8, 2, 0, 0).char_offset to be 4
+  expect gtl.offset_at_point(lead, 5, 1, 10, 8, 2, 0, 0).char_offset to be 4
+  expect gtl.offset_at_point(lead, 5, 1, 10, 8, 2, 0, 0).clamped to be yes
+
+  set trail_ws to gtl.layout_text("  lead", 4, 2, "…")
+  expect trail_ws.texts to be ["lead"]
+  expect gtl.line_column_at_offset(trail_ws, 0).char_offset to be 2
+  expect gtl.line_column_at_offset(trail_ws, 0).clamped to be yes
+  expect gtl.caret_rect(trail_ws, 0, 10, 8, 2, 0, 0).char_offset to be 2
+  expect gtl.caret_rect(trail_ws, 0, 10, 8, 2, 0, 0).clamped to be yes
+  expect gtl.caret_rect_for_grapheme(trail_ws, 0, 10, 8, 2, 0, 0).char_offset to be 2
+  expect gtl.caret_rect_for_grapheme(trail_ws, 0, 10, 8, 2, 0, 0).clamped to be yes
+  expect gtl.offset_at_point(trail_ws, 0, 1, 10, 8, 2, 0, 0).char_offset to be 2
+end
+
+test "mixed multi-codepoint and wide whitespace spans keep offset alignment"
+  import gui_text_layout as gtl
+  set src to "a \u0301b\u3000c"
+  expect gtl.codepoint_count(src) to be 6
+  expect gtl.grapheme_count(src) to be 5
+  expect gtl.string_width(src) to be 6
+  set spans to gtl.wrap_text_spans(src, 6)
+  expect len(spans) to be 1
+  expect spans[0].text to be src
+  expect spans[0].start to be 0
+  expect spans[0].stop to be 6
+  expect spans[0].width to be 6
+  set l to gtl.layout_text(src, 2, 10, "…")
+  expect l.texts to be ["a", "b", "c"]
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 1
+  expect l.lines[0].width to be 1
+  expect l.lines[0].grapheme_start to be 0
+  expect l.lines[0].grapheme_end to be 1
+  expect l.lines[1].start to be 3
+  expect l.lines[1].stop to be 4
+  expect l.lines[1].width to be 1
+  expect l.lines[1].grapheme_start to be 2
+  expect l.lines[1].grapheme_end to be 3
+  expect l.lines[2].start to be 5
+  expect l.lines[2].stop to be 6
+  expect l.lines[2].width to be 1
+  expect l.lines[2].grapheme_start to be 4
+  expect l.lines[2].grapheme_end to be 5
+  expect gtl.line_column_at_offset(l, 1).char_offset to be 1
+  expect gtl.line_column_at_offset(l, 1).clamped to be no
+  expect gtl.line_column_at_offset(l, 2).char_offset to be 1
+  expect gtl.line_column_at_offset(l, 2).clamped to be yes
+  expect gtl.line_column_at_offset(l, 3).char_offset to be 3
+  expect gtl.line_column_at_offset(l, 3).clamped to be no
+  expect gtl.line_column_at_offset(l, 4).char_offset to be 4
+  expect gtl.line_column_at_offset(l, 4).clamped to be no
+  expect gtl.line_column_at_offset(l, 5).char_offset to be 5
+  expect gtl.line_column_at_offset(l, 5).clamped to be no
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 6
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[1].clamped to be no
+  expect cmap[2].char_offset to be 3
+  expect cmap[2].clamped to be no
+  expect cmap[3].char_offset to be 4
+  expect cmap[3].clamped to be no
+  expect cmap[4].char_offset to be 5
+  expect cmap[4].clamped to be no
+  expect cmap[5].char_offset to be 6
+  expect cmap[5].clamped to be no
+end
+
+test "unicode combining marks, regional flags, and invalid decode are safe"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.is_wide_codepoint(127462) to be yes
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.char_width("\u064B") to be 0
+  expect gtl.char_width("\u093C") to be 0
+  expect gtl.char_width("\u20D0") to be 0
+  expect gtl.char_width("\u0301") to be 0
+  expect gtl.is_combining_codepoint(1456) to be yes
+  expect gtl.string_width("a\u05B0") to be 1
+  expect gtl.string_width("a\u064B\u093C\u20D0") to be 1
+  set bad_high to gtl.decode_codepoint("\uFFFD")
+  expect bad_high to be 65533
+  expect gtl.decode_codepoint("\u0080") to be 128
+  expect gtl.decode_codepoint("\u07FF") to be 2047
+  expect gtl.decode_codepoint("\u0800") to be 2048
+  expect gtl.decode_codepoint("😀") to be 128512
+  expect gtl.decode_codepoint("\u0000") to be 0
+  expect gtl.char_width("\u200D") to be 0
+  expect gtl.char_width("\uFE0F") to be 0
+end
+
+test "large source offsets are not capped by 100k line limit"
+  import gui_text_layout as gtl
+  set s to "abcdefghijklmnopqrst"
+  while len(s) < 100001
+    set s to s + s
+  end
+  set s to text.slice(s, 0, 100001)
+  expect gtl.codepoint_count(s) to be 100001
+  expect gtl.grapheme_count(s) to be 100001
+  set l to gtl.layout_all(s, 100001, "…")
+  expect l.line_count to be 1
+  expect l.truncated to be no
+  expect l.source_length to be 100001
+  expect l.source_graphemes to be 100001
+  set endc to gtl.caret_rect(l, 100001, 10, 8, 2, 0, 0)
+  expect endc.valid to be yes
+  expect endc.char_offset to be 100001
+  expect endc.clamped to be no
+  set endg to gtl.caret_rect_for_grapheme(l, 100001, 10, 8, 2, 0, 0)
+  expect endg.valid to be yes
+  expect endg.grapheme_offset to be 100001
+  expect endg.clamped to be no
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 100002
+  expect cmap[100001].char_offset to be 100001
+  expect cmap[100001].clamped to be no
+end
+
+test "truncated ellipsis line clamps offsets past visible span"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("hello world foo", 5, 2, "…")
+  expect l.texts to be ["hello", "worl…"]
+  expect l.truncated to be yes
+  expect l.lines[1].start to be 6
+  expect l.lines[1].stop to be 10
+  set lc_end to gtl.line_column_at_offset(l, 10)
+  expect lc_end.char_offset to be 10
+  expect lc_end.clamped to be no
+  set lc_past to gtl.line_column_at_offset(l, 11)
+  expect lc_past.char_offset to be 10
+  expect lc_past.clamped to be yes
+  set cr_past to gtl.caret_rect(l, 11, 10, 8, 2, 0, 0)
+  expect cr_past.char_offset to be 10
+  expect cr_past.clamped to be yes
+  set gr_past to gtl.caret_rect_for_grapheme(l, 11, 10, 8, 2, 0, 0)
+  expect gr_past.char_offset to be 10
+  expect gr_past.clamped to be yes
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 16
+  expect cmap[10].char_offset to be 10
+  expect cmap[10].clamped to be no
+  set off to 11
+  while off <= 15
+    set lc to gtl.line_column_at_offset(l, off)
+    expect lc.char_offset to be 10
+    expect lc.clamped to be yes
+    set gr to gtl.caret_rect_for_grapheme(l, off, 10, 8, 2, 0, 0)
+    expect gr.char_offset to be 10
+    expect gr.clamped to be yes
+    expect cmap[off].char_offset to be 10
+    expect cmap[off].clamped to be yes
+    set off to off + 1
+  end
+  set hit_end to gtl.offset_at_point(l, 5, 11, 10, 8, 2, 0, 0)
+  expect hit_end.char_offset to be 10
+  set hit_far to gtl.offset_at_point(l, 99, 11, 10, 8, 2, 0, 0)
+  expect hit_far.char_offset to be 10
+  expect hit_far.clamped to be yes
+end
+
+test "multi-codepoint leading and trailing whitespace keep caret alignment"
+  import gui_text_layout as gtl
+  set src to " \u0301lead\u3000"
+  expect gtl.codepoint_count(src) to be 7
+  expect gtl.grapheme_count(src) to be 6
+  set l to gtl.layout_text(src, 4, 2, "…")
+  expect l.texts to be ["lead"]
+  expect l.source_length to be 7
+  expect l.source_graphemes to be 6
+  expect l.lines[0].start to be 2
+  expect l.lines[0].stop to be 6
+  expect l.lines[0].grapheme_start to be 1
+  expect l.lines[0].grapheme_end to be 5
+  expect gtl.line_column_at_offset(l, 0).char_offset to be 2
+  expect gtl.line_column_at_offset(l, 0).clamped to be yes
+  expect gtl.line_column_at_offset(l, 1).char_offset to be 2
+  expect gtl.line_column_at_offset(l, 1).clamped to be yes
+  expect gtl.line_column_at_offset(l, 2).char_offset to be 2
+  expect gtl.line_column_at_offset(l, 2).clamped to be no
+  expect gtl.line_column_at_offset(l, 6).char_offset to be 6
+  expect gtl.line_column_at_offset(l, 6).clamped to be no
+  expect gtl.line_column_at_offset(l, 7).char_offset to be 6
+  expect gtl.line_column_at_offset(l, 7).clamped to be yes
+  set g0 to gtl.caret_rect_for_grapheme(l, 0, 10, 8, 2, 0, 0)
+  expect g0.char_offset to be 2
+  expect g0.clamped to be yes
+  set g1 to gtl.caret_rect_for_grapheme(l, 1, 10, 8, 2, 0, 0)
+  expect g1.char_offset to be 2
+  expect g1.clamped to be no
+  set g5 to gtl.caret_rect_for_grapheme(l, 5, 10, 8, 2, 0, 0)
+  expect g5.char_offset to be 6
+  expect g5.clamped to be no
+  set g6 to gtl.caret_rect_for_grapheme(l, 6, 10, 8, 2, 0, 0)
+  expect g6.char_offset to be 6
+  expect g6.clamped to be yes
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 7
+  expect cmap[0].char_offset to be 2
+  expect cmap[0].clamped to be yes
+  expect cmap[1].char_offset to be 2
+  expect cmap[1].clamped to be no
+  expect cmap[5].char_offset to be 6
+  expect cmap[5].clamped to be no
+  expect cmap[6].char_offset to be 6
+  expect cmap[6].clamped to be yes
+  set hit_left to gtl.offset_at_point(l, 0, 1, 10, 8, 2, 0, 0)
+  expect hit_left.char_offset to be 2
+  expect hit_left.grapheme_offset to be 1
+  set hit_far to gtl.offset_at_point(l, 99, 1, 10, 8, 2, 0, 0)
+  expect hit_far.char_offset to be 6
+  expect hit_far.clamped to be yes
+end
+
+test "trimmed whitespace offsets clamp and report clamped"
+  import gui_text_layout as gtl
+  set lead to gtl.layout_text("  lead", 5, 2, "…")
+  expect lead.texts to be ["lead"]
+  set c0 to gtl.caret_rect(lead, 0, 10, 8, 2, 0, 0)
+  expect c0.char_offset to be 2
+  expect c0.clamped to be yes
+  set c1 to gtl.caret_rect(lead, 1, 10, 8, 2, 0, 0)
+  expect c1.char_offset to be 2
+  expect c1.clamped to be yes
+  set c2 to gtl.caret_rect(lead, 2, 10, 8, 2, 0, 0)
+  expect c2.char_offset to be 2
+  expect c2.clamped to be no
+  set cend to gtl.caret_rect(lead, 6, 10, 8, 2, 0, 0)
+  expect cend.char_offset to be 6
+  expect cend.clamped to be no
+
+  set trail to gtl.layout_text("lead  ", 4, 2, "…")
+  expect trail.texts to be ["lead"]
+  set t4 to gtl.caret_rect(trail, 4, 10, 8, 2, 0, 0)
+  expect t4.char_offset to be 4
+  expect t4.clamped to be no
+  set t5 to gtl.caret_rect(trail, 5, 10, 8, 2, 0, 0)
+  expect t5.char_offset to be 4
+  expect t5.clamped to be yes
+  set t6 to gtl.caret_rect(trail, 6, 10, 8, 2, 0, 0)
+  expect t6.char_offset to be 4
+  expect t6.clamped to be yes
+
+  set hit_lead to gtl.offset_at_point(lead, -10, 0, 10, 8, 2, 0, 0)
+  expect hit_lead.char_offset to be 2
+  expect hit_lead.clamped to be yes
+  set hit_trail to gtl.offset_at_point(trail, 100, 0, 10, 8, 2, 0, 0)
+  expect hit_trail.char_offset to be 4
+  expect hit_trail.clamped to be yes
+end
+
+test "unicode width and decode validation hardening"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.char_width("́") to be 0
+  expect gtl.decode_codepoint("a") to be 97
+  expect gtl.decode_codepoint("é") to be 233
+  expect gtl.decode_codepoint("😀") to be 128512
+  expect gtl.decode_codepoint("") to be 0
+  expect gtl.decode_codepoint(nothing) to be 0
+end
+
+test "multi-codepoint whitespace grapheme keeps source alignment"
+  import gui_text_layout as gtl
+  set s to "a \u0301b"
+  set l to gtl.layout_text(s, 10, 2, "…")
+  expect l.line_count to be 1
+  expect l.source_length to be 4
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 4
+  expect l.source_graphemes to be gtl.grapheme_count(s)
+  expect len(l.texts[0]) to be 4
+  set cend to gtl.caret_rect(l, 4, 10, 8, 2, 0, 0)
+  expect cend.char_offset to be 4
+  expect cend.clamped to be no
+  set hit_end to gtl.offset_at_point(l, 100, 0, 10, 8, 2, 0, 0)
+  expect hit_end.char_offset to be 4
+  expect hit_end.clamped to be yes
+
+  set wide to gtl.layout_text("a　b", 10, 2, "…")
+  expect wide.texts[0] to be "a　b"
+  expect wide.lines[0].width to be gtl.string_width("a　b")
+  expect wide.lines[0].stop to be 3
+end
+
+test "large source offsets are not capped by line cap"
+  import gui_text_layout as gtl
+  set s to "abcdefghij"
+  while len(s) < 100050
+    set s to s + s
+  end
+  set s to text.slice(s, 0, 100050)
+  expect len(s) to be 100050
+  set l to gtl.layout_all(s, 200000, "…")
+  expect l.line_count to be 1
+  expect l.source_length to be 100050
+  expect l.source_graphemes to be 100050
+  set endc to gtl.caret_rect(l, 100050, 10, 8, 2, 0, 0)
+  expect endc.char_offset to be 100050
+  expect endc.grapheme_offset to be 100050
+  expect endc.clamped to be no
+  set gend to gtl.caret_rect_for_grapheme(l, 100050, 10, 8, 2, 0, 0)
+  expect gend.char_offset to be 100050
+  expect gend.grapheme_offset to be 100050
+  expect gend.clamped to be no
+  set over to gtl.caret_rect(l, 100051, 10, 8, 2, 0, 0)
+  expect over.char_offset to be 100050
+  expect over.clamped to be yes
+end
+
+test "wide squared katakana emoji and mixed tab-wide whitespace align"
+  import gui_text_layout as gtl
+  expect gtl.is_wide_codepoint(127488) to be yes
+  expect gtl.is_wide_codepoint(127489) to be yes
+  expect gtl.is_wide_codepoint(127490) to be yes
+  expect gtl.char_width("🈀") to be 2
+  expect gtl.string_width("🈀") to be 2
+
+  set src to "\t\u3000a"
+  expect gtl.codepoint_count(src) to be 3
+  expect gtl.grapheme_count(src) to be 3
+  set l to gtl.layout_text(src, 3, 3, "…")
+  expect l.texts to be ["a"]
+  expect l.source_length to be 3
+  expect l.lines[0].start to be 2
+  expect l.lines[0].stop to be 3
+  expect gtl.line_column_at_offset(l, 0).char_offset to be 2
+  expect gtl.line_column_at_offset(l, 0).clamped to be yes
+  expect gtl.line_column_at_offset(l, 2).char_offset to be 2
+  expect gtl.line_column_at_offset(l, 2).clamped to be no
+  expect gtl.line_column_at_offset(l, 3).char_offset to be 3
+  expect gtl.line_column_at_offset(l, 3).clamped to be no
+  set kept to gtl.layout_text(src, 4, 3, "…")
+  expect kept.texts to be [" \u3000a"]
+  expect kept.source_length to be 3
+  expect kept.lines[0].start to be 0
+  expect kept.lines[0].stop to be 3
+  expect kept.lines[0].width to be 4
+end
+
+test "leading and trailing trimmed whitespace caret offsets clamp in point hits"
+  import gui_text_layout as gtl
+  set lead to gtl.layout_text("  lead", 4, 2, "…")
+  set h_lead to gtl.offset_at_point(lead, 0, 1, 10, 8, 2, 0, 0)
+  expect h_lead.char_offset to be 2
+  expect h_lead.grapheme_offset to be 2
+  expect h_lead.clamped to be no
+  expect gtl.offset_at_point(lead, -1, 1, 10, 8, 2, 0, 0).clamped to be yes
+  set trail to gtl.layout_text("lead  ", 4, 2, "…")
+  set h_trail to gtl.offset_at_point(trail, 4, 1, 10, 8, 2, 0, 0)
+  expect h_trail.char_offset to be 4
+  expect h_trail.grapheme_offset to be 4
+  expect h_trail.clamped to be no
+  expect gtl.offset_at_point(trail, 5, 1, 10, 8, 2, 0, 0).clamped to be yes
+  set multi to gtl.layout_text(" \u0301\u3000lead\u3000 \u0301", 4, 2, "…")
+  set cmap to gtl.caret_offset_map(multi, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 9
+  expect cmap[0].char_offset to be 3
+  expect cmap[0].clamped to be yes
+  expect cmap[8].char_offset to be 7
+  expect cmap[8].clamped to be yes
+  expect gtl.offset_at_point(multi, 0, 1, 10, 8, 2, 0, 0).char_offset to be 3
+  expect gtl.offset_at_point(multi, 99, 1, 10, 8, 2, 0, 0).char_offset to be 7
+  expect gtl.offset_at_point(multi, 99, 1, 10, 8, 2, 0, 0).clamped to be yes
+end
+
+test "trimmed leading and trailing whitespace offsets are clamped and span-bounded"
+  import gui_text_layout as gtl
+
+  set lead to gtl.layout_text("  lead", 5, 2, "…")
+  expect lead.texts to be ["lead"]
+  expect lead.lines[0].start to be 2
+  expect lead.lines[0].stop to be 6
+
+  set c0 to gtl.caret_rect(lead, 0, 10, 8, 2, 0, 0)
+  expect c0.char_offset to be 2
+  expect c0.column to be 0
+  expect c0.clamped to be yes
+  set c1 to gtl.caret_rect(lead, 1, 10, 8, 2, 0, 0)
+  expect c1.char_offset to be 2
+  expect c1.clamped to be yes
+  set c2 to gtl.caret_rect(lead, 2, 10, 8, 2, 0, 0)
+  expect c2.char_offset to be 2
+  expect c2.clamped to be no
+
+  set h0 to gtl.offset_at_point(lead, 0, 0, 10, 8, 2, 0, 0)
+  expect h0.char_offset to be 2
+  expect h0.clamped to be no
+
+  set trail to gtl.layout_text("lead  ", 5, 2, "…")
+  expect trail.texts to be ["lead"]
+  expect trail.lines[0].start to be 0
+  expect trail.lines[0].stop to be 4
+
+  set cend to gtl.caret_rect(trail, 6, 10, 8, 2, 0, 0)
+  expect cend.char_offset to be 4
+  expect cend.clamped to be yes
+  set c5 to gtl.caret_rect(trail, 5, 10, 8, 2, 0, 0)
+  expect c5.char_offset to be 4
+  expect c5.clamped to be yes
+  set c4 to gtl.caret_rect(trail, 4, 10, 8, 2, 0, 0)
+  expect c4.char_offset to be 4
+  expect c4.clamped to be no
+
+  set hend to gtl.offset_at_point(trail, 99, 0, 10, 8, 2, 0, 0)
+  expect hend.char_offset to be 4
+  expect hend.clamped to be yes
+
+  set gtrail to gtl.caret_rect_for_grapheme(trail, 6, 10, 8, 2, 0, 0)
+  expect gtrail.char_offset to be 4
+  expect gtrail.grapheme_offset to be 4
+  expect gtrail.clamped to be yes
+end
+
+test "truncated ellipsis line clamps offsets beyond visible span"
+  import gui_text_layout as gtl
+  set cut to gtl.layout_text("hello world foo", 5, 2, "…")
+  expect cut.texts to be ["hello", "worl…"]
+  expect cut.lines[1].start to be 6
+  expect cut.lines[1].stop to be 10
+
+  set c11 to gtl.caret_rect(cut, 11, 10, 8, 2, 0, 0)
+  expect c11.line_index to be 1
+  expect c11.char_offset to be 10
+  expect c11.clamped to be yes
+  set c15 to gtl.caret_rect(cut, 15, 10, 8, 2, 0, 0)
+  expect c15.char_offset to be 10
+  expect c15.clamped to be yes
+
+  set g_last to gtl.caret_rect_for_grapheme(cut, 15, 10, 8, 2, 0, 0)
+  expect g_last.line_index to be 1
+  expect g_last.clamped to be yes
+
+  set h to gtl.offset_at_point(cut, 99, 15, 10, 8, 2, 0, 0)
+  expect h.line_index to be 1
+  expect h.char_offset to be 10
+  expect h.clamped to be yes
+end
+
+test "large source offsets are not capped by line-count limit"
+  import gui_text_layout as gtl
+  set big to "aaaaaaaaaaaaaaaaaaaaaaaaa"
+  set i to 0
+  while i < 12
+    set big to big + big
+    set i to i + 1
+  end
+  set big to big + "a"
+  expect len(big) to be 102401
+  set l to gtl.layout_text(big, 102401, 1, "…")
+  expect l.line_count to be 1
+  expect l.source_length to be 102401
+  expect l.source_graphemes to be 102401
+
+  set cend to gtl.caret_rect(l, 102401, 10, 8, 2, 0, 0)
+  expect cend.char_offset to be 102401
+  expect cend.clamped to be no
+  expect cend.x to be 102401
+
+  set gend to gtl.caret_rect_for_grapheme(l, 102401, 10, 8, 2, 0, 0)
+  expect gend.grapheme_offset to be 102401
+  expect gend.char_offset to be 102401
+  expect gend.clamped to be no
+
+  set h to gtl.offset_at_point(l, 102401, 0, 10, 8, 2, 0, 0)
+  expect h.char_offset to be 102401
+  expect h.grapheme_offset to be 102401
+  expect h.clamped to be no
+
+  set over to gtl.caret_rect(l, 102402, 10, 8, 2, 0, 0)
+  expect over.char_offset to be 102401
+  expect over.clamped to be yes
+end
+
+test "unicode width and decode validation hardening"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.char_width("⌚") to be 2
+  expect gtl.char_width("😀") to be 2
+
+  set hebrew_mark to "ְ"
+  expect gtl.char_width(hebrew_mark) to be 0
+  expect gtl.string_width("a" + hebrew_mark) to be 1
+
+  set arabic_mark to "ً"
+  expect gtl.char_width(arabic_mark) to be 0
+
+  set devanagari_mark to "़"
+  expect gtl.char_width(devanagari_mark) to be 0
+
+  expect gtl.decode_codepoint("") to be 0
+  expect gtl.decode_codepoint("a") to be 97
+  expect gtl.decode_codepoint("😀") to be 128512
+end
+
+test "multi-codepoint whitespace grapheme preserves source mapping"
+  import gui_text_layout as gtl
+  set mark to "̈"
+  set s to "a" + " " + mark + "b"
+  expect gtl.grapheme_count(s) to be 3
+  expect gtl.string_width(s) to be 3
+
+  set l to gtl.layout_text(s, 10, 2, "…")
+  expect l.line_count to be 1
+  expect l.texts[0] to be s
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 4
+  expect l.source_length to be 4
+  expect l.source_graphemes to be 3
+
+  set g1 to gtl.caret_rect_for_grapheme(l, 1, 10, 8, 2, 0, 0)
+  expect g1.char_offset to be 1
+  expect g1.x to be 1
+  set g2 to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect g2.char_offset to be 3
+  expect g2.x to be 2
+  set g3 to gtl.caret_rect_for_grapheme(l, 3, 10, 8, 2, 0, 0)
+  expect g3.char_offset to be 4
+  expect g3.x to be 3
+
+  set c3 to gtl.caret_rect(l, 3, 10, 8, 2, 0, 0)
+  expect c3.grapheme_offset to be 2
+  expect c3.x to be 2
+
+  set map to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(map) to be 4
+  expect map[1].char_offset to be 1
+  expect map[2].char_offset to be 3
+  expect map[3].char_offset to be 4
+end
+
+test "wide whitespace and nbsp keep width and offsets"
+  import gui_text_layout as gtl
+  set ideographic to "　"
+  expect gtl.char_width(ideographic) to be 2
+  expect gtl.is_wide_codepoint(12288) to be yes
+  set s to "A" + ideographic + "B"
+  expect gtl.string_width(s) to be 4
+
+  set wrapped to gtl.wrap_text_spans(s, 3)
+  expect len(wrapped) to be 2
+  expect wrapped[0].text to be "A"
+  expect wrapped[1].text to be "B"
+  expect wrapped[1].start to be 2
+  expect wrapped[1].stop to be 3
+
+  set l to gtl.layout_text(s, 3, 3, "…")
+  set c1 to gtl.caret_rect(l, 1, 10, 8, 2, 0, 0)
+  expect c1.line_index to be 0
+  expect c1.clamped to be no
+  expect c1.char_offset to be 1
+  set c2 to gtl.caret_rect(l, 2, 10, 8, 2, 0, 0)
+  expect c2.line_index to be 1
+  expect c2.char_offset to be 2
+  expect c2.clamped to be no
+
+  set nbsp to " "
+  expect gtl.string_width("A" + nbsp + "B") to be 3
+end
+
+test "blank lines preserve offsets and support caret/hit testing"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("a\n\nb", 5, 5, "…")
+  expect l.texts to be ["a", "", "b"]
+  expect l.line_count to be 3
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 1
+  expect l.lines[1].start to be 2
+  expect l.lines[1].stop to be 2
+  expect l.lines[1].text to be ""
+  expect l.lines[2].start to be 3
+  expect l.lines[2].stop to be 4
+
+  set c_blank to gtl.caret_rect(l, 2, 10, 8, 2, 0, 0)
+  expect c_blank.valid to be yes
+  expect c_blank.line_index to be 1
+  expect c_blank.x to be 0
+  expect c_blank.char_offset to be 2
+  expect c_blank.clamped to be no
+
+  set hit_blank to gtl.offset_at_point(l, 99, 11, 10, 8, 2, 0, 0)
+  expect hit_blank.line_index to be 1
+  expect hit_blank.char_offset to be 2
+  expect hit_blank.trailing to be yes
+
+  set metrics to gtl.layout_line_metrics(l, 10, 8, 2, 5, 7)
+  expect len(metrics) to be 3
+  expect metrics[1].width to be 0
+  expect metrics[1].y to be 17
+  expect metrics[2].start to be 3
+
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 5
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[2].char_offset to be 2
+  expect cmap[3].char_offset to be 3
+  expect cmap[4].char_offset to be 4
+end
+
+test "empty and nil layout commands and metrics are safe"
+  import gui_text_layout as gtl
+  set empty to gtl.layout_text("", 5, 2, "…")
+  expect empty.lines to be []
+  expect empty.line_count to be 0
+  expect empty.source_length to be 0
+  expect empty.source_graphemes to be 0
+  expect gtl.wrap_text_spans("\n", 5)[0].text to be ""
+  expect gtl.wrap_text_spans("\n", 5)[1].text to be ""
+  expect gtl.caret_offset_map(empty, 10, 8, 2, 0, 0) to be []
+  expect gtl.tui_commands(empty, 0, 0, 10, "fg") to be []
+  expect gtl.framebuffer_commands(empty, 0, 0, 10, "fg", "bg") to be []
+  expect gtl.wasm_commands(empty, 0, 0, 10, "fg", "bg") to be []
+  expect gtl.draw_commands(empty, "wasm", 0, 0, 10, 8, 2, "fg", "bg") to be []
+  expect gtl.layout_line_metrics(empty, 10, 8, 2, 0, 0) to be []
+  expect gtl.offset_at_point(empty, 0, 0, 10, 8, 2, 0, 0).valid to be no
+  expect gtl.caret_rect(empty, 0, 10, 8, 2, 0, 0).valid to be no
+  expect gtl.caret_rect_for_grapheme(empty, 0, 10, 8, 2, 0, 0).valid to be no
+  expect gtl.line_column_at_offset(empty, 0).valid to be no
+  expect gtl.measure_layout(empty, 10, 8, 2).height to be 0
+end
+
+test "malformed layout records do not crash command or caret queries"
+  import gui_text_layout as gtl
+  set bad to { lines: [{text: 42, start: "x", stop: nothing, grapheme_start: [], grapheme_end: {}}], source_length: "nope", source_graphemes: "nah", line_count: "bad", max_line_width: "bad", truncated: "maybe" }
+  set m to gtl.measure_layout(bad, 10, 8, 2)
+  expect m.line_count to be 1
+  expect m.width to be 0
+  expect m.height to be 10
+  set metrics to gtl.layout_line_metrics(bad, 10, 8, 2, 3, 4)
+  expect len(metrics) to be 1
+  expect metrics[0].text to be ""
+  expect metrics[0].start to be 0
+  expect metrics[0].stop to be 0
+  expect metrics[0].grapheme_start to be 0
+  expect metrics[0].grapheme_end to be 0
+  set caret to gtl.caret_rect(bad, 99, 10, 8, 2, 0, 0)
+  expect caret.valid to be yes
+  expect caret.char_offset to be 0
+  expect caret.clamped to be yes
+  set hit to gtl.offset_at_point(bad, 99, 99, 10, 8, 2, 0, 0)
+  expect hit.valid to be yes
+  expect hit.char_offset to be 0
+  set cmap to gtl.caret_offset_map(bad, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 1
+  expect cmap[0].char_offset to be 0
+  set cmds to gtl.draw_commands(bad, "tui", 0, 0, 10, 8, 2, "fg", "bg")
+  expect len(cmds) to be 1
+  expect cmds[0].text to be ""
+  expect cmds[0].start to be 0
+  expect cmds[0].stop to be 0
+end
+
+test "zero and negative rect origins are preserved in command coordinates"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("hi there", 2, 4, "…")
+  set tui to gtl.tui_commands(l, -3, -2, 0, "fg")
+  expect len(tui) > 0 to be yes
+  expect tui[0].row to be -2
+  expect tui[0].col to be -3
+  expect tui[0].height to be 1
+  set fb to gtl.framebuffer_commands(l, -1, -4, 5, "fg", "bg")
+  expect fb[0].pixel_x to be -1
+  expect fb[0].pixel_y to be -4
+  expect fb[0].pixel_aligned to be yes
+  expect fb[1].pixel_y to be 1
+  set wasm to gtl.wasm_commands(l, 0, 0, -5, "fg", "bg")
+  expect wasm[0].height to be 1
+  expect wasm[0].pixel_aligned to be no
+end
+
+test "synthetic layouts without source totals fall back to line spans"
+  import gui_text_layout as gtl
+  set synth to {lines: [{text: "xy", start: 0, stop: 2, grapheme_start: 0, grapheme_end: 2, index: 0}]}
+  set lc_end to gtl.line_column_at_offset(synth, 2)
+  expect lc_end.char_offset to be 2
+  expect lc_end.clamped to be no
+  set lc_past to gtl.line_column_at_offset(synth, 3)
+  expect lc_past.char_offset to be 2
+  expect lc_past.clamped to be yes
+  set g_end to gtl.caret_rect_for_grapheme(synth, 2, 10, 8, 2, 0, 0)
+  expect g_end.char_offset to be 2
+  expect g_end.clamped to be no
+  set g_past to gtl.caret_rect_for_grapheme(synth, 3, 10, 8, 2, 0, 0)
+  expect g_past.char_offset to be 2
+  expect g_past.clamped to be yes
+  set cmap to gtl.caret_offset_map(synth, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 3
+  expect cmap[2].char_offset to be 2
+  expect cmap[2].clamped to be no
+  set hit to gtl.offset_at_point(synth, 1, 1, 10, 8, 2, 0, 0)
+  expect hit.char_offset to be 1
+  expect hit.clamped to be no
+end
+
+test "wide and multi-codepoint whitespace hard breaks keep widths"
+  import gui_text_layout as gtl
+  expect gtl.wrap_text("\u3000\u3000", 3) to be ["\u3000", "\u3000"]
+  set wide to gtl.layout_text("\u3000\u3000", 3, 3, "…")
+  expect wide.line_count to be 2
+  expect wide.lines[0].width to be 2
+  expect wide.lines[1].width to be 2
+  expect wide.lines[0].start to be 0
+  expect wide.lines[0].stop to be 1
+  expect wide.lines[1].start to be 1
+  expect wide.lines[1].stop to be 2
+  set trailing to gtl.layout_text(" \u0301 \u0301", 1, 3, "…")
+  expect trailing.line_count to be 2
+  expect trailing.texts to be [" \u0301", " \u0301"]
+  expect trailing.lines[0].width to be 1
+  expect trailing.lines[1].width to be 1
+  expect trailing.lines[0].start to be 0
+  expect trailing.lines[0].stop to be 2
+  expect trailing.lines[1].start to be 2
+  expect trailing.lines[1].stop to be 4
+  set cmap to gtl.caret_offset_map(trailing, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 3
+  expect cmap[1].char_offset to be 2
+  expect cmap[2].char_offset to be 4
+  expect gtl.caret_rect(trailing, 2, 10, 8, 2, 0, 0).line_index to be 0
+  expect gtl.caret_rect(trailing, 2, 10, 8, 2, 0, 0).char_offset to be 2
+end
+
+test "blank lines preserve offsets and support caret/hit testing"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("a\n\nb", 5, 5, "…")
+  expect l.texts to be ["a", "", "b"]
+  expect l.line_count to be 3
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 1
+  expect l.lines[1].start to be 2
+  expect l.lines[1].stop to be 2
+  expect l.lines[1].text to be ""
+  expect l.lines[2].start to be 3
+  expect l.lines[2].stop to be 4
+
+  set c_blank to gtl.caret_rect(l, 2, 10, 8, 2, 0, 0)
+  expect c_blank.valid to be yes
+  expect c_blank.line_index to be 1
+  expect c_blank.x to be 0
+  expect c_blank.char_offset to be 2
+  expect c_blank.clamped to be no
+
+  set hit_blank to gtl.offset_at_point(l, 99, 11, 10, 8, 2, 0, 0)
+  expect hit_blank.line_index to be 1
+  expect hit_blank.char_offset to be 2
+  expect hit_blank.trailing to be yes
+
+  set metrics to gtl.layout_line_metrics(l, 10, 8, 2, 5, 7)
+  expect len(metrics) to be 3
+  expect metrics[1].width to be 0
+  expect metrics[1].y to be 17
+  expect metrics[2].start to be 3
+
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 5
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[2].char_offset to be 2
+  expect cmap[3].char_offset to be 3
+  expect cmap[4].char_offset to be 4
+end
+
+test "empty and nil layout commands and metrics are safe"
+  import gui_text_layout as gtl
+  set empty to gtl.layout_text("", 5, 2, "…")
+  expect empty.lines to be []
+  expect empty.line_count to be 0
+  expect empty.source_length to be 0
+  expect empty.source_graphemes to be 0
+  expect gtl.wrap_text_spans("\n", 5)[0].text to be ""
+  expect gtl.wrap_text_spans("\n", 5)[1].text to be ""
+  expect gtl.caret_offset_map(empty, 10, 8, 2, 0, 0) to be []
+  expect gtl.tui_commands(empty, 0, 0, 10, "fg") to be []
+  expect gtl.framebuffer_commands(empty, 0, 0, 10, "fg", "bg") to be []
+  expect gtl.wasm_commands(empty, 0, 0, 10, "fg", "bg") to be []
+  expect gtl.draw_commands(empty, "wasm", 0, 0, 10, 8, 2, "fg", "bg") to be []
+  expect gtl.layout_line_metrics(empty, 10, 8, 2, 0, 0) to be []
+  expect gtl.offset_at_point(empty, 0, 0, 10, 8, 2, 0, 0).valid to be no
+  expect gtl.caret_rect(empty, 0, 10, 8, 2, 0, 0).valid to be no
+  expect gtl.caret_rect_for_grapheme(empty, 0, 10, 8, 2, 0, 0).valid to be no
+  expect gtl.line_column_at_offset(empty, 0).valid to be no
+  expect gtl.measure_layout(empty, 10, 8, 2).height to be 0
+end
+
+test "malformed layout records do not crash command or caret queries"
+  import gui_text_layout as gtl
+  set bad to { lines: [{text: 42, start: "x", stop: nothing, grapheme_start: [], grapheme_end: {}}], source_length: "nope", source_graphemes: "nah", line_count: "bad", max_line_width: "bad", truncated: "maybe" }
+  set m to gtl.measure_layout(bad, 10, 8, 2)
+  expect m.line_count to be 1
+  expect m.width to be 0
+  expect m.height to be 10
+  set metrics to gtl.layout_line_metrics(bad, 10, 8, 2, 3, 4)
+  expect len(metrics) to be 1
+  expect metrics[0].text to be ""
+  expect metrics[0].start to be 0
+  expect metrics[0].stop to be 0
+  expect metrics[0].grapheme_start to be 0
+  expect metrics[0].grapheme_end to be 0
+  set caret to gtl.caret_rect(bad, 99, 10, 8, 2, 0, 0)
+  expect caret.valid to be yes
+  expect caret.char_offset to be 0
+  expect caret.clamped to be yes
+  set hit to gtl.offset_at_point(bad, 99, 99, 10, 8, 2, 0, 0)
+  expect hit.valid to be yes
+  expect hit.char_offset to be 0
+  set cmap to gtl.caret_offset_map(bad, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 1
+  expect cmap[0].char_offset to be 0
+  set cmds to gtl.draw_commands(bad, "tui", 0, 0, 10, 8, 2, "fg", "bg")
+  expect len(cmds) to be 1
+  expect cmds[0].text to be ""
+  expect cmds[0].start to be 0
+  expect cmds[0].stop to be 0
+end
+
+test "zero and negative rect origins are preserved in command coordinates"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("hi there", 2, 4, "…")
+  set tui to gtl.tui_commands(l, -3, -2, 0, "fg")
+  expect len(tui) > 0 to be yes
+  expect tui[0].row to be -2
+  expect tui[0].col to be -3
+  expect tui[0].height to be 1
+  set fb to gtl.framebuffer_commands(l, -1, -4, 5, "fg", "bg")
+  expect fb[0].pixel_x to be -1
+  expect fb[0].pixel_y to be -4
+  expect fb[0].pixel_aligned to be yes
+  expect fb[1].pixel_y to be 1
+  set wasm to gtl.wasm_commands(l, 0, 0, -5, "fg", "bg")
+  expect wasm[0].height to be 1
+  expect wasm[0].pixel_aligned to be no
+end
+
+test "leading trailing whitespace caret round trip and clamped fidelity"
+  import gui_text_layout as gtl
+  set trailing to gtl.layout_text("lead  ", 20, 2, "…")
+  expect trailing.texts to be ["lead"]
+  expect trailing.lines[0].start to be 0
+  expect trailing.lines[0].stop to be 4
+  set tmap to gtl.caret_offset_map(trailing, 10, 8, 2, 0, 0)
+  expect len(tmap) to be 7
+  expect tmap[0].char_offset to be 0
+  expect tmap[0].clamped to be no
+  expect tmap[4].char_offset to be 4
+  expect tmap[4].clamped to be no
+  expect tmap[5].char_offset to be 4
+  expect tmap[5].clamped to be yes
+  expect tmap[6].char_offset to be 4
+  expect tmap[6].clamped to be yes
+  set i to 0
+  while i < len(tmap)
+    set e to tmap[i]
+    set c to gtl.caret_rect(trailing, i, 10, 8, 2, 0, 0)
+    expect c.char_offset to be e.char_offset
+    expect c.clamped to be e.clamped
+    set g to gtl.caret_rect_for_grapheme(trailing, i, 10, 8, 2, 0, 0)
+    expect g.char_offset to be e.char_offset
+    expect g.clamped to be e.clamped
+    set lc to gtl.line_column_at_offset(trailing, i)
+    expect lc.char_offset to be e.char_offset
+    expect lc.clamped to be e.clamped
+    set i to i + 1
+  end
+  set h_end to gtl.offset_at_point(trailing, 4, 1, 10, 8, 2, 0, 0)
+  expect h_end.char_offset to be 4
+  expect h_end.clamped to be no
+  set h_far to gtl.offset_at_point(trailing, 99, 1, 10, 8, 2, 0, 0)
+  expect h_far.char_offset to be 4
+  expect h_far.clamped to be yes
+
+  set leading to gtl.layout_text("  lead", 4, 2, "…")
+  expect leading.texts to be ["lead"]
+  expect leading.lines[0].start to be 2
+  set lc0 to gtl.line_column_at_offset(leading, 0)
+  expect lc0.char_offset to be 2
+  expect lc0.clamped to be yes
+  set lc1 to gtl.line_column_at_offset(leading, 1)
+  expect lc1.char_offset to be 2
+  expect lc1.clamped to be yes
+  set lc2 to gtl.line_column_at_offset(leading, 2)
+  expect lc2.char_offset to be 2
+  expect lc2.clamped to be no
+  set c0 to gtl.caret_rect(leading, 0, 10, 8, 2, 0, 0)
+  expect c0.char_offset to be 2
+  expect c0.clamped to be yes
+  set g0 to gtl.caret_rect_for_grapheme(leading, 0, 10, 8, 2, 0, 0)
+  expect g0.char_offset to be 2
+  expect g0.clamped to be yes
+  set lmap to gtl.caret_offset_map(leading, 10, 8, 2, 0, 0)
+  expect len(lmap) to be 7
+  expect lmap[0].char_offset to be 2
+  expect lmap[0].clamped to be yes
+  expect lmap[1].char_offset to be 2
+  expect lmap[1].clamped to be yes
+  expect lmap[2].char_offset to be 2
+  expect lmap[2].clamped to be no
+  expect lmap[6].char_offset to be 6
+  expect lmap[6].clamped to be no
+end
+
+test "standalone combining marks and flag emoji width decoding"
+  import gui_text_layout as gtl
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.char_width("\u064B") to be 0
+  expect gtl.char_width("\u093C") to be 0
+  expect gtl.char_width("\u0E31") to be 0
+  expect gtl.char_width("\u20D0") to be 0
+  expect gtl.char_width("\uFE20") to be 0
+  expect gtl.string_width("a\u05B0") to be 1
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.string_width("a🇺🇸b") to be 4
+  expect gtl.char_width("🇺") to be 2
+  expect gtl.char_width("⌚") to be 2
+  expect gtl.decode_codepoint("é") to be 233
+  expect gtl.decode_codepoint("中") to be 20013
+  expect gtl.decode_codepoint("😀") to be 128512
+  expect gtl.decode_codepoint("") to be 0
+end
+
+test "multi-codepoint whitespace grapheme keeps source alignment and width"
+  import gui_text_layout as gtl
+  set cluster_src to "a \u0301b"
+  expect gtl.char_width(" \u0301") to be 1
+  expect gtl.string_width(cluster_src) to be 3
+  set l to gtl.layout_text(cluster_src, 10, 2, "…")
+  expect l.texts to be ["a \u0301b"]
+  expect l.source_length to be 4
+  expect l.source_graphemes to be 3
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 4
+  expect l.lines[0].width to be 3
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 4
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[2].char_offset to be 3
+  expect cmap[3].char_offset to be 4
+  set g2 to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect g2.char_offset to be 3
+  expect g2.column to be 2
+  set h2 to gtl.offset_at_point(l, 2, 1, 10, 8, 2, 0, 0)
+  expect h2.char_offset to be 3
+
+  set wide_src to "x\u3000y"
+  expect gtl.char_width("\u3000") to be 2
+  expect gtl.string_width(wide_src) to be 4
+  set wl to gtl.layout_text(wide_src, 10, 1, "…")
+  expect wl.texts to be [wide_src]
+  expect wl.lines[0].width to be 4
+  expect wl.max_line_width to be 4
+  set wrapped to gtl.wrap_text(wide_src, 4)
+  expect wrapped to be [wide_src]
+  set wrapped2 to gtl.wrap_text(wide_src, 3)
+  expect wrapped2 to be ["x", "y"]
+end
+
+test "large layout beyond 100k preserves caret domain and map length"
+  import gui_text_layout as gtl
+  set chunk to "aaaaaaaaaa"
+  set total to 10
+  while total < 100005
+    set chunk to chunk + chunk
+    set total to total * 2
+  end
+  set big_src to text.slice(chunk, 0, 100005)
+  expect gtl.codepoint_count(big_src) to be 100005
+  set big_layout to gtl.layout_text(big_src, 200000, 2, "…")
+  expect big_layout.line_count to be 1
+  expect big_layout.truncated to be no
+  expect big_layout.source_length to be 100005
+  expect big_layout.source_graphemes to be 100005
+  set lc to gtl.line_column_at_offset(big_layout, 100005)
+  expect lc.valid to be yes
+  expect lc.char_offset to be 100005
+  expect lc.clamped to be no
+  set c to gtl.caret_rect(big_layout, 100005, 10, 8, 2, 0, 0)
+  expect c.valid to be yes
+  expect c.char_offset to be 100005
+  expect c.clamped to be no
+  set g to gtl.caret_rect_for_grapheme(big_layout, 100005, 10, 8, 2, 0, 0)
+  expect g.char_offset to be 100005
+  expect g.clamped to be no
+  set h to gtl.offset_at_point(big_layout, 100005, 1, 10, 8, 2, 0, 0)
+  expect h.char_offset to be 100005
+  expect h.clamped to be no
+  set lc_mid to gtl.line_column_at_offset(big_layout, 100000)
+  expect lc_mid.char_offset to be 100000
+  expect lc_mid.clamped to be no
+  set g_mid to gtl.caret_rect_for_grapheme(big_layout, 100000, 10, 8, 2, 0, 0)
+  expect g_mid.char_offset to be 100000
+  expect g_mid.clamped to be no
+end
+test "clipped ellipsis spans with no visible source clamp every mapping"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("abcdef", 2, 1, "ab")
+  expect l.truncated to be yes
+  expect l.texts to be ["ab"]
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be 0
+  expect l.lines[0].grapheme_start to be 0
+  expect l.lines[0].grapheme_end to be 0
+  set lc0 to gtl.line_column_at_offset(l, 0)
+  expect lc0.char_offset to be 0
+  expect lc0.clamped to be no
+  set lc1 to gtl.line_column_at_offset(l, 1)
+  expect lc1.char_offset to be 0
+  expect lc1.clamped to be yes
+  set cr to gtl.caret_rect(l, 6, 10, 8, 2, 0, 0)
+  expect cr.char_offset to be 0
+  expect cr.clamped to be yes
+  set gr0 to gtl.caret_rect_for_grapheme(l, 0, 10, 8, 2, 0, 0)
+  expect gr0.char_offset to be 0
+  expect gr0.clamped to be no
+  set gr1 to gtl.caret_rect_for_grapheme(l, 1, 10, 8, 2, 0, 0)
+  expect gr1.char_offset to be 0
+  expect gr1.clamped to be yes
+  set h0 to gtl.offset_at_point(l, 0, 0, 10, 8, 2, 0, 0)
+  expect h0.char_offset to be 0
+  expect h0.clamped to be no
+  set h1 to gtl.offset_at_point(l, 1, 0, 10, 8, 2, 0, 0)
+  expect h1.char_offset to be 0
+  expect h1.clamped to be yes
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 7
+  expect cmap[0].char_offset to be 0
+  expect cmap[0].clamped to be no
+  expect cmap[1].char_offset to be 0
+  expect cmap[1].clamped to be yes
+  expect cmap[6].clamped to be yes
+end
+
+test "trimmed whitespace negative and over-range offsets clamp consistently"
+  import gui_text_layout as gtl
+  set leading to gtl.layout_text("  lead", 4, 2, "…")
+  set lneg to gtl.line_column_at_offset(leading, -5)
+  expect lneg.char_offset to be 2
+  expect lneg.grapheme_offset to be 2
+  expect lneg.clamped to be yes
+  set cneg to gtl.caret_rect(leading, -5, 10, 8, 2, 0, 0)
+  expect cneg.char_offset to be 2
+  expect cneg.clamped to be yes
+  set gneg to gtl.caret_rect_for_grapheme(leading, -5, 10, 8, 2, 0, 0)
+  expect gneg.char_offset to be 2
+  expect gneg.clamped to be yes
+  set hneg to gtl.offset_at_point(leading, -1, 1, 10, 8, 2, 0, 0)
+  expect hneg.char_offset to be 2
+  expect hneg.clamped to be yes
+  set cmap_lead to gtl.caret_offset_map(leading, 10, 8, 2, 0, 0)
+  expect cmap_lead[0].char_offset to be 2
+  expect cmap_lead[0].clamped to be yes
+  expect cmap_lead[2].char_offset to be 2
+  expect cmap_lead[2].clamped to be no
+
+  set trailing to gtl.layout_text("lead  ", 4, 2, "…")
+  set tneg to gtl.line_column_at_offset(trailing, -5)
+  expect tneg.char_offset to be 0
+  expect tneg.clamped to be yes
+  set tcneg to gtl.caret_rect(trailing, -5, 10, 8, 2, 0, 0)
+  expect tcneg.char_offset to be 0
+  expect tcneg.clamped to be yes
+  set tgneg to gtl.caret_rect_for_grapheme(trailing, -5, 10, 8, 2, 0, 0)
+  expect tgneg.char_offset to be 0
+  expect tgneg.clamped to be yes
+  set thneg to gtl.offset_at_point(trailing, -1, 1, 10, 8, 2, 0, 0)
+  expect thneg.char_offset to be 0
+  expect thneg.clamped to be yes
+  set cmap_trail to gtl.caret_offset_map(trailing, 10, 8, 2, 0, 0)
+  expect len(cmap_trail) to be 7
+  expect cmap_trail[4].char_offset to be 4
+  expect cmap_trail[4].clamped to be no
+  expect cmap_trail[5].char_offset to be 4
+  expect cmap_trail[5].clamped to be yes
+  expect cmap_trail[6].char_offset to be 4
+  expect cmap_trail[6].clamped to be yes
+end
+
+test "multi-codepoint high offsets beyond 100k preserve caret domain"
+  import gui_text_layout as gtl
+  set l to {
+    lines: [{text: "e\u0301e\u0301", start: 200000, stop: 200004, grapheme_start: 100000, grapheme_end: 100002, index: 0}],
+    source_length: 200004,
+    source_graphemes: 100002,
+    max_line_width: 2,
+    truncated: no
+  }
+  set lc to gtl.line_column_at_offset(l, 200004)
+  expect lc.valid to be yes
+  expect lc.char_offset to be 200004
+  expect lc.grapheme_offset to be 100002
+  expect lc.clamped to be no
+  set c to gtl.caret_rect(l, 200004, 10, 8, 2, 0, 0)
+  expect c.char_offset to be 200004
+  expect c.x to be 2
+  expect c.clamped to be no
+  set g1 to gtl.caret_rect_for_grapheme(l, 100001, 10, 8, 2, 0, 0)
+  expect g1.char_offset to be 200002
+  expect g1.x to be 1
+  expect g1.clamped to be no
+  set g2 to gtl.caret_rect_for_grapheme(l, 100002, 10, 8, 2, 0, 0)
+  expect g2.char_offset to be 200004
+  expect g2.x to be 2
+  expect g2.clamped to be no
+  set lc_past to gtl.line_column_at_offset(l, 200005)
+  expect lc_past.char_offset to be 200004
+  expect lc_past.clamped to be yes
+  set g_past to gtl.caret_rect_for_grapheme(l, 100003, 10, 8, 2, 0, 0)
+  expect g_past.char_offset to be 200004
+  expect g_past.clamped to be yes
+  set h1 to gtl.offset_at_point(l, 1, 1, 10, 8, 2, 0, 0)
+  expect h1.char_offset to be 200002
+  expect h1.grapheme_offset to be 100001
+  expect h1.clamped to be no
+  set h3 to gtl.offset_at_point(l, 3, 1, 10, 8, 2, 0, 0)
+  expect h3.char_offset to be 200004
+  expect h3.clamped to be yes
+end
+
+test "unicode mark wide and decode boundaries are validated"
+  import gui_text_layout as gtl
+  import bytes
+  expect gtl.is_combining_codepoint(1456) to be yes
+  expect gtl.is_combining_codepoint(1611) to be yes
+  expect gtl.is_combining_codepoint(2364) to be yes
+  expect gtl.is_combining_codepoint(3633) to be yes
+  expect gtl.is_combining_codepoint(6832) to be yes
+  expect gtl.is_combining_codepoint(7616) to be yes
+  expect gtl.is_combining_codepoint(8400) to be yes
+  expect gtl.is_combining_codepoint(65024) to be yes
+  expect gtl.is_combining_codepoint(65056) to be yes
+  expect gtl.is_combining_codepoint(917760) to be yes
+  expect gtl.is_combining_codepoint(1470) to be no
+  expect gtl.is_combining_codepoint(65040) to be no
+  expect gtl.is_wide_codepoint(127462) to be yes
+  expect gtl.is_wide_codepoint(127487) to be yes
+  expect gtl.is_wide_codepoint(127461) to be no
+  expect gtl.is_wide_codepoint(129648) to be yes
+  expect gtl.is_wide_codepoint(129791) to be yes
+  expect gtl.char_width("🇯🇵") to be 2
+  expect gtl.char_width("a\u05B0") to be 1
+  expect gtl.char_width("\u093C") to be 0
+  expect gtl.decode_codepoint(bytes.text([194, 128])) to be 128
+  expect gtl.decode_codepoint(bytes.text([223, 191])) to be 2047
+  expect gtl.decode_codepoint(bytes.text([224, 160, 128])) to be 2048
+  expect gtl.decode_codepoint(bytes.text([237, 159, 191])) to be 55295
+  expect gtl.decode_codepoint(bytes.text([238, 128, 128])) to be 57344
+  expect gtl.decode_codepoint(bytes.text([239, 191, 191])) to be 65535
+  expect gtl.decode_codepoint(bytes.text([240, 144, 128, 128])) to be 65536
+  expect gtl.decode_codepoint(bytes.text([244, 143, 191, 191])) to be 1114111
+  set max_mark to bytes.text([243, 160, 132, 128])
+  expect gtl.decode_codepoint(max_mark) to be 917760
+  expect gtl.char_width(max_mark) to be 0
+  expect gtl.byte_length(bytes.text([244, 143, 191, 191])) to be 4
+end
+
+test "multi-codepoint whitespace clusters stay aligned in layout and ellipsis"
+  import gui_text_layout as gtl
+  set cluster_src to "a \u0301bcdef"
+  expect gtl.char_width(" \u0301") to be 1
+  expect gtl.string_width(cluster_src) to be 7
+  set ell to gtl.ellipsize_text(cluster_src, 4, "…")
+  expect ell to be "a \u0301b…"
+  expect gtl.string_width(ell) to be 4
+  set src to "a \u0301b"
+  set l to gtl.layout_text(src, 10, 2, "…")
+  expect l.texts to be [src]
+  expect l.source_length to be 4
+  expect l.source_graphemes to be 3
+  expect l.lines[0].width to be 3
+  set g2 to gtl.caret_rect_for_grapheme(l, 2, 10, 8, 2, 0, 0)
+  expect g2.char_offset to be 3
+  expect g2.x to be 2
+  set cmap to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 4
+  expect cmap[2].char_offset to be 3
+  expect cmap[2].clamped to be no
+
+  set wide_cluster to "\u3000\u0301"
+  expect gtl.char_width(wide_cluster) to be 2
+  set wide_src to "x" + wide_cluster + "y"
+  expect gtl.string_width(wide_src) to be 4
+  set wl to gtl.layout_text(wide_src, 4, 1, "…")
+  expect wl.texts to be [wide_src]
+  expect wl.lines[0].width to be 4
+  expect wl.lines[0].stop to be 4
+  set wrapped to gtl.wrap_text(wide_src, 3)
+  expect wrapped to be ["x", "y"]
+  set l2 to gtl.layout_text(wide_src, 3, 2, "…")
+  expect l2.texts to be ["x", "y"]
+  expect l2.lines[1].start to be 3
+  expect l2.lines[1].stop to be 4
+  set tab_ell to gtl.ellipsize_text("a\tb", 10, "…")
+  expect tab_ell to be "a b"
+end
+
+test "unicode width and combining/flag cases"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.string_width("a\u05B0") to be 1
+  expect gtl.char_width("\u0301") to be 0
+  expect gtl.char_width("é") to be 1
+  expect gtl.char_width("中") to be 2
+  expect gtl.decode_codepoint("A") to be 65
+  expect gtl.decode_codepoint("") to be 0
+end
+
+test "leading and trailing whitespace omitted spans keep clamped caret semantics"
+  import gui_text_layout as gtl
+  set lead to gtl.layout_text("  lead", 5, 10, "…")
+  expect len(lead.lines) to be 1
+  expect lead.lines[0].text to be "lead"
+  expect lead.lines[0].start to be 2
+  expect lead.lines[0].stop to be 6
+  set c0 to gtl.caret_rect(lead, 0, 20, 16, 4, 0, 0)
+  expect c0.char_offset to be 2
+  expect c0.clamped to be yes
+  set c2 to gtl.caret_rect(lead, 2, 20, 16, 4, 0, 0)
+  expect c2.char_offset to be 2
+  expect c2.clamped to be no
+  set c6 to gtl.caret_rect(lead, 6, 20, 16, 4, 0, 0)
+  expect c6.char_offset to be 6
+  expect c6.clamped to be no
+  set g0 to gtl.caret_rect_for_grapheme(lead, 0, 20, 16, 4, 0, 0)
+  expect g0.grapheme_offset to be 2
+  expect g0.clamped to be yes
+
+  set trail to gtl.layout_text("lead  ", 4, 10, "…")
+  expect len(trail.lines) to be 1
+  expect trail.lines[0].text to be "lead"
+  expect trail.lines[0].start to be 0
+  expect trail.lines[0].stop to be 4
+  set t4 to gtl.caret_rect(trail, 4, 20, 16, 4, 0, 0)
+  expect t4.char_offset to be 4
+  expect t4.clamped to be no
+  set t6 to gtl.caret_rect(trail, 6, 20, 16, 4, 0, 0)
+  expect t6.char_offset to be 4
+  expect t6.clamped to be yes
+  set tg6 to gtl.caret_rect_for_grapheme(trail, 6, 20, 16, 4, 0, 0)
+  expect tg6.char_offset to be 4
+  expect tg6.clamped to be yes
+  set p0 to gtl.offset_at_point(trail, 999, 0, 20, 16, 4, 0, 0)
+  expect p0.char_offset to be 4
+  expect p0.clamped to be yes
+
+  set hit_lead to gtl.offset_at_point(lead, 0, 0, 20, 16, 4, 0, 0)
+  expect hit_lead.char_offset to be 2
+end
+
+test "truncated ellipsis line caret stays span-bounded and clamped"
+  import gui_text_layout as gtl
+  set lay to gtl.layout_text("abcdef ghij", 5, 1, "…")
+  expect lay.truncated to be yes
+  expect len(lay.lines) to be 1
+  expect lay.lines[0].text to be "abcd…"
+  expect lay.lines[0].start to be 0
+  expect lay.lines[0].stop to be 4
+  set end_c to gtl.caret_rect(lay, 11, 20, 16, 4, 0, 0)
+  expect end_c.char_offset to be 4
+  expect end_c.clamped to be yes
+  set end_g to gtl.caret_rect_for_grapheme(lay, 11, 20, 16, 4, 0, 0)
+  expect end_g.grapheme_offset to be 4
+  expect end_g.clamped to be yes
+  set p to gtl.offset_at_point(lay, 999, 0, 20, 16, 4, 0, 0)
+  expect p.char_offset to be 4
+  expect p.clamped to be yes
+end
+
+test "multi-codepoint whitespace grapheme preserves source mapping"
+  import gui_text_layout as gtl
+  set s to "a \u0301b"
+  set spans to gtl.wrap_text_spans(s, 10)
+  expect len(spans) to be 1
+  expect spans[0].text to be s
+  expect spans[0].start to be 0
+  expect spans[0].stop to be len(s)
+  set lay to gtl.layout_text(s, 10, 10, "…")
+  expect lay.line_count to be 1
+  expect lay.lines[0].start to be 0
+  expect lay.lines[0].stop to be len(s)
+  set c to gtl.caret_rect(lay, len(s), 20, 16, 4, 0, 0)
+  expect c.char_offset to be len(s)
+  expect c.clamped to be no
+end
+
+test "wide space width stays stable in wrapping"
+  import gui_text_layout as gtl
+  set s to "A\u3000B"
+  expect gtl.string_width(s) to be 4
+  set spans to gtl.wrap_text_spans(s, 4)
+  expect len(spans) to be 1
+  expect spans[0].width to be 4
+  expect spans[0].text to be s
+  set spans2 to gtl.wrap_text_spans(s, 3)
+  expect len(spans2) to be 2
+  expect spans2[0].text to be "A"
+  expect spans2[1].text to be "B"
+end
+
+test "large source offsets are not capped by line limit"
+  import gui_text_layout as gtl
+  set chunk to "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  set s to chunk
+  while len(s) < 100050
+    set s to s + s
+  end
+  set s to text.slice(s, 0, 100050)
+  expect len(s) to be 100050
+  set lay to gtl.layout_text(s, 200000, 10, "…")
+  expect lay.line_count to be 1
+  expect lay.source_length to be 100050
+  expect lay.lines[0].start to be 0
+  expect lay.lines[0].stop to be 100050
+  set cend to gtl.caret_rect(lay, 100050, 20, 16, 4, 0, 0)
+  expect cend.char_offset to be 100050
+  expect cend.clamped to be no
+  set gend to gtl.caret_rect_for_grapheme(lay, 100050, 20, 16, 4, 0, 0)
+  expect gend.grapheme_offset to be 100050
+  expect gend.clamped to be no
+end
+
+test "utf8 scalar boundary decoding and full mark coverage"
+  import gui_text_layout as gtl
+  import bytes
+  expect gtl.decode_codepoint(bytes.text([194, 128])) to be 128
+  expect gtl.decode_codepoint(bytes.text([223, 191])) to be 2047
+  expect gtl.decode_codepoint(bytes.text([224, 160, 128])) to be 2048
+  expect gtl.decode_codepoint(bytes.text([239, 191, 191])) to be 65535
+  expect gtl.decode_codepoint(bytes.text([240, 144, 128, 128])) to be 65536
+  expect gtl.decode_codepoint(bytes.text([244, 143, 191, 191])) to be 1114111
+  expect gtl.decode_codepoint("😀中") to be 128512
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.char_width("\u064B") to be 0
+  expect gtl.char_width("\u093C") to be 0
+  expect gtl.char_width("\u1AB0") to be 0
+  expect gtl.char_width(bytes.text([240, 157, 133, 167])) to be 0
+  expect gtl.char_width("\uFE20") to be 0
+  expect gtl.is_wide_codepoint(127461) to be no
+  expect gtl.is_wide_codepoint(127462) to be yes
+  expect gtl.is_wide_codepoint(127487) to be yes
+  expect gtl.is_wide_codepoint(127488) to be yes
+  expect gtl.is_wide_codepoint(127744) to be yes
+  expect gtl.is_wide_codepoint(128512) to be yes
+  expect gtl.char_width("🇯🇵") to be 2
+  expect gtl.string_width("a🇯🇵b") to be 4
+end
+
+test "wide plus combining whitespace grapheme keeps offsets aligned"
+  import gui_text_layout as gtl
+  set src to "a\u3000\u0301b"
+  expect gtl.codepoint_count(src) to be 4
+  expect gtl.grapheme_count(src) to be 3
+  expect gtl.string_width(src) to be 4
+  set fits to gtl.layout_text(src, 4, 2, "…")
+  expect fits.texts to be [src]
+  expect fits.source_length to be 4
+  expect fits.lines[0].start to be 0
+  expect fits.lines[0].stop to be 4
+  expect fits.lines[0].width to be 4
+  expect fits.lines[0].grapheme_end to be 3
+  set cmap to gtl.caret_offset_map(fits, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 4
+  expect cmap[0].char_offset to be 0
+  expect cmap[1].char_offset to be 1
+  expect cmap[2].char_offset to be 3
+  expect cmap[3].char_offset to be 4
+  expect cmap[2].x to be 3
+  set wrapped to gtl.layout_text(src, 1, 3, "…")
+  expect wrapped.texts to be ["a", "b"]
+  expect wrapped.lines[0].stop to be 1
+  expect wrapped.lines[1].start to be 3
+  expect wrapped.lines[1].stop to be 4
+  set gap to gtl.line_column_at_offset(wrapped, 2)
+  expect gap.char_offset to be 1
+  expect gap.clamped to be yes
+end
+
+test "wide whitespace at line edges and hard breaks clamps cleanly"
+  import gui_text_layout as gtl
+  set src to "\u3000a\nb\u3000"
+  set l to gtl.layout_text(src, 2, 3, "…")
+  expect l.texts to be ["a", "b"]
+  expect l.source_length to be 5
+  expect l.lines[0].start to be 1
+  expect l.lines[0].stop to be 2
+  expect l.lines[1].start to be 3
+  expect l.lines[1].stop to be 4
+  set c0 to gtl.line_column_at_offset(l, 0)
+  expect c0.char_offset to be 1
+  expect c0.clamped to be yes
+  set c1 to gtl.line_column_at_offset(l, 1)
+  expect c1.char_offset to be 1
+  expect c1.clamped to be no
+  set c5 to gtl.line_column_at_offset(l, 5)
+  expect c5.char_offset to be 4
+  expect c5.clamped to be yes
+  set h0 to gtl.offset_at_point(l, 0, 1, 10, 8, 2, 0, 0)
+  expect h0.char_offset to be 1
+  expect h0.clamped to be no
+  set h5 to gtl.offset_at_point(l, 5, 1, 10, 8, 2, 0, 0)
+  expect h5.char_offset to be 2
+  expect h5.clamped to be yes
+  set map to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(map) to be 6
+  expect map[0].char_offset to be 1
+  expect map[0].clamped to be yes
+  expect map[1].char_offset to be 1
+  expect map[1].clamped to be no
+  expect map[2].char_offset to be 2
+  expect map[2].clamped to be no
+  expect map[3].char_offset to be 3
+  expect map[3].clamped to be no
+  expect map[5].char_offset to be 4
+  expect map[5].clamped to be yes
+  set wide_wrap to gtl.wrap_text("\u3000\u3000x", 2)
+  expect wide_wrap to be ["x"]
+end
+
+test "caret mapping clamps to trimmed whitespace span boundaries"
+  import gui_text_layout as gtl
+  set lt to gtl.layout_text("lead  ", 4, 5, "…")
+  expect lt.lines[0].text to be "lead"
+  expect lt.lines[0].start to be 0
+  expect lt.lines[0].stop to be 4
+  set end_info to gtl.line_column_at_offset(lt, 6)
+  expect end_info.char_offset to be 4
+  expect end_info.clamped to be yes
+  set end_caret to gtl.caret_rect(lt, 6, 10, 8, 2, 0, 0)
+  expect end_caret.char_offset to be 4
+  expect end_caret.column to be 4
+  expect end_caret.clamped to be yes
+  set end_hit to gtl.offset_at_point(lt, 99, 0, 10, 8, 2, 0, 0)
+  expect end_hit.char_offset to be 4
+  expect end_hit.clamped to be yes
+  set end_g to gtl.caret_rect_for_grapheme(lt, 6, 10, 8, 2, 0, 0)
+  expect end_g.char_offset to be 4
+  expect end_g.clamped to be yes
+
+  set ll to gtl.layout_text("  lead", 4, 5, "…")
+  expect ll.lines[0].text to be "lead"
+  expect ll.lines[0].start to be 2
+  expect ll.lines[0].stop to be 6
+  set start_info to gtl.line_column_at_offset(ll, 0)
+  expect start_info.char_offset to be 2
+  expect start_info.clamped to be yes
+  set start_caret to gtl.caret_rect(ll, 0, 10, 8, 2, 0, 0)
+  expect start_caret.char_offset to be 2
+  expect start_caret.column to be 0
+  expect start_caret.clamped to be yes
+  set start_g to gtl.caret_rect_for_grapheme(ll, 0, 10, 8, 2, 0, 0)
+  expect start_g.char_offset to be 2
+  expect start_g.clamped to be yes
+  set start_hit to gtl.offset_at_point(ll, 0, 0, 10, 8, 2, 0, 0)
+  expect start_hit.char_offset to be 2
+  expect start_hit.clamped to be no
+
+  set cmap to gtl.caret_offset_map(ll, 10, 8, 2, 0, 0)
+  expect len(cmap) to be 7
+  expect cmap[0].char_offset to be 2
+  expect cmap[0].clamped to be yes
+  expect cmap[1].char_offset to be 2
+  expect cmap[1].clamped to be yes
+  expect cmap[2].char_offset to be 2
+  expect cmap[2].clamped to be no
+  expect cmap[6].char_offset to be 6
+  expect cmap[6].clamped to be no
+end
+
+test "unicode width and combining mark handling"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.string_width("\u05B0") to be 0
+  expect gtl.char_width("a\u0301") to be 1
+  expect gtl.string_width("a\u0301") to be 1
+  expect gtl.string_width("a\u05B0") to be 1
+  expect gtl.decode_codepoint("a") to be 97
+  expect gtl.decode_codepoint("\u05B0") to be 1456
+  expect gtl.decode_codepoint("😀") to be 128512
+  expect gtl.decode_codepoint("") to be 0
+  expect gtl.decode_codepoint(nothing) to be 0
+end
+
+test "multi-codepoint whitespace graphemes preserve span alignment"
+  import gui_text_layout as gtl
+  set s to "a \u0301b"
+  set spans to gtl.wrap_text_spans(s, 10)
+  expect len(spans) to be 1
+  expect spans[0].start to be 0
+  expect spans[0].stop to be len(s)
+  expect gtl.string_width(spans[0].text) to be gtl.string_width(s)
+  set l to gtl.layout_text(s, 10, 5, "…")
+  expect l.line_count to be 1
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be len(s)
+  expect l.lines[0].grapheme_start to be 0
+  expect l.lines[0].grapheme_end to be gtl.grapheme_count(s)
+  set c_end to gtl.caret_rect(l, len(s), 10, 8, 2, 0, 0)
+  expect c_end.char_offset to be len(s)
+  expect c_end.clamped to be no
+end
+
+test "large source offsets are not clamped by 100k caret cap"
+  import gui_text_layout as gtl
+  set n to 1005
+  set s to "a"
+  while len(s) < n
+    set s to s + s
+  end
+  set s to text.slice(s, 0, n)
+  set l to gtl.layout_text(s, 200000, 5, "…")
+  expect l.line_count to be 1
+  expect l.source_length to be n
+  expect l.source_graphemes to be n
+  set end_info to gtl.line_column_at_offset(l, n)
+  expect end_info.char_offset to be n
+  expect end_info.clamped to be no
+  set end_caret to gtl.caret_rect(l, n, 10, 8, 2, 0, 0)
+  expect end_caret.char_offset to be n
+  expect end_caret.clamped to be no
+  set end_g to gtl.caret_rect_for_grapheme(l, n, 10, 8, 2, 0, 0)
+  expect end_g.grapheme_offset to be n
+  expect end_g.clamped to be no
+  set past to gtl.line_column_at_offset(l, n + 10)
+  expect past.char_offset to be n
+  expect past.clamped to be yes
+end
+
+test "hardening classifier inputs and mixed whitespace caret domains"
+  import gui_text_layout as gtl
+  expect gtl.is_combining_codepoint(nothing) to be no
+  expect gtl.is_combining_codepoint("768") to be no
+  expect gtl.is_combining_codepoint({}) to be no
+  expect gtl.is_wide_codepoint(nothing) to be no
+  expect gtl.is_wide_codepoint("4352") to be no
+  expect gtl.is_wide_codepoint([]) to be no
+  expect gtl.is_combining_codepoint(1456) to be yes
+  expect gtl.is_wide_codepoint(127462) to be yes
+
+  set src to " \u0301\t\u3000lead\u3000 \u0301"
+  set lead to gtl.layout_text(src, 4, 2, "…")
+  expect lead.texts to be ["lead"]
+  expect lead.lines[0].start to be 4
+  expect lead.lines[0].stop to be 8
+  set cmap to gtl.caret_offset_map(lead, 10, 8, 2, 0, 0)
+  expect len(cmap) to be gtl.grapheme_count(src) + 1
+  expect cmap[0].char_offset to be 4
+  expect cmap[0].clamped to be yes
+  expect cmap[len(cmap) - 1].char_offset to be 8
+  expect cmap[len(cmap) - 1].clamped to be yes
+  expect gtl.line_column_at_offset(lead, 0).char_offset to be 4
+  expect gtl.line_column_at_offset(lead, 0).clamped to be yes
+  expect gtl.offset_at_point(lead, 99, 1, 10, 8, 2, 0, 0).char_offset to be 8
+  expect gtl.offset_at_point(lead, 99, 1, 10, 8, 2, 0, 0).clamped to be yes
+
+  set n to 100000
+  set chunk to "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  set big to chunk
+  while len(big) < n
+    set big to big + big
+  end
+  set big to text.slice(big, 0, n)
+  expect len(big) to be n
+  set lay to gtl.layout_text(big, 200000, 4, "…")
+  expect lay.line_count to be 1
+  set bmap to gtl.caret_offset_map(lay, 10, 8, 2, 0, 0)
+  expect len(bmap) to be n + 1
+  expect bmap[n].char_offset to be n
+  expect bmap[n].clamped to be no
+  expect gtl.caret_rect(lay, n, 10, 8, 2, 0, 0).char_offset to be n
+  expect gtl.caret_rect(lay, n, 10, 8, 2, 0, 0).clamped to be no
+  expect gtl.caret_rect_for_grapheme(lay, n, 10, 8, 2, 0, 0).grapheme_offset to be n
+  expect gtl.caret_rect_for_grapheme(lay, n, 10, 8, 2, 0, 0).clamped to be no
+end
+
+test "review regressions trimmed whitespace clamped and round trip"
+  import gui_text_layout as gtl
+  set lead to gtl.layout_text("  lead", 5, 5, "…")
+  expect lead.texts to be ["lead"]
+  expect lead.lines[0].start to be 2
+  expect lead.lines[0].stop to be 6
+  set i0 to gtl.line_column_at_offset(lead, 0)
+  expect i0.char_offset to be 2
+  expect i0.clamped to be yes
+  set i1 to gtl.line_column_at_offset(lead, 1)
+  expect i1.char_offset to be 2
+  expect i1.clamped to be yes
+  set i2 to gtl.line_column_at_offset(lead, 2)
+  expect i2.char_offset to be 2
+  expect i2.clamped to be no
+  set c0 to gtl.caret_rect(lead, 0, 10, 8, 2, 0, 0)
+  expect c0.char_offset to be 2
+  expect c0.clamped to be yes
+  set g0 to gtl.caret_rect_for_grapheme(lead, 0, 10, 8, 2, 0, 0)
+  expect g0.char_offset to be 2
+  expect g0.clamped to be yes
+  set h0 to gtl.offset_at_point(lead, 0, 0, 10, 8, 2, 0, 0)
+  expect h0.char_offset to be 2
+  expect h0.clamped to be no
+  set hneg to gtl.offset_at_point(lead, -5, -5, 10, 8, 2, 0, 0)
+  expect hneg.char_offset to be 2
+  expect hneg.clamped to be yes
+  set cmap to gtl.caret_offset_map(lead, 10, 8, 2, 0, 0)
+  expect cmap[0].char_offset to be 2
+  expect cmap[0].clamped to be yes
+  expect cmap[1].char_offset to be 2
+  expect cmap[1].clamped to be yes
+  expect cmap[2].char_offset to be 2
+  expect cmap[2].clamped to be no
+  expect cmap[6].char_offset to be 6
+  expect cmap[6].clamped to be no
+
+  set trail to gtl.layout_text("lead  ", 10, 5, "…")
+  expect trail.texts to be ["lead"]
+  expect trail.lines[0].start to be 0
+  expect trail.lines[0].stop to be 4
+  set t4 to gtl.line_column_at_offset(trail, 4)
+  expect t4.char_offset to be 4
+  expect t4.clamped to be no
+  set t5 to gtl.line_column_at_offset(trail, 5)
+  expect t5.char_offset to be 4
+  expect t5.clamped to be yes
+  set t6 to gtl.line_column_at_offset(trail, 6)
+  expect t6.char_offset to be 4
+  expect t6.clamped to be yes
+  set tc6 to gtl.caret_rect(trail, 6, 10, 8, 2, 0, 0)
+  expect tc6.char_offset to be 4
+  expect tc6.clamped to be yes
+  set tg6 to gtl.caret_rect_for_grapheme(trail, 6, 10, 8, 2, 0, 0)
+  expect tg6.char_offset to be 4
+  expect tg6.clamped to be yes
+  set thfar to gtl.offset_at_point(trail, 999, 0, 10, 8, 2, 0, 0)
+  expect thfar.char_offset to be 4
+  expect thfar.clamped to be yes
+  set cmapt to gtl.caret_offset_map(trail, 10, 8, 2, 0, 0)
+  expect cmapt[4].char_offset to be 4
+  expect cmapt[4].clamped to be no
+  expect cmapt[5].char_offset to be 4
+  expect cmapt[5].clamped to be yes
+  expect cmapt[6].char_offset to be 4
+  expect cmapt[6].clamped to be yes
+end
+
+test "review regressions truncated ellipsis clamp and round trip"
+  import gui_text_layout as gtl
+  set cut to gtl.layout_text("hello world foo", 5, 2, "…")
+  expect cut.texts to be ["hello", "worl…"]
+  expect cut.lines[1].start to be 6
+  expect cut.lines[1].stop to be 10
+  set i11 to gtl.line_column_at_offset(cut, 11)
+  expect i11.char_offset to be 10
+  expect i11.clamped to be yes
+  set c11 to gtl.caret_rect(cut, 11, 10, 8, 2, 0, 0)
+  expect c11.char_offset to be 10
+  expect c11.clamped to be yes
+  set g11 to gtl.caret_rect_for_grapheme(cut, 11, 10, 8, 2, 0, 0)
+  expect g11.char_offset to be 10
+  expect g11.clamped to be yes
+  set h to gtl.offset_at_point(cut, 999, 20, 10, 8, 2, 0, 0)
+  expect h.char_offset to be 10
+  expect h.clamped to be yes
+  set cmap to gtl.caret_offset_map(cut, 10, 8, 2, 0, 0)
+  expect cmap[10].char_offset to be 10
+  expect cmap[10].clamped to be no
+  expect cmap[11].char_offset to be 10
+  expect cmap[11].clamped to be yes
+  expect cmap[15].char_offset to be 10
+  expect cmap[15].clamped to be yes
+end
+
+test "review regressions unicode width marks flags and decode validation"
+  import gui_text_layout as gtl
+  expect gtl.char_width("🇺🇸") to be 2
+  expect gtl.string_width("🇺🇸") to be 2
+  expect gtl.char_width("🇦") to be 2
+  expect gtl.char_width("\u05B0") to be 0
+  expect gtl.string_width("\u05B0") to be 0
+  expect gtl.char_width("a\u0301") to be 1
+  expect gtl.is_combining_codepoint(1456) to be yes
+  expect gtl.is_wide_codepoint(127462) to be yes
+  expect gtl.decode_codepoint("a") to be 97
+  expect gtl.decode_codepoint("é") to be 233
+  expect gtl.decode_codepoint("中") to be 20013
+  expect gtl.decode_codepoint("😀") to be 128512
+  expect gtl.decode_codepoint("") to be 0
+  expect gtl.decode_codepoint(nothing) to be 0
+  expect gtl.decode_codepoint("\uFFFD") to be 65533
+end
+
+test "review regressions multi-codepoint whitespace alignment"
+  import gui_text_layout as gtl
+  set s to "a \u0301b"
+  set l to gtl.layout_text(s, 10, 5, "…")
+  expect l.line_count to be 1
+  expect l.lines[0].start to be 0
+  expect l.lines[0].stop to be len(s)
+  expect l.lines[0].grapheme_start to be 0
+  expect l.lines[0].grapheme_end to be gtl.grapheme_count(s)
+  set spans to gtl.wrap_text_spans(s, 10)
+  expect len(spans) to be 1
+  expect spans[0].start to be 0
+  expect spans[0].stop to be len(s)
+  expect gtl.string_width(spans[0].text) to be gtl.string_width(s)
+  set endc to gtl.caret_rect(l, len(s), 10, 8, 2, 0, 0)
+  expect endc.char_offset to be len(s)
+  expect endc.clamped to be no
+  set endg to gtl.caret_rect_for_grapheme(l, gtl.grapheme_count(s), 10, 8, 2, 0, 0)
+  expect endg.char_offset to be len(s)
+  expect endg.clamped to be no
+
+  set ws to "a\u3000b"
+  expect gtl.char_width("\u3000") to be 2
+  expect gtl.string_width(ws) to be 4
+  set wsl to gtl.layout_text(ws, 2, 5, "…")
+  expect wsl.texts to be ["a", "b"]
+  expect wsl.lines[0].width to be 1
+  expect wsl.lines[1].width to be 1
+  set wsl2 to gtl.layout_text(ws, 10, 5, "…")
+  expect wsl2.texts[0] to be ws
+  expect wsl2.lines[0].width to be 4
+end
+
+test "review regressions large source offsets beyond 100000"
+  import gui_text_layout as gtl
+  set chunk to "aaaaaaaaaa"
+  set total to 10
+  while total < 100005
+    set chunk to chunk + chunk
+    set total to total * 2
+  end
+  set s to text.slice(chunk, 0, 100005)
+  set l to gtl.layout_text(s, 200000, 2, "…")
+  expect l.line_count to be 1
+  expect l.source_length to be 100005
+  expect l.source_graphemes to be 100005
+  set lc to gtl.line_column_at_offset(l, 100005)
+  expect lc.char_offset to be 100005
+  expect lc.clamped to be no
+  set c to gtl.caret_rect(l, 100005, 10, 8, 2, 0, 0)
+  expect c.char_offset to be 100005
+  expect c.clamped to be no
+  set g to gtl.caret_rect_for_grapheme(l, 100005, 10, 8, 2, 0, 0)
+  expect g.grapheme_offset to be 100005
+  expect g.char_offset to be 100005
+  expect g.clamped to be no
+  set h to gtl.offset_at_point(l, 100005, 1, 10, 8, 2, 0, 0)
+  expect h.char_offset to be 100005
+  expect h.clamped to be no
+  set past to gtl.line_column_at_offset(l, 100006)
+  expect past.char_offset to be 100005
+  expect past.clamped to be yes
+end
+
+test "full Unicode combining mark coverage includes Mc vowel signs"
+  import gui_text_layout as gtl
+  expect gtl.char_width("\u093E") to be 0
+  expect gtl.char_width("\u0BBE") to be 0
+  expect gtl.char_width("\u1BF2") to be 0
+  expect gtl.char_width("\uA8B4") to be 0
+  expect gtl.string_width("a\u093E\u0BBE\u1BF2\uA8B4b") to be 2
+  expect gtl.is_combining_codepoint(2366) to be yes
+  expect gtl.is_combining_codepoint(3006) to be yes
+  expect gtl.is_combining_codepoint(7154) to be yes
+  expect gtl.is_combining_codepoint(43188) to be yes
+  expect gtl.is_combining_codepoint(65) to be no
+  set spans to gtl.wrap_text_spans("a\u093Eb", 2)
+  expect len(spans) to be 1
+  expect spans[0].text to be "a\u093Eb"
+  expect spans[0].width to be 2
+end
+
+test "ascii fast paths preserve caret and hit test semantics"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("lead  trail", 4, 10, "…")
+  expect l.texts to be ["lead", "trai", "l"]
+  set lc to gtl.line_column_at_offset(l, 6)
+  expect lc.char_offset to be 6
+  expect lc.clamped to be no
+  set h to gtl.offset_at_point(l, 1, 11, 10, 8, 2, 0, 0)
+  expect h.char_offset to be 7
+  expect h.grapheme_offset to be 7
+  expect h.clamped to be no
+  set cm to gtl.caret_offset_map(l, 10, 8, 2, 0, 0)
+  expect len(cm) to be 12
+  expect cm[11].char_offset to be 11
+  expect cm[11].clamped to be no
+end
