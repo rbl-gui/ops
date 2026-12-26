@@ -1,0 +1,70 @@
+test "standalone zero-width selectors and joiners stay zero width"
+  import gui_overlay as ov
+  expect ov.text_width("\ufe0f") to be 0
+  expect ov.text_width("\u200d") to be 0
+  expect ov.text_width("\u20e3") to be 0
+  expect ov.text_width("a\u200d") to be 1
+  expect ov.text_width("a\ufe0f") to be 1
+  expect ov.text_width("❤️") to be 2
+  expect ov.text_width("1️⃣") to be 2
+  expect ov.text_width("👨‍👩‍👧‍👦") to be 2
+  expect ov.text_width("🇺🇸") to be 2
+  expect ov.truncate_text("中a", 2) to be "中"
+  expect ov.fit_text("中", 3) to be "中 "
+end
+
+test "escape intermediate sequences and codepoint caps are enforced"
+  import gui_overlay as ov
+  expect ov.sanitize_line("a\u001b(Bb") to be "ab"
+  expect ov.sanitize_line("a\u001b#8b") to be "ab"
+  expect ov.sanitize_line("a\u001b%Gb") to be "ab"
+  expect ov.sanitize_line("a\u001b Fb") to be "ab"
+  expect ov.sanitize_line("a\u001b(0b\u001b(Bc") to be "abc"
+  expect ov.sanitize_line("a\u001b(0\u001b[31mb") to be "ab"
+  let family = "👨‍👩‍👧‍👦"
+  let huge = ""
+  let i = 0
+  while i < 1000
+    set huge to huge + family
+    set i to i + 1
+  end
+  let clean = ov.sanitize_line(huge)
+  expect (length of clean <= 4096) to be yes
+  expect (text.contains(clean, family)) to be yes
+  let m = ov.make_modal(huge, {x: 0, y: 0, width: 20, height: 8}, {title: huge, body: huge})
+  expect (length of m.id <= 256) to be yes
+  expect (length of m.title <= 4096) to be yes
+  expect (length of m.body <= 4096) to be yes
+  let d = ov.make_dialog("d", {x: 0, y: 0, width: 24, height: 8}, {actions: [{id: huge, label: huge}]})
+  expect (length of d.actions[0].id <= 256) to be yes
+  expect (length of d.actions[0].label <= 4096) to be yes
+end
+
+test "wide framebuffer draw text is capped to canonical command width"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 5000, height: 600}
+  let m = ov.make_modal("wide", {x: 0, y: 0, width: 5000, height: 10}, {
+    title: "X",
+    body: "Y",
+    padding: 0,
+    border: 0,
+    backdrop: no
+  })
+  let st = ov.push_modal(ov.new_state({}), m)
+  let fb = ov.render_rbos_fb(st, vp, {})
+  expect fb.width to be 5000
+  let i = 0
+  let saw_text = no
+  while i < length of fb.commands
+    let cmd = fb.commands[i]
+    if cmd.op == "draw_text" then
+      set saw_text to yes
+      expect (cmd.width <= 4096) to be yes
+      expect (ov.text_width(cmd.text) <= cmd.width) to be yes
+      expect (ov.text_width(cmd.text) == cmd.width) to be yes
+      expect (length of cmd.text <= 4096) to be yes
+    end
+    set i to i + 1
+  end
+  expect saw_text to be yes
+end

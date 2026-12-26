@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2026-12-24T12:32:10.958Z level=INFO run=74a8de7a message=event event.id=evt_2a80998ce003cISz2ae8pxTdgC event.created=1798115530958 event.type=command.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=437 role=server
+timestamp=2026-12-24T12:32:10.997Z level=INFO run=74a8de7a message="watcher started" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=476 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGlob "**/*overlay*/**" [90m5 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_overlay/src/gui_overlay.rbl [90m[limit=2000][0m
+[0m→ [0mRead components/gui_overlay/tests/gui_overlay_test.rbl [90m[limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_overlay/src/gui_overlay.rbl [90m[offset=1832, limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+- [BLOCKER] Terminal/control-sequence injection: `sanitize_line` only replaces `\r`, `\n`, `\t` (`components/gui_overlay/src/gui_overlay.rbl:450-456`), while `safe_text` preserves raw strings (`:427-448`) and `render_tui` emits them unchanged (`:2773-2778`). Untrusted modal/toast/popover text can inject ESC/OSC/C1/Unicode bidi controls into terminals (`:684-685`, `:887`, `:1221-1222`, `:2708`). Tests only cover CR/LF/TAB (`components/gui_overlay/tests/gui_overlay_test.rbl:57-80`).
+
+- [BLOCKER] Unbounded text/ID/color DoS: `max_text_limit()` exists (`components/gui_overlay/src/gui_overlay.rbl:91-93`) but is not applied to `sanitize_line`, `id_text`, or `color_or` (`:450-456`, `:516-535`), focus IDs (`:630-644`), modal title/body (`:684-685`), toast messages (`:887`), or popover title/content (`:1221-1222`). These values are repeatedly copied and grapheme-scanned through `sanitize_state`/`layout_overlays`/`modal_buttons`/`toast_progress` (`:1604-1618`, `:751-752`, `:1118-1120`, `:2157-2166`), enabling memory/CPU exhaustion with huge inputs. Malformed tests never test oversized strings (`components/gui_overlay/tests/gui_overlay_test.rbl:303-317`).
+
+- [BLOCKER] Broken z-order/backdrop security: `z` is stored on modals/popovers/state (`components/gui_overlay/src/gui_overlay.rbl:700`, `:1240`, `:1636`) but never used for drawing order. All backdrops are emitted before every modal (`:2230-2301`), so a top modal’s backdrop cannot block/dim lower modals, and TUI similarly paints backdrops before all modals (`:2656-2662`). Popovers/toasts always draw above modals regardless of z (`:2302-2386`); WASM commands omit z entirely (`:2442-2497`). This permits UI-redressing/spoofing and undermines modal isolation. Tests only exercise single-modal stacks (`components/gui_overlay/tests/gui_overlay_test.rbl:555-679`).
+
+- [MAJOR] TUI layout/viewport mismatch: canvas dimensions are clamped to 160x60 (`components/gui_overlay/src/gui_overlay.rbl:2649-2654`), but `layout_overlays` is called with the unclamped sanitized viewport (`:2655`). For any viewport wider/taller than 160x60, centered modals and right/bottom-anchored toasts/popovers are positioned outside the actual canvas and vanish. The large-viewport test only asserts line count/width, not visibility (`components/gui_overlay/tests/gui_overlay_test.rbl:671-673`).
+
+- [MAJOR] Wrong per-modal focus in WASM command stream: every emitted modal command sets `focus_id: modal_focus_id(wc_lay.state)` (`components/gui_overlay/src/gui_overlay.rbl:2455`), which is the active modal’s focus ID (`:1863-1876`). In a multi-modal stack, inactive modal records report another modal’s focus target. Tests only validate a single modal (`components/gui_overlay/tests/gui_overlay_test.rbl:614-621`).
+
+- [MAJOR] Duplicate IDs/actions cause ambiguous or destructive behavior: `sanitize_state` accepts duplicate modal IDs (`components/gui_overlay/src/gui_overlay.rbl:1604-1611`), `modal_by_id` returns the first (`:1649-1659`), while `close_modal` removes every modal with that ID (`:1774-1798`). Action IDs are also not deduplicated (`:594-618`), so `modal_action` picks the first (`:738-749`) and `modal_buttons` can mark multiple buttons focused (`:819-824`). Toast ID wrap resets `next_id` to `1` without checking live IDs (`:946-952`, `:1008-1011`), then `dismiss_toast` removes every matching toast (`:1070-1089`); the test encodes the wrap without checking collisions (`components/gui_overlay/tests/gui_overlay_test.rbl:362-364`).
+
+- [MAJOR] Canonical rectangle bounds are not enforced on outputs: `inset_rect`, `inset_rect_xy`, and `union_rect` can return coordinates/widths far beyond `max_coord()`/`max_extent()` (`components/gui_overlay/src/gui_overlay.rbl:330-357`, `:371-400`; limits at `:83-89`). Negative insets expand to 3x limits (`:333-341`), and unions of extreme rects exceed bounds (`:391-399`), violating invariants assumed by downstream geometry/renderers. Tests enshrine negative expansion without checking output bounds (`components/gui_overlay/tests/gui_overlay_test.rbl:42-50`).
+
+- [MAJOR] Grapheme count is used as terminal cell width: `text_width`/`truncate_text`/`fit_text` count grapheme clusters, not wcwidth display cells (`components/gui_overlay/src/gui_overlay.rbl:485-514`), and TUI painting writes one cluster per cell (`:2534-2560`). Wide CJK/emoji and combining/ZWJ sequences will misalign, overwrite borders, or overflow terminal columns. Tests explicitly assert emoji width `2` for two emoji and `3` truncation width for three emoji (`components/gui_overlay/tests/gui_overlay_test.rbl:68-77`), masking the bug.
+
+- [MAJOR] Disabled controls remain keyboard-focusable: `focus_ids_from_actions` includes disabled actions (`components/gui_overlay/src/gui_overlay.rbl:620-628`), `focus_step` never skips `disabled == yes` (`:1836-1848`), and `modal_focus_id` can return disabled IDs (`:1863-1876`). Enter then returns `handled: yes` with `action: nothing` (`:1921-1935`), creating a no-op focus trap. The test explicitly expects focus on disabled action `"c"` (`components/gui_overlay/tests/gui_overlay_test.rbl:209-219`).
+
+- [MAJOR] Color fields are unvalidated arbitrary strings (`components/gui_overlay/src/gui_overlay.rbl:516-523`, `:688-693`, `:1235-1239`) and are passed directly into FB/WASM/TUI command records (`:2101`, `:2233`, `:2243`, `:2336`). Malformed, control-bearing, or oversized color values can break downstream renderers/parsers; use a strict hex/allowlist validator with length caps.
+
+NEEDS_MORE_SLICES: harden input sanitization (control-char stripping, strict length/color allowlists), implement width-aware grapheme/TUI rendering, enforce z/backdrop ordering, fix per-modal WASM focus and unclamped TUI viewport layout, enforce unique modal/action/toast IDs and canonical rect bounds, and add adversarial regression tests for each.
+timestamp=2026-12-24T12:33:24.637Z level=INFO run=74a8de7a message="Sent HTTP response" http.span=74013 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:33:24.648Z level=INFO run=74a8de7a message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:33:24.648Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=74127 role=server
+timestamp=2026-12-24T12:33:24.651Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:33:24.651Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:33:24.651Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:33:24.651Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:33:24.653Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:33:24.654Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:33:24.655Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/etc type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/ type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.665Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=74144 role=server
+timestamp=2026-12-24T12:33:24.667Z level=INFO run=74a8de7a message="watcher stopped" path=/home/runner/.opencode type=directory http.span=74146 role=server

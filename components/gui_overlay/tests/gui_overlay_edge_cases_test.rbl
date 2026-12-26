@@ -1,0 +1,165 @@
+test "edge clipped wide FB text keeps column alignment and width"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 10, height: 5}
+  let m = ov.make_modal("clip", {x: -2, y: 0, width: 12, height: 5}, {title: "中A", body: "", padding: 0, border: 1, backdrop: no})
+  let st = ov.push_modal(ov.new_state({}), m)
+  let fb = ov.render_rbos_fb(st, vp, {})
+  let found = no
+  let i = 0
+  while i < length of fb.commands
+    let c = fb.commands[i]
+    if c.op == "draw_text" then
+      expect c.x to be 0
+      expect c.width to be 9
+      expect ov.text_width(c.text) to be 9
+      expect text.contains(c.text, " A") to be yes
+      set found to yes
+    end
+    set i to i + 1
+  end
+  expect found to be yes
+  let lines = ov.render_tui_lines(st, vp, {})
+  let j = 0
+  while j < length of lines
+    expect ov.text_width(lines[j]) to be 10
+    set j to j + 1
+  end
+  expect text.contains(lines[1], "|A") to be yes
+  expect text.contains(lines[1], "中") to be no
+end
+
+test "edge sanitization falls back for control-only ids and strips split sequences"
+  import gui_overlay as ov
+  expect ov.sanitize_line("\u001b") to be ""
+  expect ov.sanitize_line("\u001b[") to be ""
+  expect ov.sanitize_line("\u001b]0;unterminated") to be ""
+  expect ov.sanitize_line("a\u001b[31") to be "a"
+  expect ov.sanitize_line("a\u001bPunterminated") to be "a"
+  expect ov.sanitize_line("\u200b\u2060\u202e\u0000") to be ""
+  let m = ov.make_modal("\u001b[31m\u2060\u0000", {x: 0, y: 0, width: 8, height: 4}, {title: "\u001b[?25lhi\u2060"})
+  expect m.id to be "modal"
+  expect m.title to be "hi"
+  let p = ov.make_popover("\u001b]0;t\u0007", {}, "\u001b[31mcontent", {})
+  expect p.id to be "popover"
+  expect p.content to be "content"
+  let long = ""
+  let i = 0
+  while i < 500
+    set long to long + "中"
+    set i to i + 1
+  end
+  let mid = ov.sanitize_line(long)
+  expect (length of mid) <= 4096 to be yes
+  let id_wide = ov.make_modal(long, {}, {})
+  expect (length of id_wide.id) <= 256 to be yes
+  expect (ov.text_width(id_wide.id) <= 256) to be yes
+end
+
+test "edge toast collision skipping at both wrap boundaries and id collapse"
+  import gui_overlay as ov
+  let q = ov.sanitize_toast_queue({
+    items: [
+      {id: 1, message: "one", level: "info"},
+      {id: 1000000000, message: "max", level: "info"}
+    ],
+    next_id: 1000000000,
+    max_visible: 4,
+    default_duration_ms: 0,
+    now_ms: 0
+  })
+  expect q.next_id to be 2
+  let q2 = ov.enqueue_toast(q, "fresh", "info", {duration_ms: 0})
+  expect q2.items[2].id to be 2
+  expect q2.next_id to be 3
+  let q3 = ov.dismiss_toast(q2, 2)
+  expect ov.toast_count(q3) to be 2
+  expect q3.items[0].id to be 1
+  expect q3.items[1].id to be 1000000000
+  let collapsed = ov.sanitize_toast_queue({
+    items: [
+      {id: -1, message: "neg", level: "info"},
+      {id: 0, message: "zero", level: "info"},
+      {id: "bad", message: "bad", level: "info"}
+    ],
+    next_id: 1
+  })
+  expect ov.toast_count(collapsed) to be 1
+  expect collapsed.items[0].message to be "neg"
+  expect collapsed.items[0].id to be 0
+end
+
+test "edge canonical geometry outputs remain sanitized for all helper shapes"
+  import gui_overlay as ov
+  let inputs = [
+    nothing,
+    "bad",
+    {x: -1000000, y: -1000000, width: 1000000, height: 1000000},
+    {x: 999999, y: 999999, width: 1000000, height: 1000000},
+    {x: 1e308, y: -1e308, width: 1e308, height: 1e308}
+  ]
+  let outputs = []
+  let i = 0
+  while i < length of inputs
+    let r = inputs[i]
+    set outputs to push(outputs, ov.sanitize_rect(r))
+    set outputs to push(outputs, ov.inset_rect(r, -1000000))
+    set outputs to push(outputs, ov.inset_rect(r, 1000000))
+    set outputs to push(outputs, ov.inset_rect_xy(r, -1000000, 1000000))
+    set outputs to push(outputs, ov.offset_rect(r, -1000000, 1000000))
+    set outputs to push(outputs, ov.union_rect(r, inputs[(i + 1) % (length of inputs)]))
+    set outputs to push(outputs, ov.intersect_rects(r, inputs[(i + 1) % (length of inputs)]))
+    set outputs to push(outputs, ov.center_rect(1000000, 1000000, r))
+    set i to i + 1
+  end
+  let j = 0
+  while j < length of outputs
+    let out = outputs[j]
+    expect (out == ov.sanitize_rect(out)) to be yes
+    expect (out.x >= -1000000 and out.x <= 1000000) to be yes
+    expect (out.y >= -1000000 and out.y <= 1000000) to be yes
+    expect (out.width >= 0 and out.width <= 1000000) to be yes
+    expect (out.height >= 0 and out.height <= 1000000) to be yes
+    expect (out.x + out.width <= 1000000) to be yes
+    expect (out.y + out.height <= 1000000) to be yes
+    set j to j + 1
+  end
+end
+
+test "edge actions and focus ignore disabled duplicates across adapters"
+  import gui_overlay as ov
+  let d = ov.make_dialog("d", {x: 0, y: 0, width: 24, height: 8}, {
+    actions: [
+      {id: "a", label: "A", disabled: yes},
+      {id: "b", label: "B"},
+      {id: "b", label: "B2"},
+      {id: "a", label: "A2"},
+      {id: "c", label: "C", disabled: yes}
+    ],
+    focus_ids: ["c", "a", "b", "b"]
+  })
+  expect length of d.actions to be 3
+  expect d.focus_ids to be ["b"]
+  let st = ov.push_modal(ov.new_state({}), d)
+  expect ov.modal_focus_id(st) to be "b"
+  let btn = ov.modal_buttons(d)
+  let focused = 0
+  let i = 0
+  while i < length of btn
+    if btn[i].focused == yes then
+      set focused to focused + 1
+    end
+    set i to i + 1
+  end
+  expect focused to be 1
+  let stream = ov.wasm_commands(st, {x: 0, y: 0, width: 24, height: 8}, {})
+  let j = 0
+  while j < length of stream
+    if stream[j].op == "modal" then
+      expect stream[j].focus_id to be "b"
+      expect stream[j].button_ids to be ["a", "b", "c"]
+    end
+    set j to j + 1
+  end
+  let pressed = ov.handle_modal_key(st, "enter")
+  expect pressed.action to be "b"
+end

@@ -1,0 +1,182 @@
+test "duplicate modal/action/toast ids are deterministic and non-destructive"
+  import gui_overlay as ov
+  let a1 = ov.make_action("go", "Go", {primary: yes})
+  let a2 = ov.make_action("go", "Go2", {disabled: no})
+  let d = ov.make_dialog("d", {x: 0, y: 0, width: 24, height: 8}, {
+    actions: [a1, {id: "go", label: "Other"}, {id: "cancel", label: "Cancel"}]
+  })
+  expect length of d.actions to be 2
+  expect d.actions[0].label to be "Go"
+  expect d.actions[1].id to be "cancel"
+  expect d.focus_ids to be ["go", "cancel"]
+  let buttons = ov.modal_buttons(d)
+  let focused = 0
+  let i = 0
+  while i < length of buttons
+    if buttons[i].focused == yes then
+      set focused to focused + 1
+    end
+    set i to i + 1
+  end
+  expect focused to be 1
+
+  let m1 = ov.make_modal("same", {x: 1, y: 1, width: 10, height: 5}, {title: "old"})
+  let m2 = ov.make_modal("same", {x: 2, y: 2, width: 10, height: 5}, {title: "new"})
+  let st = ov.sanitize_state({modals: [m1, m2], active: "same", toasts: ov.new_toast_queue({}), popovers: [], z: 10})
+  expect ov.modal_count(st) to be 1
+  expect ov.modal_by_id(st, "same").modal.title to be "new"
+  let st2 = ov.push_modal(ov.new_state({}), m1)
+  let st3 = ov.push_modal(st2, m2)
+  expect ov.modal_count(st3) to be 1
+  expect ov.top_modal(st3).title to be "new"
+  let st4 = ov.close_modal(st3, "same")
+  expect ov.modal_count(st4) to be 0
+
+  let q = ov.sanitize_toast_queue({
+    items: [
+      {id: 1, message: "a", level: "info"},
+      {id: 1, message: "b", level: "info"},
+      {id: 2, message: "c", level: "info"}
+    ],
+    next_id: 1,
+    max_visible: 5,
+    default_duration_ms: 0,
+    now_ms: 0
+  })
+  expect ov.toast_count(q) to be 2
+  expect q.items[0].message to be "a"
+  expect q.items[1].message to be "c"
+  let q2 = ov.enqueue_toast(q, "d", "info", {duration_ms: 0})
+  expect q2.items[2].id to be 3
+  let q_dup = ov.sanitize_toast_queue({items: [{id: 5, message: "x", level: "info"}, {id: 5, message: "y", level: "info"}], next_id: 6, max_visible: 5, default_duration_ms: 0, now_ms: 0})
+  expect ov.toast_count(q_dup) to be 1
+  expect q_dup.items[0].message to be "x"
+  let q3 = ov.dismiss_toast(q_dup, 5)
+  expect ov.toast_count(q3) to be 0
+end
+
+test "toast id wrap avoids live collisions"
+  import gui_overlay as ov
+  let q = ov.sanitize_toast_queue({
+    items: [{id: 1, message: "live", level: "info", duration_ms: 0}],
+    next_id: 1000000000,
+    max_visible: 5,
+    default_duration_ms: 0,
+    now_ms: 0
+  })
+  let q2 = ov.enqueue_toast(q, "wrapped", "info", {duration_ms: 0})
+  expect q2.items[1].id to be 1000000000
+  let q3 = ov.enqueue_toast(q2, "next", "info", {duration_ms: 0})
+  expect q3.items[2].id to be 2
+  let ids = [q3.items[0].id, q3.items[1].id, q3.items[2].id]
+  expect ids[0] == ids[1] to be no
+  expect ids[0] == ids[2] to be no
+  expect ids[1] == ids[2] to be no
+end
+
+test "rect bounds stay canonical for negative insets and extreme unions"
+  import gui_overlay as ov
+  let base = {x: 10, y: 10, width: 20, height: 20}
+  let ex = ov.inset_rect(base, -5000000)
+  expect ex.x >= -1000000 to be yes
+  expect ex.y >= -1000000 to be yes
+  expect ex.width >= 0 to be yes
+  expect ex.height >= 0 to be yes
+  expect (ex.x + ex.width) <= 1000000 to be yes
+  expect (ex.y + ex.height) <= 1000000 to be yes
+
+  let ex2 = ov.inset_rect_xy(base, -2000000, -2000000)
+  expect (ex2.x + ex2.width) <= 1000000 to be yes
+  expect (ex2.y + ex2.height) <= 1000000 to be yes
+  expect ex2.x >= -1000000 to be yes
+  expect ex2.y >= -1000000 to be yes
+
+  let u = ov.union_rect({x: -1000000, y: -1000000, width: 1000000, height: 1000000}, {x: 0, y: 0, width: 1000000, height: 1000000})
+  expect u.x to be -1000000
+  expect u.y to be -1000000
+  expect u.width to be 1000000
+  expect u.height to be 1000000
+  expect (u.x + u.width) <= 1000000 to be yes
+  expect (u.y + u.height) <= 1000000 to be yes
+
+  let c = ov.center_rect(2000000, 2000000, {x: 5, y: 6, width: 10, height: 10})
+  expect c.x to be 5
+  expect c.y to be 6
+  expect c.width to be 10
+  expect c.height to be 10
+end
+
+test "disabled actions are not focusable and enter does not trap"
+  import gui_overlay as ov
+  let d = ov.make_dialog("dlg", {x: 0, y: 0, width: 30, height: 10}, {
+    actions: [
+      {id: "a", label: "A", disabled: yes},
+      {id: "b", label: "B"},
+      {id: "c", label: "C", disabled: yes}
+    ],
+    focus_ids: ["a", "c", "b"],
+    focus_index: 0
+  })
+  expect d.focus_ids to be ["b"]
+  let st = ov.push_modal(ov.new_state({}), d)
+  expect ov.modal_focus_id(st) to be "b"
+  let n = ov.focus_next(st)
+  expect ov.modal_focus_id(n) to be "b"
+  let p = ov.focus_prev(st)
+  expect ov.modal_focus_id(p) to be "b"
+  let ent = ov.handle_modal_key(st, "enter")
+  expect ent.handled to be yes
+  expect ent.action to be "b"
+
+  let only = ov.make_dialog("only", {x: 0, y: 0, width: 20, height: 8}, {
+    actions: [{id: "x", label: "X", disabled: yes}],
+    focus_ids: ["x"]
+  })
+  let st2 = ov.push_modal(ov.new_state({}), only)
+  expect ov.modal_focus_id(st2) to be nothing
+  let ent2 = ov.handle_modal_key(st2, "Enter")
+  expect ent2.handled to be yes
+  expect ent2.action to be nothing
+  expect ent2.closed_id to be nothing
+end
+
+test "color sanitization rejects malformed values"
+  import gui_overlay as ov
+  let m = ov.make_modal("m", {x: 0, y: 0, width: 10, height: 6}, {
+    backdrop_color: "red;drop",
+    background: "#12",
+    border_color: "#gggggg",
+    text_color: "ok",
+    title_color: "#abcd",
+    accent_color: "#00112233"
+  })
+  expect m.backdrop_color to be "#00000066"
+  expect m.background to be "#1b222c"
+  expect m.border_color to be "#4a5568"
+  expect m.text_color to be "#e6edf3"
+  expect m.title_color to be "#abcd"
+  expect m.accent_color to be "#00112233"
+  let p = ov.make_popover("p", {x: 0, y: 0, width: 2, height: 1}, "hi", {background: "bad", border_color: "#12345", text_color: "#fff", title_color: "#000000", accent_color: "nope"})
+  expect p.background to be "#1b222c"
+  expect p.border_color to be "#4a5568"
+  expect p.text_color to be "#fff"
+  expect p.title_color to be "#000000"
+  expect p.accent_color to be "#63b3ed"
+end
+
+test "wide grapheme truncation and TUI keep cell widths stable"
+  import gui_overlay as ov
+  expect ov.text_width("🙂") to be 2
+  expect ov.text_width("中") to be 2
+  expect ov.truncate_text("🙂🙂", 3) to be "🙂"
+  expect ov.text_width(ov.truncate_text("🙂🙂", 3)) to be 2
+  expect ov.fit_text("🙂", 3) to be "🙂 "
+  expect ov.text_width(ov.fit_text("🙂", 3)) to be 3
+  let m = ov.make_modal("m", {x: 0, y: 0, width: 10, height: 4}, {title: "A🙂B中C", body: "🙂🙂🙂", padding: 0, border: 1})
+  let lines = ov.render_tui_lines(ov.push_modal(ov.new_state({}), m), {x: 0, y: 0, width: 10, height: 4}, {})
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 10
+    set i to i + 1
+  end
+end

@@ -1,0 +1,230 @@
+test "WASM command rectangles stay inside every viewport including clipped and offscreen overlays"
+  import gui_overlay as ov
+  let vp = {x: 10, y: 5, width: 30, height: 12}
+  let partial = ov.make_modal("partial", {x: 0, y: 0, width: 20, height: 8}, {
+    title: "PARTIAL",
+    body: "BODY",
+    padding: 0,
+    border: 1,
+    backdrop: yes,
+    z: 11
+  })
+  let off = ov.make_modal("off", {x: 100, y: 100, width: 10, height: 5}, {
+    title: "OFF",
+    padding: 0,
+    border: 1,
+    backdrop: no,
+    z: 12
+  })
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 2, default_duration_ms: 1000, now_ms: 0}), "MSG", "error", {dur: 1000, z: 13})
+  let pop = ov.make_popover("p", {x: 38, y: 15, width: 4, height: 2}, "POP", {width: 10, height: 4, preferred_side: "bottom", margin: 2, gap: 2, z: 14})
+  let st = ov.sanitize_state({modals: [partial, off], active: "partial", toasts: q, popovers: [pop], z: 14})
+  let stream = ov.wasm_commands(st, vp, {toast_width: 20, toast_height: 3, toast_margin: 2})
+  let saw_partial = no
+  let saw_off = no
+  let saw_toast = no
+  let saw_pop = no
+  let i = 0
+  while i < length of stream
+    let ev = stream[i]
+    if ev.op == "begin_overlay" or ev.op == "backdrop" or ev.op == "modal" or ev.op == "toast" or ev.op == "popover" then
+      expect ev.x >= vp.x to be yes
+      expect ev.y >= vp.y to be yes
+      expect ev.width >= 0 to be yes
+      expect ev.height >= 0 to be yes
+      expect ev.x + ev.width <= vp.x + vp.width to be yes
+      expect ev.y + ev.height <= vp.y + vp.height to be yes
+    end
+    if ev.op == "backdrop" then
+      expect ov.is_hex_color(ev.color) to be yes
+    end
+    if ev.op == "modal" and ev.id == "partial" then
+      set saw_partial to yes
+      expect ev.x to be 10
+      expect ev.y to be 5
+      expect ev.width to be 10
+      expect ev.height to be 3
+      expect ev.focus_id to be nothing
+    end
+    if ev.op == "modal" and ev.id == "off" then
+      set saw_off to yes
+      expect ev.width to be 0
+      expect ev.height to be 0
+      expect ev.x to be vp.x
+      expect ev.y to be vp.y
+    end
+    if ev.op == "toast" then
+      set saw_toast to yes
+      expect text.contains(ev.message, "\u001b") to be no
+    end
+    if ev.op == "popover" then
+      set saw_pop to yes
+      expect text.contains(ev.content, "\u001b") to be no
+    end
+    set i to i + 1
+  end
+  expect saw_partial to be yes
+  expect saw_off to be yes
+  expect saw_toast to be yes
+  expect saw_pop to be yes
+end
+
+test "TUI popover arrows stay inside narrow clamped popover rectangles"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 24, height: 14}
+  let anchor = {x: 21, y: 2, width: 2, height: 1}
+  let pop = ov.make_popover("tiny", anchor, "T", {width: 1, height: 3, preferred_side: "bottom", align: "center", margin: 2, gap: 2, arrow_size: 6})
+  let st = ov.open_popover(ov.new_state({}), pop)
+  let pl = ov.layout_popover(pop, vp)
+  expect pl.side to be "bottom"
+  expect pl.rect.width to be 1
+  expect pl.rect.height to be 3
+  let lines = ov.render_tui_lines(st, vp, {})
+  expect length of lines to be 14
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 24
+    set i to i + 1
+  end
+  let arrow_row = pl.rect.y - vp.y
+  expect text.contains(lines[arrow_row], "^") to be yes
+  expect text.contains(lines[arrow_row], "|^") to be no
+
+  let side_anchor = {x: 2, y: 2, width: 1, height: 6}
+  let side_pop = ov.make_popover("side", side_anchor, "S", {width: 4, height: 1, preferred_side: "right", align: "start", margin: 2, gap: 2, arrow_size: 6})
+  let sst = ov.open_popover(ov.new_state({}), side_pop)
+  let spl = ov.layout_popover(side_pop, vp)
+  expect spl.side to be "right"
+  expect spl.rect.height to be 1
+  let slines = ov.render_tui_lines(sst, vp, {})
+  let side_row = spl.rect.y - vp.y
+  expect text.contains(slines[side_row], "<") to be yes
+  expect text.contains(slines[side_row], "<--+") to be yes
+  let off_row = spl.rect.y + 3 - vp.y
+  if off_row >= 0 and off_row < length of slines then
+    expect text.contains(slines[off_row], "<") to be no
+  end
+end
+
+test "direct toast layout always emits finite numeric z"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 40, height: 12}
+  let empty = ov.new_toast_queue({max_visible: 1})
+  let plain = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1}), "P", "info", {})
+  let zed = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1}), "Z", "info", {z: 17})
+  let dflt = ov.layout_toasts(plain, vp, {})
+  expect ov.is_finite_number(dflt[0].z) to be yes
+  expect dflt[0].z to be 0
+  let with_default = ov.layout_toasts(plain, vp, {default_z: 9})
+  expect with_default[0].z to be 9
+  let with_zed = ov.layout_toasts(zed, vp, {})
+  expect with_zed[0].z to be 17
+  expect ov.layout_toasts(empty, vp, {}) to be []
+end
+
+test "all overlay text outputs strip control sequences and bound widths"
+  import gui_overlay as ov
+  let dirty = "\u001b[31mred\u001b[0m\u001b]0;title\u0007\u202e中文🙂e\u0301"
+  let d = ov.make_dialog("dlg", {x: 2, y: 2, width: 24, height: 8}, {
+    title: dirty,
+    body: dirty,
+    actions: [{id: dirty, label: dirty, disabled: no}, {id: "b", label: dirty}],
+    focus_ids: [dirty, dirty],
+    z: 12
+  })
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1, default_duration_ms: 1000}), dirty, "warning", {action_id: dirty, action_label: dirty, z: 11})
+  let p = ov.make_popover(dirty, {x: 1, y: 1, width: 4, height: 2}, dirty, {title: dirty, width: 12, height: 4, z: 13})
+  let st = ov.sanitize_state({modals: [d], active: d.id, toasts: q, popovers: [p], z: 13})
+  expect text.contains(st.modals[0].title, "\u001b") to be no
+  expect text.contains(st.modals[0].body, "\u001b") to be no
+  expect text.contains(st.modals[0].actions[0].id, "\u001b") to be no
+  expect text.contains(st.modals[0].actions[0].label, "\u001b") to be no
+  expect text.contains(st.toasts.items[0].message, "\u001b") to be no
+  expect text.contains(st.toasts.items[0].action_id, "\u001b") to be no
+  expect text.contains(st.toasts.items[0].action_label, "\u001b") to be no
+  expect text.contains(st.popovers[0].id, "\u001b") to be no
+  expect text.contains(st.popovers[0].content, "\u001b") to be no
+  let vp = {x: 0, y: 0, width: 24, height: 8}
+  let lines = ov.render_tui_lines(st, vp, {toast_width: 12, toast_height: 3, toast_margin: 1})
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 24
+    expect text.contains(lines[i], "\u001b") to be no
+    expect text.contains(lines[i], "\u0007") to be no
+    expect text.contains(lines[i], "\u202e") to be no
+    set i to i + 1
+  end
+  let fb = ov.render_rbos_fb(st, vp, {toast_width: 12, toast_height: 3, toast_margin: 1})
+  let j = 0
+  while j < length of fb.commands
+    let c = fb.commands[j]
+    expect ov.is_hex_color(c.color) to be yes
+    if c.op == "draw_text" then
+      expect ov.text_width(c.text) <= c.width to be yes
+      expect text.contains(c.text, "\u001b") to be no
+      expect text.contains(c.text, "\u0007") to be no
+    end
+    set j to j + 1
+  end
+  let stream = ov.wasm_commands(st, vp, {})
+  let k = 0
+  while k < length of stream
+    let ev = stream[k]
+    if ev.op == "modal" then
+      expect text.contains(ev.title, "\u001b") to be no
+      expect text.contains(ev.body, "\u001b") to be no
+    end
+    if ev.op == "toast" then
+      expect text.contains(ev.message, "\u001b") to be no
+    end
+    if ev.op == "popover" then
+      expect text.contains(ev.content, "\u001b") to be no
+    end
+    set k to k + 1
+  end
+end
+
+test "disabled and malformed focus ids never create keyboard traps across nested modals"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 40, height: 14}
+  let top = ov.make_dialog("top", {x: 2, y: 1, width: 30, height: 8}, {
+    actions: [
+      {id: "x", label: "X", disabled: yes},
+      {id: "y", label: "Y"},
+      {id: "z", label: "Z", disabled: yes}
+    ],
+    focus_ids: ["x", "z", "y", "y", 42, nothing],
+    focus_index: 99,
+    z: 20
+  })
+  let under = ov.make_dialog("under", {x: 4, y: 3, width: 24, height: 8}, {
+    actions: [{id: "a", label: "A"}],
+    z: 10
+  })
+  expect top.focus_ids to be ["y"]
+  expect top.focus_index to be 0
+  let st = ov.sanitize_state({modals: [under, top], active: "top", toasts: "bad", popovers: "bad", z: 20})
+  expect ov.modal_focus_id(st) to be "y"
+  let n = ov.focus_next(st)
+  expect ov.modal_focus_id(n) to be "y"
+  let p = ov.focus_prev(st)
+  expect ov.modal_focus_id(p) to be "y"
+  let pressed = ov.handle_modal_key(st, "enter")
+  expect pressed.action to be "y"
+  expect pressed.closed_id to be "top"
+  expect ov.modal_count(pressed.state) to be 1
+  expect ov.active_modal(pressed.state).id to be "under"
+  let stream = ov.wasm_commands(st, vp, {})
+  let i = 0
+  while i < length of stream
+    if stream[i].op == "modal" and stream[i].id == "top" then
+      expect stream[i].focus_id to be "y"
+      expect stream[i].active to be yes
+    end
+    if stream[i].op == "modal" and stream[i].id == "under" then
+      expect stream[i].focus_id to be "a"
+      expect stream[i].active to be no
+    end
+    set i to i + 1
+  end
+end

@@ -1,0 +1,534 @@
+test "adversarial control, escape, and hidden format stripping"
+  import gui_overlay as ov
+  expect ov.sanitize_line("a\u2061b\u2062c\u2063d\u2064e\u2065f") to be "abcdef"
+  expect ov.sanitize_line("a\u180eb\u034fc\u070fd\ufff9e\ufefff") to be "abcdef"
+  expect ov.sanitize_line("a\u2066b\u2069c\u2060d") to be "abcd"
+  expect ov.sanitize_line("pre\u001b[?25lpost") to be "prepost"
+  expect ov.sanitize_line("pre\u001b]8;;https://evil.example\u001b\\link") to be "prelink"
+  expect ov.sanitize_line("pre\u009b31mred\u009d0;title\u0007post") to be "preredpost"
+  expect ov.sanitize_line("a\u202ab\u202ec\u202dd") to be "abcd"
+  let vp = {x: 0, y: 0, width: 40, height: 12}
+  let dirty = "\u001b[31mX\u001b]0;hidden\u0007\u202eY\u2061\u0000Z"
+  let dlg = ov.make_dialog("d", {x: 2, y: 1, width: 30, height: 8}, {
+    title: dirty,
+    body: dirty,
+    actions: [{id: "go", label: dirty}]
+  })
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1, default_duration_ms: 1000}), dirty, "info", {action_label: dirty})
+  let pop = ov.make_popover("p", {x: 4, y: 4, width: 4, height: 2}, dirty, {title: dirty})
+  let st = ov.sanitize_state({modals: [dlg], active: "d", toasts: q, popovers: [pop], z: 10})
+  let tui = ov.render_tui(st, vp, {})
+  let fb = ov.render_rbos_fb(st, vp, {})
+  let stream = ov.wasm_commands(st, vp, {})
+  expect text.contains(tui, "\u001b") to be no
+  expect text.contains(tui, "\u0007") to be no
+  expect text.contains(tui, "\u202e") to be no
+  expect text.contains(tui, "\u2061") to be no
+  let i = 0
+  while i < length of fb.commands
+    let cmd = fb.commands[i]
+    if cmd.op == "draw_text" then
+      expect text.contains(cmd.text, "\u001b") to be no
+      expect text.contains(cmd.text, "\u0007") to be no
+      expect text.contains(cmd.text, "\u202e") to be no
+      expect text.contains(cmd.text, "\u2061") to be no
+    end
+    set i to i + 1
+  end
+  let j = 0
+  while j < length of stream
+    let ev = stream[j]
+    if ev.op == "modal" then
+      expect text.contains(ev.title, "\u001b") to be no
+      expect text.contains(ev.body, "\u001b") to be no
+    end
+    if ev.op == "toast" then
+      expect text.contains(ev.message, "\u001b") to be no
+    end
+    if ev.op == "popover" then
+      expect text.contains(ev.content, "\u001b") to be no
+    end
+    set j to j + 1
+  end
+  let mstate = ov.push_modal(ov.new_state({}), ov.make_modal("m", {x: 0, y: 0, width: 10, height: 4}, {}))
+  let keyres = ov.handle_modal_key(mstate, "\u001b[31m" + ov.sanitize_line(ov.spaces(600)), {})
+  expect text.contains(keyres.key, "\u001b") to be no
+  expect (length of keyres.key) <= 256 to be yes
+end
+
+test "adversarial length caps and strict hex color allowlist"
+  import gui_overlay as ov
+  expect ov.is_hex_color("#fff") to be yes
+  expect ov.is_hex_color("#FFFF") to be yes
+  expect ov.is_hex_color("#123456") to be yes
+  expect ov.is_hex_color("#12345678") to be yes
+  expect ov.is_hex_color("") to be no
+  expect ov.is_hex_color("#") to be no
+  expect ov.is_hex_color("#12") to be no
+  expect ov.is_hex_color("#12345") to be no
+  expect ov.is_hex_color("#1234567") to be no
+  expect ov.is_hex_color("#gggggg") to be no
+  expect ov.is_hex_color("\u001b[31m#fff") to be no
+  expect ov.is_hex_color("#fff\n") to be no
+  expect ov.is_hex_color("#fff ") to be no
+  expect ov.is_hex_color(255) to be no
+  expect ov.is_hex_color(nothing) to be no
+  expect ov.is_hex_color(["#fff"]) to be no
+  let huge = ""
+  let i = 0
+  while i < 20000
+    set huge to huge + "🙂"
+    set i to i + 1
+  end
+  expect (length of ov.sanitize_line(huge)) <= 4096 to be yes
+  let evil_color = "#112233" + ov.spaces(5000) + "\u001b[31m"
+  let m = ov.make_modal(huge, {x: 0, y: 0, width: 20, height: 8}, {
+    title: huge,
+    body: huge,
+    backdrop_color: evil_color,
+    background: evil_color,
+    border_color: evil_color,
+    text_color: evil_color,
+    title_color: evil_color,
+    accent_color: "#AbCdEf"
+  })
+  expect (length of m.id) <= 256 to be yes
+  expect (length of m.title) <= 4096 to be yes
+  expect (length of m.body) <= 4096 to be yes
+  expect m.backdrop_color to be "#00000066"
+  expect m.background to be "#1b222c"
+  expect m.border_color to be "#4a5568"
+  expect m.text_color to be "#e6edf3"
+  expect m.title_color to be "#ffffff"
+  expect m.accent_color to be "#AbCdEf"
+  let p = ov.make_popover(huge, {x: 0, y: 0, width: 2, height: 2}, huge, {
+    title: huge,
+    background: evil_color,
+    border_color: evil_color,
+    text_color: evil_color,
+    title_color: evil_color,
+    accent_color: "#a1b2c3d4"
+  })
+  expect (length of p.id) <= 256 to be yes
+  expect (length of p.content) <= 4096 to be yes
+  expect (length of p.title) <= 4096 to be yes
+  expect p.background to be "#1b222c"
+  expect p.border_color to be "#4a5568"
+  expect p.text_color to be "#e6edf3"
+  expect p.title_color to be "#ffffff"
+  expect p.accent_color to be "#a1b2c3d4"
+  let q = ov.enqueue_toast(ov.new_toast_queue({}), huge, "error", {action_label: huge, action_id: huge})
+  expect (length of q.items[0].message) <= 4096 to be yes
+  expect (length of q.items[0].action_label) <= 4096 to be yes
+  expect (length of q.items[0].action_id) <= 256 to be yes
+  let st = ov.sanitize_state({modals: [m], active: m.id, toasts: q, popovers: [p], z: 10})
+  let fb = ov.render_rbos_fb(st, {x: 0, y: 0, width: 40, height: 12}, {})
+  let k = 0
+  while k < length of fb.commands
+    expect ov.is_hex_color(fb.commands[k].color) to be yes
+    set k to k + 1
+  end
+  let stream = ov.wasm_commands(st, {x: 0, y: 0, width: 40, height: 12}, {})
+  let n = 0
+  while n < length of stream
+    if stream[n].op == "backdrop" then
+      expect ov.is_hex_color(stream[n].color) to be yes
+    end
+    set n to n + 1
+  end
+end
+
+test "adversarial z-order interleaves backdrops and isolates lower modals in TUI"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 30, height: 10}
+  let low = ov.make_modal("low", {x: 0, y: 0, width: 30, height: 10}, {title: "LOW", padding: 0, border: 1, backdrop: yes, z: 10})
+  let high = ov.make_modal("high", {x: 5, y: 3, width: 20, height: 4}, {title: "HIGH", padding: 0, border: 1, backdrop: yes, z: 20})
+  let st = ov.sanitize_state({modals: [low, high], active: "high", toasts: "bad", popovers: "bad", z: 20})
+  let lines = ov.render_tui_lines(st, vp, {})
+  expect (length of lines) to be 10
+  expect text.contains(lines[1], "LOW") to be no
+  expect text.contains(lines[1], ".") to be yes
+  expect text.contains(lines[4], "HIGH") to be yes
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 30
+    set i to i + 1
+  end
+  let fb = ov.render_rbos_fb(st, vp, {})
+  let low_text_at = -1
+  let high_backdrop_at = -1
+  let high_text_at = -1
+  let j = 0
+  while j < length of fb.commands
+    let c = fb.commands[j]
+    if c.op == "draw_text" then
+      if text.contains(c.text, "LOW") then
+        set low_text_at to j
+      end
+      if text.contains(c.text, "HIGH") then
+        set high_text_at to j
+      end
+    end
+    if c.op == "fill_rect" then
+      if c.color == "#00000066" then
+        set high_backdrop_at to j
+      end
+    end
+    set j to j + 1
+  end
+  expect low_text_at >= 0 to be yes
+  expect high_backdrop_at > low_text_at to be yes
+  expect high_text_at > high_backdrop_at to be yes
+  let p_low = ov.make_popover("pl", {x: 1, y: 1, width: 2, height: 2}, "pl", {z: 5})
+  let p_high = ov.make_popover("ph", {x: 1, y: 1, width: 2, height: 2}, "ph", {z: 30})
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1}), "mid", "info", {z: 15})
+  let mixed = ov.sanitize_state({modals: [high, low], active: "high", toasts: q, popovers: [p_high, p_low], z: 30})
+  let stream = ov.wasm_commands(mixed, vp, {})
+  expect stream[0].op to be "begin_overlay"
+  expect stream[1].id to be "pl"
+  expect stream[2].op to be "backdrop"
+  expect stream[2].modal_id to be "low"
+  expect stream[3].id to be "low"
+  expect stream[4].op to be "toast"
+  expect stream[5].op to be "backdrop"
+  expect stream[5].modal_id to be "high"
+  expect stream[6].id to be "high"
+  expect stream[7].id to be "ph"
+  expect stream[8].op to be "end_overlay"
+  let last_z = -1
+  let k = 1
+  while k < (length of stream) - 1
+    expect stream[k].z >= last_z to be yes
+    set last_z to stream[k].z
+    set k to k + 1
+  end
+end
+
+test "adversarial per-modal focus stays local and skips disabled actions"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 40, height: 16}
+  let d1 = ov.make_dialog("d1", {x: 0, y: 0, width: 20, height: 8}, {
+    actions: [{id: "a1", label: "A1", disabled: yes}, {id: "a2", label: "A2"}, {id: "a1", label: "Dup"}],
+    z: 11
+  })
+  let d2 = ov.make_dialog("d2", {x: 2, y: 2, width: 20, height: 8}, {
+    actions: [{id: "b1", label: "B1", disabled: yes}, {id: "b2", label: "B2"}],
+    z: 12
+  })
+  let d3 = ov.make_dialog("d3", {x: 4, y: 4, width: 20, height: 8}, {
+    actions: [{id: "c1", label: "C1", disabled: yes}],
+    z: 13
+  })
+  expect d1.focus_ids to be ["a2"]
+  expect d2.focus_ids to be ["b2"]
+  expect d3.focus_ids to be []
+  let st = ov.sanitize_state({modals: [d1, d2, d3], active: "d2", toasts: "bad", popovers: "bad", z: 13})
+  let stream = ov.wasm_commands(st, vp, {})
+  let f1 = nothing
+  let f2 = nothing
+  let f3 = "unset"
+  let i = 0
+  while i < length of stream
+    if stream[i].op == "modal" then
+      if stream[i].id == "d1" then
+        set f1 to stream[i].focus_id
+        expect stream[i].focus_id to be "a2"
+        expect stream[i].button_ids to be ["a1", "a2"]
+      end
+      if stream[i].id == "d2" then
+        set f2 to stream[i].focus_id
+        expect stream[i].focus_id to be "b2"
+        expect stream[i].active to be yes
+      end
+      if stream[i].id == "d3" then
+        set f3 to "checked"
+        expect (stream[i].focus_id is nothing) to be yes
+      end
+    end
+    set i to i + 1
+  end
+  expect f1 != f2 to be yes
+  expect f3 to be "checked"
+  let b1 = ov.modal_buttons(d1)
+  let focused_count = 0
+  let j = 0
+  while j < length of b1
+    if b1[j].focused == yes then
+      set focused_count to focused_count + 1
+    end
+    set j to j + 1
+  end
+  expect focused_count to be 1
+  let ent = ov.handle_modal_key(ov.push_modal(ov.new_state({}), d3), "enter")
+  expect ent.handled to be yes
+  expect (ent.action is nothing) to be yes
+  expect (ent.focus_id is nothing) to be yes
+end
+
+test "adversarial viewport clamp keeps centered and anchored overlays visible"
+  import gui_overlay as ov
+  let huge_vp = {x: 0, y: 0, width: 400, height: 200}
+  let m = ov.make_modal("m", {x: 50, y: 20, width: 60, height: 20}, {title: "CENTERED", padding: 0, border: 1, backdrop: no})
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1, default_duration_ms: 1000}), "TOASTMSG", "success", {})
+  let pop = ov.make_popover("p", {x: 380, y: 180, width: 10, height: 10}, "POPMSG", {width: 30, height: 8, preferred_side: "bottom", margin: 2, gap: 2})
+  let st = ov.sanitize_state({modals: [m], active: "m", toasts: q, popovers: [pop], z: 10})
+  let lines = ov.render_tui_lines(st, huge_vp, {toast_width: 20, toast_height: 3, toast_align: "bottom-right", toast_margin: 1})
+  expect length of lines to be 60
+  let joined = join(lines, "\n")
+  expect text.contains(joined, "CENTERED") to be yes
+  expect text.contains(joined, "TOASTMSG") to be yes
+  expect text.contains(joined, "POPMSG") to be yes
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 160
+    set i to i + 1
+  end
+  let shifted = ov.render_tui_lines(st, {x: 100, y: 50, width: 400, height: 200}, {})
+  expect length of shifted to be 60
+  expect ov.text_width(shifted[0]) to be 160
+end
+
+test "adversarial wide text never overflows TUI cells or FB text width"
+  import gui_overlay as ov
+  let vp = {x: 0, y: 0, width: 24, height: 10}
+  let wide = "中文🙂e\u0301👨‍👩‍👧‍👦🇺🇸1️⃣❤️"
+  let dlg = ov.make_dialog("w", {x: 1, y: 1, width: 22, height: 7}, {
+    title: wide,
+    body: wide,
+    padding: 0,
+    border: 1,
+    backdrop: no,
+    actions: [{id: "a", label: wide}, {id: "b", label: "中"}]
+  })
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1, default_duration_ms: 1000}), wide, "warning", {})
+  let pop = ov.make_popover("p", {x: 12, y: 6, width: 4, height: 2}, wide, {title: wide, width: 12, height: 4, margin: 1, gap: 1})
+  let st = ov.sanitize_state({modals: [dlg], active: "w", toasts: q, popovers: [pop], z: 10})
+  let lines = ov.render_tui_lines(st, vp, {toast_width: 12, toast_height: 3, toast_align: "bottom-right", toast_margin: 1})
+  expect length of lines to be 10
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 24
+    set i to i + 1
+  end
+  expect text.contains(lines[2], "中文🙂") to be yes
+  expect text.contains(lines[3], "中文🙂") to be yes
+  let fb = ov.render_rbos_fb(st, vp, {})
+  let j = 0
+  while j < length of fb.commands
+    let c = fb.commands[j]
+    if c.op == "draw_text" then
+      expect ov.text_width(c.text) <= c.width to be yes
+      expect c.width <= 24 to be yes
+    end
+    set j to j + 1
+  end
+  expect ov.text_width(ov.fit_text("中文🙂", 5)) to be 5
+  expect ov.truncate_text("🙂🙂🙂", 4) to be "🙂🙂"
+  expect ov.text_width(ov.truncate_text("中文字符", 5)) to be 4
+end
+
+test "adversarial duplicates and toast id wrap collisions stay unambiguous"
+  import gui_overlay as ov
+  let m_old = ov.make_modal("dup", {x: 0, y: 0, width: 10, height: 5}, {title: "old"})
+  let m_new = ov.make_modal("dup", {x: 5, y: 5, width: 10, height: 5}, {title: "new"})
+  let raw = ov.sanitize_state({modals: [m_old, m_new], active: "dup", toasts: "bad", popovers: "bad", z: 10})
+  expect ov.modal_count(raw) to be 1
+  expect ov.modal_by_id(raw, "dup").modal.title to be "new"
+  expect ov.close_modal(raw, "dup").modals to be []
+  let raw_rev = ov.sanitize_state({modals: [m_new, m_old], active: "dup", toasts: "bad", popovers: "bad", z: 10})
+  expect ov.modal_by_id(raw_rev, "dup").modal.title to be "old"
+  let p_old = ov.make_popover("p", {}, "old", {})
+  let p_new = ov.make_popover("p", {}, "new", {})
+  let pst = ov.sanitize_state({modals: [], active: nothing, toasts: "bad", popovers: [p_old, p_new], z: 10})
+  expect length of pst.popovers to be 1
+  expect pst.popovers[0].content to be "new"
+  let pst2 = ov.open_popover(pst, ov.make_popover("p", {}, "reopened", {}))
+  expect length of pst2.popovers to be 1
+  expect pst2.popovers[0].content to be "reopened"
+  expect pst2.z > pst.z to be yes
+  let q_raw = {items: [{id: 999999998, message: "a"}, {id: 999999999, message: "b"}, {id: 1000000000, message: "c"}], next_id: 1000000000, max_visible: 4}
+  let q = ov.sanitize_toast_queue(q_raw)
+  expect ov.toast_count(q) to be 3
+  expect q.next_id to be 1
+  let q_next = ov.enqueue_toast(q, "fresh", "info", {})
+  expect ov.toast_count(q_next) to be 4
+  expect q_next.items[3].id to be 1
+  expect q_next.next_id to be 2
+  let q_dup = ov.sanitize_toast_queue({items: [{id: 7, message: "one"}, {id: 7, message: "two"}], next_id: 8})
+  expect ov.toast_count(q_dup) to be 1
+  expect q_dup.items[0].message to be "one"
+  expect ov.toast_count(ov.dismiss_toast(q_dup, 7)) to be 0
+end
+
+test "adversarial extreme geometry outputs remain canonical"
+  import gui_overlay as ov
+  let extreme = {x: -1000000, y: 1000000, width: 1000000, height: 1000000}
+  let d = ov.make_dialog("d", {x: 1000000, y: 1000000, width: 1000000, height: 1000000}, {
+    actions: [{id: "a", label: "A"}, {id: "b", label: "B"}]
+  })
+  let rects = []
+  let buttons = ov.modal_buttons(d)
+  let bi = 0
+  while bi < length of buttons
+    set rects to push(rects, {x: buttons[bi].x, y: buttons[bi].y, width: buttons[bi].width, height: buttons[bi].height})
+    set bi to bi + 1
+  end
+  set rects to push(rects, ov.inset_rect(extreme, -1000000))
+  set rects to push(rects, ov.inset_rect_xy(extreme, -1000000, -1000000))
+  set rects to push(rects, ov.union_rect(extreme, {x: 1000000, y: -1000000, width: 1000000, height: 1000000}))
+  set rects to push(rects, ov.offset_rect(extreme, 1000000, -1000000))
+  set rects to push(rects, ov.intersect_rects(extreme, {x: -1000000, y: -1000000, width: 1000000, height: 1000000}))
+  set rects to push(rects, ov.center_rect(1000000, 1000000, extreme))
+  let q = ov.enqueue_toast(ov.new_toast_queue({max_visible: 1}), "x", "info", {})
+  let tl = ov.layout_toasts(q, extreme, {margin: 64, width: 4096})
+  set rects to push(rects, tl[0].rect)
+  set rects to push(rects, tl[0].clip)
+  let pr = ov.popover_rect(extreme, 1000000, 1000000, extreme, {margin: 256, gap: 256})
+  set rects to push(rects, pr.rect)
+  let st = ov.sanitize_state({modals: [d], active: "d", toasts: q, popovers: [ov.make_popover("p", extreme, "x", {width: 1000000, height: 1000000})], z: 10})
+  let lay = ov.layout_overlays(st, extreme, {})
+  let li = 0
+  while li < length of lay.layers
+    if lay.layers[li].kind == "modal" then
+      set rects to push(rects, lay.layers[li].item.rect)
+    end
+    if lay.layers[li].kind == "toast" then
+      set rects to push(rects, lay.layers[li].item.rect)
+    end
+    if lay.layers[li].kind == "popover" then
+      set rects to push(rects, lay.layers[li].item.rect)
+    end
+    set li to li + 1
+  end
+  let i = 0
+  while i < length of rects
+    let r = rects[i]
+    expect r to be ov.sanitize_rect(r)
+    expect (r.x >= -1000000 and r.x <= 1000000) to be yes
+    expect (r.y >= -1000000 and r.y <= 1000000) to be yes
+    expect (r.width >= 0 and r.width <= 1000000) to be yes
+    expect (r.height >= 0 and r.height <= 1000000) to be yes
+    set i to i + 1
+  end
+end
+
+test "adversarial string control sequences and active ids are sanitized"
+  import gui_overlay as ov
+  expect ov.sanitize_line("a\u001bPdcs\u001b\\b") to be "ab"
+  expect ov.sanitize_line("a\u0090dcs\u009cb") to be "ab"
+  expect ov.sanitize_line("a\u001bXsos\u001b\\b") to be "ab"
+  expect ov.sanitize_line("a\u0098sos\u009cb") to be "ab"
+  expect ov.sanitize_line("a\u001b^pm\u001b\\b") to be "ab"
+  expect ov.sanitize_line("a\u009epm\u009cb") to be "ab"
+  expect ov.sanitize_line("a\u001b_apc\u001b\\b") to be "ab"
+  expect ov.sanitize_line("a\u009fapc\u009cb") to be "ab"
+  expect ov.sanitize_line("a\u001bPdrop\u0007keep") to be "akeep"
+  let d1 = ov.make_modal("d1", {x: 0, y: 0, width: 10, height: 5}, {})
+  let d2 = ov.make_modal("d2", {x: 1, y: 1, width: 10, height: 5}, {})
+  let st = ov.sanitize_state({modals: [d1, d2], active: "\u001b[31md1\u001b[0m", toasts: "bad", popovers: "bad", z: 10})
+  expect st.active to be "d1"
+  let st2 = ov.sanitize_state({modals: [d1, d2], active: ov.spaces(600) + "d1", toasts: "bad", popovers: "bad", z: 10})
+  expect st2.active to be "d2"
+  let extreme = {x: 1000000, y: 1000000, width: 1000000, height: 1000000}
+  let pr = ov.popover_rect(extreme, 1000000, 1000000, extreme, {margin: 256, gap: 256})
+  expect pr.inner to be ov.sanitize_rect(pr.inner)
+  expect pr.rect to be ov.sanitize_rect(pr.rect)
+end
+
+test "duplicate ids are deduped and toast wrap avoids collisions"
+  import gui_overlay as ov
+  let m1 = ov.make_modal("dup", {x: 0, y: 0, width: 10, height: 5}, {title: "first"})
+  let m2 = ov.make_modal("dup", {x: 1, y: 1, width: 10, height: 5}, {title: "second"})
+  let st = ov.sanitize_state({modals: [m1, m2], active: "dup"})
+  expect ov.modal_count(st) to be 1
+  expect ov.top_modal(st).title to be "second"
+  let pushed = ov.push_modal(ov.push_modal(ov.new_state({}), m1), m2)
+  expect ov.modal_count(pushed) to be 1
+  expect ov.top_modal(pushed).title to be "second"
+  let closed = ov.close_modal(pushed, "dup")
+  expect ov.modal_count(closed) to be 0
+
+  let q = ov.new_toast_queue({default_duration_ms: 0, now_ms: 0})
+  set q to ov.enqueue_toast(q, "a", "info", {})
+  set q to ov.enqueue_toast(q, "b", "info", {})
+  // force next id to collide with existing id 1
+  let forced = ov.sanitize_toast_queue({items: q.items, next_id: 1, max_visible: 4, default_duration_ms: 0, now_ms: 0, paused: no})
+  let q2 = ov.enqueue_toast(forced, "c", "info", {})
+  expect ov.toast_count(q2) to be 3
+  expect q2.items[2].message to be "c"
+  expect (q2.items[2].id == 1) to be no
+  expect (q2.items[2].id == 2) to be no
+  let d1 = ov.dismiss_toast(q2, 1)
+  expect ov.toast_count(d1) to be 2
+  expect d1.items[0].id to be 2
+end
+
+test "rect bounds are canonical and negative insets do not overflow"
+  import gui_overlay as ov
+  let huge = ov.make_rect(900000, 900000, 500000, 500000)
+  expect huge.x to be 900000
+  expect huge.y to be 900000
+  expect huge.width to be 100000
+  expect huge.height to be 100000
+  expect (huge.x + huge.width <= 1000000) to be yes
+  expect (huge.y + huge.height <= 1000000) to be yes
+  let expanded = ov.inset_rect_xy({x: 10, y: 10, width: 20, height: 20}, -2, -1)
+  expect expanded.x to be 10
+  expect expanded.y to be 10
+  expect expanded.width to be 20
+  expect expanded.height to be 20
+  expect (expanded.x + expanded.width <= 1000000) to be yes
+  let extreme = ov.inset_rect_xy({x: 0, y: 0, width: 10, height: 10}, -1000005, -1000005)
+  expect extreme.x to be 0
+  expect extreme.y to be 0
+  expect extreme.width to be 10
+  expect extreme.height to be 10
+  expect (extreme.x + extreme.width <= 1000000) to be yes
+  expect (extreme.y + extreme.height <= 1000000) to be yes
+  let u = ov.union_rect({x: -900000, y: -900000, width: 1000000, height: 1000000}, {x: 900000, y: 900000, width: 1000000, height: 1000000})
+  expect u.x to be -900000
+  expect u.y to be -900000
+  expect (u.x + u.width <= 1000000) to be yes
+  expect (u.y + u.height <= 1000000) to be yes
+end
+
+test "disabled actions are not focusable and deduped action ids are stable"
+  import gui_overlay as ov
+  let d = ov.make_dialog("dlg", {x: 0, y: 0, width: 30, height: 10}, {
+    actions: [
+      {id: "a", label: "A"},
+      {id: "a", label: "A2"},
+      {id: "b", label: "B", disabled: yes},
+      {id: "c", label: "C"}
+    ]
+  })
+  expect (length of d.actions) to be 3
+  expect d.actions[0].label to be "A"
+  expect d.focus_ids to be ["a", "c"]
+  let st = ov.push_modal(ov.new_state({}), d)
+  expect ov.modal_focus_id(st) to be "a"
+  let st2 = ov.focus_next(st)
+  expect ov.modal_focus_id(st2) to be "c"
+  let st3 = ov.focus_next(st2)
+  expect ov.modal_focus_id(st3) to be "a"
+  let pressed = ov.handle_modal_key(st2, "Enter", {})
+  expect pressed.action to be "c"
+end
+
+test "wide grapheme widths are used for layout and truncation"
+  import gui_overlay as ov
+  expect ov.text_width("中文") to be 4
+  expect ov.truncate_text("中文ab", 3) to be "中"
+  expect ov.fit_text("中a", 4) to be "中a "
+  expect ov.text_width("🙂") to be 2
+  expect ov.truncate_text("🙂🙂", 2) to be "🙂"
+  let vp = {x: 0, y: 0, width: 10, height: 4}
+  let m = ov.make_modal("m", {x: 0, y: 0, width: 10, height: 4}, {title: "中中中", body: "a中b", padding: 0, border: 1, backdrop: no})
+  let lines = ov.render_tui_lines(ov.push_modal(ov.new_state({}), m), vp, {})
+  expect length of lines to be 4
+  let i = 0
+  while i < length of lines
+    expect ov.text_width(lines[i]) to be 10
+    set i to i + 1
+  end
+end

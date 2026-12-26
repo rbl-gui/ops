@@ -1,0 +1,142 @@
+test "duplicate modal/action/toast ids are disambiguated"
+  import gui_overlay as ov
+  let m1 = ov.make_modal("dup", {x: 0, y: 0, width: 10, height: 5}, {title: "first"})
+  let m2 = ov.make_modal("dup", {x: 1, y: 1, width: 10, height: 5}, {title: "second"})
+  let s = ov.sanitize_state({modals: [m1, m2], active: "dup", toasts: ov.new_toast_queue({}), popovers: [], z: 10})
+  expect ov.modal_count(s) to be 1
+  expect ov.top_modal(s).title to be "second"
+  expect ov.modal_by_id(s, "dup").found to be yes
+  expect ov.modal_by_id(s, "dup").modal.title to be "second"
+  let s2 = ov.close_modal(s, "dup")
+  expect ov.modal_count(s2) to be 0
+  expect s2.active to be nothing
+
+  let dup_actions = ov.make_dialog("d", {x: 0, y: 0, width: 20, height: 8}, {
+    actions: [
+      {id: "ok", label: "One"},
+      {id: "ok", label: "Two"},
+      {id: "go", label: "Go", primary: yes}
+    ]
+  })
+  expect (length of dup_actions.actions) to be 2
+  expect dup_actions.actions[0].label to be "One"
+  expect dup_actions.actions[1].id to be "go"
+  let btns = ov.modal_buttons(dup_actions)
+  let focused = 0
+  let bi = 0
+  while bi < length of btns
+    if btns[bi].focused == yes then
+      set focused to focused + 1
+    end
+    set bi to bi + 1
+  end
+  expect focused <= 1 to be yes
+
+  let q = ov.sanitize_toast_queue({items: [{id: 1, message: "old", level: "info"}, {id: 2, message: "keep", level: "info"}], next_id: 1, max_visible: 4, default_duration_ms: 1000, now_ms: 0, paused: no})
+  let q2 = ov.enqueue_toast(q, "new", "info", {})
+  expect ov.toast_count(q2) to be 3
+  expect q2.items[2].id != 1 to be yes
+  expect q2.items[2].id != 2 to be yes
+  let q3 = ov.dismiss_toast(q2, 1)
+  expect ov.toast_count(q3) to be 2
+  expect q3.items[0].id to be 2
+end
+
+test "rect operations stay within canonical bounds"
+  import gui_overlay as ov
+  let huge = {x: 900000, y: 900000, width: 900000, height: 900000}
+  let u = ov.union_rect(huge, {x: -900000, y: -900000, width: 900000, height: 900000})
+  expect u.x >= -1000000 to be yes
+  expect u.y >= -1000000 to be yes
+  expect u.width >= 0 to be yes
+  expect u.height >= 0 to be yes
+  expect (u.x + u.width <= 1000000) to be yes
+  expect (u.y + u.height <= 1000000) to be yes
+
+  let neg = ov.inset_rect_xy({x: 1000000, y: 1000000, width: 0, height: 0}, -500000, -500000)
+  expect neg.x >= -1000000 to be yes
+  expect neg.y >= -1000000 to be yes
+  expect (neg.x + neg.width <= 1000000) to be yes
+  expect (neg.y + neg.height <= 1000000) to be yes
+  expect neg.width >= 0 to be yes
+  expect neg.height >= 0 to be yes
+
+  let off = ov.offset_rect({x: 900000, y: 900000, width: 200000, height: 200000}, 500000, 500000)
+  expect (off.x + off.width <= 1000000) to be yes
+  expect (off.y + off.height <= 1000000) to be yes
+
+  let inter = ov.intersect_rects({x: -5, y: -5, width: 10, height: 10}, {x: 2, y: 2, width: 10, height: 10})
+  expect inter to be {x: 2, y: 2, width: 3, height: 3}
+end
+
+test "display-width text and disabled focus handling"
+  import gui_overlay as ov
+  expect ov.text_width("你好") to be 4
+  expect ov.truncate_text("你好a", 3) to be "你"
+  expect ov.fit_text("你好a", 5) to be "你好a"
+  expect ov.text_width(ov.fit_text("a🙂b", 4)) to be 4
+  expect ov.text_width("a\u0301") to be 1
+  expect ov.truncate_text("a\u0301b", 2) to be "a\u0301b"
+
+  let d = ov.make_dialog("dlg", {x: 0, y: 0, width: 30, height: 10}, {
+    actions: [
+      {id: "a", label: "A", disabled: yes},
+      {id: "b", label: "B"},
+      {id: "c", label: "C", disabled: yes}
+    ]
+  })
+  expect d.focus_ids to be ["b"]
+  let s = ov.push_modal(ov.new_state({}), d)
+  expect ov.modal_focus_id(s) to be "b"
+  let s2 = ov.focus_next(s)
+  expect ov.modal_focus_id(s2) to be "b"
+  let res = ov.handle_modal_key(s, "enter")
+  expect res.handled to be yes
+  expect res.action to be "b"
+
+  let d2 = ov.make_dialog("dlg2", {x: 0, y: 0, width: 30, height: 10}, {
+    actions: [{id: "x", label: "X", disabled: yes}]
+  })
+  let s3 = ov.push_modal(ov.new_state({}), d2)
+  expect ov.modal_focus_id(s3) to be nothing
+  let res2 = ov.handle_modal_key(s3, "enter")
+  expect res2.handled to be yes
+  expect res2.action to be nothing
+  expect res2.closed_id to be nothing
+end
+
+test "color sanitization falls back on malformed values"
+  import gui_overlay as ov
+  let m = ov.make_modal("c", {x: 0, y: 0, width: 10, height: 5}, {
+    background: "javascript:bad",
+    border_color: "#12",
+    text_color: "#abcd",
+    title_color: "red\nblue",
+    accent_color: "#AABBCCDD",
+    backdrop_color: "#00000066"
+  })
+  expect m.background to be "#1b222c"
+  expect m.border_color to be "#4a5568"
+  expect m.text_color to be "#abcd"
+  expect m.title_color to be "#ffffff"
+  expect m.accent_color to be "#AABBCCDD"
+  expect m.backdrop_color to be "#00000066"
+
+  let fb = ov.render_rbos_fb(ov.push_modal(ov.new_state({}), m), {x: 0, y: 0, width: 20, height: 10}, {})
+  expect fb.width to be 20
+  let i = 0
+  while i < length of fb.commands
+    let cmd = fb.commands[i]
+    if not (cmd.color is nothing) then
+      let c = cmd.color
+      let ok = no
+      if c == "#00000066" or c == "#1b222c" or c == "#4a5568" or c == "#abcd" or c == "#ffffff" or c == "#AABBCCDD" or c == "#2b6cb0" or c == "#e6edf3" then
+        set ok to yes
+      end
+      if ok == no then
+        expect c to be "#000000"
+      end
+    end
+    set i to i + 1
+  end
+end

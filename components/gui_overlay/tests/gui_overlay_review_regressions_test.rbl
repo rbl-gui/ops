@@ -1,0 +1,170 @@
+test "review regressions: duplicate modal/action/toast ids are deterministic"
+  import gui_overlay as ov
+  let m1 = ov.make_modal("dup", {x: 1, y: 1, width: 10, height: 5}, {title: "first"})
+  let m2 = ov.make_modal("dup", {x: 2, y: 2, width: 10, height: 5}, {title: "second"})
+  let st = ov.sanitize_state({modals: [m1, m2], active: "dup", toasts: ov.new_toast_queue({}), popovers: [], z: 10})
+  expect ov.modal_count(st) to be 1
+  expect ov.top_modal(st).title to be "second"
+  expect ov.modal_by_id(st, "dup").modal.title to be "second"
+  let st2 = ov.push_modal(ov.push_modal(ov.new_state({}), m1), m2)
+  expect ov.modal_count(st2) to be 1
+  expect ov.top_modal(st2).rect.x to be 2
+  let closed = ov.close_modal(st2, "dup")
+  expect ov.modal_count(closed) to be 0
+
+  let d = ov.make_dialog("dlg", {x: 0, y: 0, width: 40, height: 10}, {
+    actions: [
+      {id: "go", label: "One"},
+      {id: "go", label: "Two"},
+      {id: "x", label: "X", disabled: yes},
+      {id: "x", label: "X2"}
+    ]
+  })
+  expect (length of d.actions) to be 2
+  expect d.actions[0].label to be "One"
+  expect d.actions[1].label to be "X"
+  expect d.focus_ids to be ["go"]
+  let buttons = ov.modal_buttons(d)
+  let focused = 0
+  let i = 0
+  while i < length of buttons
+    if buttons[i].focused == yes then
+      set focused to focused + 1
+    end
+    set i to i + 1
+  end
+  expect focused to be 1
+
+  let q = ov.sanitize_toast_queue({
+    items: [
+      {id: 1, message: "a", level: "info"},
+      {id: 2, message: "b", level: "info"}
+    ],
+    next_id: 1,
+    max_visible: 4,
+    default_duration_ms: 0,
+    now_ms: 0
+  })
+  expect q.next_id to be 3
+  let q2 = ov.enqueue_toast(q, "c", "info", {})
+  expect q2.items[2].id to be 3
+  let wrapped = ov.sanitize_toast_queue({
+    items: [{id: 1, message: "keep", level: "info"}],
+    next_id: 1000000001,
+    max_visible: 4,
+    default_duration_ms: 0,
+    now_ms: 0
+  })
+  expect (wrapped.next_id == 1) to be no
+  let wrapped2 = ov.enqueue_toast(wrapped, "fresh", "info", {})
+  expect (wrapped2.items[1].id == 1) to be no
+  expect ov.toast_count(wrapped2) to be 2
+  let deduped = ov.sanitize_toast_queue({items: [{id: 5, message: "x", level: "info"}, {id: 5, message: "y", level: "info"}], next_id: 6})
+  expect ov.toast_count(deduped) to be 1
+  let dismissed = ov.dismiss_toast(deduped, 5)
+  expect ov.toast_count(dismissed) to be 0
+end
+
+test "review regressions: rect outputs stay canonical and bounded"
+  import gui_overlay as ov
+  let expanded = ov.inset_rect_xy({x: 0, y: 0, width: 20, height: 20}, -2, -1)
+  expect expanded.x to be 0
+  expect expanded.y to be 0
+  expect expanded.width to be 20
+  expect expanded.height to be 20
+  expect (expanded.x + expanded.width <= 1000000) to be yes
+  expect (expanded.y + expanded.height <= 1000000) to be yes
+
+  let huge_neg = ov.inset_rect({x: 0, y: 0, width: 10, height: 10}, -1000005)
+  expect huge_neg.x to be 0
+  expect huge_neg.y to be 0
+  expect huge_neg.width to be 10
+  expect huge_neg.height to be 10
+  expect (huge_neg.x + huge_neg.width <= 1000000) to be yes
+  expect (huge_neg.y + huge_neg.height <= 1000000) to be yes
+
+  let u = ov.union_rect({x: -1000000, y: -1000000, width: 1000000, height: 1000000}, {x: 0, y: 0, width: 1000000, height: 1000000})
+  expect u.x to be -1000000
+  expect u.y to be -1000000
+  expect u.width to be 1000000
+  expect u.height to be 1000000
+  expect (u.x + u.width <= 1000000) to be yes
+  expect (u.y + u.height <= 1000000) to be yes
+
+  let off = ov.offset_rect({x: 999999, y: 999999, width: 10, height: 10}, 500, 500)
+  expect (off.x + off.width <= 1000000) to be yes
+  expect (off.y + off.height <= 1000000) to be yes
+end
+
+test "review regressions: width-aware text and disabled focus behavior"
+  import gui_overlay as ov
+  expect ov.text_width("🙂🙂") to be 4
+  expect ov.truncate_text("🙂🙂🙂", 3) to be "🙂"
+  expect ov.text_width("中文") to be 4
+  expect ov.truncate_text("中文ab", 3) to be "中"
+  expect ov.fit_text("中a", 4) to be "中a "
+  expect ov.text_width(ov.fit_text("🙂中", 5)) to be 5
+
+  let d = ov.make_dialog("dlg", {x: 0, y: 0, width: 30, height: 10}, {
+    actions: [
+      {id: "a", label: "A"},
+      {id: "b", label: "B", disabled: yes},
+      {id: "c", label: "C"}
+    ]
+  })
+  let st = ov.push_modal(ov.new_state({}), d)
+  expect d.focus_ids to be ["a", "c"]
+  expect ov.modal_focus_id(st) to be "a"
+  let st1 = ov.focus_next(st)
+  expect ov.modal_focus_id(st1) to be "c"
+  let st2 = ov.focus_next(st1)
+  expect ov.modal_focus_id(st2) to be "a"
+  let enter = ov.handle_modal_key(st1, "enter", {})
+  expect enter.handled to be yes
+  expect enter.action to be "c"
+
+  let only_disabled = ov.make_dialog("d2", {x: 0, y: 0, width: 20, height: 8}, {
+    actions: [{id: "x", label: "X", disabled: yes}]
+  })
+  let st3 = ov.push_modal(ov.new_state({}), only_disabled)
+  expect ov.modal_focus_id(st3) to be nothing
+  let enter2 = ov.handle_modal_key(st3, "enter", {})
+  expect enter2.handled to be yes
+  expect enter2.action to be nothing
+  expect enter2.closed_id to be nothing
+end
+
+test "review regressions: strict color validation and safe fallbacks"
+  import gui_overlay as ov
+  expect ov.is_hex_color("#abc") to be yes
+  expect ov.is_hex_color("#abcd") to be yes
+  expect ov.is_hex_color("#aabbcc") to be yes
+  expect ov.is_hex_color("#aabbccdd") to be yes
+  expect ov.is_hex_color("red") to be no
+  expect ov.is_hex_color("#12") to be no
+  expect ov.is_hex_color("#12345") to be no
+  expect ov.is_hex_color("#zzzzzz") to be no
+  expect ov.is_hex_color("#aabbcc\n") to be no
+  expect ov.color_or("bad", "#112233") to be "#112233"
+  expect ov.color_or("#00ff00", "#112233") to be "#00ff00"
+
+  let m = ov.make_modal("m", {x: 0, y: 0, width: 20, height: 8}, {
+    background: "url(javascript:1)",
+    border_color: "#12345",
+    text_color: "\u001b[31m",
+    title_color: "rgb(0,0,0)",
+    accent_color: "#00ff00"
+  })
+  expect m.background to be "#1b222c"
+  expect m.border_color to be "#4a5568"
+  expect m.text_color to be "#e6edf3"
+  expect m.title_color to be "#ffffff"
+  expect m.accent_color to be "#00ff00"
+
+  let p = ov.make_popover("p", {x: 0, y: 0, width: 2, height: 1}, "hi", {background: "bad", border_color: "bad", text_color: "bad", title_color: "bad", accent_color: "bad"})
+  expect p.background to be "#1b222c"
+  expect p.border_color to be "#4a5568"
+  expect p.text_color to be "#e6edf3"
+  expect p.title_color to be "#ffffff"
+  expect p.accent_color to be "#63b3ed"
+end

@@ -1,0 +1,3902 @@
+import text
+import bytes
+
+module gui_overlay
+  export is_finite_number
+  export sanitize_float
+  export sanitize_whole
+  export sanitize_rect
+  export make_rect
+  export rect_is_empty
+  export rect_contains
+  export rect_contains_point
+  export rect_intersects
+  export intersect_rects
+  export inset_rect
+  export inset_rect_xy
+  export offset_rect
+  export union_rect
+  export center_rect
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export make_action
+  export make_modal
+  export make_dialog
+  export sanitize_modal
+  export modal_buttons
+  export modal_action
+  export flatten_state_parts
+  export new_state
+  export sanitize_state
+  export push_modal
+  export pop_modal
+  export close_modal
+  export focus_modal
+  export focus_next
+  export focus_prev
+  export modal_by_id
+  export top_modal
+  export active_modal
+  export modal_count
+  export has_modal
+  export modal_focus_id
+  export handle_modal_key
+  export new_toast_queue
+  export make_toast
+  export sanitize_toast
+  export sanitize_toast_queue
+  export enqueue_toast
+  export enqueue_toast_record
+  export tick_toasts
+  export set_toast_paused
+  export dismiss_toast
+  export clear_toasts
+  export toast_count
+  export visible_toasts
+  export toast_progress
+  export layout_toasts
+  export make_popover
+  export sanitize_popover
+  export popover_rect
+  export place_popover
+  export layout_popover
+  export open_popover
+  export close_popover
+  export toggle_popover
+  export layout_popovers
+  export layout_overlays
+  export render_tui_lines
+  export render_tui
+  export render_rbos_fb
+  export fb_frame
+  export render_wasm
+  export wasm_frame
+  export wasm_commands
+
+  // ---------------------------------------------------------------------------
+  // Bounds and primitive normalization
+  // ---------------------------------------------------------------------------
+
+  to max_coord()
+    give 1000000
+  end
+
+  to max_extent()
+    give 1000000
+  end
+
+  to max_text_limit()
+    give 4096
+  end
+
+  to max_id_limit()
+    give 256
+  end
+
+  to max_modals()
+    give 64
+  end
+
+  to max_actions()
+    give 32
+  end
+
+  to max_focus_ids()
+    give 64
+  end
+
+  to max_toasts()
+    give 256
+  end
+
+  to max_visible_toasts()
+    give 32
+  end
+
+  to max_popovers()
+    give 32
+  end
+
+  to max_duration()
+    give 3600000
+  end
+
+  to max_time_value()
+    give 1000000000000
+  end
+
+  to max_z_value()
+    give 1000000
+  end
+
+  to max_tui_width()
+    give 160
+  end
+
+  to max_tui_height()
+    give 60
+  end
+
+  // ---------------------------------------------------------------------------
+  // UTF-8 codepoint and display-width primitives
+  // ---------------------------------------------------------------------------
+
+  to utf8_codepoints(value)
+    let uc_s = safe_text(value)
+    let uc_b = bytes.from_text(uc_s)
+    let uc_out = []
+    let uc_n = length of uc_b
+    let uc_i = 0
+    while uc_i < uc_n
+      let uc_b0 = uc_b[uc_i]
+      let uc_cp = 0
+      let uc_step = 1
+      if uc_b0 < 128 then
+        set uc_cp to uc_b0
+      else
+        if uc_b0 < 224 then
+          set uc_step to 2
+          if uc_i + 1 < uc_n then
+            set uc_cp to (uc_b0 - 192) * 64 + (uc_b[uc_i + 1] - 128)
+          else
+            set uc_cp to 65533
+          end
+        else
+          if uc_b0 < 240 then
+            set uc_step to 3
+            if uc_i + 2 < uc_n then
+              set uc_cp to (uc_b0 - 224) * 4096 + (uc_b[uc_i + 1] - 128) * 64 + (uc_b[uc_i + 2] - 128)
+            else
+              set uc_cp to 65533
+            end
+          else
+            set uc_step to 4
+            if uc_i + 3 < uc_n then
+              set uc_cp to (uc_b0 - 240) * 262144 + (uc_b[uc_i + 1] - 128) * 4096 + (uc_b[uc_i + 2] - 128) * 64 + (uc_b[uc_i + 3] - 128)
+            else
+              set uc_cp to 65533
+            end
+          end
+        end
+      end
+      set uc_out to push(uc_out, uc_cp)
+      set uc_i to uc_i + uc_step
+    end
+    give uc_out
+  end
+
+  to utf8_text(cp)
+    let ut_cp = floor(cp)
+    let ut_b = []
+    if ut_cp < 128 then
+      set ut_b to push(ut_b, ut_cp)
+    else
+      if ut_cp < 2048 then
+        set ut_b to push(ut_b, 192 + floor(ut_cp / 64))
+        set ut_b to push(ut_b, 128 + (ut_cp % 64))
+      else
+        if ut_cp < 65536 then
+          set ut_b to push(ut_b, 224 + floor(ut_cp / 4096))
+          set ut_b to push(ut_b, 128 + (floor(ut_cp / 64) % 64))
+          set ut_b to push(ut_b, 128 + (ut_cp % 64))
+        else
+          set ut_b to push(ut_b, 240 + floor(ut_cp / 262144))
+          set ut_b to push(ut_b, 128 + (floor(ut_cp / 4096) % 64))
+          set ut_b to push(ut_b, 128 + (floor(ut_cp / 64) % 64))
+          set ut_b to push(ut_b, 128 + (ut_cp % 64))
+        end
+      end
+    end
+    give bytes.text(ut_b)
+  end
+
+  to cp_is_control(cp)
+    if cp < 32 or (cp >= 127 and cp <= 159) then
+      give yes
+    end
+    give no
+  end
+
+  to cp_is_format_control(cp)
+    if cp == 847 or cp == 1807 or cp == 1564 or cp == 8203 or cp == 8206 or cp == 8207 then
+      give yes
+    end
+    if cp == 6158 or cp == 4447 or cp == 4448 or cp == 6068 or cp == 6069 then
+      give yes
+    end
+    if cp >= 8234 and cp <= 8238 then
+      give yes
+    end
+    if cp >= 8288 and cp <= 8303 then
+      give yes
+    end
+    if cp == 65279 or cp == 173 then
+      give yes
+    end
+    if cp >= 65529 and cp <= 65531 then
+      give yes
+    end
+    if cp >= 917504 and cp <= 917631 then
+      give yes
+    end
+    if cp >= 917760 and cp <= 917999 then
+      give yes
+    end
+    give no
+  end
+
+  to cp_is_wide(cp)
+    if cp >= 4352 and cp <= 4447 then
+      give yes
+    end
+    if cp >= 11904 and cp <= 42191 and cp != 12351 then
+      give yes
+    end
+    if cp >= 44032 and cp <= 55203 then
+      give yes
+    end
+    if cp >= 63744 and cp <= 64255 then
+      give yes
+    end
+    if cp >= 65072 and cp <= 65103 then
+      give yes
+    end
+    if cp >= 65280 and cp <= 65376 then
+      give yes
+    end
+    if cp >= 65504 and cp <= 65510 then
+      give yes
+    end
+    if cp >= 127744 and cp <= 128511 then
+      give yes
+    end
+    if cp >= 128512 and cp <= 128591 then
+      give yes
+    end
+    if cp >= 131072 and cp <= 262141 then
+      give yes
+    end
+    if cp >= 129280 and cp <= 129535 then
+      give yes
+    end
+    if cp >= 127744 and cp <= 129791 then
+      give yes
+    end
+    if cp == 9000 or cp == 9001 or cp == 8984 or cp == 8985 or cp == 9193 or cp == 9194 then
+      give yes
+    end
+    if cp >= 9195 and cp <= 9196 then
+      give yes
+    end
+    if cp == 9200 or cp == 9203 or cp == 9725 or cp == 9726 or cp == 9748 or cp == 9749 then
+      give yes
+    end
+    if cp >= 9800 and cp <= 9811 then
+      give yes
+    end
+    if cp >= 9855 and cp <= 9903 then
+      give yes
+    end
+    if cp >= 10024 and cp <= 10060 then
+      give yes
+    end
+    if cp >= 10062 and cp <= 10160 then
+      give yes
+    end
+    if cp == 10175 or cp == 11035 or cp == 11036 or cp == 11088 or cp == 11093 then
+      give yes
+    end
+    if cp >= 127280 and cp <= 127305 then
+      give yes
+    end
+    if cp >= 127344 and cp <= 127386 then
+      give yes
+    end
+    if cp >= 127489 and cp <= 127503 then
+      give yes
+    end
+    if cp >= 127504 and cp <= 127563 then
+      give yes
+    end
+    if cp >= 127568 and cp <= 127569 then
+      give yes
+    end
+    if cp >= 127744 and cp <= 128764 then
+      give yes
+    end
+    if cp >= 129008 and cp <= 129302 then
+      give yes
+    end
+    give no
+  end
+
+  to cp_is_zero_width(cp)
+    if cp == 0 then
+      give yes
+    end
+    if cp < 32 or (cp >= 127 and cp <= 159) then
+      give yes
+    end
+    if cp >= 768 and cp <= 879 then
+      give yes
+    end
+    if cp >= 1155 and cp <= 1161 then
+      give yes
+    end
+    if cp >= 1425 and cp <= 1469 then
+      give yes
+    end
+    if cp >= 1471 and cp <= 1474 then
+      give yes
+    end
+    if cp >= 1611 and cp <= 1647 then
+      give yes
+    end
+    if cp >= 8203 and cp <= 8207 then
+      give yes
+    end
+    if cp >= 8234 and cp <= 8238 then
+      give yes
+    end
+    if cp >= 8294 and cp <= 8303 then
+      give yes
+    end
+    if cp >= 65024 and cp <= 65039 then
+      give yes
+    end
+    if cp == 8419 then
+      give yes
+    end
+    if cp >= 65056 and cp <= 65071 then
+      give yes
+    end
+    if cp >= 917760 and cp <= 917999 then
+      give yes
+    end
+    if cp >= 127995 and cp <= 127999 then
+      give yes
+    end
+    if cp >= 917504 and cp <= 917631 then
+      give yes
+    end
+    give no
+  end
+
+  to grapheme_width(value)
+    let gw_s = safe_text(value)
+    if length of gw_s == 0 then
+      give 0
+    end
+    let gw_cps = utf8_codepoints(gw_s)
+    if length of gw_cps == 0 then
+      give 0
+    end
+    let gw_zwj = no
+    let gw_vs16 = no
+    let gw_keycap = no
+    let gw_regional = 0
+    let gw_visible = 0
+    let gw_width = 0
+    let gw_emojiish = no
+    let gw_i = 0
+    while gw_i < length of gw_cps
+      let gw_cp = gw_cps[gw_i]
+      if gw_cp == 8205 then
+        set gw_zwj to yes
+      end
+      if gw_cp == 65039 then
+        set gw_vs16 to yes
+      end
+      if gw_cp == 8419 then
+        set gw_keycap to yes
+      end
+      if gw_cp >= 127462 and gw_cp <= 127487 then
+        set gw_regional to gw_regional + 1
+      end
+      if cp_is_zero_width(gw_cp) == no then
+        set gw_visible to gw_visible + 1
+        if cp_is_wide(gw_cp) == yes then
+          set gw_emojiish to yes
+          if gw_width < 2 then
+            set gw_width to 2
+          end
+        else
+          if gw_cp >= 9731 and gw_cp <= 127460 then
+            set gw_emojiish to yes
+          end
+          if gw_cp >= 127744 and gw_cp <= 129783 then
+            set gw_emojiish to yes
+          end
+          if gw_width < 1 then
+            set gw_width to 1
+          end
+        end
+      end
+      set gw_i to gw_i + 1
+    end
+    if gw_width <= 0 then
+      give 0
+    end
+    if gw_regional >= 2 or gw_keycap == yes then
+      if gw_width < 2 then
+        set gw_width to 2
+      end
+    end
+    if gw_zwj == yes and (gw_visible >= 2 or gw_emojiish == yes) then
+      if gw_width < 2 then
+        set gw_width to 2
+      end
+    end
+    if gw_vs16 == yes and gw_emojiish == yes and gw_visible <= 2 then
+      if gw_width < 2 then
+        set gw_width to 2
+      end
+    end
+    if gw_width > 2 then
+      set gw_width to 2
+    end
+    give gw_width
+  end
+
+  to is_finite_number(value)
+    if not (is_number(value)) then
+      give no
+    end
+    if value != value then
+      give no
+    end
+    if value < 0 - 1e308 then
+      give no
+    end
+    if value > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to sanitize_float(value, fallback, least, most)
+    if not (is_finite_number(value)) then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give value
+  end
+
+  to sanitize_whole(value, fallback, least, most)
+    if not (is_finite_number(value)) then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give floor(value)
+  end
+
+  to canonical_rect(source_x, source_y, source_w, source_h)
+    let cr_x = sanitize_whole(source_x, 0, 0 - max_coord(), max_coord())
+    let cr_y = sanitize_whole(source_y, 0, 0 - max_coord(), max_coord())
+    let cr_w = sanitize_whole(source_w, 0, 0, max_extent())
+    let cr_h = sanitize_whole(source_h, 0, 0, max_extent())
+    if cr_x + cr_w > max_coord() then
+      set cr_w to max_coord() - cr_x
+    end
+    if cr_w < 0 then
+      set cr_w to 0
+    end
+    if cr_y + cr_h > max_coord() then
+      set cr_h to max_coord() - cr_y
+    end
+    if cr_h < 0 then
+      set cr_h to 0
+    end
+    give {x: cr_x, y: cr_y, width: cr_w, height: cr_h}
+  end
+
+  to sanitize_rect(source)
+    let r_src = source
+    let r_x = 0
+    let r_y = 0
+    let r_w = 0
+    let r_h = 0
+    if is_list(r_src) then
+      let r_len = length of r_src
+      if r_len >= 2 then
+        set r_x to r_src[0]
+        set r_y to r_src[1]
+      end
+      if r_len >= 4 then
+        set r_w to r_src[2]
+        set r_h to r_src[3]
+      end
+    else
+      if is_record(r_src) then
+        set r_x to r_src.x
+        set r_y to r_src.y
+        set r_w to r_src.width
+        set r_h to r_src.height
+      end
+    end
+    give canonical_rect(r_x, r_y, r_w, r_h)
+  end
+
+  to make_rect(source_x, source_y, source_w, source_h)
+    give sanitize_rect({x: source_x, y: source_y, width: source_w, height: source_h})
+  end
+
+  to rect_is_empty(source)
+    let re_r = sanitize_rect(source)
+    if re_r.width <= 0 or re_r.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  to rect_contains(rect, px, py)
+    if not (is_finite_number(px)) then
+      give no
+    end
+    if not (is_finite_number(py)) then
+      give no
+    end
+    let rc_r = sanitize_rect(rect)
+    if rc_r.width <= 0 or rc_r.height <= 0 then
+      give no
+    end
+    let rc_right = rc_r.x + rc_r.width
+    let rc_bottom = rc_r.y + rc_r.height
+    if px < rc_r.x then
+      give no
+    end
+    if py < rc_r.y then
+      give no
+    end
+    if px >= rc_right then
+      give no
+    end
+    if py >= rc_bottom then
+      give no
+    end
+    give yes
+  end
+
+  to rect_contains_point(rect, point)
+    if is_record(point) then
+      give rect_contains(rect, point.x, point.y)
+    end
+    if is_list(point) then
+      if length of point >= 2 then
+        give rect_contains(rect, point[0], point[1])
+      end
+    end
+    give no
+  end
+
+  to rect_intersects(rect_a, rect_b)
+    let ri_a = sanitize_rect(rect_a)
+    let ri_b = sanitize_rect(rect_b)
+    if ri_a.width <= 0 or ri_a.height <= 0 then
+      give no
+    end
+    if ri_b.width <= 0 or ri_b.height <= 0 then
+      give no
+    end
+    if ri_a.x + ri_a.width <= ri_b.x then
+      give no
+    end
+    if ri_b.x + ri_b.width <= ri_a.x then
+      give no
+    end
+    if ri_a.y + ri_a.height <= ri_b.y then
+      give no
+    end
+    if ri_b.y + ri_b.height <= ri_a.y then
+      give no
+    end
+    give yes
+  end
+
+  to intersect_rects(rect_a, rect_b)
+    let ir_a = sanitize_rect(rect_a)
+    let ir_b = sanitize_rect(rect_b)
+    if ir_a.width <= 0 or ir_a.height <= 0 then
+      give canonical_rect(ir_a.x, ir_a.y, 0, 0)
+    end
+    if ir_b.width <= 0 or ir_b.height <= 0 then
+      give canonical_rect(ir_b.x, ir_b.y, 0, 0)
+    end
+    let ir_left = ir_a.x
+    if ir_b.x > ir_left then
+      set ir_left to ir_b.x
+    end
+    let ir_top = ir_a.y
+    if ir_b.y > ir_top then
+      set ir_top to ir_b.y
+    end
+    let ir_right = ir_a.x + ir_a.width
+    if ir_b.x + ir_b.width < ir_right then
+      set ir_right to ir_b.x + ir_b.width
+    end
+    let ir_bottom = ir_a.y + ir_a.height
+    if ir_b.y + ir_b.height < ir_bottom then
+      set ir_bottom to ir_b.y + ir_b.height
+    end
+    let ir_w = ir_right - ir_left
+    if ir_w < 0 then
+      set ir_w to 0
+    end
+    let ir_h = ir_bottom - ir_top
+    if ir_h < 0 then
+      set ir_h to 0
+    end
+    if ir_w == 0 or ir_h == 0 then
+      give canonical_rect(ir_left, ir_top, 0, 0)
+    end
+    give canonical_rect(ir_left, ir_top, ir_w, ir_h)
+  end
+
+  to inset_rect(rect, amount)
+    let in_r = sanitize_rect(rect)
+    let in_a = sanitize_whole(amount, 0, 0, max_extent())
+    let in_w = in_r.width - in_a * 2
+    if in_w < 0 then
+      set in_w to 0
+    end
+    let in_h = in_r.height - in_a * 2
+    if in_h < 0 then
+      set in_h to 0
+    end
+    give canonical_rect(in_r.x + in_a, in_r.y + in_a, in_w, in_h)
+  end
+
+  to inset_rect_xy(rect, amount_x, amount_y)
+    let ix_r = sanitize_rect(rect)
+    let ix_dx = sanitize_whole(amount_x, 0, 0, max_extent())
+    let ix_dy = sanitize_whole(amount_y, 0, 0, max_extent())
+    let ix_w = ix_r.width - ix_dx * 2
+    if ix_w < 0 then
+      set ix_w to 0
+    end
+    let ix_h = ix_r.height - ix_dy * 2
+    if ix_h < 0 then
+      set ix_h to 0
+    end
+    give canonical_rect(ix_r.x + ix_dx, ix_r.y + ix_dy, ix_w, ix_h)
+  end
+
+  to offset_rect(rect, delta_x, delta_y)
+    let of_r = sanitize_rect(rect)
+    let of_dx = sanitize_whole(delta_x, 0, 0 - max_coord(), max_coord())
+    let of_dy = sanitize_whole(delta_y, 0, 0 - max_coord(), max_coord())
+    give canonical_rect(of_r.x + of_dx, of_r.y + of_dy, of_r.width, of_r.height)
+  end
+
+  to union_rect(rect_a, rect_b)
+    let ur_a = sanitize_rect(rect_a)
+    let ur_b = sanitize_rect(rect_b)
+    if ur_a.width <= 0 or ur_a.height <= 0 then
+      if ur_b.width <= 0 or ur_b.height <= 0 then
+        give canonical_rect(0, 0, 0, 0)
+      end
+      give canonical_rect(ur_b.x, ur_b.y, ur_b.width, ur_b.height)
+    end
+    if ur_b.width <= 0 or ur_b.height <= 0 then
+      give canonical_rect(ur_a.x, ur_a.y, ur_a.width, ur_a.height)
+    end
+    let ur_left = ur_a.x
+    if ur_b.x < ur_left then
+      set ur_left to ur_b.x
+    end
+    let ur_top = ur_a.y
+    if ur_b.y < ur_top then
+      set ur_top to ur_b.y
+    end
+    let ur_right = ur_a.x + ur_a.width
+    if ur_b.x + ur_b.width > ur_right then
+      set ur_right to ur_b.x + ur_b.width
+    end
+    let ur_bottom = ur_a.y + ur_a.height
+    if ur_b.y + ur_b.height > ur_bottom then
+      set ur_bottom to ur_b.y + ur_b.height
+    end
+    give canonical_rect(ur_left, ur_top, ur_right - ur_left, ur_bottom - ur_top)
+  end
+
+  to center_rect(width, height, viewport)
+    let cr_vp = sanitize_rect(viewport)
+    let cr_w = sanitize_whole(width, 0, 0, max_extent())
+    let cr_h = sanitize_whole(height, 0, 0, max_extent())
+    if cr_w > cr_vp.width then
+      set cr_w to cr_vp.width
+    end
+    if cr_h > cr_vp.height then
+      set cr_h to cr_vp.height
+    end
+    let cr_x = cr_vp.x
+    if cr_w < cr_vp.width then
+      set cr_x to cr_vp.x + floor((cr_vp.width - cr_w) / 2)
+    end
+    let cr_y = cr_vp.y
+    if cr_h < cr_vp.height then
+      set cr_y to cr_vp.y + floor((cr_vp.height - cr_h) / 2)
+    end
+    give canonical_rect(cr_x, cr_y, cr_w, cr_h)
+  end
+
+  // ---------------------------------------------------------------------------
+  // UTF-8-safe grapheme text helpers
+  // ---------------------------------------------------------------------------
+
+  to safe_text(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give value
+    end
+    if is_number(value) then
+      give to_text(value)
+    end
+    if is_list(value) then
+      give to_text(value)
+    end
+    if is_record(value) then
+      give to_text(value)
+    end
+    let st_kind = type_of(value)
+    if st_kind == "yes/no" then
+      give to_text(value)
+    end
+    give ""
+  end
+
+  to sanitize_line(value)
+    let sl_s = safe_text(value)
+    let sl_cap_cp = max_text_limit() * 8
+    if length of sl_s > sl_cap_cp then
+      set sl_s to text.slice(sl_s, 0, sl_cap_cp)
+    end
+    let sl_gs = text.graphemes(sl_s)
+    let sl_out = ""
+    let sl_count = 0
+    let sl_out_cps = 0
+    let sl_full = no
+    let sl_esc = 0
+    let sl_i = 0
+    while sl_i < length of sl_gs and sl_count < max_text_limit() and sl_full == no
+      let sl_g = sl_gs[sl_i]
+      let sl_cps = utf8_codepoints(sl_g)
+      let sl_clean = ""
+      let sl_clean_n = 0
+      let sl_ws = no
+      let sl_changed = no
+      let sl_cj = 0
+      while sl_cj < length of sl_cps
+        let sl_cp = sl_cps[sl_cj]
+        let sl_consume = no
+        if sl_esc == 1 then
+          set sl_consume to yes
+          set sl_changed to yes
+          if sl_cp == 91 then
+            set sl_esc to 2
+          else
+            if sl_cp == 93 then
+              set sl_esc to 3
+            else
+              if sl_cp == 80 or sl_cp == 88 or sl_cp == 94 or sl_cp == 95 then
+                set sl_esc to 5
+              else
+                if sl_cp == 27 then
+                  set sl_esc to 1
+                else
+                  if sl_cp >= 32 and sl_cp <= 47 then
+                    set sl_esc to 7
+                  else
+                    set sl_esc to 0
+                  end
+                end
+              end
+            end
+          end
+        else
+          if sl_esc == 2 then
+            set sl_consume to yes
+            set sl_changed to yes
+            if sl_cp >= 64 and sl_cp <= 126 then
+              set sl_esc to 0
+            end
+          else
+            if sl_esc == 3 then
+              set sl_consume to yes
+              set sl_changed to yes
+              if sl_cp == 7 or sl_cp == 156 then
+                set sl_esc to 0
+              else
+                if sl_cp == 27 then
+                  set sl_esc to 4
+                end
+              end
+            else
+              if sl_esc == 4 then
+                set sl_consume to yes
+                set sl_changed to yes
+                if sl_cp == 92 then
+                  set sl_esc to 0
+                else
+                  set sl_esc to 3
+                end
+              else
+                if sl_esc == 5 then
+                  set sl_consume to yes
+                  set sl_changed to yes
+                  if sl_cp == 7 or sl_cp == 156 then
+                    set sl_esc to 0
+                  else
+                    if sl_cp == 27 then
+                      set sl_esc to 6
+                    end
+                  end
+                else
+                  if sl_esc == 6 then
+                    set sl_consume to yes
+                    set sl_changed to yes
+                    if sl_cp == 92 then
+                      set sl_esc to 0
+                    else
+                      set sl_esc to 5
+                    end
+                  else
+                    if sl_esc == 7 then
+                      set sl_consume to yes
+                      set sl_changed to yes
+                      if sl_cp == 27 then
+                        set sl_esc to 1
+                      else
+                        if sl_cp >= 48 and sl_cp <= 126 then
+                          set sl_esc to 0
+                        else
+                          if sl_cp < 32 or sl_cp > 126 then
+                            set sl_esc to 0
+                          end
+                        end
+                      end
+                    else
+                      if sl_cp == 144 or sl_cp == 152 or sl_cp == 158 or sl_cp == 159 then
+                        set sl_consume to yes
+                        set sl_changed to yes
+                        set sl_esc to 5
+                      else
+                        if sl_cp == 27 then
+                          set sl_consume to yes
+                          set sl_changed to yes
+                          set sl_esc to 1
+                        else
+                          if sl_cp == 155 then
+                            set sl_consume to yes
+                            set sl_changed to yes
+                            set sl_esc to 2
+                          else
+                            if sl_cp == 157 then
+                              set sl_consume to yes
+                              set sl_changed to yes
+                              set sl_esc to 3
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+        if sl_consume == no then
+          if sl_cp == 9 or sl_cp == 10 or sl_cp == 11 or sl_cp == 12 or sl_cp == 13 then
+            set sl_ws to yes
+            set sl_changed to yes
+          else
+            if sl_cp == 8232 or sl_cp == 8233 then
+              set sl_ws to yes
+              set sl_changed to yes
+            else
+              if cp_is_control(sl_cp) then
+                set sl_changed to yes
+              else
+                if cp_is_format_control(sl_cp) then
+                  set sl_changed to yes
+                else
+                  set sl_clean to sl_clean + utf8_text(sl_cp)
+                  set sl_clean_n to sl_clean_n + 1
+                end
+              end
+            end
+          end
+        end
+        set sl_cj to sl_cj + 1
+      end
+      let sl_piece = sl_g
+      let sl_piece_n = length of sl_cps
+      if sl_changed == yes then
+        if sl_ws == yes then
+          if length of sl_clean == 0 then
+            set sl_piece to " "
+            set sl_piece_n to 1
+          else
+            set sl_piece to sl_clean + " "
+            set sl_piece_n to sl_clean_n + 1
+          end
+        else
+          set sl_piece to sl_clean
+          set sl_piece_n to sl_clean_n
+        end
+      end
+      if sl_piece != "" then
+        if sl_out_cps + sl_piece_n <= max_text_limit() then
+          set sl_out to sl_out + sl_piece
+          set sl_out_cps to sl_out_cps + sl_piece_n
+          set sl_count to sl_count + 1
+        else
+          set sl_full to yes
+        end
+      end
+      set sl_i to sl_i + 1
+    end
+    give sl_out
+  end
+
+  to spaces(count)
+    let sp_n = sanitize_whole(count, 0, 0, max_text_limit())
+    let sp_out = ""
+    let sp_i = 0
+    while sp_i < sp_n
+      set sp_out to sp_out + " "
+      set sp_i to sp_i + 1
+    end
+    give sp_out
+  end
+
+  to repeat_char(ch, count)
+    let rc_ch = sanitize_line(safe_text(ch))
+    let rc_clusters = text.graphemes(rc_ch)
+    if length of rc_clusters == 0 then
+      set rc_clusters to [" "]
+    end
+    let rc_n = sanitize_whole(count, 0, 0, max_text_limit())
+    let rc_out = ""
+    let rc_i = 0
+    while rc_i < rc_n
+      set rc_out to rc_out + rc_clusters[0]
+      set rc_i to rc_i + 1
+    end
+    give rc_out
+  end
+
+  to text_width(value)
+    let tw_s = sanitize_line(value)
+    let tw_clusters = text.graphemes(tw_s)
+    let tw_total = 0
+    let tw_i = 0
+    while tw_i < length of tw_clusters
+      set tw_total to tw_total + grapheme_width(tw_clusters[tw_i])
+      set tw_i to tw_i + 1
+    end
+    give tw_total
+  end
+
+  to truncate_text(value, width)
+    let tt_w = sanitize_whole(width, 0, 0, max_text_limit())
+    if tt_w == 0 then
+      give ""
+    end
+    let tt_s = sanitize_line(value)
+    let tt_clusters = text.graphemes(tt_s)
+    let tt_out = ""
+    let tt_used = 0
+    let tt_i = 0
+    let tt_done = no
+    while tt_i < length of tt_clusters and tt_done == no
+      let tt_cw = grapheme_width(tt_clusters[tt_i])
+      if tt_cw <= 0 then
+        if tt_used < tt_w then
+          set tt_out to tt_out + tt_clusters[tt_i]
+        end
+      else
+        if tt_used + tt_cw > tt_w then
+          set tt_done to yes
+        else
+          set tt_out to tt_out + tt_clusters[tt_i]
+          set tt_used to tt_used + tt_cw
+        end
+      end
+      set tt_i to tt_i + 1
+    end
+    give tt_out
+  end
+
+  to fit_text(value, width)
+    let ft_w = sanitize_whole(width, 0, 0, max_text_limit())
+    if ft_w == 0 then
+      give ""
+    end
+    let ft_body = truncate_text(value, ft_w)
+    let ft_used = text_width(ft_body)
+    let ft_pad = ft_w - ft_used
+    if ft_pad > 0 then
+      give ft_body + spaces(ft_pad)
+    end
+    give ft_body
+  end
+
+  to is_hex_color(value)
+    if not (is_text(value)) then
+      give no
+    end
+    let ih_len = length of value
+    if ih_len != 4 and ih_len != 5 and ih_len != 7 and ih_len != 9 then
+      give no
+    end
+    let ih_cps = utf8_codepoints(value)
+    if length of ih_cps != ih_len then
+      give no
+    end
+    if ih_cps[0] != 35 then
+      give no
+    end
+    let ih_i = 1
+    while ih_i < ih_len
+      let ih_cp = ih_cps[ih_i]
+      let ih_ok = no
+      if ih_cp >= 48 and ih_cp <= 57 then
+        set ih_ok to yes
+      end
+      if ih_cp >= 65 and ih_cp <= 70 then
+        set ih_ok to yes
+      end
+      if ih_cp >= 97 and ih_cp <= 102 then
+        set ih_ok to yes
+      end
+      if ih_ok == no then
+        give no
+      end
+      set ih_i to ih_i + 1
+    end
+    give yes
+  end
+
+  to color_or(value, fallback)
+    if is_hex_color(value) == yes then
+      give value
+    end
+    give fallback
+  end
+
+  to cps_slice_preserve(value, max_cps)
+    let csp_s = safe_text(value)
+    let csp_n = sanitize_whole(max_cps, 0, 0, max_text_limit())
+    if csp_n <= 0 then
+      give ""
+    end
+    let csp_gs = text.graphemes(csp_s)
+    let csp_out = ""
+    let csp_used = 0
+    let csp_done = no
+    let csp_i = 0
+    while csp_i < length of csp_gs and csp_done == no
+      let csp_g = csp_gs[csp_i]
+      let csp_gcps = length of utf8_codepoints(csp_g)
+      if csp_used + csp_gcps <= csp_n then
+        set csp_out to csp_out + csp_g
+        set csp_used to csp_used + csp_gcps
+      else
+        set csp_done to yes
+      end
+      set csp_i to csp_i + 1
+    end
+    give csp_out
+  end
+
+  to id_text(value, fallback)
+    if is_text(value) then
+      let it_s = cps_slice_preserve(truncate_text(value, max_id_limit()), max_id_limit())
+      if text.grapheme_count(it_s) > 0 then
+        give it_s
+      end
+    end
+    if is_number(value) then
+      let it_n = cps_slice_preserve(truncate_text(to_text(value), max_id_limit()), max_id_limit())
+      if text.grapheme_count(it_n) > 0 then
+        give it_n
+      end
+    end
+    give fallback
+  end
+
+  to sanitize_side(value, fallback)
+    if is_text(value) then
+      if value == "top" or value == "bottom" or value == "left" or value == "right" then
+        give value
+      end
+    end
+    give fallback
+  end
+
+  to opposite_side(side)
+    if side == "top" then
+      give "bottom"
+    end
+    if side == "bottom" then
+      give "top"
+    end
+    if side == "left" then
+      give "right"
+    end
+    give "left"
+  end
+
+  to sanitize_align(value, fallback)
+    if is_text(value) then
+      if value == "start" or value == "center" or value == "end" then
+        give value
+      end
+    end
+    give fallback
+  end
+
+  // ---------------------------------------------------------------------------
+  // Modal and dialog descriptors
+  // ---------------------------------------------------------------------------
+
+  to make_action(action_id, label, options)
+    let ma_opts = options
+    if not (is_record(ma_opts)) then
+      set ma_opts to {}
+    end
+    let ma_id = id_text(action_id, "action")
+    let ma_label = sanitize_line(safe_text(label))
+    if text.grapheme_count(ma_label) == 0 then
+      set ma_label to ma_id
+    end
+    let ma_disabled = no
+    if ma_opts.disabled == yes then
+      set ma_disabled to yes
+    end
+    let ma_primary = no
+    if ma_opts.primary == yes then
+      set ma_primary to yes
+    end
+    let ma_value = ma_opts.value
+    give {id: ma_id, label: ma_label, disabled: ma_disabled, primary: ma_primary, value: ma_value}
+  end
+
+  to list_has_text(items, needle)
+    let lht_i = 0
+    while lht_i < length of items
+      if items[lht_i] == needle then
+        give yes
+      end
+      set lht_i to lht_i + 1
+    end
+    give no
+  end
+
+  to action_is_disabled(actions, action_id)
+    if not (is_list(actions)) then
+      give no
+    end
+    let aid_i = 0
+    while aid_i < length of actions
+      if actions[aid_i].id == action_id then
+        if actions[aid_i].disabled == yes then
+          give yes
+        end
+        give no
+      end
+      set aid_i to aid_i + 1
+    end
+    give no
+  end
+
+  to action_is_focusable(actions, action_id)
+    if not (is_list(actions)) then
+      give no
+    end
+    let aif_i = 0
+    while aif_i < length of actions
+      if actions[aif_i].id == action_id then
+        if actions[aif_i].disabled != yes then
+          give yes
+        end
+        give no
+      end
+      set aif_i to aif_i + 1
+    end
+    give no
+  end
+
+  to make_action_list(actions, default_dialog)
+    let mal_out = []
+    let mal_seen = []
+    if is_list(actions) then
+      let mal_i = 0
+      while mal_i < (length of actions) and mal_i < max_actions()
+        let mal_item = actions[mal_i]
+        let mal_id = "action"
+        let mal_action = nothing
+        if is_record(mal_item) then
+          set mal_id to id_text(mal_item.id, "action" + to_text(mal_i))
+          set mal_action to make_action(mal_id, mal_item.label, {disabled: mal_item.disabled, primary: mal_item.primary, value: mal_item.value})
+        else
+          set mal_id to id_text(mal_item, "action" + to_text(mal_i))
+          set mal_action to make_action(mal_id, mal_id, {})
+        end
+        if list_has_text(mal_seen, mal_id) == no then
+          set mal_seen to push(mal_seen, mal_id)
+          set mal_out to push(mal_out, mal_action)
+        end
+        set mal_i to mal_i + 1
+      end
+    else
+      if default_dialog == yes and actions is nothing then
+        set mal_out to push(mal_out, make_action("ok", "OK", {primary: yes}))
+      end
+    end
+    give mal_out
+  end
+
+  to focus_ids_from_actions(actions)
+    let fia_out = []
+    let fia_i = 0
+    while fia_i < (length of actions) and fia_i < max_focus_ids()
+      if actions[fia_i].disabled != yes then
+        set fia_out to push(fia_out, actions[fia_i].id)
+      end
+      set fia_i to fia_i + 1
+    end
+    give fia_out
+  end
+
+  to sanitize_focus_ids(source, fallback)
+    if not (is_list(source)) then
+      give fallback
+    end
+    let sf_out = []
+    let sf_i = 0
+    while sf_i < (length of source) and sf_i < max_focus_ids()
+      let sf_id = id_text(source[sf_i], "")
+      if text.grapheme_count(sf_id) > 0 then
+        if list_has_text(sf_out, sf_id) == no then
+          set sf_out to push(sf_out, sf_id)
+        end
+      end
+      set sf_i to sf_i + 1
+    end
+    give sf_out
+  end
+
+  to build_modal(kind, modal_id, rect, options)
+    let bm_opts = options
+    if not (is_record(bm_opts)) then
+      set bm_opts to {}
+    end
+    let bm_kind = "modal"
+    if kind == "dialog" then
+      set bm_kind to "dialog"
+    end
+    let bm_id = id_text(modal_id, bm_kind)
+    let bm_rect = sanitize_rect(rect)
+    let bm_dismissible = yes
+    if bm_opts.dismissible == no then
+      set bm_dismissible to no
+    end
+    let bm_backdrop = yes
+    if bm_opts.backdrop == no then
+      set bm_backdrop to no
+    end
+    let bm_close = yes
+    if bm_opts.close_on_action == no then
+      set bm_close to no
+    end
+    let bm_actions = make_action_list(bm_opts.actions, bm_kind == "dialog")
+    let bm_default_focus = []
+    if bm_kind == "dialog" then
+      set bm_default_focus to focus_ids_from_actions(bm_actions)
+    end
+    let bm_focus_raw = sanitize_focus_ids(bm_opts.focus_ids, bm_default_focus)
+    let bm_focus = []
+    let bm_has_actions = length of bm_actions > 0
+    let bm_fi = 0
+    while bm_fi < length of bm_focus_raw
+      let bm_fid = bm_focus_raw[bm_fi]
+      if bm_has_actions == yes then
+        if action_is_focusable(bm_actions, bm_fid) == yes then
+          set bm_focus to push(bm_focus, bm_fid)
+        end
+      else
+        if action_is_disabled(bm_actions, bm_fid) == no then
+          set bm_focus to push(bm_focus, bm_fid)
+        end
+      end
+      set bm_fi to bm_fi + 1
+    end
+    let bm_focus_count = length of bm_focus
+    let bm_focus_index = 0
+    if bm_focus_count > 0 then
+      set bm_focus_index to sanitize_whole(bm_opts.focus_index, 0, 0, bm_focus_count - 1)
+    end
+    give {
+      id: bm_id,
+      kind: bm_kind,
+      rect: bm_rect,
+      title: sanitize_line(safe_text(bm_opts.title)),
+      body: sanitize_line(safe_text(bm_opts.body)),
+      dismissible: bm_dismissible,
+      backdrop: bm_backdrop,
+      backdrop_color: color_or(bm_opts.backdrop_color, "#00000066"),
+      background: color_or(bm_opts.background, "#1b222c"),
+      border_color: color_or(bm_opts.border_color, "#4a5568"),
+      text_color: color_or(bm_opts.text_color, "#e6edf3"),
+      title_color: color_or(bm_opts.title_color, "#ffffff"),
+      accent_color: color_or(bm_opts.accent_color, "#2b6cb0"),
+      padding: sanitize_whole(bm_opts.padding, 2, 0, 64),
+      border: sanitize_whole(bm_opts.border, 1, 0, 8),
+      focus_ids: bm_focus,
+      focus_index: bm_focus_index,
+      actions: bm_actions,
+      close_on_action: bm_close,
+      z: sanitize_whole(bm_opts.z, 0, 0, max_z_value())
+    }
+  end
+
+  to make_modal(modal_id, rect, options)
+    give build_modal("modal", modal_id, rect, options)
+  end
+
+  to make_dialog(modal_id, rect, options)
+    give build_modal("dialog", modal_id, rect, options)
+  end
+
+  to sanitize_modal(raw)
+    if not (is_record(raw)) then
+      give make_modal("modal", {}, {})
+    end
+    let sm_opts = {
+      title: raw.title,
+      body: raw.body,
+      dismissible: raw.dismissible,
+      backdrop: raw.backdrop,
+      backdrop_color: raw.backdrop_color,
+      background: raw.background,
+      border_color: raw.border_color,
+      text_color: raw.text_color,
+      title_color: raw.title_color,
+      accent_color: raw.accent_color,
+      padding: raw.padding,
+      border: raw.border,
+      focus_ids: raw.focus_ids,
+      focus_index: raw.focus_index,
+      actions: raw.actions,
+      close_on_action: raw.close_on_action,
+      z: raw.z
+    }
+    give build_modal(raw.kind, raw.id, raw.rect, sm_opts)
+  end
+
+  to modal_action(modal, action_id)
+    let act_m = sanitize_modal(modal)
+    let act_id = id_text(action_id, "")
+    let act_i = 0
+    while act_i < length of act_m.actions
+      if act_m.actions[act_i].id == act_id then
+        give {found: yes, action: act_m.actions[act_i]}
+      end
+      set act_i to act_i + 1
+    end
+    give {found: no, action: nothing}
+  end
+
+  to modal_buttons(modal)
+    let mb_m = sanitize_modal(modal)
+    let mb_out = []
+    let mb_n = length of mb_m.actions
+    if mb_n == 0 then
+      give mb_out
+    end
+    let mb_r = mb_m.rect
+    if mb_r.width <= 0 or mb_r.height <= 0 then
+      give mb_out
+    end
+    let mb_pad = mb_m.padding + mb_m.border
+    let mb_inner_x = mb_r.x + mb_pad
+    let mb_inner_y = mb_r.y + mb_pad
+    let mb_inner_w = mb_r.width - mb_pad * 2
+    let mb_inner_h = mb_r.height - mb_pad * 2
+    if mb_inner_w <= 0 or mb_inner_h <= 0 then
+      give mb_out
+    end
+    let mb_bh = 3
+    if mb_inner_h < 5 then
+      set mb_bh to 1
+    end
+    if mb_bh > mb_inner_h then
+      set mb_bh to mb_inner_h
+    end
+    if mb_bh <= 0 then
+      give mb_out
+    end
+    let mb_gap = 1
+    let mb_share = floor((mb_inner_w - mb_gap * (mb_n - 1)) / mb_n)
+    if mb_share < 1 then
+      set mb_gap to 0
+      set mb_share to floor(mb_inner_w / mb_n)
+    end
+    if mb_share < 1 then
+      set mb_share to 1
+    end
+    if mb_share > 16 then
+      set mb_share to 16
+    end
+    let mb_total = mb_share * mb_n + mb_gap * (mb_n - 1)
+    let mb_start_x = mb_inner_x
+    if mb_total < mb_inner_w then
+      set mb_start_x to mb_inner_x + floor((mb_inner_w - mb_total) / 2)
+    end
+    let mb_y = mb_r.y + mb_r.height - mb_m.padding - mb_m.border - mb_bh
+    if mb_y < mb_inner_y then
+      set mb_y to mb_inner_y
+    end
+    let mb_focus = nothing
+    if length of mb_m.focus_ids > 0 then
+      let mb_fi = mb_m.focus_index
+      if mb_fi >= length of mb_m.focus_ids then
+        set mb_fi to 0
+      end
+      set mb_focus to mb_m.focus_ids[mb_fi]
+    end
+    let mb_inner_rect = canonical_rect(mb_inner_x, mb_inner_y, mb_inner_w, mb_inner_h)
+    let mb_i = 0
+    while mb_i < mb_n
+      let mb_ax = mb_start_x + mb_i * (mb_share + mb_gap)
+      if mb_ax >= mb_inner_x + mb_inner_w then
+        set mb_i to mb_n
+      else
+        let mb_bw = mb_share
+        if mb_ax + mb_bw > mb_inner_x + mb_inner_w then
+          set mb_bw to mb_inner_x + mb_inner_w - mb_ax
+        end
+        let mb_btn_rect = intersect_rects(canonical_rect(mb_ax, mb_y, mb_bw, mb_bh), mb_inner_rect)
+        if mb_btn_rect.width > 0 and mb_btn_rect.height > 0 then
+          let mb_focused = no
+          if mb_m.actions[mb_i].id == mb_focus then
+            if mb_m.actions[mb_i].disabled == no then
+              set mb_focused to yes
+            end
+          end
+          set mb_out to push(mb_out, {
+            action: mb_m.actions[mb_i],
+            label: mb_m.actions[mb_i].label,
+            x: mb_btn_rect.x,
+            y: mb_btn_rect.y,
+            width: mb_btn_rect.width,
+            height: mb_btn_rect.height,
+            focused: mb_focused,
+            disabled: mb_m.actions[mb_i].disabled,
+            primary: mb_m.actions[mb_i].primary
+          })
+        end
+        set mb_i to mb_i + 1
+      end
+    end
+    give mb_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Toast queue
+  // ---------------------------------------------------------------------------
+
+  to sanitize_level(value)
+    if is_text(value) then
+      if value == "success" or value == "warning" or value == "error" then
+        give value
+      end
+      if value == "warn" then
+        give "warning"
+      end
+      if value == "err" or value == "danger" then
+        give "error"
+      end
+      if value == "info" then
+        give "info"
+      end
+    end
+    give "info"
+  end
+
+  to queue_record(items, next_id, max_visible, default_duration_ms, now_ms, paused)
+    let qr_limit = max_time_value()
+    give {
+      items: items,
+      next_id: sanitize_whole(next_id, 1, 1, 1000000000),
+      max_visible: sanitize_whole(max_visible, 4, 1, max_visible_toasts()),
+      default_duration_ms: sanitize_whole(default_duration_ms, 4000, 0, max_duration()),
+      now_ms: sanitize_whole(now_ms, 0, 0, qr_limit),
+      paused: paused
+    }
+  end
+
+  to make_toast(message, level, options)
+    let mt_opts = options
+    if not (is_record(mt_opts)) then
+      set mt_opts to {}
+    end
+    let mt_duration = -1
+    if not (mt_opts.duration_ms is nothing) then
+      set mt_duration to sanitize_whole(mt_opts.duration_ms, -1, -1, max_duration())
+    end
+    let mt_z = nothing
+    if not (mt_opts.z is nothing) then
+      if is_finite_number(mt_opts.z) then
+        set mt_z to sanitize_whole(mt_opts.z, 0, 0, max_z_value())
+      end
+    end
+    give {
+      id: sanitize_whole(mt_opts.id, 0, 0, 1000000000),
+      message: sanitize_line(safe_text(message)),
+      level: sanitize_level(level),
+      duration_ms: mt_duration,
+      created_ms: sanitize_whole(mt_opts.created_ms, 0, 0, max_time_value()),
+      expires_ms: sanitize_whole(mt_opts.expires_ms, 0, 0, max_time_value()),
+      dismissible: mt_opts.dismissible != no,
+      action_id: id_text(mt_opts.action_id, ""),
+      action_label: sanitize_line(safe_text(mt_opts.action_label)),
+      z: mt_z
+    }
+  end
+
+  to sanitize_toast(raw)
+    if not (is_record(raw)) then
+      give make_toast("", "info", {})
+    end
+    give make_toast(raw.message, raw.level, {
+      id: raw.id,
+      duration_ms: raw.duration_ms,
+      created_ms: raw.created_ms,
+      expires_ms: raw.expires_ms,
+      dismissible: raw.dismissible,
+      action_id: raw.action_id,
+      action_label: raw.action_label,
+      z: raw.z
+    })
+  end
+
+  to new_toast_queue(options)
+    let ntq_opts = options
+    if not (is_record(ntq_opts)) then
+      set ntq_opts to {}
+    end
+    let ntq_paused = no
+    if ntq_opts.paused == yes then
+      set ntq_paused to yes
+    end
+    let ntq_dur = ntq_opts.default_duration_ms
+    if ntq_dur is nothing then
+      set ntq_dur to ntq_opts.duration_ms
+    end
+    give queue_record([], 1, ntq_opts.max_visible, ntq_dur, ntq_opts.now_ms, ntq_paused)
+  end
+
+  to list_has_toast_id(items, toast_id)
+    let lhti = 0
+    while lhti < length of items
+      if items[lhti].id == toast_id then
+        give yes
+      end
+      set lhti to lhti + 1
+    end
+    give no
+  end
+
+  to next_free_toast_id(items, start_id)
+    let nft_cand = sanitize_whole(start_id, 1, 1, 1000000000)
+    let nft_tries = 0
+    while list_has_toast_id(items, nft_cand) == yes and nft_tries < max_toasts() + 2
+      set nft_cand to nft_cand + 1
+      if nft_cand > 1000000000 then
+        set nft_cand to 1
+      end
+      set nft_tries to nft_tries + 1
+    end
+    give nft_cand
+  end
+
+  to dedup_toasts(items)
+    let dtf_seen = []
+    let dtf_out = []
+    let dtf_i = 0
+    while dtf_i < length of items
+      let dtf_id = items[dtf_i].id
+      if list_has_toast_id(dtf_out, dtf_id) == no then
+        set dtf_out to push(dtf_out, items[dtf_i])
+      end
+      set dtf_i to dtf_i + 1
+    end
+    give dtf_out
+  end
+
+  to sanitize_toast_queue(raw)
+    if not (is_record(raw)) then
+      give new_toast_queue({})
+    end
+    let stq_items = []
+    let stq_max_id = 0
+    if is_list(raw.items) then
+      let stq_i = 0
+      while stq_i < (length of raw.items) and stq_i < max_toasts()
+        let stq_item = sanitize_toast(raw.items[stq_i])
+        if stq_item.id > stq_max_id then
+          set stq_max_id to stq_item.id
+        end
+        set stq_items to push(stq_items, stq_item)
+        set stq_i to stq_i + 1
+      end
+    end
+    set stq_items to dedup_toasts(stq_items)
+    let stq_next = sanitize_whole(raw.next_id, 1, 1, 1000000000)
+    if stq_next <= stq_max_id then
+      set stq_next to stq_max_id + 1
+    end
+    if stq_next > 1000000000 then
+      set stq_next to 1
+    end
+    set stq_next to next_free_toast_id(stq_items, stq_next)
+    let stq_paused = no
+    if raw.paused == yes then
+      set stq_paused to yes
+    end
+    let stq_dur = raw.default_duration_ms
+    if stq_dur is nothing then
+      set stq_dur to 4000
+    end
+    give queue_record(stq_items, stq_next, raw.max_visible, stq_dur, raw.now_ms, stq_paused)
+  end
+
+  to list_drop_first(items, count)
+    let ldf_out = []
+    let ldf_n = sanitize_whole(count, 1, 0, max_toasts())
+    let ldf_i = ldf_n
+    while ldf_i < length of items
+      set ldf_out to push(ldf_out, items[ldf_i])
+      set ldf_i to ldf_i + 1
+    end
+    give ldf_out
+  end
+
+  to enqueue_toast(queue, message, level, options)
+    let et_q = sanitize_toast_queue(queue)
+    let et_opts = options
+    if not (is_record(et_opts)) then
+      set et_opts to {}
+    end
+    let et_seed = make_toast(message, level, et_opts)
+    let et_id = et_q.next_id
+    let et_created = et_q.now_ms
+    let et_dur = et_seed.duration_ms
+    if et_dur < 0 then
+      set et_dur to et_q.default_duration_ms
+    end
+    let et_expires = 0
+    if et_dur > 0 then
+      set et_expires to et_created + et_dur
+      if et_expires > max_time_value() then
+        set et_expires to max_time_value()
+      end
+    end
+    let et_toast = make_toast(et_seed.message, et_seed.level, {
+      id: et_id,
+      duration_ms: et_dur,
+      created_ms: et_created,
+      expires_ms: et_expires,
+      dismissible: et_seed.dismissible,
+      action_id: et_seed.action_id,
+      action_label: et_seed.action_label,
+      z: et_seed.z
+    })
+    let et_items = push(et_q.items, et_toast)
+    while length of et_items > max_toasts()
+      set et_items to list_drop_first(et_items, 1)
+    end
+    let et_next = et_id + 1
+    if et_next > 1000000000 then
+      set et_next to 1
+    end
+    set et_next to next_free_toast_id(et_items, et_next)
+    give queue_record(et_items, et_next, et_q.max_visible, et_q.default_duration_ms, et_q.now_ms, et_q.paused)
+  end
+
+  to enqueue_toast_record(queue, toast)
+    let etr_q = sanitize_toast_queue(queue)
+    let etr_t = sanitize_toast(toast)
+    let etr_opts = {
+      duration_ms: etr_t.duration_ms,
+      dismissible: etr_t.dismissible,
+      action_id: etr_t.action_id,
+      action_label: etr_t.action_label,
+      z: etr_t.z
+    }
+    give enqueue_toast(etr_q, etr_t.message, etr_t.level, etr_opts)
+  end
+
+  to tick_toasts(queue, delta_ms)
+    let tt_q = sanitize_toast_queue(queue)
+    if tt_q.paused == yes then
+      give tt_q
+    end
+    if not (is_finite_number(delta_ms)) then
+      give tt_q
+    end
+    if delta_ms < 0 then
+      give tt_q
+    end
+    let tt_step = sanitize_whole(delta_ms, 0, 0, max_time_value())
+    let tt_now = tt_q.now_ms + tt_step
+    if tt_now > max_time_value() then
+      set tt_now to max_time_value()
+    end
+    let tt_items = []
+    let tt_i = 0
+    while tt_i < length of tt_q.items
+      let tt_item = tt_q.items[tt_i]
+      let tt_keep = yes
+      if tt_item.expires_ms > 0 then
+        if tt_item.expires_ms <= tt_now then
+          set tt_keep to no
+        end
+      end
+      if tt_keep == yes then
+        set tt_items to push(tt_items, tt_item)
+      end
+      set tt_i to tt_i + 1
+    end
+    give queue_record(tt_items, tt_q.next_id, tt_q.max_visible, tt_q.default_duration_ms, tt_now, tt_q.paused)
+  end
+
+  to set_toast_paused(queue, paused)
+    let stp_q = sanitize_toast_queue(queue)
+    let stp_p = no
+    if paused == yes then
+      set stp_p to yes
+    end
+    give queue_record(stp_q.items, stp_q.next_id, stp_q.max_visible, stp_q.default_duration_ms, stp_q.now_ms, stp_p)
+  end
+
+  to dismiss_toast(queue, toast_id)
+    let dt_q = sanitize_toast_queue(queue)
+    if not (is_number(toast_id)) then
+      give dt_q
+    end
+    let dt_id = sanitize_whole(toast_id, -1, -1, 1000000000)
+    let dt_items = []
+    let dt_i = 0
+    let dt_removed = no
+    while dt_i < length of dt_q.items
+      let dt_item = dt_q.items[dt_i]
+      let dt_remove = no
+      if dt_item.id == dt_id and dt_item.dismissible == yes and dt_removed == no then
+        set dt_remove to yes
+        set dt_removed to yes
+      end
+      if dt_remove == no then
+        set dt_items to push(dt_items, dt_item)
+      end
+      set dt_i to dt_i + 1
+    end
+    give queue_record(dt_items, dt_q.next_id, dt_q.max_visible, dt_q.default_duration_ms, dt_q.now_ms, dt_q.paused)
+  end
+
+  to clear_toasts(queue)
+    let ct_q = sanitize_toast_queue(queue)
+    give queue_record([], ct_q.next_id, ct_q.max_visible, ct_q.default_duration_ms, ct_q.now_ms, ct_q.paused)
+  end
+
+  to toast_count(queue)
+    let tc_q = sanitize_toast_queue(queue)
+    give length of tc_q.items
+  end
+
+  to visible_toasts(queue)
+    let vt_q = sanitize_toast_queue(queue)
+    let vt_out = []
+    let vt_len = length of vt_q.items
+    let vt_start = 0
+    if vt_len > vt_q.max_visible then
+      set vt_start to vt_len - vt_q.max_visible
+    end
+    let vt_i = vt_start
+    while vt_i < vt_len
+      set vt_out to push(vt_out, vt_q.items[vt_i])
+      set vt_i to vt_i + 1
+    end
+    give vt_out
+  end
+
+  to toast_progress(queue, toast)
+    let tp_q = sanitize_toast_queue(queue)
+    let tp_t = sanitize_toast(toast)
+    if tp_t.expires_ms <= 0 then
+      give 1
+    end
+    if tp_q.now_ms >= tp_t.expires_ms then
+      give 0
+    end
+    let tp_total = tp_t.expires_ms - tp_t.created_ms
+    if tp_total <= 0 then
+      give 0
+    end
+    let tp_ratio = (tp_t.expires_ms - tp_q.now_ms) / tp_total
+    give sanitize_float(tp_ratio, 1, 0, 1)
+  end
+
+  to layout_toasts(queue, viewport, options)
+    let lt_q = sanitize_toast_queue(queue)
+    let lt_vp = sanitize_rect(viewport)
+    let lt_opts = options
+    if not (is_record(lt_opts)) then
+      set lt_opts to {}
+    end
+    let lt_align = "top-right"
+    if is_text(lt_opts.align) then
+      if lt_opts.align == "top-left" or lt_opts.align == "top-right" or lt_opts.align == "bottom-left" or lt_opts.align == "bottom-right" then
+        set lt_align to lt_opts.align
+      end
+    end
+    let lt_margin = sanitize_whole(lt_opts.margin, 1, 0, 64)
+    let lt_gap = sanitize_whole(lt_opts.gap, 1, 0, 32)
+    let lt_h = sanitize_whole(lt_opts.height, 3, 1, 16)
+    let lt_pref_w = sanitize_whole(lt_opts.width, 32, 1, max_text_limit())
+    let lt_avail_w = lt_vp.width - lt_margin * 2
+    if lt_avail_w < 0 then
+      set lt_avail_w to 0
+    end
+    let lt_w = lt_pref_w
+    if lt_w > lt_avail_w then
+      set lt_w to lt_avail_w
+    end
+    let lt_is_right = yes
+    if lt_align == "top-left" or lt_align == "bottom-left" then
+      set lt_is_right to no
+    end
+    let lt_is_top = yes
+    if lt_align == "bottom-left" or lt_align == "bottom-right" then
+      set lt_is_top to no
+    end
+    let lt_list = visible_toasts(lt_q)
+    let lt_out = []
+    let lt_i = 0
+    while lt_i < length of lt_list
+      let lt_t = lt_list[lt_i]
+      let lt_x = lt_vp.x + lt_margin
+      if lt_is_right == yes then
+        set lt_x to lt_vp.x + lt_vp.width - lt_margin - lt_w
+      end
+      let lt_y = lt_vp.y + lt_margin + lt_i * (lt_h + lt_gap)
+      if lt_is_top == no then
+        set lt_y to lt_vp.y + lt_vp.height - lt_margin - lt_h - lt_i * (lt_h + lt_gap)
+      end
+      let lt_r = canonical_rect(lt_x, lt_y, lt_w, lt_h)
+      let lt_clip = intersect_rects(lt_r, lt_vp)
+      let lt_visible = no
+      if lt_w > 0 and lt_h > 0 and lt_clip.width > 0 and lt_clip.height > 0 then
+        set lt_visible to yes
+      end
+      let lt_z = 0
+      if is_finite_number(lt_opts.default_z) then
+        set lt_z to sanitize_whole(lt_opts.default_z, 0, 0, max_z_value())
+      end
+      if not (lt_t.z is nothing) then
+        set lt_z to sanitize_whole(lt_t.z, 0, 0, max_z_value())
+      end
+      set lt_out to push(lt_out, {
+        index: lt_i,
+        toast: lt_t,
+        rect: canonical_rect(lt_r.x, lt_r.y, lt_r.width, lt_r.height),
+        clip: lt_clip,
+        visible: lt_visible,
+        progress: toast_progress(lt_q, lt_t),
+        align: lt_align,
+        z: lt_z
+      })
+      set lt_i to lt_i + 1
+    end
+    give lt_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Popover descriptors and edge-flipping placement
+  // ---------------------------------------------------------------------------
+
+  to make_popover(popover_id, anchor, content, options)
+    let mp_opts = options
+    if not (is_record(mp_opts)) then
+      set mp_opts to {}
+    end
+    let mp_open = yes
+    if mp_opts.open == no then
+      set mp_open to no
+    end
+    let mp_dismissible = yes
+    if mp_opts.dismissible == no then
+      set mp_dismissible to no
+    end
+    give {
+      id: id_text(popover_id, "popover"),
+      anchor: sanitize_rect(anchor),
+      content: sanitize_line(safe_text(content)),
+      title: sanitize_line(safe_text(mp_opts.title)),
+      open: mp_open,
+      dismissible: mp_dismissible,
+      width: sanitize_whole(mp_opts.width, 24, 0, max_extent()),
+      height: sanitize_whole(mp_opts.height, 4, 0, max_extent()),
+      preferred_side: sanitize_side(mp_opts.preferred_side, "bottom"),
+      align: sanitize_align(mp_opts.align, "start"),
+      gap: sanitize_whole(mp_opts.gap, 4, 0, 256),
+      margin: sanitize_whole(mp_opts.margin, 4, 0, 256),
+      arrow_size: sanitize_whole(mp_opts.arrow_size, 6, 0, 64),
+      arrow_margin: sanitize_whole(mp_opts.arrow_margin, 4, 0, 64),
+      padding: sanitize_whole(mp_opts.padding, 1, 0, 64),
+      border: sanitize_whole(mp_opts.border, 1, 0, 8),
+      background: color_or(mp_opts.background, "#1b222c"),
+      border_color: color_or(mp_opts.border_color, "#4a5568"),
+      text_color: color_or(mp_opts.text_color, "#e6edf3"),
+      title_color: color_or(mp_opts.title_color, "#ffffff"),
+      accent_color: color_or(mp_opts.accent_color, "#63b3ed"),
+      z: sanitize_whole(mp_opts.z, 0, 0, max_z_value())
+    }
+  end
+
+  to sanitize_popover(raw)
+    if not (is_record(raw)) then
+      give make_popover("popover", {}, "", {})
+    end
+    give make_popover(raw.id, raw.anchor, raw.content, {
+      title: raw.title,
+      open: raw.open,
+      dismissible: raw.dismissible,
+      width: raw.width,
+      height: raw.height,
+      preferred_side: raw.preferred_side,
+      align: raw.align,
+      gap: raw.gap,
+      margin: raw.margin,
+      arrow_size: raw.arrow_size,
+      arrow_margin: raw.arrow_margin,
+      padding: raw.padding,
+      border: raw.border,
+      background: raw.background,
+      border_color: raw.border_color,
+      text_color: raw.text_color,
+      title_color: raw.title_color,
+      accent_color: raw.accent_color,
+      z: raw.z
+    })
+  end
+
+  to popover_rect(anchor, width, height, viewport, options)
+    let pr_anchor = sanitize_rect(anchor)
+    let pr_vp = sanitize_rect(viewport)
+    let pr_opts = options
+    if not (is_record(pr_opts)) then
+      set pr_opts to {}
+    end
+    let pr_pref = sanitize_side(pr_opts.preferred_side, "bottom")
+    let pr_align = sanitize_align(pr_opts.align, "start")
+    let pr_gap = sanitize_whole(pr_opts.gap, 4, 0, 256)
+    let pr_margin = sanitize_whole(pr_opts.margin, 4, 0, 256)
+    let pr_arrow_size = sanitize_whole(pr_opts.arrow_size, 6, 0, 64)
+    let pr_arrow_margin = sanitize_whole(pr_opts.arrow_margin, 4, 0, 64)
+    let pr_dw = sanitize_whole(width, 0, 0, max_extent())
+    let pr_dh = sanitize_whole(height, 0, 0, max_extent())
+    let pr_ix = pr_vp.x + pr_margin
+    let pr_iy = pr_vp.y + pr_margin
+    let pr_iw = pr_vp.width - pr_margin * 2
+    if pr_iw < 0 then
+      set pr_iw to 0
+    end
+    let pr_ih = pr_vp.height - pr_margin * 2
+    if pr_ih < 0 then
+      set pr_ih to 0
+    end
+    let pr_inner = canonical_rect(pr_ix, pr_iy, pr_iw, pr_ih)
+    set pr_ix to pr_inner.x
+    set pr_iy to pr_inner.y
+    set pr_iw to pr_inner.width
+    set pr_ih to pr_inner.height
+    let pr_avail = {
+      top: sanitize_whole(pr_anchor.y - pr_iy - pr_gap, 0, 0, max_extent()),
+      bottom: sanitize_whole(pr_iy + pr_ih - (pr_anchor.y + pr_anchor.height) - pr_gap, 0, 0, max_extent()),
+      left: sanitize_whole(pr_anchor.x - pr_ix - pr_gap, 0, 0, max_extent()),
+      right: sanitize_whole(pr_ix + pr_iw - (pr_anchor.x + pr_anchor.width) - pr_gap, 0, 0, max_extent())
+    }
+    if pr_iw <= 0 or pr_ih <= 0 or pr_dw <= 0 or pr_dh <= 0 then
+      give {
+        rect: {x: pr_ix, y: pr_iy, width: 0, height: 0},
+        side: pr_pref,
+        preferred_side: pr_pref,
+        flipped: no,
+        shifted: no,
+        align: pr_align,
+        arrow_x: 0,
+        arrow_y: 0,
+        arrow_visible: no,
+        clamped: yes,
+        fits: no,
+        anchor: pr_anchor,
+        viewport: pr_vp,
+        inner: pr_inner,
+        available: pr_avail
+      }
+    end
+    let pr_w = pr_dw
+    if pr_w > pr_iw then
+      set pr_w to pr_iw
+    end
+    let pr_h = pr_dh
+    if pr_h > pr_ih then
+      set pr_h to pr_ih
+    end
+    let pr_size_clamped = no
+    if pr_w != pr_dw or pr_h != pr_dh then
+      set pr_size_clamped to yes
+    end
+    let pr_bottom_y = pr_anchor.y + pr_anchor.height + pr_gap
+    let pr_top_y = pr_anchor.y - pr_gap - pr_h
+    let pr_right_x = pr_anchor.x + pr_anchor.width + pr_gap
+    let pr_left_x = pr_anchor.x - pr_gap - pr_w
+    let pr_bottom_fit = no
+    if pr_bottom_y >= pr_iy and pr_bottom_y + pr_h <= pr_iy + pr_ih then
+      set pr_bottom_fit to yes
+    end
+    let pr_top_fit = no
+    if pr_top_y >= pr_iy and pr_top_y + pr_h <= pr_iy + pr_ih then
+      set pr_top_fit to yes
+    end
+    let pr_right_fit = no
+    if pr_right_x >= pr_ix and pr_right_x + pr_w <= pr_ix + pr_iw then
+      set pr_right_fit to yes
+    end
+    let pr_left_fit = no
+    if pr_left_x >= pr_ix and pr_left_x + pr_w <= pr_ix + pr_iw then
+      set pr_left_fit to yes
+    end
+    let pr_opp = opposite_side(pr_pref)
+    let pr_sides = [pr_pref, pr_opp]
+    if pr_pref == "bottom" or pr_pref == "top" then
+      set pr_sides to push(pr_sides, "right")
+      set pr_sides to push(pr_sides, "left")
+    else
+      set pr_sides to push(pr_sides, "bottom")
+      set pr_sides to push(pr_sides, "top")
+    end
+    let pr_chosen = pr_pref
+    let pr_found_fit = no
+    let pr_i = 0
+    while pr_i < length of pr_sides
+      let pr_cand = pr_sides[pr_i]
+      let pr_cf = no
+      if pr_cand == "bottom" then
+        set pr_cf to pr_bottom_fit
+      end
+      if pr_cand == "top" then
+        set pr_cf to pr_top_fit
+      end
+      if pr_cand == "left" then
+        set pr_cf to pr_left_fit
+      end
+      if pr_cand == "right" then
+        set pr_cf to pr_right_fit
+      end
+      if pr_cf == yes and pr_found_fit == no then
+        set pr_chosen to pr_cand
+        set pr_found_fit to yes
+      end
+      set pr_i to pr_i + 1
+    end
+    if pr_found_fit == no then
+      let pr_best = 0 - 1
+      let pr_j = 0
+      while pr_j < length of pr_sides
+        let pr_cand2 = pr_sides[pr_j]
+        let pr_av = 0
+        if pr_cand2 == "bottom" then
+          set pr_av to pr_avail.bottom
+        end
+        if pr_cand2 == "top" then
+          set pr_av to pr_avail.top
+        end
+        if pr_cand2 == "left" then
+          set pr_av to pr_avail.left
+        end
+        if pr_cand2 == "right" then
+          set pr_av to pr_avail.right
+        end
+        if pr_av > pr_best then
+          set pr_best to pr_av
+          set pr_chosen to pr_cand2
+        end
+        set pr_j to pr_j + 1
+      end
+    end
+    let pr_ax = 0
+    let pr_ay = 0
+    if pr_align == "center" then
+      set pr_ax to pr_anchor.x + floor(pr_anchor.width / 2) - floor(pr_w / 2)
+      set pr_ay to pr_anchor.y + floor(pr_anchor.height / 2) - floor(pr_h / 2)
+    else
+      if pr_align == "end" then
+        set pr_ax to pr_anchor.x + pr_anchor.width - pr_w
+        set pr_ay to pr_anchor.y + pr_anchor.height - pr_h
+      else
+        set pr_ax to pr_anchor.x
+        set pr_ay to pr_anchor.y
+      end
+    end
+    let pr_raw_x = pr_ax
+    let pr_raw_y = pr_ay
+    if pr_chosen == "bottom" then
+      set pr_raw_y to pr_bottom_y
+    else
+      if pr_chosen == "top" then
+        set pr_raw_y to pr_top_y
+      else
+        if pr_chosen == "right" then
+          set pr_raw_x to pr_right_x
+        else
+          set pr_raw_x to pr_left_x
+        end
+      end
+    end
+    let pr_x = pr_raw_x
+    if pr_x < pr_ix then
+      set pr_x to pr_ix
+    end
+    if pr_x + pr_w > pr_ix + pr_iw then
+      set pr_x to pr_ix + pr_iw - pr_w
+    end
+    if pr_x < pr_ix then
+      set pr_x to pr_ix
+    end
+    let pr_y = pr_raw_y
+    if pr_y < pr_iy then
+      set pr_y to pr_iy
+    end
+    if pr_y + pr_h > pr_iy + pr_ih then
+      set pr_y to pr_iy + pr_ih - pr_h
+    end
+    if pr_y < pr_iy then
+      set pr_y to pr_iy
+    end
+    let pr_shifted = no
+    if pr_x != pr_raw_x or pr_y != pr_raw_y then
+      set pr_shifted to yes
+    end
+    let pr_flipped = no
+    if pr_chosen != pr_pref then
+      set pr_flipped to yes
+    end
+    let pr_clamped = no
+    if pr_size_clamped == yes or pr_shifted == yes then
+      set pr_clamped to yes
+    end
+    let pr_fits = no
+    if pr_found_fit == yes and pr_size_clamped == no and pr_shifted == no then
+      set pr_fits to yes
+    end
+    let pr_arrow_visible = no
+    let pr_arrow_x = 0
+    let pr_arrow_y = 0
+    if pr_arrow_size > 0 then
+      set pr_arrow_visible to yes
+      if pr_chosen == "bottom" or pr_chosen == "top" then
+        let pr_ar_m = pr_arrow_margin
+        if pr_w <= pr_ar_m * 2 then
+          set pr_ar_m to floor(pr_w / 2)
+        end
+        set pr_arrow_x to pr_anchor.x + floor(pr_anchor.width / 2) - pr_x
+        if pr_arrow_x < pr_ar_m then
+          set pr_arrow_x to pr_ar_m
+        end
+        let pr_ar_max = pr_w - pr_ar_m
+        if pr_arrow_x > pr_ar_max then
+          set pr_arrow_x to pr_ar_max
+        end
+        if pr_chosen == "bottom" then
+          set pr_arrow_y to 0
+        else
+          set pr_arrow_y to pr_h
+        end
+      else
+        let pr_ar_my = pr_arrow_margin
+        if pr_h <= pr_ar_my * 2 then
+          set pr_ar_my to floor(pr_h / 2)
+        end
+        set pr_arrow_y to pr_anchor.y + floor(pr_anchor.height / 2) - pr_y
+        if pr_arrow_y < pr_ar_my then
+          set pr_arrow_y to pr_ar_my
+        end
+        let pr_ar_may = pr_h - pr_ar_my
+        if pr_arrow_y > pr_ar_may then
+          set pr_arrow_y to pr_ar_may
+        end
+        if pr_chosen == "right" then
+          set pr_arrow_x to 0
+        else
+          set pr_arrow_x to pr_w
+        end
+      end
+    end
+    give {
+      rect: canonical_rect(pr_x, pr_y, pr_w, pr_h),
+      side: pr_chosen,
+      preferred_side: pr_pref,
+      flipped: pr_flipped,
+      shifted: pr_shifted,
+      align: pr_align,
+      arrow_x: pr_arrow_x,
+      arrow_y: pr_arrow_y,
+      arrow_visible: pr_arrow_visible,
+      clamped: pr_clamped,
+      fits: pr_fits,
+      anchor: pr_anchor,
+      viewport: pr_vp,
+      inner: pr_inner,
+      available: pr_avail
+    }
+  end
+
+  to place_popover(popover, viewport)
+    let pp_p = sanitize_popover(popover)
+    give popover_rect(pp_p.anchor, pp_p.width, pp_p.height, viewport, {
+      preferred_side: pp_p.preferred_side,
+      align: pp_p.align,
+      gap: pp_p.gap,
+      margin: pp_p.margin,
+      arrow_size: pp_p.arrow_size,
+      arrow_margin: pp_p.arrow_margin
+    })
+  end
+
+  to layout_popover(popover, viewport)
+    let lp_p = sanitize_popover(popover)
+    let lp_pl = place_popover(lp_p, viewport)
+    give {
+      id: lp_p.id,
+      title: lp_p.title,
+      content: lp_p.content,
+      open: lp_p.open,
+      popover: lp_p,
+      placement: lp_pl,
+      rect: lp_pl.rect,
+      side: lp_pl.side,
+      preferred_side: lp_pl.preferred_side,
+      flipped: lp_pl.flipped,
+      shifted: lp_pl.shifted,
+      arrow_x: lp_pl.arrow_x,
+      arrow_y: lp_pl.arrow_y,
+      arrow_visible: lp_pl.arrow_visible,
+      fits: lp_pl.fits,
+      clamped: lp_pl.clamped,
+      clip: intersect_rects(lp_pl.rect, sanitize_rect(viewport))
+    }
+  end
+
+  // ---------------------------------------------------------------------------
+  // Unified overlay state
+  // ---------------------------------------------------------------------------
+
+  to new_state(options)
+    give {
+      modals: [],
+      active: nothing,
+      toasts: new_toast_queue(options),
+      popovers: [],
+      z: 10
+    }
+  end
+
+  to list_has_modal_id(modals, target_id)
+    let lhm_i = 0
+    while lhm_i < length of modals
+      if modals[lhm_i].id == target_id then
+        give yes
+      end
+      set lhm_i to lhm_i + 1
+    end
+    give no
+  end
+
+  to list_has_popover_id(popovers, target_id)
+    let lhp_i = 0
+    while lhp_i < length of popovers
+      if popovers[lhp_i].id == target_id then
+        give yes
+      end
+      set lhp_i to lhp_i + 1
+    end
+    give no
+  end
+
+  to list_reverse(items)
+    let lr_out = []
+    let lr_i = (length of items) - 1
+    while lr_i >= 0
+      set lr_out to push(lr_out, items[lr_i])
+      set lr_i to lr_i - 1
+    end
+    give lr_out
+  end
+
+  to dedup_modals_by_id(items)
+    let dm_out_rev = []
+    let dm_i = (length of items) - 1
+    while dm_i >= 0
+      let dm_item = items[dm_i]
+      if list_has_modal_id(dm_out_rev, dm_item.id) == no then
+        set dm_out_rev to push(dm_out_rev, dm_item)
+      end
+      set dm_i to dm_i - 1
+    end
+    give list_reverse(dm_out_rev)
+  end
+
+  to dedup_popovers_by_id(items)
+    let dp_out_rev = []
+    let dp_i = (length of items) - 1
+    while dp_i >= 0
+      let dp_item = items[dp_i]
+      if list_has_popover_id(dp_out_rev, dp_item.id) == no then
+        set dp_out_rev to push(dp_out_rev, dp_item)
+      end
+      set dp_i to dp_i - 1
+    end
+    give list_reverse(dp_out_rev)
+  end
+
+  to sanitize_state(raw)
+    if not (is_record(raw)) then
+      give new_state({})
+    end
+    let ss_modals = []
+    if is_list(raw.modals) then
+      let ss_mi = 0
+      while ss_mi < (length of raw.modals) and ss_mi < max_modals()
+        set ss_modals to push(ss_modals, sanitize_modal(raw.modals[ss_mi]))
+        set ss_mi to ss_mi + 1
+      end
+    end
+    set ss_modals to dedup_modals_by_id(ss_modals)
+    let ss_popovers = []
+    if is_list(raw.popovers) then
+      let ss_pi = 0
+      while ss_pi < (length of raw.popovers) and ss_pi < max_popovers()
+        set ss_popovers to push(ss_popovers, sanitize_popover(raw.popovers[ss_pi]))
+        set ss_pi to ss_pi + 1
+      end
+    end
+    set ss_popovers to dedup_popovers_by_id(ss_popovers)
+    let ss_active = nothing
+    if is_text(raw.active) then
+      let ss_active_id = id_text(raw.active, "")
+      if text.grapheme_count(ss_active_id) > 0 then
+        if list_has_modal_id(ss_modals, ss_active_id) == yes then
+          set ss_active to ss_active_id
+        end
+      end
+    end
+    if ss_active is nothing and (length of ss_modals) > 0 then
+      set ss_active to ss_modals[(length of ss_modals) - 1].id
+    end
+    give {
+      modals: ss_modals,
+      active: ss_active,
+      toasts: sanitize_toast_queue(raw.toasts),
+      popovers: ss_popovers,
+      z: sanitize_whole(raw.z, 10, 1, max_z_value())
+    }
+  end
+
+  to flatten_state_parts(modals, active, toasts, popovers, z)
+    give {modals: modals, active: active, toasts: toasts, popovers: popovers, z: z}
+  end
+
+  to modal_count(state)
+    let mc_s = sanitize_state(state)
+    give length of mc_s.modals
+  end
+
+  to modal_by_id(state, modal_id)
+    let mbi_s = sanitize_state(state)
+    let mbi_id = id_text(modal_id, "")
+    let mbi_i = 0
+    while mbi_i < length of mbi_s.modals
+      if mbi_s.modals[mbi_i].id == mbi_id then
+        give {found: yes, modal: mbi_s.modals[mbi_i]}
+      end
+      set mbi_i to mbi_i + 1
+    end
+    give {found: no, modal: nothing}
+  end
+
+  to has_modal(state, modal_id)
+    let hm_res = modal_by_id(state, modal_id)
+    give hm_res.found
+  end
+
+  to top_modal(state)
+    let tm_s = sanitize_state(state)
+    if length of tm_s.modals == 0 then
+      give nothing
+    end
+    give tm_s.modals[(length of tm_s.modals) - 1]
+  end
+
+  to active_modal(state)
+    let am_s = sanitize_state(state)
+    if am_s.active is nothing then
+      give nothing
+    end
+    let am_res = modal_by_id(am_s, am_s.active)
+    if am_res.found then
+      give am_res.modal
+    end
+    give top_modal(am_s)
+  end
+
+  to modal_with_z(modal, next_z)
+    let mwz_m = sanitize_modal(modal)
+    give build_modal(mwz_m.kind, mwz_m.id, mwz_m.rect, {
+      title: mwz_m.title,
+      body: mwz_m.body,
+      dismissible: mwz_m.dismissible,
+      backdrop: mwz_m.backdrop,
+      backdrop_color: mwz_m.backdrop_color,
+      background: mwz_m.background,
+      border_color: mwz_m.border_color,
+      text_color: mwz_m.text_color,
+      title_color: mwz_m.title_color,
+      accent_color: mwz_m.accent_color,
+      padding: mwz_m.padding,
+      border: mwz_m.border,
+      focus_ids: mwz_m.focus_ids,
+      focus_index: mwz_m.focus_index,
+      actions: mwz_m.actions,
+      close_on_action: mwz_m.close_on_action,
+      z: next_z
+    })
+  end
+
+  to modal_with_focus(modal, next_index)
+    let mwf_m = sanitize_modal(modal)
+    give build_modal(mwf_m.kind, mwf_m.id, mwf_m.rect, {
+      title: mwf_m.title,
+      body: mwf_m.body,
+      dismissible: mwf_m.dismissible,
+      backdrop: mwf_m.backdrop,
+      backdrop_color: mwf_m.backdrop_color,
+      background: mwf_m.background,
+      border_color: mwf_m.border_color,
+      text_color: mwf_m.text_color,
+      title_color: mwf_m.title_color,
+      accent_color: mwf_m.accent_color,
+      padding: mwf_m.padding,
+      border: mwf_m.border,
+      focus_ids: mwf_m.focus_ids,
+      focus_index: next_index,
+      actions: mwf_m.actions,
+      close_on_action: mwf_m.close_on_action,
+      z: mwf_m.z
+    })
+  end
+
+  to push_modal(state, modal)
+    let pm_s = sanitize_state(state)
+    let pm_m = sanitize_modal(modal)
+    let pm_filtered = []
+    let pm_i = 0
+    let pm_replaced = no
+    while pm_i < length of pm_s.modals
+      if pm_s.modals[pm_i].id != pm_m.id then
+        set pm_filtered to push(pm_filtered, pm_s.modals[pm_i])
+      else
+        set pm_replaced to yes
+      end
+      set pm_i to pm_i + 1
+    end
+    if pm_replaced == no and length of pm_filtered >= max_modals() then
+      give pm_s
+    end
+    let pm_z = pm_s.z + 1
+    if pm_z > max_z_value() then
+      set pm_z to max_z_value()
+    end
+    let pm_next = modal_with_z(pm_m, pm_z)
+    set pm_filtered to push(pm_filtered, pm_next)
+    give flatten_state_parts(pm_filtered, pm_next.id, pm_s.toasts, pm_s.popovers, pm_z)
+  end
+
+  to pop_modal(state)
+    let pmo_s = sanitize_state(state)
+    if length of pmo_s.modals == 0 then
+      give pmo_s
+    end
+    let pmo_rest = []
+    let pmo_i = 0
+    while pmo_i < (length of pmo_s.modals) - 1
+      set pmo_rest to push(pmo_rest, pmo_s.modals[pmo_i])
+      set pmo_i to pmo_i + 1
+    end
+    let pmo_active = nothing
+    if length of pmo_rest > 0 then
+      set pmo_active to pmo_rest[(length of pmo_rest) - 1].id
+    end
+    give flatten_state_parts(pmo_rest, pmo_active, pmo_s.toasts, pmo_s.popovers, pmo_s.z)
+  end
+
+  to close_modal(state, modal_id)
+    let cm_s = sanitize_state(state)
+    let cm_id = id_text(modal_id, "")
+    let cm_rest = []
+    let cm_found = no
+    let cm_i = 0
+    while cm_i < length of cm_s.modals
+      if cm_s.modals[cm_i].id == cm_id and cm_found == no then
+        set cm_found to yes
+      else
+        set cm_rest to push(cm_rest, cm_s.modals[cm_i])
+      end
+      set cm_i to cm_i + 1
+    end
+    if cm_found == no then
+      give cm_s
+    end
+    let cm_active = cm_s.active
+    if cm_active == cm_id then
+      set cm_active to nothing
+      if length of cm_rest > 0 then
+        set cm_active to cm_rest[(length of cm_rest) - 1].id
+      end
+    end
+    give flatten_state_parts(cm_rest, cm_active, cm_s.toasts, cm_s.popovers, cm_s.z)
+  end
+
+  to focus_modal(state, modal_id)
+    let fm_s = sanitize_state(state)
+    let fm_id = id_text(modal_id, "")
+    if list_has_modal_id(fm_s.modals, fm_id) == no then
+      give fm_s
+    end
+    give flatten_state_parts(fm_s.modals, fm_id, fm_s.toasts, fm_s.popovers, fm_s.z)
+  end
+
+  to replace_modal_in_state(state, modal_id, replacement)
+    let rm_s = sanitize_state(state)
+    let rm_out = []
+    let rm_i = 0
+    while rm_i < length of rm_s.modals
+      if rm_s.modals[rm_i].id == modal_id then
+        set rm_out to push(rm_out, replacement)
+      else
+        set rm_out to push(rm_out, rm_s.modals[rm_i])
+      end
+      set rm_i to rm_i + 1
+    end
+    give flatten_state_parts(rm_out, rm_s.active, rm_s.toasts, rm_s.popovers, rm_s.z)
+  end
+
+  to focus_step(state, direction)
+    let fs_s = sanitize_state(state)
+    if fs_s.active is nothing then
+      give fs_s
+    end
+    let fs_i = 0
+    let fs_found = no
+    while fs_i < length of fs_s.modals
+      if fs_s.modals[fs_i].id == fs_s.active then
+        set fs_found to yes
+        let fs_m = fs_s.modals[fs_i]
+        let fs_count = length of fs_m.focus_ids
+        if fs_count <= 0 then
+          give fs_s
+        end
+        let fs_next = fs_m.focus_index + direction
+        if fs_next < 0 then
+          set fs_next to fs_count - 1
+        end
+        if fs_next >= fs_count then
+          set fs_next to 0
+        end
+        let fs_tries = 0
+        while fs_tries < fs_count and action_is_disabled(fs_m.actions, fs_m.focus_ids[fs_next]) == yes
+          set fs_next to fs_next + direction
+          if fs_next < 0 then
+            set fs_next to fs_count - 1
+          end
+          if fs_next >= fs_count then
+            set fs_next to 0
+          end
+          set fs_tries to fs_tries + 1
+        end
+        if action_is_disabled(fs_m.actions, fs_m.focus_ids[fs_next]) == yes then
+          give fs_s
+        end
+        let fs_new = modal_with_focus(fs_m, fs_next)
+        give replace_modal_in_state(fs_s, fs_m.id, fs_new)
+      end
+      set fs_i to fs_i + 1
+    end
+    give fs_s
+  end
+
+  to focus_next(state)
+    give focus_step(state, 1)
+  end
+
+  to focus_prev(state)
+    give focus_step(state, -1)
+  end
+
+  to modal_focus_id_from_modal(modal)
+    let mfim = sanitize_modal(modal)
+    if length of mfim.focus_ids <= 0 then
+      give nothing
+    end
+    let mfim_idx = mfim.focus_index
+    if mfim_idx < 0 or mfim_idx >= length of mfim.focus_ids then
+      set mfim_idx to 0
+    end
+    let mfim_tries = 0
+    while mfim_tries < length of mfim.focus_ids and action_is_disabled(mfim.actions, mfim.focus_ids[mfim_idx]) == yes
+      set mfim_idx to mfim_idx + 1
+      if mfim_idx >= length of mfim.focus_ids then
+        set mfim_idx to 0
+      end
+      set mfim_tries to mfim_tries + 1
+    end
+    if action_is_disabled(mfim.actions, mfim.focus_ids[mfim_idx]) == yes then
+      give nothing
+    end
+    give mfim.focus_ids[mfim_idx]
+  end
+
+  to modal_focus_id(state)
+    let mfi_m = active_modal(state)
+    if mfi_m is nothing then
+      give nothing
+    end
+    give modal_focus_id_from_modal(mfi_m)
+  end
+
+  to handle_modal_key(state, key, options)
+    let hmk_s = sanitize_state(state)
+    let hmk_opts = options
+    if not (is_record(hmk_opts)) then
+      set hmk_opts to {}
+    end
+    let hmk_key = truncate_text(safe_text(key), max_id_limit())
+    if length of hmk_s.modals == 0 then
+      give {state: hmk_s, handled: no, action: nothing, closed_id: nothing, focus_id: nothing, key: hmk_key}
+    end
+    if hmk_key == "escape" or hmk_key == "Escape" or hmk_key == "esc" then
+      let hmk_top = active_modal(hmk_s)
+      let hmk_next = hmk_s
+      let hmk_closed = nothing
+      if not (hmk_top is nothing) then
+        if hmk_top.dismissible == yes then
+          set hmk_closed to hmk_top.id
+          set hmk_next to close_modal(hmk_s, hmk_top.id)
+        end
+      end
+      give {state: hmk_next, handled: yes, action: nothing, closed_id: hmk_closed, focus_id: modal_focus_id(hmk_next), key: hmk_key}
+    end
+    if hmk_key == "tab" or hmk_key == "Tab" or hmk_key == "shift+tab" or hmk_key == "Shift+Tab" then
+      let hmk_shift = no
+      if hmk_opts.shift == yes then
+        set hmk_shift to yes
+      end
+      if hmk_key == "shift+tab" or hmk_key == "Shift+Tab" then
+        set hmk_shift to yes
+      end
+      let hmk_next2 = hmk_s
+      if hmk_shift == yes then
+        set hmk_next2 to focus_prev(hmk_s)
+      else
+        set hmk_next2 to focus_next(hmk_s)
+      end
+      give {state: hmk_next2, handled: yes, action: nothing, closed_id: nothing, focus_id: modal_focus_id(hmk_next2), key: hmk_key}
+    end
+    if hmk_key == "enter" or hmk_key == "Enter" or hmk_key == "return" or hmk_key == " " then
+      let hmk_am = active_modal(hmk_s)
+      if hmk_am is nothing then
+        give {state: hmk_s, handled: no, action: nothing, closed_id: nothing, focus_id: nothing, key: hmk_key}
+      end
+      let hmk_fid = modal_focus_id(hmk_s)
+      let hmk_action = nothing
+      let hmk_disabled = no
+      if not (hmk_fid is nothing) then
+        let hmk_ares = modal_action(hmk_am, hmk_fid)
+        if hmk_ares.found then
+          if hmk_ares.action.disabled == yes then
+            set hmk_disabled to yes
+          else
+            set hmk_action to hmk_ares.action.id
+          end
+        end
+      end
+      if hmk_action is nothing then
+        give {state: hmk_s, handled: yes, action: nothing, closed_id: nothing, focus_id: hmk_fid, key: hmk_key}
+      end
+      let hmk_next3 = hmk_s
+      let hmk_closed2 = nothing
+      if hmk_am.close_on_action == yes then
+        set hmk_closed2 to hmk_am.id
+        set hmk_next3 to close_modal(hmk_s, hmk_am.id)
+      end
+      give {state: hmk_next3, handled: yes, action: hmk_action, closed_id: hmk_closed2, focus_id: modal_focus_id(hmk_next3), key: hmk_key}
+    end
+    give {state: hmk_s, handled: no, action: nothing, closed_id: nothing, focus_id: modal_focus_id(hmk_s), key: hmk_key}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Popover state transitions
+  // ---------------------------------------------------------------------------
+
+  to popover_with_z(popover, next_z)
+    let pwz_p = sanitize_popover(popover)
+    give make_popover(pwz_p.id, pwz_p.anchor, pwz_p.content, {
+      title: pwz_p.title,
+      open: pwz_p.open,
+      dismissible: pwz_p.dismissible,
+      width: pwz_p.width,
+      height: pwz_p.height,
+      preferred_side: pwz_p.preferred_side,
+      align: pwz_p.align,
+      gap: pwz_p.gap,
+      margin: pwz_p.margin,
+      arrow_size: pwz_p.arrow_size,
+      arrow_margin: pwz_p.arrow_margin,
+      padding: pwz_p.padding,
+      border: pwz_p.border,
+      background: pwz_p.background,
+      border_color: pwz_p.border_color,
+      text_color: pwz_p.text_color,
+      title_color: pwz_p.title_color,
+      accent_color: pwz_p.accent_color,
+      z: next_z
+    })
+  end
+
+  to popover_with_open(popover, open_flag)
+    let pwo_p = sanitize_popover(popover)
+    let pwo_open = yes
+    if open_flag == no then
+      set pwo_open to no
+    end
+    give make_popover(pwo_p.id, pwo_p.anchor, pwo_p.content, {
+      title: pwo_p.title,
+      open: pwo_open,
+      dismissible: pwo_p.dismissible,
+      width: pwo_p.width,
+      height: pwo_p.height,
+      preferred_side: pwo_p.preferred_side,
+      align: pwo_p.align,
+      gap: pwo_p.gap,
+      margin: pwo_p.margin,
+      arrow_size: pwo_p.arrow_size,
+      arrow_margin: pwo_p.arrow_margin,
+      padding: pwo_p.padding,
+      border: pwo_p.border,
+      background: pwo_p.background,
+      border_color: pwo_p.border_color,
+      text_color: pwo_p.text_color,
+      title_color: pwo_p.title_color,
+      accent_color: pwo_p.accent_color,
+      z: pwo_p.z
+    })
+  end
+
+  to open_popover(state, popover)
+    let op_s = sanitize_state(state)
+    let op_p = popover_with_open(sanitize_popover(popover), yes)
+    let op_filtered = []
+    let op_i = 0
+    while op_i < length of op_s.popovers
+      if op_s.popovers[op_i].id != op_p.id then
+        set op_filtered to push(op_filtered, op_s.popovers[op_i])
+      end
+      set op_i to op_i + 1
+    end
+    if length of op_filtered >= max_popovers() then
+      give op_s
+    end
+    let op_z = op_s.z + 1
+    if op_z > max_z_value() then
+      set op_z to max_z_value()
+    end
+    let op_p2 = popover_with_z(op_p, op_z)
+    set op_filtered to push(op_filtered, op_p2)
+    give flatten_state_parts(op_s.modals, op_s.active, op_s.toasts, op_filtered, op_z)
+  end
+
+  to close_popover(state, popover_id)
+    let cp_s = sanitize_state(state)
+    let cp_id = id_text(popover_id, "")
+    let cp_out = []
+    let cp_i = 0
+    while cp_i < length of cp_s.popovers
+      if cp_s.popovers[cp_i].id != cp_id then
+        set cp_out to push(cp_out, cp_s.popovers[cp_i])
+      end
+      set cp_i to cp_i + 1
+    end
+    give flatten_state_parts(cp_s.modals, cp_s.active, cp_s.toasts, cp_out, cp_s.z)
+  end
+
+  to toggle_popover(state, popover)
+    let tp2_s = sanitize_state(state)
+    let tp2_p = sanitize_popover(popover)
+    let tp2_found = no
+    let tp2_i = 0
+    while tp2_i < length of tp2_s.popovers
+      if tp2_s.popovers[tp2_i].id == tp2_p.id and tp2_s.popovers[tp2_i].open == yes then
+        set tp2_found to yes
+      end
+      set tp2_i to tp2_i + 1
+    end
+    if tp2_found == yes then
+      give close_popover(tp2_s, tp2_p.id)
+    end
+    give open_popover(tp2_s, tp2_p)
+  end
+
+  to list_insert_at(items, pos, value)
+    let lia_out = []
+    let lia_i = 0
+    let lia_inserted = no
+    while lia_i < length of items
+      if lia_inserted == no and lia_i == pos then
+        set lia_out to push(lia_out, value)
+        set lia_inserted to yes
+      end
+      set lia_out to push(lia_out, items[lia_i])
+      set lia_i to lia_i + 1
+    end
+    if lia_inserted == no then
+      set lia_out to push(lia_out, value)
+    end
+    give lia_out
+  end
+
+  to sort_by_z(items)
+    let sbz_out = []
+    let sbz_i = 0
+    while sbz_i < length of items
+      let sbz_item = items[sbz_i]
+      let sbz_z = 0
+      if is_finite_number(sbz_item.z) then
+        set sbz_z to sbz_item.z
+      end
+      let sbz_pos = length of sbz_out
+      let sbz_j = 0
+      let sbz_found = no
+      while sbz_j < length of sbz_out and sbz_found == no
+        let sbz_oz = 0
+        if is_finite_number(sbz_out[sbz_j].z) then
+          set sbz_oz to sbz_out[sbz_j].z
+        end
+        if sbz_z < sbz_oz then
+          set sbz_pos to sbz_j
+          set sbz_found to yes
+        end
+        set sbz_j to sbz_j + 1
+      end
+      set sbz_out to list_insert_at(sbz_out, sbz_pos, sbz_item)
+      set sbz_i to sbz_i + 1
+    end
+    give sbz_out
+  end
+
+  to sort_layers(items)
+    let sl_out = []
+    let sl_i = 0
+    while sl_i < length of items
+      let sl_item = items[sl_i]
+      let sl_pos = length of sl_out
+      let sl_j = 0
+      let sl_found = no
+      while sl_j < length of sl_out and sl_found == no
+        let sl_other = sl_out[sl_j]
+        let sl_before = no
+        if sl_item.z < sl_other.z then
+          set sl_before to yes
+        else
+          if sl_item.z == sl_other.z then
+            if sl_item.priority < sl_other.priority then
+              set sl_before to yes
+            else
+              if sl_item.priority == sl_other.priority and sl_item.seq < sl_other.seq then
+                set sl_before to yes
+              end
+            end
+          end
+        end
+        if sl_before == yes then
+          set sl_pos to sl_j
+          set sl_found to yes
+        end
+        set sl_j to sl_j + 1
+      end
+      set sl_out to list_insert_at(sl_out, sl_pos, sl_item)
+      set sl_i to sl_i + 1
+    end
+    give sl_out
+  end
+
+  to layout_popovers(state, viewport)
+    let lps_s = sanitize_state(state)
+    let lps_sorted = sort_by_z(lps_s.popovers)
+    let lps_out = []
+    let lps_i = 0
+    while lps_i < length of lps_sorted
+      if lps_sorted[lps_i].open == yes then
+        set lps_out to push(lps_out, layout_popover(lps_sorted[lps_i], viewport))
+      end
+      set lps_i to lps_i + 1
+    end
+    give lps_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Overlay layout, command streams, and target adapters
+  // ---------------------------------------------------------------------------
+
+  to append_fill(cmds, rect, color, viewport)
+    let af_clip = intersect_rects(rect, viewport)
+    if af_clip.width <= 0 or af_clip.height <= 0 then
+      give cmds
+    end
+    give push(cmds, {op: "fill_rect", x: af_clip.x, y: af_clip.y, width: af_clip.width, height: af_clip.height, color: color_or(color, "#000000")})
+  end
+
+  to text_cells_slice(value, lead, take)
+    let tcs_s = sanitize_line(value)
+    let tcs_gs = text.graphemes(tcs_s)
+    let tcs_out = ""
+    let tcs_used = 0
+    let tcs_written = 0
+    let tcs_i = 0
+    while tcs_i < length of tcs_gs and tcs_written < take
+      let tcs_g = tcs_gs[tcs_i]
+      let tcs_w = grapheme_width(tcs_g)
+      if tcs_w <= 0 then
+        if tcs_used >= lead then
+          set tcs_out to tcs_out + tcs_g
+        end
+      else
+        if tcs_used < lead then
+          if tcs_used + tcs_w > lead then
+            let tcs_fill = tcs_used + tcs_w - lead
+            if tcs_written + tcs_fill > take then
+              set tcs_fill to take - tcs_written
+            end
+            if tcs_fill > 0 then
+              set tcs_out to tcs_out + spaces(tcs_fill)
+              set tcs_written to tcs_written + tcs_fill
+            end
+          end
+        else
+          if tcs_written + tcs_w <= take then
+            set tcs_out to tcs_out + tcs_g
+            set tcs_written to tcs_written + tcs_w
+          else
+            set tcs_i to length of tcs_gs
+          end
+        end
+        set tcs_used to tcs_used + tcs_w
+      end
+      set tcs_i to tcs_i + 1
+    end
+    if tcs_written < take then
+      set tcs_out to tcs_out + spaces(take - tcs_written)
+    end
+    give tcs_out
+  end
+
+  to append_text(cmds, value, x, y, width, viewport, color)
+    let at_x = sanitize_whole(x, 0, 0 - max_coord(), max_coord())
+    let at_y = sanitize_whole(y, 0, 0 - max_coord(), max_coord())
+    let at_w = sanitize_whole(width, 0, 0, max_text_limit())
+    let at_r = intersect_rects(canonical_rect(at_x, at_y, at_w, 1), sanitize_rect(viewport))
+    if at_r.width <= 0 or at_r.height <= 0 then
+      give cmds
+    end
+    let at_skip = at_r.x - at_x
+    if at_skip < 0 then
+      set at_skip to 0
+    end
+    let at_body = text_cells_slice(value, at_skip, at_r.width)
+    give push(cmds, {op: "draw_text", x: at_r.x, y: at_r.y, width: at_r.width, height: 1, text: at_body, color: color_or(color, "#e6edf3")})
+  end
+
+  to append_outline(cmds, rect, color, border, clip_rect)
+    let ao_r = sanitize_rect(rect)
+    let ao_c = sanitize_rect(clip_rect)
+    let ao_b = sanitize_whole(border, 0, 0, 8)
+    let ao_color = color_or(color, "#888888")
+    if ao_b <= 0 or ao_r.width <= 0 or ao_r.height <= 0 then
+      give cmds
+    end
+    let ao_x = ao_r.x
+    let ao_y = ao_r.y
+    let ao_w = ao_r.width
+    let ao_h = ao_r.height
+    if ao_b * 2 > ao_h then
+      set ao_b to floor(ao_h / 2)
+    end
+    let ao_b2 = floor(ao_w / 2)
+    if ao_b > ao_b2 then
+      set ao_b to ao_b2
+    end
+    if ao_b <= 0 then
+      give cmds
+    end
+    let ao_out = cmds
+    let ao_top = intersect_rects({x: ao_x, y: ao_y, width: ao_w, height: ao_b}, ao_c)
+    if ao_top.width > 0 and ao_top.height > 0 then
+      set ao_out to push(ao_out, {op: "fill_rect", x: ao_top.x, y: ao_top.y, width: ao_top.width, height: ao_top.height, color: ao_color})
+    end
+    let ao_bottom = intersect_rects({x: ao_x, y: ao_y + ao_h - ao_b, width: ao_w, height: ao_b}, ao_c)
+    if ao_bottom.width > 0 and ao_bottom.height > 0 then
+      set ao_out to push(ao_out, {op: "fill_rect", x: ao_bottom.x, y: ao_bottom.y, width: ao_bottom.width, height: ao_bottom.height, color: ao_color})
+    end
+    let ao_mid_h = ao_h - ao_b * 2
+    if ao_mid_h > 0 then
+      let ao_left = intersect_rects({x: ao_x, y: ao_y + ao_b, width: ao_b, height: ao_mid_h}, ao_c)
+      if ao_left.width > 0 and ao_left.height > 0 then
+        set ao_out to push(ao_out, {op: "fill_rect", x: ao_left.x, y: ao_left.y, width: ao_left.width, height: ao_left.height, color: ao_color})
+      end
+      let ao_right = intersect_rects({x: ao_x + ao_w - ao_b, y: ao_y + ao_b, width: ao_b, height: ao_mid_h}, ao_c)
+      if ao_right.width > 0 and ao_right.height > 0 then
+        set ao_out to push(ao_out, {op: "fill_rect", x: ao_right.x, y: ao_right.y, width: ao_right.width, height: ao_right.height, color: ao_color})
+      end
+    end
+    give ao_out
+  end
+
+  to level_color(level)
+    if level == "success" then
+      give "#2f855a"
+    end
+    if level == "warning" then
+      give "#b7791f"
+    end
+    if level == "error" then
+      give "#c53030"
+    end
+    give "#2b6cb0"
+  end
+
+  to level_border_color(level)
+    if level == "success" then
+      give "#68d391"
+    end
+    if level == "warning" then
+      give "#f6e05e"
+    end
+    if level == "error" then
+      give "#fc8181"
+    end
+    give "#90cdf4"
+  end
+
+  to layout_overlays(state, viewport, options)
+    let lo_s = sanitize_state(state)
+    let lo_vp = sanitize_rect(viewport)
+    let lo_opts = options
+    if not (is_record(lo_opts)) then
+      set lo_opts to {}
+    end
+    let lo_sorted_modals = sort_by_z(lo_s.modals)
+    let lo_modals = []
+    let lo_backdrops = []
+    let lo_i = 0
+    while lo_i < length of lo_sorted_modals
+      let lo_m = lo_sorted_modals[lo_i]
+      let lo_r = sanitize_rect(lo_m.rect)
+      let lo_clip = intersect_rects(lo_r, lo_vp)
+      let lo_is_active = no
+      if lo_m.id == lo_s.active then
+        set lo_is_active to yes
+      end
+      let lo_btns = modal_buttons(lo_m)
+      set lo_modals to push(lo_modals, {
+        modal: lo_m,
+        id: lo_m.id,
+        kind: lo_m.kind,
+        rect: lo_r,
+        clip: lo_clip,
+        active: lo_is_active,
+        backdrop: lo_m.backdrop,
+        backdrop_color: lo_m.backdrop_color,
+        buttons: lo_btns,
+        z: lo_m.z
+      })
+      if lo_m.backdrop == yes then
+        set lo_backdrops to push(lo_backdrops, {modal_id: lo_m.id, rect: lo_vp, color: lo_m.backdrop_color, z: lo_m.z})
+      end
+      set lo_i to lo_i + 1
+    end
+    let lo_toast_layout = layout_toasts(lo_s.toasts, lo_vp, {
+      width: lo_opts.toast_width,
+      height: lo_opts.toast_height,
+      margin: lo_opts.toast_margin,
+      gap: lo_opts.toast_gap,
+      align: lo_opts.toast_align,
+      default_z: lo_s.z
+    })
+    let lo_visible_toasts = 0
+    let lo_ti = 0
+    while lo_ti < length of lo_toast_layout
+      if lo_toast_layout[lo_ti].visible == yes then
+        set lo_visible_toasts to lo_visible_toasts + 1
+      end
+      set lo_ti to lo_ti + 1
+    end
+    let lo_popovers = layout_popovers(lo_s, lo_vp)
+    let lo_layers = []
+    let lo_seq = 0
+    let lo_mi = 0
+    while lo_mi < length of lo_modals
+      set lo_layers to push(lo_layers, {kind: "modal", z: lo_modals[lo_mi].z, priority: 0, seq: lo_seq, item: lo_modals[lo_mi]})
+      set lo_seq to lo_seq + 1
+      set lo_mi to lo_mi + 1
+    end
+    let lo_tj = 0
+    while lo_tj < length of lo_toast_layout
+      let lo_tz = lo_s.z
+      if is_finite_number(lo_toast_layout[lo_tj].z) then
+        set lo_tz to lo_toast_layout[lo_tj].z
+      end
+      set lo_layers to push(lo_layers, {kind: "toast", z: lo_tz, priority: 1, seq: lo_seq, item: lo_toast_layout[lo_tj]})
+      set lo_seq to lo_seq + 1
+      set lo_tj to lo_tj + 1
+    end
+    let lo_pi = 0
+    while lo_pi < length of lo_popovers
+      let lo_pz = lo_popovers[lo_pi].popover.z
+      set lo_layers to push(lo_layers, {kind: "popover", z: lo_pz, priority: 2, seq: lo_seq, item: lo_popovers[lo_pi]})
+      set lo_seq to lo_seq + 1
+      set lo_pi to lo_pi + 1
+    end
+    set lo_layers to sort_layers(lo_layers)
+    give {
+      state: lo_s,
+      viewport: lo_vp,
+      backdrops: lo_backdrops,
+      modals: lo_modals,
+      toasts: lo_toast_layout,
+      popovers: lo_popovers,
+      layers: lo_layers,
+      modal_count: length of lo_modals,
+      visible_toast_count: lo_visible_toasts,
+      popover_count: length of lo_popovers,
+      active_modal_id: lo_s.active,
+      z: lo_s.z
+    }
+  end
+
+  to build_overlay_commands(target, state, viewport, options)
+    let boc_lay = layout_overlays(state, viewport, options)
+    let boc_vp = boc_lay.viewport
+    let boc_cmds = []
+    if boc_vp.width <= 0 or boc_vp.height <= 0 then
+      give {
+        target: target,
+        x: boc_vp.x,
+        y: boc_vp.y,
+        width: boc_vp.width,
+        height: boc_vp.height,
+        modal_count: boc_lay.modal_count,
+        visible_toast_count: boc_lay.visible_toast_count,
+        popover_count: boc_lay.popover_count,
+        active_modal_id: boc_lay.active_modal_id,
+        commands: boc_cmds
+      }
+    end
+    let boc_li = 0
+    while boc_li < length of boc_lay.layers
+      let boc_layer = boc_lay.layers[boc_li]
+      if boc_layer.kind == "modal" then
+        let boc_e = boc_layer.item
+        let boc_m = boc_e.modal
+        if boc_e.backdrop == yes then
+          set boc_cmds to push(boc_cmds, {op: "fill_rect", x: boc_vp.x, y: boc_vp.y, width: boc_vp.width, height: boc_vp.height, color: boc_m.backdrop_color})
+        end
+        let boc_r = boc_e.rect
+        let boc_clip = boc_e.clip
+        if boc_clip.width > 0 and boc_clip.height > 0 then
+          set boc_cmds to push(boc_cmds, {op: "fill_rect", x: boc_clip.x, y: boc_clip.y, width: boc_clip.width, height: boc_clip.height, color: boc_m.background})
+          set boc_cmds to append_outline(boc_cmds, boc_r, boc_m.border_color, boc_m.border, boc_vp)
+          let boc_pad = boc_m.padding + boc_m.border
+          let boc_ix = boc_r.x + boc_pad
+          let boc_iy = boc_r.y + boc_pad
+          let boc_iw = boc_r.width - boc_pad * 2
+          let boc_ih = boc_r.height - boc_pad * 2
+          if boc_iw > 0 and boc_ih > 0 then
+            let boc_ty = boc_iy
+            if text.grapheme_count(boc_m.title) > 0 then
+              if text.grapheme_count(boc_m.body) > 0 then
+                set boc_cmds to append_text(boc_cmds, boc_m.title, boc_ix, boc_ty, boc_iw, boc_vp, boc_m.title_color)
+                set boc_ty to boc_ty + 1
+              else
+                set boc_cmds to append_text(boc_cmds, boc_m.title, boc_ix, boc_ty, boc_iw, boc_vp, boc_m.title_color)
+                set boc_ty to boc_ty + 1
+              end
+            end
+            if text.grapheme_count(boc_m.body) > 0 and boc_ty < boc_iy + boc_ih then
+              set boc_cmds to append_text(boc_cmds, boc_m.body, boc_ix, boc_ty, boc_iw, boc_vp, boc_m.text_color)
+            end
+          end
+          let boc_bi = 0
+          while boc_bi < length of boc_e.buttons
+            let boc_btn = boc_e.buttons[boc_bi]
+            let boc_btn_r = {x: boc_btn.x, y: boc_btn.y, width: boc_btn.width, height: boc_btn.height}
+            let boc_btn_clip = intersect_rects(boc_btn_r, boc_vp)
+            if boc_btn_clip.width > 0 and boc_btn_clip.height > 0 then
+              let boc_bg = "#2d3748"
+              if boc_btn.primary == yes then
+                set boc_bg to boc_m.accent_color
+              end
+              if boc_btn.disabled == yes then
+                set boc_bg to "#333a42"
+              end
+              if boc_btn.focused == yes then
+                set boc_bg to boc_m.accent_color
+              end
+              set boc_cmds to append_fill(boc_cmds, boc_btn_r, boc_bg, boc_vp)
+              let boc_bcol = boc_m.border_color
+              if boc_btn.focused == yes then
+                set boc_bcol to boc_m.title_color
+              end
+              set boc_cmds to append_outline(boc_cmds, boc_btn_r, boc_bcol, 1, boc_vp)
+              if boc_btn.width > 2 then
+                let boc_by = boc_btn.y + floor((boc_btn.height - 1) / 2)
+                set boc_cmds to append_text(boc_cmds, boc_btn.label, boc_btn.x + 1, boc_by, boc_btn.width - 2, boc_vp, boc_m.text_color)
+              end
+            end
+            set boc_bi to boc_bi + 1
+          end
+        end
+      else
+        if boc_layer.kind == "toast" then
+          let boc_tp = boc_layer.item
+          if boc_tp.visible == yes then
+            let boc_tr = boc_tp.rect
+            let boc_tclip = boc_tp.clip
+            let boc_toast = boc_tp.toast
+            let boc_tcolor = level_color(boc_toast.level)
+            let boc_tborder = level_border_color(boc_toast.level)
+            set boc_cmds to push(boc_cmds, {op: "fill_rect", x: boc_tclip.x, y: boc_tclip.y, width: boc_tclip.width, height: boc_tclip.height, color: boc_tcolor})
+            set boc_cmds to append_outline(boc_cmds, boc_tr, boc_tborder, 1, boc_vp)
+            let boc_tw = boc_tr.width - 2
+            if boc_tw > 0 then
+              let boc_tline = "[" + boc_toast.level + "] " + boc_toast.message
+              let boc_ty2 = boc_tr.y + floor((boc_tr.height - 1) / 2)
+              set boc_cmds to append_text(boc_cmds, boc_tline, boc_tr.x + 1, boc_ty2, boc_tw, boc_vp, "#ffffff")
+            end
+            if boc_tp.progress < 1 and boc_tr.height >= 3 and boc_tr.width > 2 then
+              let boc_bar_w = floor((boc_tr.width - 2) * boc_tp.progress)
+              if boc_bar_w > 0 then
+                set boc_cmds to append_fill(boc_cmds, {x: boc_tr.x + 1, y: boc_tr.y + boc_tr.height - 1, width: boc_bar_w, height: 1}, "#ffffff", boc_vp)
+              end
+            end
+          end
+        else
+          if boc_layer.kind == "popover" then
+            let boc_pl = boc_layer.item
+            let boc_pr = boc_pl.rect
+            let boc_pclip = boc_pl.clip
+            let boc_p = boc_pl.popover
+            if boc_pclip.width > 0 and boc_pclip.height > 0 then
+              set boc_cmds to push(boc_cmds, {op: "fill_rect", x: boc_pclip.x, y: boc_pclip.y, width: boc_pclip.width, height: boc_pclip.height, color: boc_p.background})
+              set boc_cmds to append_outline(boc_cmds, boc_pr, boc_p.border_color, boc_p.border, boc_vp)
+              if boc_pl.arrow_visible == yes and boc_p.arrow_size > 0 then
+                let boc_ahalf = floor(boc_p.arrow_size / 2)
+                if boc_ahalf < 1 then
+                  set boc_ahalf to 1
+                end
+                let boc_ar = {x: boc_pr.x, y: boc_pr.y, width: boc_ahalf * 2, height: boc_ahalf}
+                if boc_pl.side == "bottom" then
+                  set boc_ar to {x: boc_pr.x + floor(boc_pl.arrow_x) - boc_ahalf, y: boc_pr.y, width: boc_ahalf * 2, height: boc_ahalf}
+                end
+                if boc_pl.side == "top" then
+                  let boc_amh = boc_ahalf
+                  if boc_amh > boc_pr.height then
+                    set boc_amh to boc_pr.height
+                  end
+                  set boc_ar to {x: boc_pr.x + floor(boc_pl.arrow_x) - boc_ahalf, y: boc_pr.y + boc_pr.height - boc_amh, width: boc_ahalf * 2, height: boc_amh}
+                end
+                if boc_pl.side == "right" then
+                  set boc_ar to {x: boc_pr.x, y: boc_pr.y + floor(boc_pl.arrow_y) - boc_ahalf, width: boc_ahalf, height: boc_ahalf * 2}
+                end
+                if boc_pl.side == "left" then
+                  let boc_amw = boc_ahalf
+                  if boc_amw > boc_pr.width then
+                    set boc_amw to boc_pr.width
+                  end
+                  set boc_ar to {x: boc_pr.x + boc_pr.width - boc_amw, y: boc_pr.y + floor(boc_pl.arrow_y) - boc_ahalf, width: boc_amw, height: boc_ahalf * 2}
+                end
+                let boc_aclip = intersect_rects(intersect_rects(boc_ar, boc_pr), boc_vp)
+                if boc_aclip.width > 0 and boc_aclip.height > 0 then
+                  set boc_cmds to push(boc_cmds, {op: "fill_rect", x: boc_aclip.x, y: boc_aclip.y, width: boc_aclip.width, height: boc_aclip.height, color: boc_p.accent_color})
+                end
+              end
+              let boc_ppad = boc_p.padding + boc_p.border
+              let boc_pix = boc_pr.x + boc_ppad
+              let boc_piy = boc_pr.y + boc_ppad
+              let boc_piw = boc_pr.width - boc_ppad * 2
+              let boc_pih = boc_pr.height - boc_ppad * 2
+              if boc_piw > 0 and boc_pih > 0 then
+                let boc_py = boc_piy
+                if text.grapheme_count(boc_p.title) > 0 then
+                  set boc_cmds to append_text(boc_cmds, boc_p.title, boc_pix, boc_py, boc_piw, boc_vp, boc_p.title_color)
+                  set boc_py to boc_py + 1
+                end
+                if text.grapheme_count(boc_p.content) > 0 and boc_py < boc_piy + boc_pih then
+                  set boc_cmds to append_text(boc_cmds, boc_p.content, boc_pix, boc_py, boc_piw, boc_vp, boc_p.text_color)
+                end
+              end
+            end
+          end
+        end
+      end
+      set boc_li to boc_li + 1
+    end
+    give {
+      target: target,
+      x: boc_vp.x,
+      y: boc_vp.y,
+      width: boc_vp.width,
+      height: boc_vp.height,
+      modal_count: boc_lay.modal_count,
+      visible_toast_count: boc_lay.visible_toast_count,
+      popover_count: boc_lay.popover_count,
+      active_modal_id: boc_lay.active_modal_id,
+      commands: boc_cmds
+    }
+  end
+
+  to render_rbos_fb(state, viewport, options)
+    give build_overlay_commands("rbos-fb", state, viewport, options)
+  end
+
+  to fb_frame(state, viewport, options)
+    give render_rbos_fb(state, viewport, options)
+  end
+
+  to render_wasm(state, viewport, options)
+    give build_overlay_commands("wasm", state, viewport, options)
+  end
+
+  to wasm_frame(state, viewport, options)
+    give render_wasm(state, viewport, options)
+  end
+
+  to clip_command_rect(rect, viewport)
+    let ccr_vp = sanitize_rect(viewport)
+    let ccr_clip = intersect_rects(sanitize_rect(rect), ccr_vp)
+    if ccr_clip.width <= 0 or ccr_clip.height <= 0 then
+      give {x: ccr_vp.x, y: ccr_vp.y, width: 0, height: 0}
+    end
+    give ccr_clip
+  end
+
+  to wasm_commands(state, viewport, options)
+    let wc_lay = layout_overlays(state, viewport, options)
+    let wc_out = []
+    let wc_vp = wc_lay.viewport
+    set wc_out to push(wc_out, {op: "begin_overlay", x: wc_vp.x, y: wc_vp.y, width: wc_vp.width, height: wc_vp.height})
+    if wc_vp.width <= 0 or wc_vp.height <= 0 then
+      set wc_out to push(wc_out, {op: "end_overlay"})
+      give wc_out
+    end
+    let wc_li = 0
+    while wc_li < length of wc_lay.layers
+      let wc_layer = wc_lay.layers[wc_li]
+      if wc_layer.kind == "modal" then
+        let wc_e = wc_layer.item
+        let wc_m = wc_e.modal
+        if wc_e.backdrop == yes then
+          set wc_out to push(wc_out, {op: "backdrop", modal_id: wc_m.id, x: wc_vp.x, y: wc_vp.y, width: wc_vp.width, height: wc_vp.height, color: wc_m.backdrop_color, z: wc_m.z})
+        end
+        let wc_bids = []
+        let wc_j = 0
+        while wc_j < length of wc_e.buttons
+          set wc_bids to push(wc_bids, wc_e.buttons[wc_j].action.id)
+          set wc_j to wc_j + 1
+        end
+        let wc_mr = clip_command_rect(wc_e.rect, wc_vp)
+        set wc_out to push(wc_out, {
+          op: "modal",
+          id: wc_m.id,
+          kind: wc_m.kind,
+          title: wc_m.title,
+          body: wc_m.body,
+          x: wc_mr.x,
+          y: wc_mr.y,
+          width: wc_mr.width,
+          height: wc_mr.height,
+          active: wc_e.active,
+          backdrop: wc_m.backdrop,
+          dismissible: wc_m.dismissible,
+          focus_id: modal_focus_id_from_modal(wc_m),
+          button_ids: wc_bids,
+          z: wc_m.z
+        })
+      else
+        if wc_layer.kind == "toast" then
+          let wc_tp = wc_layer.item
+          let wc_tr = clip_command_rect(wc_tp.rect, wc_vp)
+          set wc_out to push(wc_out, {
+            op: "toast",
+            id: wc_tp.toast.id,
+            level: wc_tp.toast.level,
+            message: wc_tp.toast.message,
+            x: wc_tr.x,
+            y: wc_tr.y,
+            width: wc_tr.width,
+            height: wc_tr.height,
+            progress: wc_tp.progress,
+            visible: wc_tp.visible,
+            z: wc_layer.z
+          })
+        else
+          if wc_layer.kind == "popover" then
+            let wc_pl = wc_layer.item
+            let wc_pr = clip_command_rect(wc_pl.rect, wc_vp)
+            set wc_out to push(wc_out, {
+              op: "popover",
+              id: wc_pl.id,
+              side: wc_pl.side,
+              preferred_side: wc_pl.preferred_side,
+              flipped: wc_pl.flipped,
+              shifted: wc_pl.shifted,
+              fits: wc_pl.fits,
+              clamped: wc_pl.clamped,
+              x: wc_pr.x,
+              y: wc_pr.y,
+              width: wc_pr.width,
+              height: wc_pr.height,
+              arrow_x: wc_pl.arrow_x,
+              arrow_y: wc_pl.arrow_y,
+              arrow_visible: wc_pl.arrow_visible,
+              content: wc_pl.content,
+              z: wc_layer.z
+            })
+          end
+        end
+      end
+      set wc_li to wc_li + 1
+    end
+    set wc_out to push(wc_out, {op: "end_overlay"})
+    give wc_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI renderer (grapheme-safe cell composition)
+  // ---------------------------------------------------------------------------
+
+  to tui_blank_lines(width, height)
+    let tbl_w = sanitize_whole(width, 0, 0, max_tui_width())
+    let tbl_h = sanitize_whole(height, 0, 0, max_tui_height())
+    let tbl_out = []
+    let tbl_i = 0
+    while tbl_i < tbl_h
+      set tbl_out to push(tbl_out, spaces(tbl_w))
+      set tbl_i to tbl_i + 1
+    end
+    give tbl_out
+  end
+
+  to tui_replace_line(lines, index, new_line)
+    let trl_out = []
+    let trl_i = 0
+    while trl_i < length of lines
+      if trl_i == index then
+        set trl_out to push(trl_out, new_line)
+      else
+        set trl_out to push(trl_out, lines[trl_i])
+      end
+      set trl_i to trl_i + 1
+    end
+    give trl_out
+  end
+
+  to tui_line_to_cells(value, width)
+    let tlc_cells = []
+    let tlc_s = sanitize_line(safe_text(value))
+    let tlc_gs = text.graphemes(tlc_s)
+    let tlc_i = 0
+    let tlc_done = no
+    while tlc_i < length of tlc_gs and tlc_done == no
+      let tlc_g = tlc_gs[tlc_i]
+      let tlc_w = grapheme_width(tlc_g)
+      if tlc_w <= 0 then
+        // zero-column clusters are folded into their base grapheme
+      else
+        if (length of tlc_cells) + tlc_w <= width then
+          set tlc_cells to push(tlc_cells, tlc_g)
+          let tlc_k = 1
+          while tlc_k < tlc_w
+            set tlc_cells to push(tlc_cells, "")
+            set tlc_k to tlc_k + 1
+          end
+        else
+          set tlc_done to yes
+        end
+      end
+      set tlc_i to tlc_i + 1
+    end
+    while length of tlc_cells < width
+      set tlc_cells to push(tlc_cells, " ")
+    end
+    give tlc_cells
+  end
+
+  to tui_cells_set(cells, idx, value)
+    let tcs_out = []
+    let tcs_i = 0
+    while tcs_i < length of cells
+      if tcs_i == idx then
+        set tcs_out to push(tcs_out, value)
+      else
+        set tcs_out to push(tcs_out, cells[tcs_i])
+      end
+      set tcs_i to tcs_i + 1
+    end
+    give tcs_out
+  end
+
+  to tui_cells_erase(cells, idx)
+    if idx < 0 or idx >= length of cells then
+      give cells
+    end
+    let tce_start = idx
+    if cells[tce_start] == "" then
+      while tce_start > 0 and cells[tce_start] == ""
+        set tce_start to tce_start - 1
+      end
+    end
+    let tce_w = 1
+    if tce_start >= 0 and tce_start < length of cells and cells[tce_start] != "" then
+      let tce_gw = grapheme_width(cells[tce_start])
+      if tce_gw > 0 then
+        set tce_w to tce_gw
+      end
+    end
+    let tce_out = cells
+    let tce_i = 0
+    while tce_i < tce_w
+      if tce_start + tce_i >= 0 and tce_start + tce_i < length of tce_out then
+        set tce_out to tui_cells_set(tce_out, tce_start + tce_i, " ")
+      end
+      set tce_i to tce_i + 1
+    end
+    give tce_out
+  end
+
+  to tui_paint_text(lines, row, col, value, width)
+    if not (is_list(lines)) then
+      give lines
+    end
+    if row < 0 or row >= length of lines then
+      give lines
+    end
+    if width <= 0 then
+      give lines
+    end
+    let tpt_cells = tui_line_to_cells(lines[row], width)
+    let tpt_text_clusters = text.graphemes(sanitize_line(value))
+    let tpt_cursor = col
+    let tpt_i = 0
+    let tpt_done = no
+    while tpt_i < length of tpt_text_clusters and tpt_done == no
+      let tpt_cluster = tpt_text_clusters[tpt_i]
+      let tpt_cw = grapheme_width(tpt_cluster)
+      if tpt_cw > 0 then
+        if tpt_cursor >= width then
+          set tpt_done to yes
+        else
+          if tpt_cursor + tpt_cw > width then
+            set tpt_done to yes
+          else
+            if tpt_cursor >= 0 then
+              let tpt_k = 0
+              while tpt_k < tpt_cw
+                set tpt_cells to tui_cells_erase(tpt_cells, tpt_cursor + tpt_k)
+                set tpt_k to tpt_k + 1
+              end
+              set tpt_cells to tui_cells_set(tpt_cells, tpt_cursor, tpt_cluster)
+              let tpt_k2 = 1
+              while tpt_k2 < tpt_cw
+                set tpt_cells to tui_cells_set(tpt_cells, tpt_cursor + tpt_k2, "")
+                set tpt_k2 to tpt_k2 + 1
+              end
+            end
+          end
+        end
+        set tpt_cursor to tpt_cursor + tpt_cw
+      end
+      set tpt_i to tpt_i + 1
+    end
+    give tui_replace_line(lines, row, join(tpt_cells, ""))
+  end
+
+  to tui_paint_fill(lines, lx, ly, lw, lh, ch, width, height)
+    let tpf_x0 = lx
+    if tpf_x0 < 0 then
+      set tpf_x0 to 0
+    end
+    let tpf_y0 = ly
+    if tpf_y0 < 0 then
+      set tpf_y0 to 0
+    end
+    let tpf_x1 = lx + lw
+    if tpf_x1 > width then
+      set tpf_x1 to width
+    end
+    let tpf_y1 = ly + lh
+    if tpf_y1 > height then
+      set tpf_y1 to height
+    end
+    if tpf_x1 <= tpf_x0 or tpf_y1 <= tpf_y0 then
+      give lines
+    end
+    let tpf_run = repeat_char(ch, tpf_x1 - tpf_x0)
+    let tpf_out = lines
+    let tpf_y = tpf_y0
+    while tpf_y < tpf_y1
+      set tpf_out to tui_paint_text(tpf_out, tpf_y, tpf_x0, tpf_run, width)
+      set tpf_y to tpf_y + 1
+    end
+    give tpf_out
+  end
+
+  to tui_draw_box(lines, rect, viewport, width, height)
+    let tdb_r = sanitize_rect(rect)
+    let tdb_vp = sanitize_rect(viewport)
+    let tdb_bx = tdb_r.x - tdb_vp.x
+    let tdb_by = tdb_r.y - tdb_vp.y
+    let tdb_bw = tdb_r.width
+    let tdb_bh = tdb_r.height
+    let tdb_x0 = tdb_bx
+    let tdb_y0 = tdb_by
+    let tdb_x1 = tdb_bx + tdb_bw
+    let tdb_y1 = tdb_by + tdb_bh
+    if tdb_x0 < 0 then
+      set tdb_x0 to 0
+    end
+    if tdb_y0 < 0 then
+      set tdb_y0 to 0
+    end
+    if tdb_x1 > width then
+      set tdb_x1 to width
+    end
+    if tdb_y1 > height then
+      set tdb_y1 to height
+    end
+    if tdb_x1 <= tdb_x0 or tdb_y1 <= tdb_y0 then
+      give lines
+    end
+    let tdb_w = tdb_x1 - tdb_x0
+    let tdb_h = tdb_y1 - tdb_y0
+    let tdb_out = tui_paint_fill(lines, tdb_x0, tdb_y0, tdb_w, tdb_h, " ", width, height)
+    if tdb_w == 1 then
+      set tdb_out to tui_paint_fill(tdb_out, tdb_x0, tdb_y0, 1, tdb_h, "|", width, height)
+      give tdb_out
+    end
+    if tdb_h == 1 then
+      let tdb_single = "+" + repeat_char("-", tdb_w - 2) + "+"
+      set tdb_out to tui_paint_text(tdb_out, tdb_y0, tdb_x0, tdb_single, width)
+      give tdb_out
+    end
+    let tdb_horiz = "+" + repeat_char("-", tdb_w - 2) + "+"
+    set tdb_out to tui_paint_text(tdb_out, tdb_y0, tdb_x0, tdb_horiz, width)
+    set tdb_out to tui_paint_text(tdb_out, tdb_y1 - 1, tdb_x0, tdb_horiz, width)
+    let tdb_row = tdb_y0 + 1
+    while tdb_row < tdb_y1 - 1
+      set tdb_out to tui_paint_text(tdb_out, tdb_row, tdb_x0, "|", width)
+      set tdb_out to tui_paint_text(tdb_out, tdb_row, tdb_x1 - 1, "|", width)
+      set tdb_row to tdb_row + 1
+    end
+    give tdb_out
+  end
+
+  to render_tui_lines(state, viewport, options)
+    let rtl_raw_vp = sanitize_rect(viewport)
+    let rtl_opts = options
+    if not (is_record(rtl_opts)) then
+      set rtl_opts to {}
+    end
+    let rtl_w = sanitize_whole(rtl_raw_vp.width, 0, 0, max_tui_width())
+    let rtl_h = sanitize_whole(rtl_raw_vp.height, 0, 0, max_tui_height())
+    if rtl_w <= 0 or rtl_h <= 0 then
+      give []
+    end
+    let rtl_vp = {x: rtl_raw_vp.x, y: rtl_raw_vp.y, width: rtl_w, height: rtl_h}
+    let rtl_lines = tui_blank_lines(rtl_w, rtl_h)
+    let rtl_lay = layout_overlays(state, rtl_vp, rtl_opts)
+    let rtl_li = 0
+    while rtl_li < length of rtl_lay.layers
+      let rtl_layer = rtl_lay.layers[rtl_li]
+      if rtl_layer.kind == "modal" then
+        let rtl_e = rtl_layer.item
+        let rtl_m = rtl_e.modal
+        if rtl_e.backdrop == yes then
+          set rtl_lines to tui_paint_fill(rtl_lines, 0, 0, rtl_w, rtl_h, ".", rtl_w, rtl_h)
+        end
+        let rtl_r = rtl_e.rect
+        set rtl_lines to tui_draw_box(rtl_lines, rtl_r, rtl_vp, rtl_w, rtl_h)
+        let rtl_pad = rtl_m.padding + rtl_m.border
+        let rtl_ix = rtl_r.x + rtl_pad - rtl_vp.x
+        let rtl_iy = rtl_r.y + rtl_pad - rtl_vp.y
+        let rtl_iw = rtl_r.width - rtl_pad * 2
+        let rtl_ih = rtl_r.height - rtl_pad * 2
+        if rtl_iw > 0 and rtl_ih > 0 then
+          let rtl_ty = rtl_iy
+          if text.grapheme_count(rtl_m.title) > 0 then
+            set rtl_lines to tui_paint_text(rtl_lines, rtl_ty, rtl_ix, fit_text(rtl_m.title, rtl_iw), rtl_w)
+            set rtl_ty to rtl_ty + 1
+          end
+          if text.grapheme_count(rtl_m.body) > 0 and rtl_ty < rtl_iy + rtl_ih then
+            set rtl_lines to tui_paint_text(rtl_lines, rtl_ty, rtl_ix, fit_text(rtl_m.body, rtl_iw), rtl_w)
+          end
+        end
+        let rtl_bj = 0
+        while rtl_bj < length of rtl_e.buttons
+          let rtl_btn = rtl_e.buttons[rtl_bj]
+          let rtl_label = rtl_btn.label
+          if rtl_btn.disabled == yes then
+            set rtl_label to "(" + rtl_label + ")"
+          else
+            set rtl_label to "[" + rtl_label + "]"
+          end
+          if rtl_btn.focused == yes then
+            set rtl_label to ">" + rtl_label + "<"
+          end
+          if rtl_btn.width > 0 then
+            let rtl_bcol = rtl_btn.x - rtl_vp.x
+            let rtl_brow = rtl_btn.y + floor((rtl_btn.height - 1) / 2) - rtl_vp.y
+            set rtl_lines to tui_paint_text(rtl_lines, rtl_brow, rtl_bcol, fit_text(rtl_label, rtl_btn.width), rtl_w)
+          end
+          set rtl_bj to rtl_bj + 1
+        end
+      else
+        if rtl_layer.kind == "toast" then
+          let rtl_tp = rtl_layer.item
+          if rtl_tp.visible == yes then
+            let rtl_tr = rtl_tp.rect
+            let rtl_ttext = "[" + rtl_tp.toast.level + "] " + rtl_tp.toast.message
+            if rtl_tr.height >= 3 and rtl_tr.width >= 3 then
+              set rtl_lines to tui_draw_box(rtl_lines, rtl_tr, rtl_vp, rtl_w, rtl_h)
+              let rtl_tw = rtl_tr.width - 2
+              let rtl_tx = rtl_tr.x + 1 - rtl_vp.x
+              let rtl_ty2 = rtl_tr.y + 1 - rtl_vp.y
+              set rtl_lines to tui_paint_text(rtl_lines, rtl_ty2, rtl_tx, fit_text(rtl_ttext, rtl_tw), rtl_w)
+            else
+              let rtl_tx2 = rtl_tr.x - rtl_vp.x
+              let rtl_ty3 = rtl_tr.y - rtl_vp.y
+              set rtl_lines to tui_paint_text(rtl_lines, rtl_ty3, rtl_tx2, fit_text(rtl_ttext, rtl_tr.width), rtl_w)
+            end
+          end
+        else
+          if rtl_layer.kind == "popover" then
+            let rtl_pl = rtl_layer.item
+            let rtl_pr = rtl_pl.rect
+            let rtl_pp = rtl_pl.popover
+            if rtl_pr.width > 0 and rtl_pr.height > 0 then
+              set rtl_lines to tui_draw_box(rtl_lines, rtl_pr, rtl_vp, rtl_w, rtl_h)
+              if rtl_pl.arrow_visible == yes and rtl_pp.arrow_size > 0 then
+                let rtl_abx = rtl_pr.x - rtl_vp.x
+                let rtl_aby = rtl_pr.y - rtl_vp.y
+                let rtl_arow = rtl_aby
+                let rtl_acol = rtl_abx + floor(rtl_pl.arrow_x)
+                let rtl_achar = "^"
+                if rtl_pl.side == "top" then
+                  set rtl_arow to rtl_aby + rtl_pr.height - 1
+                  set rtl_achar to "v"
+                end
+                if rtl_pl.side == "right" then
+                  set rtl_arow to rtl_aby + floor(rtl_pl.arrow_y)
+                  set rtl_acol to rtl_abx
+                  set rtl_achar to "<"
+                end
+                if rtl_pl.side == "left" then
+                  set rtl_arow to rtl_aby + floor(rtl_pl.arrow_y)
+                  set rtl_acol to rtl_abx + rtl_pr.width - 1
+                  set rtl_achar to ">"
+                end
+                if rtl_acol < rtl_abx then
+                  set rtl_acol to rtl_abx
+                end
+                if rtl_acol > rtl_abx + rtl_pr.width - 1 then
+                  set rtl_acol to rtl_abx + rtl_pr.width - 1
+                end
+                if rtl_arow < rtl_aby then
+                  set rtl_arow to rtl_aby
+                end
+                if rtl_arow > rtl_aby + rtl_pr.height - 1 then
+                  set rtl_arow to rtl_aby + rtl_pr.height - 1
+                end
+                set rtl_lines to tui_paint_text(rtl_lines, rtl_arow, rtl_acol, rtl_achar, rtl_w)
+              end
+              let rtl_ppad = rtl_pp.padding + rtl_pp.border
+              let rtl_pix = rtl_pr.x + rtl_ppad - rtl_vp.x
+              let rtl_piy = rtl_pr.y + rtl_ppad - rtl_vp.y
+              let rtl_piw = rtl_pr.width - rtl_ppad * 2
+              let rtl_pih = rtl_pr.height - rtl_ppad * 2
+              if rtl_piw > 0 and rtl_pih > 0 then
+                let rtl_py = rtl_piy
+                if text.grapheme_count(rtl_pp.title) > 0 then
+                  set rtl_lines to tui_paint_text(rtl_lines, rtl_py, rtl_pix, fit_text(rtl_pp.title, rtl_piw), rtl_w)
+                  set rtl_py to rtl_py + 1
+                end
+                if text.grapheme_count(rtl_pp.content) > 0 and rtl_py < rtl_piy + rtl_pih then
+                  set rtl_lines to tui_paint_text(rtl_lines, rtl_py, rtl_pix, fit_text(rtl_pp.content, rtl_piw), rtl_w)
+                end
+              end
+            end
+          end
+        end
+      end
+      set rtl_li to rtl_li + 1
+    end
+    give rtl_lines
+  end
+
+  to render_tui(state, viewport, options)
+    let rt_lines = render_tui_lines(state, viewport, options)
+    if length of rt_lines == 0 then
+      give ""
+    end
+    give join(rt_lines, "\n")
+  end
+end
