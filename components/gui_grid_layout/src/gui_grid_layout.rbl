@@ -1,0 +1,2025 @@
+import text
+import regex
+
+module gui_grid_layout
+  export max_coord
+  export max_extent
+  export max_tracks
+  export max_items
+  export max_span
+  export is_finite_number
+  export clamp_whole
+  export clamp_float
+  export parse_track_text
+  export sanitize_track
+  export sanitize_tracks
+  export sanitize_padding
+  export sanitize_grid
+  export sanitize_item
+  export sanitize_items
+  export sanitize_container
+  export make_grid
+  export make_item
+  export safe_text
+  export sanitize_line
+  export color_or
+  export spaces
+  export fit_text
+  export truncate_text
+  export text_width
+  export resolve_tracks
+  export place_items
+  export layout_grid
+  export item_at_point
+  export item_index_at_point
+  export sanitize_style
+  export tui_lines
+  export render_tui
+  export render_rbos_fb_layout
+  export render_rbos_fb
+  export render_wasm_layout
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and normalization helpers
+  // ---------------------------------------------------------------------------
+
+  to max_coord()
+    give 1000000
+  end
+
+  to max_extent()
+    give 1000000
+  end
+
+  to max_tracks()
+    give 64
+  end
+
+  to max_items()
+    give 512
+  end
+
+  to max_span()
+    give 32
+  end
+
+  to max_gap_value()
+    give 65535
+  end
+
+  to max_padding_value()
+    give 65535
+  end
+
+  to max_track_value()
+    give 1000000
+  end
+
+  to max_fr_value()
+    give 10000
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_tui_width()
+    give 160
+  end
+
+  to max_tui_height()
+    give 64
+  end
+
+  to max_placement_attempts()
+    give max_tracks() * max_tracks()
+  end
+
+  to is_finite_number(value)
+    if not (is_number(value)) then
+      give no
+    end
+    if value != value then
+      give no
+    end
+    if value > 1e308 then
+      give no
+    end
+    if value < 0 - 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_whole(value, fallback, least, most)
+    if not (is_finite_number(value)) then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give floor(value)
+  end
+
+  to clamp_float(value, fallback, least, most)
+    if not (is_finite_number(value)) then
+      give fallback
+    end
+    if value < least then
+      give least
+    end
+    if value > most then
+      give most
+    end
+    give value
+  end
+
+  // ---------------------------------------------------------------------------
+  // Track parsing and normalization
+  // ---------------------------------------------------------------------------
+
+  to digit_of_char(ch)
+    if ch == "0" then
+      give 0
+    end
+    if ch == "1" then
+      give 1
+    end
+    if ch == "2" then
+      give 2
+    end
+    if ch == "3" then
+      give 3
+    end
+    if ch == "4" then
+      give 4
+    end
+    if ch == "5" then
+      give 5
+    end
+    if ch == "6" then
+      give 6
+    end
+    if ch == "7" then
+      give 7
+    end
+    if ch == "8" then
+      give 8
+    end
+    if ch == "9" then
+      give 9
+    end
+    give 0 - 1
+  end
+
+  to parse_number_text(value)
+    if not (is_text(value)) then
+      give {ok: no, value: 0}
+    end
+    if length of value > 256 then
+      give {ok: no, value: 0}
+    end
+    let ggl_pnum_s = text.trim(value)
+    let ggl_pnum_chars = text.graphemes(ggl_pnum_s)
+    let ggl_pnum_n = length of ggl_pnum_chars
+    if ggl_pnum_n == 0 then
+      give {ok: no, value: 0}
+    end
+    let ggl_pnum_i = 0
+    let ggl_pnum_acc = 0
+    let ggl_pnum_frac = 0
+    let ggl_pnum_dotted = no
+    let ggl_pnum_digits = 0
+    let ggl_pnum_valid = yes
+    while ggl_pnum_i < ggl_pnum_n and ggl_pnum_valid
+      let ggl_pnum_ch = ggl_pnum_chars[ggl_pnum_i]
+      if ggl_pnum_ch == "." then
+        if ggl_pnum_dotted then
+          set ggl_pnum_valid to no
+        else
+          set ggl_pnum_dotted to yes
+        end
+      else
+        let ggl_pnum_d = digit_of_char(ggl_pnum_ch)
+        if ggl_pnum_d < 0 then
+          set ggl_pnum_valid to no
+        else
+          set ggl_pnum_acc to ggl_pnum_acc * 10 + ggl_pnum_d
+          set ggl_pnum_digits to ggl_pnum_digits + 1
+          if ggl_pnum_dotted then
+            set ggl_pnum_frac to ggl_pnum_frac + 1
+          end
+        end
+      end
+      set ggl_pnum_i to ggl_pnum_i + 1
+    end
+    if not ggl_pnum_valid or ggl_pnum_digits == 0 then
+      give {ok: no, value: 0}
+    end
+    let ggl_pnum_result = ggl_pnum_acc
+    if ggl_pnum_frac > 0 then
+      let ggl_pnum_scale = 1
+      let ggl_pnum_j = 0
+      while ggl_pnum_j < ggl_pnum_frac
+        set ggl_pnum_scale to ggl_pnum_scale * 10
+        set ggl_pnum_j to ggl_pnum_j + 1
+      end
+      set ggl_pnum_result to ggl_pnum_acc / ggl_pnum_scale
+    end
+    give {ok: yes, value: ggl_pnum_result}
+  end
+
+  to track_fr(value)
+    give {kind: "fr", value: clamp_float(value, 1, 0, max_fr_value()), min: 0}
+  end
+
+  to track_px(value)
+    give {kind: "px", value: clamp_whole(value, 0, 0, max_track_value()), min: 0}
+  end
+
+  to track_auto(minimum)
+    give {kind: "auto", value: 0, min: clamp_whole(minimum, 0, 0, max_track_value())}
+  end
+
+  to parse_track_text(value)
+    if not (is_text(value)) then
+      give track_fr(1)
+    end
+    if length of value > 256 then
+      give track_fr(1)
+    end
+    let ggl_ptt_s = text.trim(value)
+    let ggl_ptt_count = text.grapheme_count(ggl_ptt_s)
+    if ggl_ptt_count == 0 then
+      give track_fr(1)
+    end
+    if ggl_ptt_s == "auto" or ggl_ptt_s == "AUTO" then
+      give track_auto(0)
+    end
+    if text.ends_with(ggl_ptt_s, "fr") then
+      let ggl_ptt_head = text.slice(ggl_ptt_s, 0, ggl_ptt_count - 2)
+      let ggl_ptt_parsed = parse_number_text(ggl_ptt_head)
+      if ggl_ptt_parsed.ok then
+        give track_fr(ggl_ptt_parsed.value)
+      end
+      give track_fr(1)
+    end
+    if text.ends_with(ggl_ptt_s, "px") then
+      let ggl_ptt_head = text.slice(ggl_ptt_s, 0, ggl_ptt_count - 2)
+      let ggl_ptt_parsed = parse_number_text(ggl_ptt_head)
+      if ggl_ptt_parsed.ok then
+        give track_px(ggl_ptt_parsed.value)
+      end
+      give track_px(0)
+    end
+    let ggl_ptt_num = parse_number_text(ggl_ptt_s)
+    if ggl_ptt_num.ok then
+      give track_px(ggl_ptt_num.value)
+    end
+    give track_fr(1)
+  end
+
+  to sanitize_track(track)
+    if is_number(track) then
+      give track_px(track)
+    end
+    if is_text(track) then
+      give parse_track_text(track)
+    end
+    if not (is_record(track)) then
+      give track_fr(1)
+    end
+    let ggl_st_kind = ""
+    if is_text(track.kind) then
+      set ggl_st_kind to track.kind
+    end
+    if ggl_st_kind == "fr" or ggl_st_kind == "fraction" then
+      let ggl_st_v = track.value
+      if is_finite_number(track.fr) then
+        set ggl_st_v to track.fr
+      end
+      give track_fr(ggl_st_v)
+    end
+    if ggl_st_kind == "px" or ggl_st_kind == "fixed" then
+      let ggl_st_v = track.value
+      if is_finite_number(track.px) then
+        set ggl_st_v to track.px
+      end
+      if is_finite_number(track.width) and not is_finite_number(track.px) and not is_finite_number(track.value) then
+        set ggl_st_v to track.width
+      end
+      give track_px(ggl_st_v)
+    end
+    if ggl_st_kind == "auto" or track.auto == yes then
+      give track_auto(track.min)
+    end
+    if is_finite_number(track.fr) then
+      give track_fr(track.fr)
+    end
+    if is_finite_number(track.px) then
+      give track_px(track.px)
+    end
+    if track.auto == yes then
+      give track_auto(track.min)
+    end
+    if is_finite_number(track.value) then
+      give track_px(track.value)
+    end
+    give track_fr(1)
+  end
+
+  to sanitize_tracks(tracks)
+    let ggl_sts_out = []
+    if not (is_list(tracks)) then
+      set ggl_sts_out to push(ggl_sts_out, track_fr(1))
+      give ggl_sts_out
+    end
+    let ggl_sts_len = length of tracks
+    let ggl_sts_limit = ggl_sts_len
+    if ggl_sts_limit > max_tracks() then
+      set ggl_sts_limit to max_tracks()
+    end
+    let ggl_sts_i = 0
+    while ggl_sts_i < ggl_sts_limit
+      set ggl_sts_out to push(ggl_sts_out, sanitize_track(tracks[ggl_sts_i]))
+      set ggl_sts_i to ggl_sts_i + 1
+    end
+    give ggl_sts_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Padding and grid definition normalization
+  // ---------------------------------------------------------------------------
+
+  to sanitize_padding(padding)
+    let ggl_sp_top = 0
+    let ggl_sp_right = 0
+    let ggl_sp_bottom = 0
+    let ggl_sp_left = 0
+    if is_number(padding) then
+      let ggl_sp_v = clamp_whole(padding, 0, 0, max_padding_value())
+      give {top: ggl_sp_v, right: ggl_sp_v, bottom: ggl_sp_v, left: ggl_sp_v}
+    end
+    if is_record(padding) then
+      let ggl_sp_base = clamp_whole(padding.padding, 0, 0, max_padding_value())
+      set ggl_sp_top to clamp_whole(padding.top, ggl_sp_base, 0, max_padding_value())
+      set ggl_sp_right to clamp_whole(padding.right, ggl_sp_base, 0, max_padding_value())
+      set ggl_sp_bottom to clamp_whole(padding.bottom, ggl_sp_base, 0, max_padding_value())
+      set ggl_sp_left to clamp_whole(padding.left, ggl_sp_base, 0, max_padding_value())
+      give {top: ggl_sp_top, right: ggl_sp_right, bottom: ggl_sp_bottom, left: ggl_sp_left}
+    end
+    if is_list(padding) then
+      let ggl_sp_len = length of padding
+      if ggl_sp_len == 1 then
+        let ggl_sp_v = clamp_whole(padding[0], 0, 0, max_padding_value())
+        give {top: ggl_sp_v, right: ggl_sp_v, bottom: ggl_sp_v, left: ggl_sp_v}
+      end
+      if ggl_sp_len == 2 then
+        let ggl_sp_v = clamp_whole(padding[0], 0, 0, max_padding_value())
+        let ggl_sp_h = clamp_whole(padding[1], 0, 0, max_padding_value())
+        give {top: ggl_sp_v, right: ggl_sp_h, bottom: ggl_sp_v, left: ggl_sp_h}
+      end
+      if ggl_sp_len >= 4 then
+        give {top: clamp_whole(padding[0], 0, 0, max_padding_value()), right: clamp_whole(padding[1], 0, 0, max_padding_value()), bottom: clamp_whole(padding[2], 0, 0, max_padding_value()), left: clamp_whole(padding[3], 0, 0, max_padding_value())}
+      end
+      if ggl_sp_len == 3 then
+        give {top: clamp_whole(padding[0], 0, 0, max_padding_value()), right: clamp_whole(padding[1], 0, 0, max_padding_value()), bottom: clamp_whole(padding[2], 0, 0, max_padding_value()), left: clamp_whole(padding[1], 0, 0, max_padding_value())}
+      end
+    end
+    give {top: ggl_sp_top, right: ggl_sp_right, bottom: ggl_sp_bottom, left: ggl_sp_left}
+  end
+
+  // First finite value from up to three aliases; avoids a malformed primary
+  // field masking a valid fallback.
+  to first_finite3(a, b, c)
+    if is_finite_number(a) then
+      give a
+    end
+    if is_finite_number(b) then
+      give b
+    end
+    if is_finite_number(c) then
+      give c
+    end
+    give nothing
+  end
+
+  to sanitize_grid(definition)
+    let ggl_sg_src = definition
+    if not (is_record(ggl_sg_src)) then
+      set ggl_sg_src to {}
+    end
+    let ggl_sg_cols_raw = ggl_sg_src.columns
+    if not (is_list(ggl_sg_cols_raw)) then
+      set ggl_sg_cols_raw to ggl_sg_src.cols
+    end
+    let ggl_sg_cols = []
+    if is_list(ggl_sg_cols_raw) then
+      set ggl_sg_cols to []
+      let ggl_sg_cn = length of ggl_sg_cols_raw
+      if ggl_sg_cn > max_tracks() then
+        set ggl_sg_cn to max_tracks()
+      end
+      let ggl_sg_ci = 0
+      while ggl_sg_ci < ggl_sg_cn
+        set ggl_sg_cols to push(ggl_sg_cols, sanitize_track(ggl_sg_cols_raw[ggl_sg_ci]))
+        set ggl_sg_ci to ggl_sg_ci + 1
+      end
+    else
+      set ggl_sg_cols to [track_fr(1)]
+    end
+    let ggl_sg_rows_raw = ggl_sg_src.rows
+    let ggl_sg_rows = []
+    if is_list(ggl_sg_rows_raw) then
+      let ggl_sg_rn = length of ggl_sg_rows_raw
+      if ggl_sg_rn > max_tracks() then
+        set ggl_sg_rn to max_tracks()
+      end
+      let ggl_sg_ri = 0
+      while ggl_sg_ri < ggl_sg_rn
+        set ggl_sg_rows to push(ggl_sg_rows, sanitize_track(ggl_sg_rows_raw[ggl_sg_ri]))
+        set ggl_sg_ri to ggl_sg_ri + 1
+      end
+    else
+      set ggl_sg_rows to [track_auto(0)]
+    end
+    let ggl_sg_gap_raw = ggl_sg_src.gap
+    // Choose the first finite alias so a malformed primary field cannot mask
+    // a valid fallback gap.
+    let ggl_sg_col_gap_raw = first_finite3(ggl_sg_src.column_gap, ggl_sg_src.col_gap, ggl_sg_gap_raw)
+    let ggl_sg_row_gap_raw = first_finite3(ggl_sg_src.row_gap, ggl_sg_gap_raw, nothing)
+    let ggl_sg_col_gap = clamp_whole(ggl_sg_col_gap_raw, 0, 0, max_gap_value())
+    let ggl_sg_row_gap = clamp_whole(ggl_sg_row_gap_raw, 0, 0, max_gap_value())
+    let ggl_sg_flow = "row"
+    if is_text(ggl_sg_src.flow) then
+      if ggl_sg_src.flow == "column" or ggl_sg_src.flow == "col" then
+        set ggl_sg_flow to "column"
+      end
+    end
+    give {columns: ggl_sg_cols, rows: ggl_sg_rows, column_gap: ggl_sg_col_gap, row_gap: ggl_sg_row_gap, padding: sanitize_padding(ggl_sg_src.padding), flow: ggl_sg_flow}
+  end
+
+  to zero_list(count)
+    let ggl_zl_out = []
+    let ggl_zl_i = 0
+    while ggl_zl_i < count
+      set ggl_zl_out to push(ggl_zl_out, 0)
+      set ggl_zl_i to ggl_zl_i + 1
+    end
+    give ggl_zl_out
+  end
+
+  to make_grid(columns, rows, options)
+    let ggl_mg_opts = options
+    if not (is_record(ggl_mg_opts)) then
+      set ggl_mg_opts to {}
+    end
+    give sanitize_grid({columns: columns, rows: rows, gap: ggl_mg_opts.gap, column_gap: ggl_mg_opts.column_gap, col_gap: ggl_mg_opts.col_gap, row_gap: ggl_mg_opts.row_gap, padding: ggl_mg_opts.padding, flow: ggl_mg_opts.flow})
+  end
+
+  // ---------------------------------------------------------------------------
+  // Item normalization
+  // ---------------------------------------------------------------------------
+
+  // Coerce arbitrary values to text without emitting controls or unbounded
+  // payloads; all exported string consumers go through sanitize_line.
+  to coerce_text(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give value
+    end
+    if is_number(value) then
+      if value != value then
+        give ""
+      end
+      give to_text(value)
+    end
+    // Cap structural stringification to avoid unbounded allocations.
+    if is_list(value) then
+      let ggl_ct_s = to_text(value)
+      if (length of ggl_ct_s) > 20000 then
+        give text.slice(ggl_ct_s, 0, 20000)
+      end
+      give ggl_ct_s
+    end
+    if is_record(value) then
+      let ggl_ct_s = to_text(value)
+      if (length of ggl_ct_s) > 20000 then
+        give text.slice(ggl_ct_s, 0, 20000)
+      end
+      give ggl_ct_s
+    end
+    let ggl_stext_kind = type_of(value)
+    if ggl_stext_kind == "yes/no" then
+      give to_text(value)
+    end
+    give ""
+  end
+
+  // Regex source for terminal-control, bidi/line-separator, and
+  // noncharacter code points. Supplementary controls are literal characters.
+  to forbidden_control_pattern()
+    give "[\\u0000-\\u001f\\u007f-\\u009f\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u17b4-\\u17b5\\u180b-\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufdd0-\\ufdef\\ufeff\\uffa0\\ufff0-\\ufffc\\ufffe-\\uffff𑂽𑃍𓐰𓐱𓐲𓐳𓐴𓐵𓐶𓐷𓐸𓐹𓐺𓐻𓐼𓐽𓐾𓐿𛲠𛲡𛲢𛲣𝅳𝅴𝅵𝅶𝅷𝅸𝅹𝅺🿾🿿𯿾𯿿𿿾𿿿񏿾񏿿񟿾񟿿񯿾񯿿񿿾񿿿򏿾򏿿򟿾򟿿򯿾򯿿򿿾򿿿󏿾󏿿󟿾󟿿󠀁󠀠󠀡󠀢󠀣󠀤󠀥󠀦󠀧󠀨󠀩󠀪󠀫󠀬󠀭󠀮󠀯󠀰󠀱󠀲󠀳󠀴󠀵󠀶󠀷󠀸󠀹󠀺󠀻󠀼󠀽󠀾󠀿󠁀󠁁󠁂󠁃󠁄󠁅󠁆󠁇󠁈󠁉󠁊󠁋󠁌󠁍󠁎󠁏󠁐󠁑󠁒󠁓󠁔󠁕󠁖󠁗󠁘󠁙󠁚󠁛󠁜󠁝󠁞󠁟󠁠󠁡󠁢󠁣󠁤󠁥󠁦󠁧󠁨󠁩󠁪󠁫󠁬󠁭󠁮󠁯󠁰󠁱󠁲󠁳󠁴󠁵󠁶󠁷󠁸󠁹󠁺󠁻󠁼󠁽󠁾󠁿󯿾󯿿󿿾󿿿􏿾􏿿]"
+  end
+
+  // Return the longest prefix of value with at most limit graphemes without
+  // building an interpreter-level list of every grapheme in the input.
+  to grapheme_prefix(value, limit)
+    if text.grapheme_count(value) <= limit then
+      give value
+    end
+    let ggl_gp_lo = limit
+    let ggl_gp_hi = length of value
+    while ggl_gp_lo < ggl_gp_hi
+      let ggl_gp_mid = floor((ggl_gp_lo + ggl_gp_hi + 1) / 2)
+      if text.grapheme_count(text.slice(value, 0, ggl_gp_mid)) <= limit then
+        set ggl_gp_lo to ggl_gp_mid
+      else
+        set ggl_gp_hi to ggl_gp_mid - 1
+      end
+    end
+    give text.slice(value, 0, ggl_gp_lo)
+  end
+
+  // Single-pass sanitization shared by every text-consuming API. Caps input
+  // size before segmentation so no caller can force unbounded grapheme work.
+  to clean_graphemes(value, cap)
+    let ggl_cg_limit = clamp_whole(cap, 0, 0, max_text_width_value())
+    let ggl_cg_slice = ggl_cg_limit * 4 + 64
+    if ggl_cg_slice > 20000 then
+      set ggl_cg_slice to 20000
+    end
+    let ggl_cg_s = coerce_text(value)
+    if (length of ggl_cg_s) > ggl_cg_slice then
+      set ggl_cg_s to text.slice(ggl_cg_s, 0, ggl_cg_slice)
+    end
+    let ggl_cg_pattern = forbidden_control_pattern()
+    // Fast path: one native regex scan before paying per-grapheme work.
+    let ggl_cg_has_bad = regex.match(ggl_cg_s, ggl_cg_pattern) is not nothing
+    if not ggl_cg_has_bad then
+      give text.graphemes(grapheme_prefix(ggl_cg_s, ggl_cg_limit))
+    end
+    let ggl_cg_chars = text.graphemes(ggl_cg_s)
+    let ggl_cg_n = length of ggl_cg_chars
+    if ggl_cg_n > ggl_cg_limit then
+      set ggl_cg_n to ggl_cg_limit
+    end
+    let ggl_cg_out = []
+    let ggl_cg_i = 0
+    while ggl_cg_i < ggl_cg_n
+      let ggl_cg_ch = ggl_cg_chars[ggl_cg_i]
+      // Segmenting clusters can merge control/format scalars with marks;
+      // regex.match checks every scalar in the cluster.
+      if regex.match(ggl_cg_ch, ggl_cg_pattern) is not nothing then
+        set ggl_cg_ch to " "
+      end
+      set ggl_cg_out to push(ggl_cg_out, ggl_cg_ch)
+      set ggl_cg_i to ggl_cg_i + 1
+    end
+    give ggl_cg_out
+  end
+
+  to sanitize_line(value)
+    let ggl_sl_limit = max_text_width_value()
+    let ggl_sl_slice = ggl_sl_limit * 4 + 64
+    if ggl_sl_slice > 20000 then
+      set ggl_sl_slice to 20000
+    end
+    let ggl_sl_s = coerce_text(value)
+    if (length of ggl_sl_s) > ggl_sl_slice then
+      set ggl_sl_s to text.slice(ggl_sl_s, 0, ggl_sl_slice)
+    end
+    // Fast path avoids building a grapheme list just to join it back together.
+    if regex.match(ggl_sl_s, forbidden_control_pattern()) is nothing then
+      give grapheme_prefix(ggl_sl_s, ggl_sl_limit)
+    end
+    give join(clean_graphemes(ggl_sl_s, ggl_sl_limit), "")
+  end
+
+  to safe_text(value)
+    give sanitize_line(value)
+  end
+
+  to is_hex_color_digit(ch)
+    if ch == "0" or ch == "1" or ch == "2" or ch == "3" or ch == "4" then
+      give yes
+    end
+    if ch == "5" or ch == "6" or ch == "7" or ch == "8" or ch == "9" then
+      give yes
+    end
+    if ch == "a" or ch == "b" or ch == "c" or ch == "d" or ch == "e" or ch == "f" then
+      give yes
+    end
+    if ch == "A" or ch == "B" or ch == "C" or ch == "D" or ch == "E" or ch == "F" then
+      give yes
+    end
+    give no
+  end
+
+  to is_safe_color(value)
+    if not (is_text(value)) then
+      give no
+    end
+    if length of value > 9 then
+      give no
+    end
+    let ggl_sc_chars = text.graphemes(value)
+    let ggl_sc_n = length of ggl_sc_chars
+    if ggl_sc_n != 4 and ggl_sc_n != 5 and ggl_sc_n != 7 and ggl_sc_n != 9 then
+      give no
+    end
+    if ggl_sc_chars[0] != "#" then
+      give no
+    end
+    let ggl_sc_i = 1
+    while ggl_sc_i < ggl_sc_n
+      if not (is_hex_color_digit(ggl_sc_chars[ggl_sc_i])) then
+        give no
+      end
+      set ggl_sc_i to ggl_sc_i + 1
+    end
+    give yes
+  end
+
+  to color_or(value, fallback)
+    if is_safe_color(value) then
+      give value
+    end
+    if is_safe_color(fallback) then
+      give fallback
+    end
+    give ""
+  end
+
+  to spaces(count)
+    let ggl_spc_n = clamp_whole(count, 0, 0, max_text_width_value())
+    let ggl_spc_out = ""
+    let ggl_spc_i = 0
+    while ggl_spc_i < ggl_spc_n
+      set ggl_spc_out to ggl_spc_out + " "
+      set ggl_spc_i to ggl_spc_i + 1
+    end
+    give ggl_spc_out
+  end
+
+  to text_width(value)
+    give length of clean_graphemes(value, max_text_width_value())
+  end
+
+  to truncate_text(value, width)
+    let ggl_trunc_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_trunc_w == 0 then
+      give ""
+    end
+    give join(clean_graphemes(value, ggl_trunc_w), "")
+  end
+
+  to fit_text(value, width)
+    let ggl_fit_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_fit_w == 0 then
+      give ""
+    end
+    let ggl_fit_chars = clean_graphemes(value, ggl_fit_w)
+    let ggl_fit_body = join(ggl_fit_chars, "")
+    let ggl_fit_used = length of ggl_fit_chars
+    if ggl_fit_used < ggl_fit_w then
+      give ggl_fit_body + spaces(ggl_fit_w - ggl_fit_used)
+    end
+    give ggl_fit_body
+  end
+
+  // Fit already-sanitized grapheme arrays without re-segmenting the source.
+  to fit_chars(chars, width)
+    let ggl_fc_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_fc_w == 0 then
+      give ""
+    end
+    let ggl_fc_n = length of chars
+    if ggl_fc_n > ggl_fc_w then
+      set ggl_fc_n to ggl_fc_w
+    end
+    let ggl_fc_out = []
+    let ggl_fc_i = 0
+    while ggl_fc_i < ggl_fc_n
+      set ggl_fc_out to push(ggl_fc_out, chars[ggl_fc_i])
+      set ggl_fc_i to ggl_fc_i + 1
+    end
+    let ggl_fc_body = join(ggl_fc_out, "")
+    if ggl_fc_n < ggl_fc_w then
+      give ggl_fc_body + spaces(ggl_fc_w - ggl_fc_n)
+    end
+    give ggl_fc_body
+  end
+
+  to fit_chars_slice(chars, start, width)
+    let ggl_fcs_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_fcs_w == 0 then
+      give ""
+    end
+    let ggl_fcs_start = clamp_whole(start, 0, 0, max_text_width_value())
+    let ggl_fcs_n = length of chars
+    let ggl_fcs_out = []
+    let ggl_fcs_i = 0
+    while ggl_fcs_i < ggl_fcs_w
+      let ggl_fcs_src = ggl_fcs_start + ggl_fcs_i
+      if ggl_fcs_src < ggl_fcs_n then
+        set ggl_fcs_out to push(ggl_fcs_out, chars[ggl_fcs_src])
+      else
+        set ggl_fcs_out to push(ggl_fcs_out, " ")
+      end
+      set ggl_fcs_i to ggl_fcs_i + 1
+    end
+    give join(ggl_fcs_out, "")
+  end
+
+  to sanitize_auto_index(value, limit)
+    if limit <= 0 then
+      give nothing
+    end
+    if not (is_finite_number(value)) then
+      give nothing
+    end
+    if value < 0 then
+      give nothing
+    end
+    give clamp_whole(value, 0, 0, limit - 1)
+  end
+
+  to sanitize_item(item, fallback_index)
+    let ggl_si_src = item
+    if not (is_record(ggl_si_src)) then
+      set ggl_si_src to {}
+    end
+    let ggl_si_col_raw = first_finite3(ggl_si_src.col, ggl_si_src.column, nothing)
+    let ggl_si_row_raw = ggl_si_src.row
+    let ggl_si_col = nothing
+    let ggl_si_row = nothing
+    if is_finite_number(ggl_si_col_raw) then
+      if ggl_si_col_raw >= 0 then
+        set ggl_si_col to floor(ggl_si_col_raw)
+      end
+    end
+    if is_finite_number(ggl_si_row_raw) then
+      if ggl_si_row_raw >= 0 then
+        set ggl_si_row to floor(ggl_si_row_raw)
+      end
+    end
+    let ggl_si_cs_raw = first_finite3(ggl_si_src.col_span, ggl_si_src.colspan, nothing)
+    let ggl_si_rs_raw = first_finite3(ggl_si_src.row_span, ggl_si_src.rowspan, nothing)
+    let ggl_si_cs = clamp_whole(ggl_si_cs_raw, 1, 1, max_span())
+    let ggl_si_rs = clamp_whole(ggl_si_rs_raw, 1, 1, max_span())
+    let ggl_si_label_raw = ggl_si_src.label
+    if ggl_si_label_raw is nothing then
+      set ggl_si_label_raw to ggl_si_src.text
+    end
+    let ggl_si_label = sanitize_line(ggl_si_label_raw)
+    let ggl_si_cw_raw = first_finite3(ggl_si_src.content_width, ggl_si_src.preferred_width, ggl_si_src.min_width)
+    let ggl_si_ch_raw = first_finite3(ggl_si_src.content_height, ggl_si_src.preferred_height, ggl_si_src.min_height)
+    let ggl_si_index = clamp_whole(ggl_si_src.index, fallback_index, 0, max_items() * 16)
+    let ggl_si_bg = color_or(ggl_si_src.background, "")
+    let ggl_si_fg = color_or(ggl_si_src.color, "")
+    give {index: ggl_si_index, col: ggl_si_col, row: ggl_si_row, col_span: ggl_si_cs, row_span: ggl_si_rs, label: ggl_si_label, background: ggl_si_bg, color: ggl_si_fg, content_width: clamp_whole(ggl_si_cw_raw, 0, 0, max_extent()), content_height: clamp_whole(ggl_si_ch_raw, 0, 0, max_extent())}
+  end
+
+  to number_in_list(values, target)
+    if not (is_list(values)) then
+      give no
+    end
+    let ggl_nil_i = 0
+    while ggl_nil_i < length of values
+      if values[ggl_nil_i] == target then
+        give yes
+      end
+      set ggl_nil_i to ggl_nil_i + 1
+    end
+    give no
+  end
+
+  to sanitize_items(items)
+    let ggl_sis_out = []
+    if not (is_list(items)) then
+      give ggl_sis_out
+    end
+    let ggl_sis_len = length of items
+    if ggl_sis_len > max_items() then
+      set ggl_sis_len to max_items()
+    end
+    let ggl_sis_used = []
+    let ggl_sis_i = 0
+    while ggl_sis_i < ggl_sis_len
+      let ggl_sis_it = sanitize_item(items[ggl_sis_i], ggl_sis_i)
+      let ggl_sis_idx = ggl_sis_it.index
+      if number_in_list(ggl_sis_used, ggl_sis_idx) then
+        let ggl_sis_cand = ggl_sis_i
+        let ggl_sis_limit = max_items() * 16
+        if ggl_sis_cand > ggl_sis_limit then
+          set ggl_sis_cand to 0
+        end
+        while number_in_list(ggl_sis_used, ggl_sis_cand) and ggl_sis_cand <= ggl_sis_limit
+          set ggl_sis_cand to ggl_sis_cand + 1
+        end
+        if ggl_sis_cand > ggl_sis_limit then
+          set ggl_sis_cand to 0
+          while number_in_list(ggl_sis_used, ggl_sis_cand) and ggl_sis_cand <= ggl_sis_limit
+            set ggl_sis_cand to ggl_sis_cand + 1
+          end
+        end
+        if ggl_sis_cand <= ggl_sis_limit then
+          set ggl_sis_it.index to ggl_sis_cand
+          set ggl_sis_idx to ggl_sis_cand
+        end
+      end
+      set ggl_sis_used to push(ggl_sis_used, ggl_sis_idx)
+      set ggl_sis_out to push(ggl_sis_out, ggl_sis_it)
+      set ggl_sis_i to ggl_sis_i + 1
+    end
+    give ggl_sis_out
+  end
+
+  to make_item(col, row, col_span, row_span, options)
+    let ggl_mi_opts = options
+    if not (is_record(ggl_mi_opts)) then
+      set ggl_mi_opts to {}
+    end
+    give sanitize_item({col: col, row: row, col_span: col_span, row_span: row_span, label: ggl_mi_opts.label, text: ggl_mi_opts.text, background: ggl_mi_opts.background, color: ggl_mi_opts.color, content_width: ggl_mi_opts.content_width, content_height: ggl_mi_opts.content_height, preferred_width: ggl_mi_opts.preferred_width, preferred_height: ggl_mi_opts.preferred_height, min_width: ggl_mi_opts.min_width, min_height: ggl_mi_opts.min_height, index: ggl_mi_opts.index}, 0)
+  end
+
+  to sanitize_container(container)
+    let ggl_sc_x = 0
+    let ggl_sc_y = 0
+    let ggl_sc_w = 0
+    let ggl_sc_h = 0
+    if is_list(container) then
+      let ggl_sc_len = length of container
+      if ggl_sc_len >= 2 then
+        set ggl_sc_x to container[0]
+        set ggl_sc_y to container[1]
+      end
+      if ggl_sc_len >= 4 then
+        set ggl_sc_w to container[2]
+        set ggl_sc_h to container[3]
+      end
+    else
+      if is_record(container) then
+        set ggl_sc_x to container.x
+        set ggl_sc_y to container.y
+        set ggl_sc_w to container.width
+        set ggl_sc_h to container.height
+      end
+    end
+    give {x: clamp_whole(ggl_sc_x, 0, 0 - max_coord(), max_coord()), y: clamp_whole(ggl_sc_y, 0, 0 - max_coord(), max_coord()), width: clamp_whole(ggl_sc_w, 0, 0, max_extent()), height: clamp_whole(ggl_sc_h, 0, 0, max_extent())}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Track resolution
+  // ---------------------------------------------------------------------------
+
+  to intrinsic_at(values, index)
+    if not (is_list(values)) then
+      give 0
+    end
+    if index < 0 or index >= length of values then
+      give 0
+    end
+    give clamp_whole(values[index], 0, 0, max_extent())
+  end
+
+  to resolve_tracks(tracks, available, gap, intrinsic)
+    let ggl_rt_tracks = sanitize_tracks(tracks)
+    let ggl_rt_n = length of ggl_rt_tracks
+    let ggl_rt_gap = clamp_whole(gap, 0, 0, max_gap_value())
+    if ggl_rt_n == 0 then
+      give {sizes: [], offsets: [], total: 0, gap: ggl_rt_gap}
+    end
+    let ggl_rt_avail = clamp_whole(available, 0, 0, max_extent())
+    let ggl_rt_gaps = ggl_rt_gap * (ggl_rt_n - 1)
+    let ggl_rt_usable = ggl_rt_avail - ggl_rt_gaps
+    if ggl_rt_usable < 0 then
+      set ggl_rt_usable to 0
+    end
+    let ggl_rt_sizes = []
+    let ggl_rt_fixed_sum = 0
+    let ggl_rt_total_fr = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_t = ggl_rt_tracks[ggl_rt_i]
+      let ggl_rt_size = 0
+      if ggl_rt_t.kind == "px" then
+        set ggl_rt_size to ggl_rt_t.value
+      else
+        if ggl_rt_t.kind == "auto" then
+          let ggl_rt_intr = intrinsic_at(intrinsic, ggl_rt_i)
+          if ggl_rt_t.min > ggl_rt_intr then
+            set ggl_rt_intr to ggl_rt_t.min
+          end
+          set ggl_rt_size to ggl_rt_intr
+        else
+          if ggl_rt_t.kind == "fr" then
+            if ggl_rt_t.value > 0 then
+              set ggl_rt_total_fr to ggl_rt_total_fr + ggl_rt_t.value
+            end
+          end
+        end
+      end
+      set ggl_rt_size to clamp_whole(ggl_rt_size, 0, 0, max_extent())
+      set ggl_rt_sizes to push(ggl_rt_sizes, ggl_rt_size)
+      set ggl_rt_fixed_sum to ggl_rt_fixed_sum + ggl_rt_size
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    let ggl_rt_remaining = ggl_rt_usable - ggl_rt_fixed_sum
+    if ggl_rt_remaining < 0 then
+      set ggl_rt_remaining to 0
+    end
+    let ggl_rt_final = []
+    let ggl_rt_used_fr = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_t = ggl_rt_tracks[ggl_rt_i]
+      let ggl_rt_size = ggl_rt_sizes[ggl_rt_i]
+      if ggl_rt_t.kind == "fr" and ggl_rt_total_fr > 0 and ggl_rt_remaining > 0 then
+        if ggl_rt_t.value > 0 then
+          set ggl_rt_size to floor((ggl_rt_remaining * ggl_rt_t.value) / ggl_rt_total_fr)
+          set ggl_rt_used_fr to ggl_rt_used_fr + ggl_rt_size
+        end
+      end
+      set ggl_rt_final to push(ggl_rt_final, ggl_rt_size)
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    let ggl_rt_leftover = ggl_rt_remaining - ggl_rt_used_fr
+    if ggl_rt_leftover < 0 then
+      set ggl_rt_leftover to 0
+    end
+    if ggl_rt_leftover > ggl_rt_n then
+      set ggl_rt_leftover to ggl_rt_n
+    end
+    let ggl_rt_sizes2 = []
+    let ggl_rt_extra = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_t = ggl_rt_tracks[ggl_rt_i]
+      let ggl_rt_size = ggl_rt_final[ggl_rt_i]
+      if ggl_rt_t.kind == "fr" and ggl_rt_t.value > 0 and ggl_rt_extra < ggl_rt_leftover then
+        set ggl_rt_size to ggl_rt_size + 1
+        set ggl_rt_extra to ggl_rt_extra + 1
+      end
+      set ggl_rt_sizes2 to push(ggl_rt_sizes2, ggl_rt_size)
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    let ggl_rt_offsets = []
+    let ggl_rt_pos = 0
+    let ggl_rt_total = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_size = ggl_rt_sizes2[ggl_rt_i]
+      set ggl_rt_offsets to push(ggl_rt_offsets, ggl_rt_pos)
+      set ggl_rt_total to ggl_rt_total + ggl_rt_size
+      set ggl_rt_pos to ggl_rt_pos + ggl_rt_size + ggl_rt_gap
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    if ggl_rt_n > 1 then
+      set ggl_rt_total to ggl_rt_total + ggl_rt_gap * (ggl_rt_n - 1)
+    end
+    give {sizes: ggl_rt_sizes2, offsets: ggl_rt_offsets, total: ggl_rt_total, gap: ggl_rt_gap}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Placement and occupancy
+  // ---------------------------------------------------------------------------
+
+  // Row-major occupancy map: one compact "0"/"1" text row per grid row.
+  // Marking rewrites only touched rows, keeping placement work proportional to
+  // rows instead of rebuilding a flat cols*rows list for every item.
+  to empty_bits(cols, rows)
+    let ggl_eb_zero = ""
+    let ggl_eb_c = 0
+    while ggl_eb_c < cols
+      set ggl_eb_zero to ggl_eb_zero + "0"
+      set ggl_eb_c to ggl_eb_c + 1
+    end
+    let ggl_eb_out = []
+    let ggl_eb_r = 0
+    while ggl_eb_r < rows
+      set ggl_eb_out to push(ggl_eb_out, ggl_eb_zero)
+      set ggl_eb_r to ggl_eb_r + 1
+    end
+    give ggl_eb_out
+  end
+
+  to bits_free_count(bits, cols, rows)
+    let ggl_bfc_count = 0
+    let ggl_bfc_r = 0
+    while ggl_bfc_r < rows and ggl_bfc_r < length of bits
+      let ggl_bfc_row = bits[ggl_bfc_r]
+      let ggl_bfc_used = text.count(ggl_bfc_row, "1")
+      set ggl_bfc_count to ggl_bfc_count + cols - ggl_bfc_used
+      set ggl_bfc_r to ggl_bfc_r + 1
+    end
+    if ggl_bfc_count < 0 then
+      give 0
+    end
+    give ggl_bfc_count
+  end
+
+  to bits_mark(bits, cols, rows, col, row, cs, rs)
+    let ggl_bm_ones = ""
+    let ggl_bm_c = 0
+    while ggl_bm_c < cs
+      set ggl_bm_ones to ggl_bm_ones + "1"
+      set ggl_bm_c to ggl_bm_c + 1
+    end
+    let ggl_bm_out = []
+    let ggl_bm_r = 0
+    while ggl_bm_r < length of bits
+      let ggl_bm_v = bits[ggl_bm_r]
+      if ggl_bm_r >= row and ggl_bm_r < row + rs then
+        let ggl_bm_head = text.slice(ggl_bm_v, 0, col)
+        let ggl_bm_tail = text.slice(ggl_bm_v, col + cs, cols - col - cs)
+        set ggl_bm_v to ggl_bm_head + ggl_bm_ones + ggl_bm_tail
+      end
+      set ggl_bm_out to push(ggl_bm_out, ggl_bm_v)
+      set ggl_bm_r to ggl_bm_r + 1
+    end
+    give ggl_bm_out
+  end
+
+  to occ_prefix_base(bits, cols, rows)
+    let ggl_opb_prev = zero_list(cols + 1)
+    let ggl_opb_out = [ggl_opb_prev]
+    let ggl_opb_r = 0
+    while ggl_opb_r < rows
+      let ggl_opb_bits = bits[ggl_opb_r]
+      let ggl_opb_next = [0]
+      let ggl_opb_acc = 0
+      let ggl_opb_c = 0
+      while ggl_opb_c < cols
+        if text.slice(ggl_opb_bits, ggl_opb_c, 1) == "1" then
+          set ggl_opb_acc to ggl_opb_acc + 1
+        end
+        set ggl_opb_next to push(ggl_opb_next, ggl_opb_prev[ggl_opb_c + 1] + ggl_opb_acc)
+        set ggl_opb_c to ggl_opb_c + 1
+      end
+      set ggl_opb_out to push(ggl_opb_out, ggl_opb_next)
+      set ggl_opb_prev to ggl_opb_next
+      set ggl_opb_r to ggl_opb_r + 1
+    end
+    give ggl_opb_out
+  end
+
+  to occ_prefix_mark(prefix, cols, rows, col, row, cs, rs)
+    let ggl_opm_out = []
+    let ggl_opm_r = 0
+    while ggl_opm_r <= rows
+      let ggl_opm_prow = prefix[ggl_opm_r]
+      if ggl_opm_r > row then
+        let ggl_opm_rf = ggl_opm_r - row
+        if ggl_opm_rf > rs then
+          set ggl_opm_rf to rs
+        end
+        let ggl_opm_next = []
+        let ggl_opm_c = 0
+        while ggl_opm_c <= cols
+          let ggl_opm_v = ggl_opm_prow[ggl_opm_c]
+          if ggl_opm_c > col and ggl_opm_c < col + cs then
+            set ggl_opm_v to ggl_opm_v + ggl_opm_rf * (ggl_opm_c - col)
+          else
+            if ggl_opm_c >= col + cs then
+              set ggl_opm_v to ggl_opm_v + ggl_opm_rf * cs
+            end
+          end
+          set ggl_opm_next to push(ggl_opm_next, ggl_opm_v)
+          set ggl_opm_c to ggl_opm_c + 1
+        end
+        set ggl_opm_out to push(ggl_opm_out, ggl_opm_next)
+      else
+        set ggl_opm_out to push(ggl_opm_out, ggl_opm_prow)
+      end
+      set ggl_opm_r to ggl_opm_r + 1
+    end
+    give ggl_opm_out
+  end
+
+  to full_row_prefix(prefix, cols, rows)
+    let ggl_frp_out = [0]
+    let ggl_frp_acc = 0
+    let ggl_frp_r = 0
+    while ggl_frp_r < rows
+      if prefix[ggl_frp_r + 1][cols] - prefix[ggl_frp_r][cols] >= cols then
+        set ggl_frp_acc to ggl_frp_acc + 1
+      end
+      set ggl_frp_out to push(ggl_frp_out, ggl_frp_acc)
+      set ggl_frp_r to ggl_frp_r + 1
+    end
+    give ggl_frp_out
+  end
+
+  to full_col_prefix(prefix, cols, rows)
+    let ggl_fcp_out = [0]
+    let ggl_fcp_acc = 0
+    let ggl_fcp_last = prefix[rows]
+    let ggl_fcp_c = 0
+    while ggl_fcp_c < cols
+      if ggl_fcp_last[ggl_fcp_c + 1] - ggl_fcp_last[ggl_fcp_c] >= rows then
+        set ggl_fcp_acc to ggl_fcp_acc + 1
+      end
+      set ggl_fcp_out to push(ggl_fcp_out, ggl_fcp_acc)
+      set ggl_fcp_c to ggl_fcp_c + 1
+    end
+    give ggl_fcp_out
+  end
+
+  to fits_prefix(prefix, cols, rows, col, row, cs, rs)
+    if col < 0 or row < 0 then
+      give no
+    end
+    if cs < 1 or rs < 1 then
+      give no
+    end
+    if col + cs > cols or row + rs > rows then
+      give no
+    end
+    let ggl_fp_bottom = prefix[row + rs]
+    let ggl_fp_top = prefix[row]
+    let ggl_fp_used = ggl_fp_bottom[col + cs] - ggl_fp_top[col + cs] - ggl_fp_bottom[col] + ggl_fp_top[col]
+    give ggl_fp_used == 0
+  end
+
+  to item_placement(item, col, row, cs, rs)
+    give {index: item.index, col: col, row: row, col_span: cs, row_span: rs, label: item.label, background: item.background, color: item.color, content_width: item.content_width, content_height: item.content_height, placed: yes, overflow: no}
+  end
+
+  to overflow_placement(item)
+    give {index: item.index, col: 0 - 1, row: 0 - 1, col_span: item.col_span, row_span: item.row_span, label: item.label, background: item.background, color: item.color, content_width: item.content_width, content_height: item.content_height, placed: no, overflow: yes}
+  end
+
+  to span_for(desired, start, limit)
+    let ggl_sf_left = limit - start
+    if ggl_sf_left < 1 then
+      give 0
+    end
+    if desired < 1 then
+      give 1
+    end
+    if desired > ggl_sf_left then
+      give ggl_sf_left
+    end
+    give desired
+  end
+
+  to place_sanitized_items(items, columns, rows, flow)
+    let ggl_pi_items = items
+    let ggl_pi_cols = clamp_whole(columns, 0, 0, max_tracks())
+    let ggl_pi_rows = clamp_whole(rows, 0, 0, max_tracks())
+    if ggl_pi_cols == 0 or ggl_pi_rows == 0 then
+      let ggl_pi_empty = []
+      let ggl_pi_i = 0
+      while ggl_pi_i < length of ggl_pi_items
+        set ggl_pi_empty to push(ggl_pi_empty, overflow_placement(ggl_pi_items[ggl_pi_i]))
+        set ggl_pi_i to ggl_pi_i + 1
+      end
+      give ggl_pi_empty
+    end
+    let ggl_pi_explicit = []
+    let ggl_pi_i = 0
+    while ggl_pi_i < length of ggl_pi_items
+      let ggl_pi_item = ggl_pi_items[ggl_pi_i]
+      if is_number(ggl_pi_item.col) and is_number(ggl_pi_item.row) then
+        let ggl_pi_c = clamp_whole(ggl_pi_item.col, 0, 0, ggl_pi_cols - 1)
+        let ggl_pi_r = clamp_whole(ggl_pi_item.row, 0, 0, ggl_pi_rows - 1)
+        let ggl_pi_cs = span_for(ggl_pi_item.col_span, ggl_pi_c, ggl_pi_cols)
+        let ggl_pi_rs = span_for(ggl_pi_item.row_span, ggl_pi_r, ggl_pi_rows)
+        set ggl_pi_explicit to push(ggl_pi_explicit, item_placement(ggl_pi_item, ggl_pi_c, ggl_pi_r, ggl_pi_cs, ggl_pi_rs))
+      end
+      set ggl_pi_i to ggl_pi_i + 1
+    end
+    let ggl_pi_bits = empty_bits(ggl_pi_cols, ggl_pi_rows)
+    let ggl_pi_ei = 0
+    while ggl_pi_ei < length of ggl_pi_explicit
+      let ggl_pi_ep = ggl_pi_explicit[ggl_pi_ei]
+      if ggl_pi_ep.placed then
+        set ggl_pi_bits to bits_mark(ggl_pi_bits, ggl_pi_cols, ggl_pi_rows, ggl_pi_ep.col, ggl_pi_ep.row, ggl_pi_ep.col_span, ggl_pi_ep.row_span)
+      end
+      set ggl_pi_ei to ggl_pi_ei + 1
+    end
+    let ggl_pi_prefix = occ_prefix_base(ggl_pi_bits, ggl_pi_cols, ggl_pi_rows)
+    let ggl_pi_full_rows = full_row_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows)
+    let ggl_pi_full_cols = full_col_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows)
+    let ggl_pi_free = bits_free_count(ggl_pi_bits, ggl_pi_cols, ggl_pi_rows)
+    let ggl_pi_result = []
+    let ggl_pi_cursor_c = 0
+    let ggl_pi_cursor_r = 0
+    let ggl_pi_explicit_pos = 0
+    let ggl_pi_i = 0
+    while ggl_pi_i < length of ggl_pi_items
+      let ggl_pi_item = ggl_pi_items[ggl_pi_i]
+      let ggl_pi_has_col = is_number(ggl_pi_item.col)
+      let ggl_pi_has_row = is_number(ggl_pi_item.row)
+      let ggl_pi_auto = not (ggl_pi_has_col and ggl_pi_has_row)
+      if ggl_pi_has_col and ggl_pi_has_row then
+        let ggl_pi_found = nothing
+        if ggl_pi_explicit_pos < length of ggl_pi_explicit then
+          set ggl_pi_found to ggl_pi_explicit[ggl_pi_explicit_pos]
+        end
+        set ggl_pi_explicit_pos to ggl_pi_explicit_pos + 1
+        if ggl_pi_found is nothing then
+          set ggl_pi_found to overflow_placement(ggl_pi_item)
+        end
+        set ggl_pi_result to push(ggl_pi_result, ggl_pi_found)
+      else
+        let ggl_pi_placed = nothing
+        if ggl_pi_free > 0 then
+          if ggl_pi_has_col then
+            let ggl_pi_c = clamp_whole(ggl_pi_item.col, 0, 0, ggl_pi_cols - 1)
+            let ggl_pi_cs = span_for(ggl_pi_item.col_span, ggl_pi_c, ggl_pi_cols)
+            let ggl_pi_rs = ggl_pi_item.row_span
+            let ggl_pi_r = 0
+            let ggl_pi_guard = 0
+            while ggl_pi_r + 1 <= ggl_pi_rows and ggl_pi_placed is nothing and ggl_pi_guard <= ggl_pi_rows
+              let ggl_pi_rs2 = span_for(ggl_pi_rs, ggl_pi_r, ggl_pi_rows)
+              if ggl_pi_cs * ggl_pi_rs2 <= ggl_pi_free then
+                if fits_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows, ggl_pi_c, ggl_pi_r, ggl_pi_cs, ggl_pi_rs2) then
+                  set ggl_pi_placed to item_placement(ggl_pi_item, ggl_pi_c, ggl_pi_r, ggl_pi_cs, ggl_pi_rs2)
+                end
+              end
+              set ggl_pi_r to ggl_pi_r + 1
+              set ggl_pi_guard to ggl_pi_guard + 1
+            end
+          else
+            if ggl_pi_has_row then
+              let ggl_pi_r = clamp_whole(ggl_pi_item.row, 0, 0, ggl_pi_rows - 1)
+              let ggl_pi_rs = span_for(ggl_pi_item.row_span, ggl_pi_r, ggl_pi_rows)
+              let ggl_pi_cs = ggl_pi_item.col_span
+              let ggl_pi_c = 0
+              let ggl_pi_guard = 0
+              while ggl_pi_c + 1 <= ggl_pi_cols and ggl_pi_placed is nothing and ggl_pi_guard <= ggl_pi_cols
+                let ggl_pi_cs2 = span_for(ggl_pi_cs, ggl_pi_c, ggl_pi_cols)
+                if ggl_pi_cs2 * ggl_pi_rs <= ggl_pi_free then
+                  if fits_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows, ggl_pi_c, ggl_pi_r, ggl_pi_cs2, ggl_pi_rs) then
+                    set ggl_pi_placed to item_placement(ggl_pi_item, ggl_pi_c, ggl_pi_r, ggl_pi_cs2, ggl_pi_rs)
+                  end
+                end
+                set ggl_pi_c to ggl_pi_c + 1
+                set ggl_pi_guard to ggl_pi_guard + 1
+              end
+            else
+              let ggl_pi_cs = ggl_pi_item.col_span
+              let ggl_pi_rs = ggl_pi_item.row_span
+              let ggl_pi_guard = 0
+              let ggl_pi_line_skips = 0
+              let ggl_pi_limit = ggl_pi_cols * ggl_pi_rows
+              if ggl_pi_limit > max_placement_attempts() then
+                set ggl_pi_limit to max_placement_attempts()
+              end
+              while ggl_pi_placed is nothing and ggl_pi_guard < ggl_pi_limit
+                if flow == "column" then
+                  if ggl_pi_cursor_c >= ggl_pi_rows then
+                    set ggl_pi_cursor_c to 0
+                    set ggl_pi_cursor_r to ggl_pi_cursor_r + 1
+                  end
+                  if ggl_pi_cursor_r >= ggl_pi_cols then
+                    set ggl_pi_cursor_r to 0
+                    set ggl_pi_cursor_c to 0
+                  end
+                else
+                  if ggl_pi_cursor_c >= ggl_pi_cols then
+                    set ggl_pi_cursor_c to 0
+                    set ggl_pi_cursor_r to ggl_pi_cursor_r + 1
+                  end
+                  if ggl_pi_cursor_r >= ggl_pi_rows then
+                    set ggl_pi_cursor_r to 0
+                    set ggl_pi_cursor_c to 0
+                  end
+                end
+                let ggl_pi_c_ok = ggl_pi_cursor_c
+                let ggl_pi_r_ok = ggl_pi_cursor_r
+                if flow == "column" then
+                  set ggl_pi_c_ok to ggl_pi_cursor_r
+                  set ggl_pi_r_ok to ggl_pi_cursor_c
+                end
+                let ggl_pi_cs_try = span_for(ggl_pi_cs, ggl_pi_c_ok, ggl_pi_cols)
+                let ggl_pi_rs_try = span_for(ggl_pi_rs, ggl_pi_r_ok, ggl_pi_rows)
+                let ggl_pi_line_blocked = no
+                if flow == "column" then
+                  if ggl_pi_full_cols[ggl_pi_c_ok + ggl_pi_cs_try] - ggl_pi_full_cols[ggl_pi_c_ok] > 0 then
+                    set ggl_pi_line_blocked to yes
+                  end
+                else
+                  if ggl_pi_full_rows[ggl_pi_r_ok + ggl_pi_rs_try] - ggl_pi_full_rows[ggl_pi_r_ok] > 0 then
+                    set ggl_pi_line_blocked to yes
+                  end
+                end
+                if ggl_pi_line_blocked then
+                  set ggl_pi_line_skips to ggl_pi_line_skips + 1
+                  if flow == "column" then
+                    set ggl_pi_cursor_c to 0
+                    set ggl_pi_cursor_r to ggl_pi_cursor_r + 1
+                    if ggl_pi_cursor_r >= ggl_pi_cols then
+                      set ggl_pi_cursor_r to 0
+                      set ggl_pi_cursor_c to 0
+                    end
+                    if ggl_pi_line_skips >= ggl_pi_cols then
+                      set ggl_pi_guard to ggl_pi_limit
+                    end
+                  else
+                    set ggl_pi_cursor_c to 0
+                    set ggl_pi_cursor_r to ggl_pi_cursor_r + 1
+                    if ggl_pi_cursor_r >= ggl_pi_rows then
+                      set ggl_pi_cursor_r to 0
+                      set ggl_pi_cursor_c to 0
+                    end
+                    if ggl_pi_line_skips >= ggl_pi_rows then
+                      set ggl_pi_guard to ggl_pi_limit
+                    end
+                  end
+                else
+                  set ggl_pi_line_skips to 0
+                end
+                let ggl_pi_fit = no
+                if not ggl_pi_line_blocked and ggl_pi_cs_try > 0 and ggl_pi_rs_try > 0 then
+                  // A placement cannot fit if the whole grid has fewer free
+                  // cells than the item footprint; short-circuit the scan.
+                  let ggl_pi_need = ggl_pi_cs_try * ggl_pi_rs_try
+                  if ggl_pi_need <= ggl_pi_free then
+                    if fits_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows, ggl_pi_c_ok, ggl_pi_r_ok, ggl_pi_cs_try, ggl_pi_rs_try) then
+                      set ggl_pi_fit to yes
+                    end
+                  end
+                end
+                if ggl_pi_fit then
+                  set ggl_pi_placed to item_placement(ggl_pi_item, ggl_pi_c_ok, ggl_pi_r_ok, ggl_pi_cs_try, ggl_pi_rs_try)
+                  if flow == "column" then
+                    set ggl_pi_cursor_c to ggl_pi_cursor_c + ggl_pi_rs_try
+                    if ggl_pi_cursor_c >= ggl_pi_rows then
+                      set ggl_pi_cursor_c to 0
+                      set ggl_pi_cursor_r to ggl_pi_cursor_r + 1
+                    end
+                  else
+                    set ggl_pi_cursor_c to ggl_pi_cursor_c + ggl_pi_cs_try
+                    if ggl_pi_cursor_c >= ggl_pi_cols then
+                      set ggl_pi_cursor_c to 0
+                      set ggl_pi_cursor_r to ggl_pi_cursor_r + 1
+                    end
+                  end
+                end
+                if ggl_pi_placed is nothing and not ggl_pi_line_blocked then
+                  set ggl_pi_cursor_c to ggl_pi_cursor_c + 1
+                end
+                set ggl_pi_guard to ggl_pi_guard + 1
+              end
+            end
+          end
+        end
+        let ggl_pi_final = ggl_pi_placed
+        if ggl_pi_final is nothing then
+          set ggl_pi_final to overflow_placement(ggl_pi_item)
+        end
+        set ggl_pi_result to push(ggl_pi_result, ggl_pi_final)
+        if ggl_pi_auto and ggl_pi_final.placed then
+          set ggl_pi_prefix to occ_prefix_mark(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows, ggl_pi_final.col, ggl_pi_final.row, ggl_pi_final.col_span, ggl_pi_final.row_span)
+          set ggl_pi_full_rows to full_row_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows)
+          set ggl_pi_full_cols to full_col_prefix(ggl_pi_prefix, ggl_pi_cols, ggl_pi_rows)
+          set ggl_pi_free to ggl_pi_free - ggl_pi_final.col_span * ggl_pi_final.row_span
+          if ggl_pi_free < 0 then
+            set ggl_pi_free to 0
+          end
+        end
+      end
+      set ggl_pi_i to ggl_pi_i + 1
+    end
+    give ggl_pi_result
+  end
+
+  to place_items(items, columns, rows, flow)
+    give place_sanitized_items(sanitize_items(items), columns, rows, flow)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Grid layout engine
+  // ---------------------------------------------------------------------------
+
+  to set_max_at(values, index, value)
+    let ggl_sma_out = []
+    let ggl_sma_i = 0
+    while ggl_sma_i < length of values
+      let ggl_sma_v = values[ggl_sma_i]
+      if ggl_sma_i == index and value > ggl_sma_v then
+        set ggl_sma_v to value
+      end
+      set ggl_sma_out to push(ggl_sma_out, ggl_sma_v)
+      set ggl_sma_i to ggl_sma_i + 1
+    end
+    give ggl_sma_out
+  end
+
+  to build_intrinsics(tracks, placements, axis)
+    let ggl_bi_out = []
+    let ggl_bi_i = 0
+    while ggl_bi_i < length of tracks
+      let ggl_bi_t = tracks[ggl_bi_i]
+      if ggl_bi_t.kind == "auto" then
+        set ggl_bi_out to push(ggl_bi_out, ggl_bi_t.min)
+      else
+        set ggl_bi_out to push(ggl_bi_out, 0)
+      end
+      set ggl_bi_i to ggl_bi_i + 1
+    end
+    let ggl_bi_pi = 0
+    while ggl_bi_pi < length of placements
+      let ggl_bi_p = placements[ggl_bi_pi]
+      if not ggl_bi_p.overflow then
+        let ggl_bi_start = ggl_bi_p.col
+        let ggl_bi_span = ggl_bi_p.col_span
+        let ggl_bi_req = ggl_bi_p.content_width
+        if axis == "y" then
+          set ggl_bi_start to ggl_bi_p.row
+          set ggl_bi_span to ggl_bi_p.row_span
+          set ggl_bi_req to ggl_bi_p.content_height
+        end
+        if ggl_bi_req > 0 then
+          let ggl_bi_count = 0
+          let ggl_bi_k = 0
+          while ggl_bi_k < ggl_bi_span
+            let ggl_bi_idx = ggl_bi_start + ggl_bi_k
+            if ggl_bi_idx >= 0 and ggl_bi_idx < length of tracks then
+              if tracks[ggl_bi_idx].kind == "auto" then
+                set ggl_bi_count to ggl_bi_count + 1
+              end
+            end
+            set ggl_bi_k to ggl_bi_k + 1
+          end
+          if ggl_bi_count > 0 then
+            let ggl_bi_share = ceil(ggl_bi_req / ggl_bi_count)
+            set ggl_bi_share to clamp_whole(ggl_bi_share, 0, 0, max_extent())
+            let ggl_bi_k = 0
+            while ggl_bi_k < ggl_bi_span
+              let ggl_bi_idx = ggl_bi_start + ggl_bi_k
+              if ggl_bi_idx >= 0 and ggl_bi_idx < length of tracks then
+                if tracks[ggl_bi_idx].kind == "auto" then
+                  set ggl_bi_out to set_max_at(ggl_bi_out, ggl_bi_idx, ggl_bi_share)
+                end
+              end
+              set ggl_bi_k to ggl_bi_k + 1
+            end
+          end
+        end
+      end
+      set ggl_bi_pi to ggl_bi_pi + 1
+    end
+    give ggl_bi_out
+  end
+
+  to sum_track_span(resolved, start, span, gap)
+    if start < 0 or span < 1 then
+      give 0
+    end
+    let ggl_sts_sizes = resolved.sizes
+    let ggl_sts_n = length of ggl_sts_sizes
+    if start >= ggl_sts_n then
+      give 0
+    end
+    let ggl_sts_total = 0
+    let ggl_sts_used = 0
+    let ggl_sts_i = start
+    while ggl_sts_i < ggl_sts_n and ggl_sts_used < span
+      set ggl_sts_total to ggl_sts_total + ggl_sts_sizes[ggl_sts_i]
+      set ggl_sts_used to ggl_sts_used + 1
+      set ggl_sts_i to ggl_sts_i + 1
+    end
+    if ggl_sts_used > 1 then
+      set ggl_sts_total to ggl_sts_total + gap * (ggl_sts_used - 1)
+    end
+    if ggl_sts_total < 0 then
+      give 0
+    end
+    give ggl_sts_total
+  end
+
+  to layout_grid(container, definition, items)
+    let ggl_lg_box = sanitize_container(container)
+    let ggl_lg_grid = sanitize_grid(definition)
+    let ggl_lg_items = sanitize_items(items)
+    let ggl_lg_pad = ggl_lg_grid.padding
+    let ggl_lg_cx = ggl_lg_box.x + ggl_lg_pad.left
+    let ggl_lg_cy = ggl_lg_box.y + ggl_lg_pad.top
+    let ggl_lg_cw = ggl_lg_box.width - ggl_lg_pad.left - ggl_lg_pad.right
+    let ggl_lg_ch = ggl_lg_box.height - ggl_lg_pad.top - ggl_lg_pad.bottom
+    if ggl_lg_cw < 0 then
+      set ggl_lg_cw to 0
+    end
+    if ggl_lg_ch < 0 then
+      set ggl_lg_ch to 0
+    end
+    let ggl_lg_cols = ggl_lg_grid.columns
+    let ggl_lg_rows = ggl_lg_grid.rows
+    let ggl_lg_ncols = length of ggl_lg_cols
+    let ggl_lg_nrows = length of ggl_lg_rows
+    let ggl_lg_placements = place_sanitized_items(ggl_lg_items, ggl_lg_ncols, ggl_lg_nrows, ggl_lg_grid.flow)
+    let ggl_lg_intr_x = build_intrinsics(ggl_lg_cols, ggl_lg_placements, "x")
+    let ggl_lg_intr_y = build_intrinsics(ggl_lg_rows, ggl_lg_placements, "y")
+    let ggl_lg_col_res = resolve_tracks(ggl_lg_cols, ggl_lg_cw, ggl_lg_grid.column_gap, ggl_lg_intr_x)
+    let ggl_lg_row_res = resolve_tracks(ggl_lg_rows, ggl_lg_ch, ggl_lg_grid.row_gap, ggl_lg_intr_y)
+    let ggl_lg_out_items = []
+    let ggl_lg_placed_count = 0
+    let ggl_lg_i = 0
+    while ggl_lg_i < length of ggl_lg_placements
+      let ggl_lg_p = ggl_lg_placements[ggl_lg_i]
+      let ggl_lg_x = ggl_lg_cx
+      let ggl_lg_y = ggl_lg_cy
+      let ggl_lg_w = 0
+      let ggl_lg_h = 0
+      if ggl_lg_p.placed then
+        if ggl_lg_p.col >= 0 and ggl_lg_p.col < length of ggl_lg_col_res.offsets then
+          set ggl_lg_x to ggl_lg_cx + ggl_lg_col_res.offsets[ggl_lg_p.col]
+        end
+        if ggl_lg_p.row >= 0 and ggl_lg_p.row < length of ggl_lg_row_res.offsets then
+          set ggl_lg_y to ggl_lg_cy + ggl_lg_row_res.offsets[ggl_lg_p.row]
+        end
+        set ggl_lg_w to sum_track_span(ggl_lg_col_res, ggl_lg_p.col, ggl_lg_p.col_span, ggl_lg_col_res.gap)
+        set ggl_lg_h to sum_track_span(ggl_lg_row_res, ggl_lg_p.row, ggl_lg_p.row_span, ggl_lg_row_res.gap)
+        set ggl_lg_placed_count to ggl_lg_placed_count + 1
+      end
+      set ggl_lg_out_items to push(ggl_lg_out_items, {index: ggl_lg_p.index, col: ggl_lg_p.col, row: ggl_lg_p.row, col_span: ggl_lg_p.col_span, row_span: ggl_lg_p.row_span, x: ggl_lg_x, y: ggl_lg_y, width: ggl_lg_w, height: ggl_lg_h, label: ggl_lg_p.label, background: ggl_lg_p.background, color: ggl_lg_p.color, placed: ggl_lg_p.placed, overflow: ggl_lg_p.overflow})
+      set ggl_lg_i to ggl_lg_i + 1
+    end
+    let ggl_lg_col_out = {count: ggl_lg_ncols, tracks: ggl_lg_cols, sizes: ggl_lg_col_res.sizes, offsets: ggl_lg_col_res.offsets, total: ggl_lg_col_res.total, gap: ggl_lg_col_res.gap}
+    let ggl_lg_row_out = {count: ggl_lg_nrows, tracks: ggl_lg_rows, sizes: ggl_lg_row_res.sizes, offsets: ggl_lg_row_res.offsets, total: ggl_lg_row_res.total, gap: ggl_lg_row_res.gap}
+    give {container: ggl_lg_box, content: {x: ggl_lg_cx, y: ggl_lg_cy, width: ggl_lg_cw, height: ggl_lg_ch}, columns: ggl_lg_col_out, rows: ggl_lg_row_out, items: ggl_lg_out_items, count: length of ggl_lg_out_items, placed_count: ggl_lg_placed_count, flow: ggl_lg_grid.flow}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Hit testing
+  // ---------------------------------------------------------------------------
+
+  to is_valid_item_index(value)
+    if not (is_finite_number(value)) then
+      give no
+    end
+    if value != floor(value) then
+      give no
+    end
+    if value < 0 or value > max_items() * 16 then
+      give no
+    end
+    give yes
+  end
+
+  to layout_item_rect(item)
+    if not (is_record(item)) then
+      give nothing
+    end
+    if not (item.placed == yes) then
+      give nothing
+    end
+    if not (is_finite_number(item.x)) or not (is_finite_number(item.y)) then
+      give nothing
+    end
+    if not (is_finite_number(item.width)) or not (is_finite_number(item.height)) then
+      give nothing
+    end
+    let ggl_lir_w = clamp_whole(item.width, 0, 0, max_extent())
+    let ggl_lir_h = clamp_whole(item.height, 0, 0, max_extent())
+    if ggl_lir_w <= 0 or ggl_lir_h <= 0 then
+      give nothing
+    end
+    give {x: clamp_whole(item.x, 0, 0 - max_coord(), max_coord()), y: clamp_whole(item.y, 0, 0 - max_coord(), max_coord()), width: ggl_lir_w, height: ggl_lir_h}
+  end
+
+  to item_index_at_point(layout, x, y)
+    if not (is_record(layout)) then
+      give nothing
+    end
+    if not (is_finite_number(x)) or not (is_finite_number(y)) then
+      give nothing
+    end
+    let ggl_iip_items = layout.items
+    if not (is_list(ggl_iip_items)) then
+      give nothing
+    end
+    let ggl_iip_n = length of ggl_iip_items
+    if ggl_iip_n > max_items() then
+      set ggl_iip_n to max_items()
+    end
+    let ggl_iip_i = ggl_iip_n - 1
+    while ggl_iip_i >= 0
+      let ggl_iip_it = ggl_iip_items[ggl_iip_i]
+      if is_record(ggl_iip_it) then
+        if is_valid_item_index(ggl_iip_it.index) then
+          let ggl_iip_rect = layout_item_rect(ggl_iip_it)
+          if ggl_iip_rect is not nothing then
+            if x >= ggl_iip_rect.x and x < ggl_iip_rect.x + ggl_iip_rect.width and y >= ggl_iip_rect.y and y < ggl_iip_rect.y + ggl_iip_rect.height then
+              give ggl_iip_it.index
+            end
+          end
+        end
+      end
+      set ggl_iip_i to ggl_iip_i - 1
+    end
+    give nothing
+  end
+
+  to find_layout_item(layout, index)
+    if not (is_record(layout)) then
+      give nothing
+    end
+    if not (is_valid_item_index(index)) then
+      give nothing
+    end
+    let ggl_fli_items = layout.items
+    if not (is_list(ggl_fli_items)) then
+      give nothing
+    end
+    let ggl_fli_n = length of ggl_fli_items
+    if ggl_fli_n > max_items() then
+      set ggl_fli_n to max_items()
+    end
+    let ggl_fli_i = 0
+    while ggl_fli_i < ggl_fli_n
+      let ggl_fli_it = ggl_fli_items[ggl_fli_i]
+      if is_record(ggl_fli_it) then
+        if is_valid_item_index(ggl_fli_it.index) then
+          if ggl_fli_it.index == index then
+            give ggl_fli_it
+          end
+        end
+      end
+      set ggl_fli_i to ggl_fli_i + 1
+    end
+    give nothing
+  end
+
+  to item_at_point(layout, x, y)
+    if not (is_record(layout)) then
+      give nothing
+    end
+    if not (is_finite_number(x)) or not (is_finite_number(y)) then
+      give nothing
+    end
+    let ggl_iap_items = layout.items
+    if not (is_list(ggl_iap_items)) then
+      give nothing
+    end
+    let ggl_iap_n = length of ggl_iap_items
+    if ggl_iap_n > max_items() then
+      set ggl_iap_n to max_items()
+    end
+    let ggl_iap_i = ggl_iap_n - 1
+    while ggl_iap_i >= 0
+      let ggl_iap_it = ggl_iap_items[ggl_iap_i]
+      if is_record(ggl_iap_it) then
+        if is_valid_item_index(ggl_iap_it.index) then
+          let ggl_iap_rect = layout_item_rect(ggl_iap_it)
+          if ggl_iap_rect is not nothing then
+            if x >= ggl_iap_rect.x and x < ggl_iap_rect.x + ggl_iap_rect.width and y >= ggl_iap_rect.y and y < ggl_iap_rect.y + ggl_iap_rect.height then
+              give ggl_iap_it
+            end
+          end
+        end
+      end
+      set ggl_iap_i to ggl_iap_i - 1
+    end
+    give nothing
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI / framebuffer / WASM rendering
+  // ---------------------------------------------------------------------------
+
+  to sanitize_style(style)
+    let ggl_ss_src = style
+    if not (is_record(ggl_ss_src)) then
+      set ggl_ss_src to {}
+    end
+    let ggl_ss_border = no
+    if ggl_ss_src.border == yes then
+      set ggl_ss_border to yes
+    end
+    if is_finite_number(ggl_ss_src.border_width) then
+      if ggl_ss_src.border_width > 0 then
+        set ggl_ss_border to yes
+      end
+    end
+    give {background: color_or(ggl_ss_src.background, "#101418"), item_background: color_or(ggl_ss_src.item_background, "#1b2430"), alternate_background: color_or(ggl_ss_src.alternate_background, "#222d3a"), text_color: color_or(ggl_ss_src.text_color, "#e6edf3"), border_color: color_or(ggl_ss_src.border_color, "#4a5568"), border: ggl_ss_border, text_padding: clamp_whole(ggl_ss_src.text_padding, 0, 0, 64)}
+  end
+
+  to sanitize_tui_item(raw, box)
+    if not (is_record(raw)) then
+      give nothing
+    end
+    if not (raw.placed == yes) then
+      give nothing
+    end
+    if not (is_finite_number(raw.x)) or not (is_finite_number(raw.y)) then
+      give nothing
+    end
+    let ggl_sti_w = clamp_whole(raw.width, 0, 0, max_extent())
+    let ggl_sti_h = clamp_whole(raw.height, 0, 0, max_extent())
+    if ggl_sti_w <= 0 or ggl_sti_h <= 0 then
+      give nothing
+    end
+    let ggl_sti_x = clamp_whole(raw.x, 0, 0 - max_coord(), max_coord())
+    let ggl_sti_y = clamp_whole(raw.y, 0, 0 - max_coord(), max_coord())
+    let ggl_sti_rx = ggl_sti_x - box.x
+    let ggl_sti_ry = ggl_sti_y - box.y
+    // Skip rows/columns outside the visible TUI viewport before segmenting
+    // potentially large labels.
+    if ggl_sti_ry < 0 or ggl_sti_ry >= max_tui_height() then
+      give nothing
+    end
+    if ggl_sti_rx >= max_tui_width() or ggl_sti_rx + ggl_sti_w <= 0 then
+      give nothing
+    end
+    // Cache cleaned graphemes once per item. A left-clipped item may show a
+    // later segment of its label; only clean up to the last visible offset.
+    // Labels are capped to max_text_width_value() globally; clamp shift too.
+    let ggl_sti_shift = 0
+    if ggl_sti_rx < 0 then
+      set ggl_sti_shift to 0 - ggl_sti_rx
+    end
+    if ggl_sti_shift > max_text_width_value() then
+      give nothing
+    end
+    let ggl_sti_limit = max_tui_width() + ggl_sti_shift
+    if ggl_sti_limit > max_text_width_value() then
+      set ggl_sti_limit to max_text_width_value()
+    end
+    // A label cell can only ever display within the item's horizontal span.
+    if ggl_sti_w < ggl_sti_limit then
+      set ggl_sti_limit to ggl_sti_w
+    end
+    let ggl_sti_chars = clean_graphemes(raw.label, ggl_sti_limit)
+    if length of ggl_sti_chars == 0 then
+      give nothing
+    end
+    give {rx: ggl_sti_rx, ry: ggl_sti_ry, width: ggl_sti_w, height: ggl_sti_h, chars: ggl_sti_chars}
+  end
+
+  to tui_lines(layout, options)
+    let ggl_tl_lines = []
+    if not (is_record(layout)) then
+      give ggl_tl_lines
+    end
+    if not (is_record(layout.container)) then
+      give ggl_tl_lines
+    end
+    let ggl_tl_box = sanitize_container(layout.container)
+    let ggl_tl_opts = options
+    if not (is_record(ggl_tl_opts)) then
+      set ggl_tl_opts to {}
+    end
+    let ggl_tl_pad = clamp_whole(ggl_tl_opts.text_padding, 0, 0, 64)
+    let ggl_tl_w = clamp_whole(ggl_tl_box.width, 0, 0, max_tui_width())
+    let ggl_tl_h = clamp_whole(ggl_tl_box.height, 0, 0, max_tui_height())
+    if ggl_tl_w <= 0 or ggl_tl_h <= 0 then
+      give ggl_tl_lines
+    end
+    let ggl_tl_raw_items = layout.items
+    let ggl_tl_items = []
+    if is_list(ggl_tl_raw_items) then
+      let ggl_tl_rn = length of ggl_tl_raw_items
+      if ggl_tl_rn > max_items() then
+        set ggl_tl_rn to max_items()
+      end
+      let ggl_tl_ri = 0
+      while ggl_tl_ri < ggl_tl_rn
+        let ggl_tl_norm = sanitize_tui_item(ggl_tl_raw_items[ggl_tl_ri], ggl_tl_box)
+        if ggl_tl_norm is not nothing then
+          if ggl_tl_norm.ry >= 0 and ggl_tl_norm.ry < ggl_tl_h and ggl_tl_norm.rx < ggl_tl_w and ggl_tl_norm.rx + ggl_tl_norm.width > 0 then
+            set ggl_tl_items to push(ggl_tl_items, ggl_tl_norm)
+          end
+        end
+        set ggl_tl_ri to ggl_tl_ri + 1
+      end
+    end
+    let ggl_tl_row = 0
+    while ggl_tl_row < ggl_tl_h
+      let ggl_tl_row_items = []
+      let ggl_tl_ii = 0
+      while ggl_tl_ii < length of ggl_tl_items
+        let ggl_tl_it = ggl_tl_items[ggl_tl_ii]
+        if ggl_tl_it.ry == ggl_tl_row then
+          set ggl_tl_row_items to push(ggl_tl_row_items, ggl_tl_it)
+        end
+        set ggl_tl_ii to ggl_tl_ii + 1
+      end
+      let ggl_tl_chars = []
+      let ggl_tl_col = 0
+      while ggl_tl_col < ggl_tl_w
+        let ggl_tl_ch = " "
+        let ggl_tl_j = 0
+        while ggl_tl_j < length of ggl_tl_row_items
+          let ggl_tl_it = ggl_tl_row_items[ggl_tl_j]
+          if ggl_tl_col >= ggl_tl_it.rx and ggl_tl_col < ggl_tl_it.rx + ggl_tl_it.width then
+            let ggl_tl_lx = ggl_tl_col - ggl_tl_it.rx - ggl_tl_pad
+            if ggl_tl_lx >= 0 and ggl_tl_lx < length of ggl_tl_it.chars then
+              set ggl_tl_ch to ggl_tl_it.chars[ggl_tl_lx]
+            end
+          end
+          set ggl_tl_j to ggl_tl_j + 1
+        end
+        set ggl_tl_chars to push(ggl_tl_chars, ggl_tl_ch)
+        set ggl_tl_col to ggl_tl_col + 1
+      end
+      set ggl_tl_lines to push(ggl_tl_lines, join(ggl_tl_chars, ""))
+      set ggl_tl_row to ggl_tl_row + 1
+    end
+    give ggl_tl_lines
+  end
+
+  to render_tui(layout, options)
+    let ggl_rt_lines = tui_lines(layout, options)
+    if length of ggl_rt_lines == 0 then
+      give ""
+    end
+    give join(ggl_rt_lines, "\n")
+  end
+
+  to sanitize_frame_item(raw, box)
+    if not (is_record(raw)) then
+      give nothing
+    end
+    if not (raw.placed == yes) then
+      give nothing
+    end
+    if not (is_finite_number(raw.x)) or not (is_finite_number(raw.y)) then
+      give nothing
+    end
+    if not (is_finite_number(raw.width)) or not (is_finite_number(raw.height)) then
+      give nothing
+    end
+    let ggl_sfi_w = floor(raw.width)
+    let ggl_sfi_h = floor(raw.height)
+    if ggl_sfi_w <= 0 or ggl_sfi_h <= 0 then
+      give nothing
+    end
+    let ggl_sfi_x = floor(raw.x)
+    let ggl_sfi_y = floor(raw.y)
+    let ggl_sfi_frame_left = box.x
+    let ggl_sfi_frame_top = box.y
+    let ggl_sfi_frame_right = box.x + box.width
+    let ggl_sfi_frame_bottom = box.y + box.height
+    // Reject items wholly outside the frame before adding x/y and width/
+    // height; this avoids overflow and preserves coverage for forged items
+    // that start far offscreen but extend across the viewport.
+    if ggl_sfi_x >= ggl_sfi_frame_right then
+      give nothing
+    end
+    if ggl_sfi_y >= ggl_sfi_frame_bottom then
+      give nothing
+    end
+    if ggl_sfi_x + ggl_sfi_w <= ggl_sfi_frame_left then
+      give nothing
+    end
+    if ggl_sfi_y + ggl_sfi_h <= ggl_sfi_frame_top then
+      give nothing
+    end
+    let ggl_sfi_left = ggl_sfi_x
+    if ggl_sfi_left < ggl_sfi_frame_left then
+      set ggl_sfi_left to ggl_sfi_frame_left
+    end
+    let ggl_sfi_top = ggl_sfi_y
+    if ggl_sfi_top < ggl_sfi_frame_top then
+      set ggl_sfi_top to ggl_sfi_frame_top
+    end
+    let ggl_sfi_right = ggl_sfi_x + ggl_sfi_w
+    if ggl_sfi_right > ggl_sfi_frame_right then
+      set ggl_sfi_right to ggl_sfi_frame_right
+    end
+    let ggl_sfi_bottom = ggl_sfi_y + ggl_sfi_h
+    if ggl_sfi_bottom > ggl_sfi_frame_bottom then
+      set ggl_sfi_bottom to ggl_sfi_frame_bottom
+    end
+    if ggl_sfi_right <= ggl_sfi_left or ggl_sfi_bottom <= ggl_sfi_top then
+      give nothing
+    end
+    let ggl_sfi_w2 = ggl_sfi_right - ggl_sfi_left
+    let ggl_sfi_h2 = ggl_sfi_bottom - ggl_sfi_top
+    // Never sanitize more graphemes than the visible item rectangle can show.
+    let ggl_sfi_cap = ggl_sfi_w2
+    if ggl_sfi_cap > max_text_width_value() then
+      set ggl_sfi_cap to max_text_width_value()
+    end
+    give {x: ggl_sfi_left, y: ggl_sfi_top, width: ggl_sfi_w2, height: ggl_sfi_h2, chars: clean_graphemes(raw.label, ggl_sfi_cap), background: color_or(raw.background, ""), color: color_or(raw.color, "")}
+  end
+
+  to safe_target(value)
+    give truncate_text(value, 64)
+  end
+
+  to build_frame(target, layout, style)
+    let ggl_bf_target = safe_target(target)
+    let ggl_bf_style = sanitize_style(style)
+    let ggl_bf_commands = []
+    if not (is_record(layout)) then
+      give {target: ggl_bf_target, width: 0, height: 0, item_count: 0, placed_count: 0, commands: ggl_bf_commands}
+    end
+    let ggl_bf_box = sanitize_container(layout.container)
+    let ggl_bf_w = clamp_whole(ggl_bf_box.width, 0, 0, max_extent())
+    let ggl_bf_h = clamp_whole(ggl_bf_box.height, 0, 0, max_extent())
+    // Derive counts from validated items rather than trusting caller metadata.
+    let ggl_bf_raw_items = layout.items
+    let ggl_bf_count = 0
+    let ggl_bf_placed = 0
+    let ggl_bf_items = []
+    if is_list(ggl_bf_raw_items) then
+      let ggl_bf_rn = length of ggl_bf_raw_items
+      if ggl_bf_rn > max_items() then
+        set ggl_bf_rn to max_items()
+      end
+      let ggl_bf_ri = 0
+      while ggl_bf_ri < ggl_bf_rn
+        let ggl_bf_raw = ggl_bf_raw_items[ggl_bf_ri]
+        if is_record(ggl_bf_raw) then
+          set ggl_bf_count to ggl_bf_count + 1
+          if ggl_bf_raw.placed == yes then
+            set ggl_bf_placed to ggl_bf_placed + 1
+          end
+        end
+        let ggl_bf_norm = sanitize_frame_item(ggl_bf_raw, ggl_bf_box)
+        if ggl_bf_norm is not nothing then
+          set ggl_bf_items to push(ggl_bf_items, ggl_bf_norm)
+        end
+        set ggl_bf_ri to ggl_bf_ri + 1
+      end
+    end
+    if ggl_bf_w <= 0 or ggl_bf_h <= 0 then
+      give {target: ggl_bf_target, width: ggl_bf_w, height: ggl_bf_h, item_count: ggl_bf_count, placed_count: ggl_bf_placed, commands: ggl_bf_commands}
+    end
+    let ggl_bf_x = ggl_bf_box.x
+    let ggl_bf_y = ggl_bf_box.y
+    set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_x, y: ggl_bf_y, width: ggl_bf_w, height: ggl_bf_h, color: ggl_bf_style.background})
+    set ggl_bf_commands to push(ggl_bf_commands, {op: "push_clip", x: ggl_bf_x, y: ggl_bf_y, width: ggl_bf_w, height: ggl_bf_h})
+    let ggl_bf_i = 0
+    while ggl_bf_i < length of ggl_bf_items
+      let ggl_bf_it = ggl_bf_items[ggl_bf_i]
+      let ggl_bf_bg = ggl_bf_it.background
+      if ggl_bf_bg == "" then
+        set ggl_bf_bg to ggl_bf_style.item_background
+        if ggl_bf_i % 2 != 0 then
+          set ggl_bf_bg to ggl_bf_style.alternate_background
+        end
+      end
+      set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_it.x, y: ggl_bf_it.y, width: ggl_bf_it.width, height: ggl_bf_it.height, color: ggl_bf_bg})
+      if ggl_bf_style.border and ggl_bf_it.width >= 2 and ggl_bf_it.height >= 2 then
+        let ggl_bf_bc = ggl_bf_style.border_color
+        set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_it.x, y: ggl_bf_it.y, width: ggl_bf_it.width, height: 1, color: ggl_bf_bc})
+        set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_it.x, y: ggl_bf_it.y + ggl_bf_it.height - 1, width: ggl_bf_it.width, height: 1, color: ggl_bf_bc})
+        if ggl_bf_it.height > 2 then
+          set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_it.x, y: ggl_bf_it.y + 1, width: 1, height: ggl_bf_it.height - 2, color: ggl_bf_bc})
+          set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_it.x + ggl_bf_it.width - 1, y: ggl_bf_it.y + 1, width: 1, height: ggl_bf_it.height - 2, color: ggl_bf_bc})
+        end
+      end
+      let ggl_bf_tw = ggl_bf_it.width - ggl_bf_style.text_padding * 2
+      if ggl_bf_style.border then
+        set ggl_bf_tw to ggl_bf_tw - 2
+      end
+      let ggl_bf_draw_w = clamp_whole(ggl_bf_tw, 0, 0, max_text_width_value())
+      if ggl_bf_draw_w > 0 then
+        if length of ggl_bf_it.chars > 0 then
+          let ggl_bf_fg = ggl_bf_it.color
+          if ggl_bf_fg == "" then
+            set ggl_bf_fg to ggl_bf_style.text_color
+          end
+          let ggl_bf_tx = ggl_bf_it.x + ggl_bf_style.text_padding
+          if ggl_bf_style.border then
+            set ggl_bf_tx to ggl_bf_tx + 1
+          end
+          set ggl_bf_commands to push(ggl_bf_commands, {op: "draw_text", x: ggl_bf_tx, y: ggl_bf_it.y, width: ggl_bf_draw_w, height: ggl_bf_it.height, text: fit_chars(ggl_bf_it.chars, ggl_bf_draw_w), color: ggl_bf_fg})
+        end
+      end
+      set ggl_bf_i to ggl_bf_i + 1
+    end
+    set ggl_bf_commands to push(ggl_bf_commands, {op: "pop_clip"})
+    give {target: ggl_bf_target, width: ggl_bf_w, height: ggl_bf_h, item_count: ggl_bf_count, placed_count: ggl_bf_placed, commands: ggl_bf_commands}
+  end
+
+  to render_rbos_fb_layout(layout, style)
+    give build_frame("rbos-fb", layout, style)
+  end
+
+  to render_rbos_fb(container, definition, items, style)
+    give build_frame("rbos-fb", layout_grid(container, definition, items), style)
+  end
+
+  to render_wasm_layout(layout, style)
+    give build_frame("wasm", layout, style)
+  end
+
+  to render_wasm(container, definition, items, style)
+    give build_frame("wasm", layout_grid(container, definition, items), style)
+  end
+
+  to fb_frame(container, definition, items, style)
+    give render_rbos_fb(container, definition, items, style)
+  end
+
+  to wasm_frame(container, definition, items, style)
+    give render_wasm(container, definition, items, style)
+  end
+end

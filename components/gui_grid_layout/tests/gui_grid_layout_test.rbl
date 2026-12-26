@@ -1,0 +1,2878 @@
+import text
+
+test "module smoke and track normalization"
+  import gui_grid_layout as gl
+  let px = gl.sanitize_track(100)
+  expect px.kind to be "px"
+  expect px.value to be 100
+  let px2 = gl.sanitize_track(" 120px ")
+  expect px2.kind to be "px"
+  expect px2.value to be 120
+  let px3 = gl.sanitize_track("45.9")
+  expect px3.kind to be "px"
+  expect px3.value to be 45
+  let fr = gl.sanitize_track("2fr")
+  expect fr.kind to be "fr"
+  expect fr.value to be 2
+  let fr2 = gl.sanitize_track("1.5fr")
+  expect fr2.kind to be "fr"
+  expect fr2.value to be 1.5
+  let auto = gl.sanitize_track("auto")
+  expect auto.kind to be "auto"
+  expect auto.min to be 0
+  let rec_fr = gl.sanitize_track({fr: 3})
+  expect rec_fr.kind to be "fr"
+  expect rec_fr.value to be 3
+  let rec_px = gl.sanitize_track({px: 50})
+  expect rec_px.kind to be "px"
+  expect rec_px.value to be 50
+  let rec_auto = gl.sanitize_track({kind: "auto", min: 40})
+  expect rec_auto.kind to be "auto"
+  expect rec_auto.min to be 40
+  let neg = gl.sanitize_track(-10)
+  expect neg.kind to be "px"
+  expect neg.value to be 0
+  let huge = gl.sanitize_track(1e308)
+  expect huge.kind to be "px"
+  expect huge.value to be 1000000
+  let bad = gl.sanitize_track(nothing)
+  expect bad.kind to be "fr"
+  expect bad.value to be 1
+  let badfr = gl.sanitize_track("nope")
+  expect badfr.kind to be "fr"
+  expect badfr.value to be 1
+  let nanfr = gl.sanitize_track("1e308fr")
+  expect nanfr.kind to be "fr"
+  expect nanfr.value to be 1
+  expect gl.is_finite_number(1e308) to be yes
+  expect gl.is_finite_number(nothing) to be no
+  expect gl.is_finite_number("1") to be no
+  let many = []
+  let i = 0
+  while i < 100
+    set many to push(many, "1fr")
+    set i to i + 1
+  end
+  expect (length of gl.sanitize_tracks(many)) to be 64
+  expect gl.sanitize_tracks(nothing) to be [{kind: "fr", value: 1, min: 0}]
+end
+
+test "padding and grid definition sanitization"
+  import gui_grid_layout as gl
+  let p0 = gl.sanitize_padding(nothing)
+  expect p0 to be {top: 0, right: 0, bottom: 0, left: 0}
+  expect gl.sanitize_padding(6) to be {top: 6, right: 6, bottom: 6, left: 6}
+  expect gl.sanitize_padding([1, 2]) to be {top: 1, right: 2, bottom: 1, left: 2}
+  expect gl.sanitize_padding([1, 2, 3, 4]) to be {top: 1, right: 2, bottom: 3, left: 4}
+  expect gl.sanitize_padding({padding: 3, left: -9, top: 1e308}) to be {top: 65535, right: 3, bottom: 3, left: 0}
+  let g = gl.sanitize_grid(nothing)
+  expect (length of g.columns) to be 1
+  expect g.columns[0].kind to be "fr"
+  expect g.rows[0].kind to be "auto"
+  expect g.column_gap to be 0
+  expect g.row_gap to be 0
+  expect g.flow to be "row"
+  let g2 = gl.sanitize_grid({cols: ["10px", "1fr"], rows: [20], gap: 4, padding: 2})
+  expect (length of g2.columns) to be 2
+  expect g2.column_gap to be 4
+  expect g2.row_gap to be 4
+  expect g2.padding.left to be 2
+  let g3 = gl.sanitize_grid({columns: ["bad", nothing, -5, "2fr"], rows: [], gap: -4, column_gap: 1e308, padding: [1, 2, 3, 4], flow: "column"})
+  expect g3.columns[0].kind to be "fr"
+  expect g3.columns[1].kind to be "fr"
+  expect g3.columns[2].kind to be "px"
+  expect g3.columns[2].value to be 0
+  expect g3.columns[3].kind to be "fr"
+  expect g3.columns[3].value to be 2
+  expect (length of g3.rows) to be 0
+  expect g3.row_gap to be 0
+  expect g3.column_gap to be 65535
+  expect g3.padding.top to be 1
+  expect g3.flow to be "column"
+  let made = gl.make_grid([1, "1fr"], [10, 20], {gap: 2, flow: "row"})
+  expect (length of made.columns) to be 2
+  expect made.column_gap to be 2
+  expect made.row_gap to be 2
+  expect made.flow to be "row"
+end
+
+test "track resolution fr fractional rounding gaps and overflow"
+  import gui_grid_layout as gl
+  let r = gl.resolve_tracks([100, "1fr", "2fr"], 400, 10, [])
+  expect r.sizes to be [100, 94, 186]
+  expect r.offsets to be [0, 110, 214]
+  expect r.total to be 400
+  expect r.gap to be 10
+  let r2 = gl.resolve_tracks([50, "auto", 20], 200, 5, [0, 30, 0])
+  expect r2.sizes to be [50, 30, 20]
+  expect r2.offsets to be [0, 55, 90]
+  expect r2.total to be 110
+  let r3 = gl.resolve_tracks(["1fr", "1fr", "1fr"], 10, 0, [])
+  expect r3.sizes to be [4, 3, 3]
+  expect r3.total to be 10
+  let r4 = gl.resolve_tracks([200, "1fr"], 100, 10, [])
+  expect r4.sizes to be [200, 0]
+  expect r4.offsets to be [0, 210]
+  expect r4.total to be 210
+  let r5 = gl.resolve_tracks(["-10px", "0fr", "1fr"], 90, 0, [])
+  expect r5.sizes to be [0, 0, 90]
+  let r6 = gl.resolve_tracks([], 100, 4, [])
+  expect r6.sizes to be []
+  expect r6.total to be 0
+  let r7 = gl.resolve_tracks(["auto", "auto"], 500, 2, [100, 50])
+  expect r7.sizes to be [100, 50]
+  expect r7.offsets to be [0, 102]
+  expect r7.total to be 152
+  let r8 = gl.resolve_tracks(["1fr", "1fr"], 0, 0, [])
+  expect r8.sizes to be [0, 0]
+  expect r8.total to be 0
+  let r9 = gl.resolve_tracks([{kind: "px", value: 1e308}, "1fr"], 100, 0, [])
+  expect r9.sizes to be [1000000, 0]
+end
+
+test "grid layout fixed fr tracks padding and explicit placement"
+  import gui_grid_layout as gl
+  let container = {x: 10, y: 20, width: 300, height: 150}
+  let def = {columns: [100, "1fr"], rows: ["50px", "1fr"], column_gap: 10, row_gap: 5, padding: 5}
+  let items = [
+    {label: "A"},
+    {label: "B", col_span: 2},
+    {label: "R", col: 1, row: 0}
+  ]
+  let lay = gl.layout_grid(container, def, items)
+  expect lay.container to be {x: 10, y: 20, width: 300, height: 150}
+  expect lay.content to be {x: 15, y: 25, width: 290, height: 140}
+  expect lay.columns.sizes to be [100, 180]
+  expect lay.columns.offsets to be [0, 110]
+  expect lay.rows.sizes to be [50, 85]
+  expect lay.rows.offsets to be [0, 55]
+  expect lay.columns.total to be 290
+  expect lay.rows.total to be 140
+  expect lay.count to be 3
+  expect lay.placed_count to be 3
+  let a = lay.items[0]
+  expect a.col to be 0
+  expect a.row to be 0
+  expect a.x to be 15
+  expect a.y to be 25
+  expect a.width to be 100
+  expect a.height to be 50
+  expect a.placed to be yes
+  expect a.label to be "A"
+  let b = lay.items[1]
+  expect b.col to be 0
+  expect b.row to be 1
+  expect b.col_span to be 2
+  expect b.x to be 15
+  expect b.y to be 80
+  expect b.width to be 290
+  expect b.height to be 85
+  let ritem = lay.items[2]
+  expect ritem.col to be 1
+  expect ritem.row to be 0
+  expect ritem.x to be 125
+  expect ritem.y to be 25
+  expect ritem.width to be 180
+  expect ritem.height to be 50
+end
+
+test "auto track intrinsic sizing and spanning auto tracks"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 200, height: 60}, {columns: ["auto", "1fr"], rows: ["auto"]}, [
+    {label: "hi", content_width: 60, content_height: 20},
+    {content_width: 999, content_height: 10}
+  ])
+  expect lay.columns.sizes to be [60, 140]
+  expect lay.rows.sizes to be [20]
+  expect lay.items[0].x to be 0
+  expect lay.items[0].width to be 60
+  expect lay.items[1].x to be 60
+  expect lay.items[1].width to be 140
+  expect lay.items[0].height to be 20
+  let span_lay = gl.layout_grid({x: 0, y: 0, width: 200, height: 40}, {columns: ["auto", "auto"], rows: [20]}, [
+    {col: 0, row: 0, col_span: 2, content_width: 101}
+  ])
+  expect span_lay.columns.sizes to be [51, 51]
+  expect span_lay.items[0].width to be 102
+  let min_lay = gl.layout_grid({x: 0, y: 0, width: 200, height: 40}, {columns: [{kind: "auto", min: 80}, "1fr"], rows: [20]}, [
+    {col: 0, row: 0, content_width: 20}
+  ])
+  expect min_lay.columns.sizes to be [80, 120]
+end
+
+test "auto placement row flow and explicit reservations"
+  import gui_grid_layout as gl
+  let def = {columns: [10, 10, 10], rows: [10, 10, 10], flow: "row"}
+  let lay = gl.layout_grid({x: 0, y: 0, width: 30, height: 30}, def, [
+    {label: "explicit", col: 1, row: 0},
+    {label: "a"},
+    {label: "b"},
+    {label: "c"}
+  ])
+  expect lay.placed_count to be 4
+  expect lay.items[0].col to be 1
+  expect lay.items[0].row to be 0
+  expect lay.items[1].col to be 0
+  expect lay.items[1].row to be 0
+  expect lay.items[2].col to be 2
+  expect lay.items[2].row to be 0
+  expect lay.items[3].col to be 0
+  expect lay.items[3].row to be 1
+  expect lay.items[1].x to be 0
+  expect lay.items[2].x to be 20
+  expect lay.items[3].y to be 10
+end
+
+test "auto placement column flow and partial explicit axes"
+  import gui_grid_layout as gl
+  let def = {columns: [10, 10, 10], rows: [10, 10, 10], flow: "column"}
+  let lay = gl.layout_grid({x: 0, y: 0, width: 30, height: 30}, def, [
+    {col: 0, row: 1},
+    {label: "a"},
+    {label: "b"},
+    {label: "c"}
+  ])
+  expect lay.items[1].col to be 0
+  expect lay.items[1].row to be 0
+  expect lay.items[2].col to be 0
+  expect lay.items[2].row to be 2
+  expect lay.items[3].col to be 1
+  expect lay.items[3].row to be 0
+  let row_fixed = gl.layout_grid({x: 0, y: 0, width: 30, height: 30}, {columns: [10, 10, 10], rows: [10, 10]}, [
+    {row: 1, col: 1},
+    {row: 1}
+  ])
+  expect row_fixed.items[1].row to be 1
+  expect row_fixed.items[1].col to be 0
+  let col_fixed = gl.layout_grid({x: 0, y: 0, width: 30, height: 30}, {columns: [10, 10], rows: [10, 10, 10]}, [
+    {col: 1, row: 2},
+    {col: 1}
+  ])
+  expect col_fixed.items[1].col to be 1
+  expect col_fixed.items[1].row to be 0
+end
+
+test "span clamping and grid exhaustion overflow"
+  import gui_grid_layout as gl
+  let def = {columns: [10, 10, 10], rows: [10, 10]}
+  let lay = gl.layout_grid({x: 0, y: 0, width: 30, height: 20}, def, [
+    {col: 1, row: 0, col_span: 99, row_span: 99}
+  ])
+  expect lay.items[0].col_span to be 2
+  expect lay.items[0].row_span to be 2
+  expect lay.items[0].width to be 20
+  expect lay.items[0].height to be 20
+  let full = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, [
+    {label: "1"}, {label: "2"}, {label: "3"}, {label: "4"}, {label: "5"}
+  ])
+  expect full.count to be 5
+  expect full.placed_count to be 4
+  let over = full.items[4]
+  expect over.placed to be no
+  expect over.overflow to be yes
+  expect over.width to be 0
+  expect over.height to be 0
+  expect over.col to be -1
+  expect over.row to be -1
+  let zero_def = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [], rows: [10]}, [{label: "x"}])
+  expect zero_def.count to be 1
+  expect zero_def.placed_count to be 0
+  expect zero_def.items[0].overflow to be yes
+  let zero_rows = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10], rows: []}, [{label: "x"}])
+  expect zero_rows.items[0].overflow to be yes
+  expect (length of gl.place_items([{col: 1e308, row: 1e308}], 2, 2, "row")) to be 1
+end
+
+test "zero negative and malformed containers"
+  import gui_grid_layout as gl
+  let def = {columns: ["1fr"], rows: ["1fr"]}
+  let z = gl.layout_grid({x: 5, y: 6, width: 0, height: 0}, def, [{label: "x"}])
+  expect z.container.width to be 0
+  expect z.container.height to be 0
+  expect z.columns.sizes to be [0]
+  expect z.rows.sizes to be [0]
+  expect z.items[0].width to be 0
+  expect z.items[0].height to be 0
+  expect z.items[0].placed to be yes
+  let n = gl.layout_grid({x: 5, y: 6, width: -100, height: -50}, def, [{label: "x"}])
+  expect n.container.width to be 0
+  expect n.container.height to be 0
+  expect n.items[0].width to be 0
+  let malformed = gl.layout_grid(nothing, nothing, nothing)
+  expect malformed.container to be {x: 0, y: 0, width: 0, height: 0}
+  expect malformed.count to be 0
+  expect malformed.placed_count to be 0
+  expect malformed.columns.count to be 1
+  expect malformed.rows.count to be 1
+  let from_list = gl.layout_grid([1, 2, 3], {columns: [10], rows: [10]}, [{label: "x"}])
+  expect from_list.container.x to be 1
+  expect from_list.container.y to be 2
+  expect from_list.container.width to be 0
+  let box = gl.sanitize_container({x: 1e308, y: 0 - 1e308, width: -5, height: "x"})
+  expect box.x to be 1000000
+  expect box.y to be -1000000
+  expect box.width to be 0
+  expect box.height to be 0
+  let padded = gl.layout_grid({x: 0, y: 0, width: 10, height: 10}, {columns: [10], rows: [10], padding: 20}, [{label: "x"}])
+  expect padded.content.width to be 0
+  expect padded.content.height to be 0
+  expect padded.placed_count to be 1
+end
+
+test "item normalization malformed inputs and caps"
+  import gui_grid_layout as gl
+  let it = gl.sanitize_item({col: -5, row: "x", col_span: 0, row_span: -2, label: "a\nb\tc", content_width: -10}, 7)
+  expect (it.col is nothing) to be yes
+  expect (it.row is nothing) to be yes
+  expect it.col_span to be 1
+  expect it.row_span to be 1
+  expect it.label to be "a b c"
+  expect it.index to be 7
+  expect it.content_width to be 0
+  let it2 = gl.sanitize_item({label: 42, background: "", color: 5}, 1)
+  expect it2.label to be "42"
+  expect it2.background to be ""
+  expect it2.color to be ""
+  expect gl.sanitize_items(nothing) to be []
+  expect gl.sanitize_items("bad") to be []
+  let many = []
+  let i = 0
+  while i < 600
+    set many to push(many, {label: i})
+    set i to i + 1
+  end
+  expect (length of gl.sanitize_items(many)) to be 512
+  let made = gl.make_item(nothing, nothing, 2, 3, {label: "m", background: "#123", color: "#fff", content_width: 22})
+  expect made.col_span to be 2
+  expect made.row_span to be 3
+  expect made.label to be "m"
+  expect made.content_width to be 22
+  let weird = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, ["x", nothing, {label: "ok"}])
+  expect weird.count to be 3
+  expect weird.items[2].label to be "ok"
+end
+
+test "oversized labels are capped and TUI/frame rendering stays bounded"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 20000
+    set parts to push(parts, "x")
+    set i to i + 1
+  end
+  let big = join(parts, "")
+  expect (length of big) > 4096 to be yes
+  // sanitize_line caps by grapheme count
+  let s = gl.sanitize_line(big)
+  expect text.grapheme_count(s) to be 4096
+  // layout/tui/frame must not crash or emit unbounded text
+  let lay = gl.layout_grid({x: 0, y: 0, width: 10, height: 2}, {columns: [10], rows: [1, 1]}, [
+    {label: big}
+  ])
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 2
+  expect text.grapheme_count(lines[0]) to be 10
+  expect lines[1] to be "          "
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].width to be 10
+  expect text.grapheme_count(frame.commands[3].text) to be 10
+  // controls mixed into oversized labels are stripped
+  let ctl_parts = []
+  let j = 0
+  while j < 5000
+    set ctl_parts to push(ctl_parts, "A")
+    set j to j + 1
+  end
+  let ctl = join(ctl_parts, "")
+  let s2 = gl.sanitize_line(ctl)
+  expect text.grapheme_count(s2) <= 4096 to be yes
+  // Wide item with huge label: render complexity stays bounded (no per-cell re-segmentation blowup)
+  let wide = gl.layout_grid({x: 0, y: 0, width: 160, height: 1}, {columns: [160], rows: [1]}, [{label: big}])
+  let wlines = gl.tui_lines(wide, {})
+  expect (length of wlines) to be 1
+  expect text.grapheme_count(wlines[0]) to be 160
+  let wframe = gl.render_rbos_fb_layout(wide, {})
+  expect wframe.commands[3].op to be "draw_text"
+  expect wframe.commands[3].width to be 160
+  expect text.grapheme_count(wframe.commands[3].text) to be 160
+end
+
+test "TUI rendering UTF-8 grapheme placement"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 12, height: 4}, {columns: [6, 6], rows: [1, 1, 1, 1]}, [
+    {col: 0, row: 0, label: "hé中🙂x"},
+    {col: 1, row: 0, label: "B"},
+    {col: 0, row: 1, label: "C"}
+  ])
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 4
+  expect lines[0] to be "hé中🙂x B     "
+  expect text.grapheme_count(lines[0]) to be 12
+  expect lines[1] to be "C           "
+  expect lines[2] to be "            "
+  expect gl.render_tui(lay, {}) to be "hé中🙂x B     \nC           \n            \n            "
+  let padded = gl.tui_lines(lay, {text_padding: 1})
+  expect padded[0] to be " hé中🙂x B    "
+  expect text.grapheme_count(padded[0]) to be 12
+  let tiny = gl.layout_grid({x: 0, y: 0, width: 2, height: 1}, {columns: [2], rows: [1]}, [{label: "中中中"}])
+  expect gl.render_tui(tiny, {}) to be "中中"
+  expect gl.text_width("é中🙂") to be 3
+  expect gl.truncate_text("é中🙂x", 2) to be "é中"
+  expect gl.fit_text("é中", 4) to be "é中  "
+  expect gl.tui_lines(nothing, nothing) to be []
+  let empty = gl.layout_grid({x: 0, y: 0, width: 0, height: 0}, {columns: [10], rows: [10]}, [])
+  expect gl.tui_lines(empty, {}) to be []
+  expect gl.render_tui(empty, {}) to be ""
+  let many_rows = gl.layout_grid({x: 0, y: 0, width: 1000, height: 1000}, {columns: [1000], rows: [1000]}, [])
+  expect (length of gl.tui_lines(many_rows, {})) to be 64
+  expect text.grapheme_count(gl.tui_lines(many_rows, {})[0]) to be 160
+end
+
+test "UTF-8 and terminal control chars are sanitized in TUI and frames"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 12, height: 2}, {columns: [12], rows: [1, 1]}, [
+    {label: "A[2JB‮C D", background: "[31m", color: "rgb(0,0,0)"}
+  ])
+  let lines = gl.tui_lines(lay, {})
+  expect text.contains(lines[0], "") to be no
+  expect text.contains(lines[0], "") to be no
+  expect text.contains(lines[0], "‮") to be no
+  expect text.contains(lines[0], " ") to be no
+  expect text.contains(lines[0], "A") to be yes
+  expect text.contains(lines[0], "B") to be yes
+  expect text.contains(lines[0], "D") to be yes
+  let frame = gl.render_rbos_fb_layout(lay, {background: "[41m", text_color: "31m"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  expect frame.commands[3].op to be "draw_text"
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect frame.commands[3].color to be "#e6edf3"
+
+end
+
+test "terminal/control chars are stripped from labels and colors in TUI and frame output"
+  import gui_grid_layout as gl
+  let label = "A[31mBCD9mE F G‮H"
+  let lay = gl.layout_grid({x: 0, y: 0, width: 24, height: 1}, {columns: [24], rows: [1]}, [
+    {label: label, color: "[32m", background: "bad"}
+  ])
+  let tui = gl.render_tui(lay, {})
+  expect text.contains(tui, "") to be no
+  expect text.contains(tui, "") to be no
+  expect text.contains(tui, "") to be no
+  expect text.contains(tui, "") to be no
+  expect text.contains(tui, "A") to be yes
+  expect text.contains(tui, "H") to be yes
+  let frame = gl.render_rbos_fb_layout(lay, {background: "[41m", text_color: "rgb(1,2,3)", border_color: "#fff"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  expect frame.commands[3].color to be "#e6edf3"
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect gl.color_or("[31m", "#abc") to be "#abc"
+  expect gl.color_or("#fff", "#abc") to be "#fff"
+  expect gl.color_or("red", "#abc") to be "#abc"
+  expect gl.color_or("#12", "#abc") to be "#abc"
+end
+
+test "terminal/control-character injection is stripped including ESC NUL C1 bidi and separators"
+  import gui_grid_layout as gl
+  let esc = gl.sanitize_line("X[31mY]2;titleZ")
+  expect text.contains(esc, "") to be no
+  expect text.contains(esc, "") to be no
+  expect text.contains(esc, "X") to be yes
+  expect text.contains(esc, "Y") to be yes
+  expect text.contains(esc, "Z") to be yes
+  let c1 = gl.sanitize_line("A[2JBCD")
+  expect text.contains(c1, "") to be no
+  expect text.contains(c1, "") to be no
+  expect text.contains(c1, "") to be no
+  expect c1 to be "A [2JB C D"
+  let bidi = gl.sanitize_line("L‮R‪X‬Y‭Z⁦W⁩")
+  expect text.contains(bidi, "‮") to be no
+  expect text.contains(bidi, "‪") to be no
+  expect text.contains(bidi, "‬") to be no
+  expect text.contains(bidi, "‭") to be no
+  expect text.contains(bidi, "⁦") to be no
+  expect text.contains(bidi, "⁩") to be no
+  expect text.contains(bidi, "L") to be yes
+  expect text.contains(bidi, "W") to be yes
+  let seps = gl.sanitize_line("line1 line2 line3")
+  expect text.contains(seps, " ") to be no
+  expect text.contains(seps, " ") to be no
+  expect seps to be "line1 line2 line3"
+  let nul = gl.sanitize_line("A BC")
+  expect text.contains(nul, " ") to be no
+  expect text.contains(nul, "") to be no
+  expect nul to be "A B C"
+  expect gl.color_or("#fff", "#000") to be "#fff"
+  expect gl.color_or("#abcd", "#000") to be "#abcd"
+  expect gl.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gl.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gl.color_or("red", "#000") to be "#000"
+  expect gl.color_or("rgb(0,0,0)", "#000") to be "#000"
+  expect gl.color_or("#12", "#000") to be "#000"
+  expect gl.color_or("#zzzzzz", "#000") to be "#000"
+  expect gl.color_or("[31m", "#000") to be "#000"
+  let lay = gl.layout_grid({x:0,y:0,width:16,height:1}, {columns:[16], rows:[1]}, [{label: "A[2JB C", color: "red", background: "[41m"}])
+  let tui = gl.render_tui(lay, {})
+  expect text.contains(tui, "") to be no
+  expect text.contains(tui, " ") to be no
+  let frame = gl.render_rbos_fb_layout(lay, {background: "41m", text_color: "rgb(1,2,3)"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  expect frame.commands[3].color to be "#e6edf3"
+  expect text.contains(frame.commands[3].text, "") to be no
+
+end
+
+test "C1 bidi and line-separator controls are stripped and colors validated"
+  import gui_grid_layout as gl
+  // C1: U+0085 NEL, U+009B CSI; bidi: U+202A..U+202E, U+2066..U+2069; separators: U+2028 U+2029
+  let raw = "ABC‪D‫E‬F‭G‮H⁦I⁧J⁨K⁩L M N"
+  let clean = gl.sanitize_line(raw)
+  expect text.contains(clean, "") to be no
+  expect text.contains(clean, "") to be no
+  expect text.contains(clean, "‪") to be no
+  expect text.contains(clean, "‮") to be no
+  expect text.contains(clean, "⁦") to be no
+  expect text.contains(clean, "⁩") to be no
+  expect text.contains(clean, " ") to be no
+  expect text.contains(clean, " ") to be no
+  expect text.contains(clean, "A") to be yes
+  expect text.contains(clean, "N") to be yes
+  // Colors must be strict hex (#RGB/#RGBA/#RRGGBB/#RRGGBBAA) only
+  expect gl.color_or("#abc", "#000") to be "#abc"
+  expect gl.color_or("#abcd", "#000") to be "#abcd"
+  expect gl.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gl.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gl.color_or("rgb(1,2,3)", "#000") to be "#000"
+  expect gl.color_or("name", "#000") to be "#000"
+  expect gl.color_or("#ab", "#000") to be "#000"
+  expect gl.color_or("#abcdex", "#000") to be "#000"
+  expect gl.color_or(" #fff", "#000") to be "#000"
+  let lay = gl.layout_grid({x:0,y:0,width:8,height:1}, {columns:[8],rows:[1]}, [{label: raw, color: "red", background: "#ggg"}])
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect frame.commands[3].color to be "#e6edf3"
+  expect frame.commands[2].color to be "#1b2430"
+end
+
+test "rbos framebuffer and WASM command streams"
+  import gui_grid_layout as gl
+  let container = {x: 2, y: 3, width: 40, height: 12}
+  let def = {columns: ["20px", "20px"], rows: [12]}
+  let items = [{label: "A", background: "#111111"}, {label: "B", color: "#ff0000"}]
+  let frame = gl.render_rbos_fb(container, def, items, {background: "#000000"})
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 40
+  expect frame.height to be 12
+  expect frame.item_count to be 2
+  expect frame.placed_count to be 2
+  expect (length of frame.commands) to be 7
+  expect frame.commands[0].op to be "fill_rect"
+  expect frame.commands[0].x to be 2
+  expect frame.commands[0].y to be 3
+  expect frame.commands[0].width to be 40
+  expect frame.commands[0].height to be 12
+  expect frame.commands[0].color to be "#000000"
+  expect frame.commands[1].op to be "push_clip"
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].x to be 2
+  expect frame.commands[2].y to be 3
+  expect frame.commands[2].width to be 20
+  expect frame.commands[2].color to be "#111111"
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].x to be 2
+  expect frame.commands[3].y to be 3
+  expect frame.commands[3].width to be 20
+  expect frame.commands[3].text to be "A" + gl.spaces(19)
+  expect frame.commands[3].color to be "#e6edf3"
+  expect frame.commands[4].color to be "#222d3a"
+  expect frame.commands[5].color to be "#ff0000"
+  expect frame.commands[5].text to be "B" + gl.spaces(19)
+  expect frame.commands[6].op to be "pop_clip"
+  let wasm = gl.render_wasm(container, def, items, {background: "#000000"})
+  expect wasm.target to be "wasm"
+  expect wasm.commands to be frame.commands
+  expect gl.fb_frame(container, def, items, {}).target to be "rbos-fb"
+  expect gl.wasm_frame(container, def, items, {}).target to be "wasm"
+  let lay = gl.layout_grid(container, def, items)
+  let from_lay = gl.render_rbos_fb_layout(lay, {background: "#000000"})
+  expect from_lay.commands to be frame.commands
+  expect gl.render_wasm_layout(lay, {background: "#000000"}).target to be "wasm"
+end
+
+test "framebuffer border styling zero sizes and clipping bounds"
+  import gui_grid_layout as gl
+  let container = {x: 0, y: 0, width: 20, height: 10}
+  let def = {columns: [20], rows: [10]}
+  let frame = gl.render_rbos_fb(container, def, [{label: "Z"}], {border: yes, text_padding: 1})
+  expect frame.commands[0].op to be "fill_rect"
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[3].height to be 1
+  expect frame.commands[4].y to be 9
+  expect frame.commands[5].width to be 1
+  expect frame.commands[6].x to be 19
+  expect frame.commands[7].op to be "draw_text"
+  expect frame.commands[7].x to be 2
+  expect frame.commands[7].width to be 16
+  let zero = gl.render_rbos_fb({x: 0, y: 0, width: 0, height: 10}, def, [{label: "Z"}], {})
+  expect zero.width to be 0
+  expect zero.commands to be []
+  let neg = gl.render_wasm({x: 0, y: 0, width: 20, height: -4}, def, [{label: "Z"}], {})
+  expect neg.height to be 0
+  expect neg.commands to be []
+  let empty = gl.render_rbos_fb(container, def, [], {})
+  expect empty.item_count to be 0
+  expect empty.commands[0].op to be "fill_rect"
+  expect empty.commands[1].op to be "push_clip"
+  expect empty.commands[2].op to be "pop_clip"
+  let huge = gl.render_rbos_fb({x: 1e308, y: 0, width: 1e308, height: 10}, {columns: [1000000], rows: [10]}, [{label: "x"}], {})
+  expect huge.width to be 1000000
+  expect huge.commands[0].x to be 1000000
+  let style = gl.sanitize_style(nothing)
+  expect style.background to be "#101418"
+  expect style.border to be no
+  expect style.text_padding to be 0
+  let s2 = gl.sanitize_style({border_width: 2, background: "", text_padding: 999})
+  expect s2.border to be yes
+  expect s2.background to be "#101418"
+  expect s2.text_padding to be 64
+end
+
+test "wide tracks clamp draw_text width/height to visible bounds and text cap"
+  import gui_grid_layout as gl
+  let cols = []
+  let i = 0
+  while i < 32
+    set cols to push(cols, 1000000)
+    set i to i + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 1000000, height: 20}, {columns: cols, rows: [20]}, [{label: "wide"}])
+  expect lay.container.width to be 1000000
+  expect lay.items[0].width to be 1000000
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.width to be 1000000
+  expect frame.commands[0].op to be "fill_rect"
+  // item fill is clamped to frame bounds
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].width to be 1000000
+  expect frame.commands[2].height to be 20
+  expect frame.commands[3].op to be "draw_text"
+  // draw width must be clamped to max_text_width_value, not item width
+  expect frame.commands[3].width to be 4096
+  expect frame.commands[3].height to be 20
+  expect text.grapheme_count(frame.commands[3].text) to be 4096
+  expect text.slice(frame.commands[3].text, 0, 4) to be "wide"
+  let wasm = gl.render_wasm_layout(lay, {})
+  expect wasm.commands[3].width to be 4096
+  expect wasm.commands[3].height to be 20
+end
+
+test "large track/frame dimensions keep draw commands clamped and consistent"
+  import gui_grid_layout as gl
+  let cols = []
+  let i = 0
+  while i < 32
+    set cols to push(cols, 1000000)
+    set i to i + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 1000000, height: 1000000}, {columns: cols, rows: [1000000]}, [
+    {label: "hello", col: 0, row: 0, col_span: 32, row_span: 1}
+  ])
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.width to be 1000000
+  expect frame.height to be 1000000
+  expect frame.commands[0].width to be 1000000
+  expect frame.commands[0].height to be 1000000
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].width to be 1000000
+  expect frame.commands[2].height to be 1000000
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].width to be 4096
+  expect frame.commands[3].height to be 1000000
+  expect text.grapheme_count(frame.commands[3].text) to be 4096
+end
+
+
+test "hit testing topmost boundaries and invalid points"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 10, y: 20, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, [
+    {label: "one"},
+    {label: "two"},
+    {label: "top", col: 0, row: 0}
+  ])
+  expect gl.item_index_at_point(lay, 10, 20) to be 2
+  expect gl.item_index_at_point(lay, 15, 25) to be 2
+  let top = gl.item_at_point(lay, 15, 25)
+  expect top.label to be "top"
+  expect gl.item_index_at_point(lay, 20, 25) to be 0
+  expect gl.item_index_at_point(lay, 19, 25) to be 2
+  expect (gl.item_index_at_point(lay, 30, 30) is nothing) to be yes
+  expect (gl.item_index_at_point(lay, 9, 25) is nothing) to be yes
+  expect (gl.item_index_at_point(lay, "x", 25) is nothing) to be yes
+  expect (gl.item_at_point(lay, nothing, 20) is nothing) to be yes
+  expect (gl.item_at_point(nothing, 1, 2) is nothing) to be yes
+  expect gl.sanitize_style(5).border to be no
+  let omitted = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, [{label: "one"}])
+  expect omitted.items[0].x to be 0
+  expect omitted.items[0].index to be 0
+end
+
+test "duplicate item indices get unique identities and stable placement/hit-test"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 10}, {columns: [10, 10], rows: [10]}, [
+    {col: 0, row: 0, index: 7, label: "left"},
+    {col: 1, row: 0, index: 7, label: "right"}
+  ])
+  expect lay.count to be 2
+  expect lay.placed_count to be 2
+  expect lay.items[0].col to be 0
+  expect lay.items[0].label to be "left"
+  expect lay.items[1].col to be 1
+  expect lay.items[1].label to be "right"
+  expect (lay.items[0].index == lay.items[1].index) to be no
+  let left = gl.item_at_point(lay, 1, 1)
+  let right = gl.item_at_point(lay, 11, 1)
+  expect (left is nothing) to be no
+  expect (right is nothing) to be no
+  expect left.label to be "left"
+  expect right.label to be "right"
+  expect gl.item_index_at_point(lay, 1, 1) to be left.index
+  expect gl.item_index_at_point(lay, 11, 1) to be right.index
+  expect gl.find_layout_item(lay, lay.items[0].index).label to be "left"
+  expect gl.find_layout_item(lay, lay.items[1].index).label to be "right"
+  let lay2 = gl.layout_grid({x: 0, y: 0, width: 30, height: 10}, {columns: [10, 10, 10], rows: [10]}, [
+    {col: 0, row: 0, index: 5, label: "A"},
+    {col: 1, row: 0, index: 5, label: "B"},
+    {col: 2, row: 0, index: 5, label: "C"}
+  ])
+  expect lay2.items[0].label to be "A"
+  expect lay2.items[1].label to be "B"
+  expect lay2.items[2].label to be "C"
+  expect lay2.items[0].col to be 0
+  expect lay2.items[1].col to be 1
+  expect lay2.items[2].col to be 2
+  expect gl.item_at_point(lay2, 25, 1).label to be "C"
+  let auto = gl.layout_grid({x: 0, y: 0, width: 30, height: 10}, {columns: [10, 10, 10], rows: [10]}, [
+    {index: 0, label: "a"},
+    {index: 0, label: "b"},
+    {col: 2, row: 0, index: 0, label: "c"}
+  ])
+  expect auto.placed_count to be 3
+  expect (auto.items[0].index == auto.items[1].index) to be no
+  expect (auto.items[1].index == auto.items[2].index) to be no
+  expect auto.items[2].label to be "c"
+  expect auto.items[2].col to be 2
+  expect gl.item_at_point(auto, 25, 5).label to be "c"
+end
+
+test "duplicate caller indices do not corrupt explicit placement or hit-test identity"
+  import gui_grid_layout as gl
+  let items = [
+    {col: 0, row: 0, index: 1, label: "L"},
+    {col: 1, row: 0, index: 1, label: "R"}
+  ]
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 10}, {columns: [10, 10], rows: [10]}, items)
+  expect lay.items[0].placed to be yes
+  expect lay.items[1].placed to be yes
+  expect lay.items[0].col to be 0
+  expect lay.items[0].row to be 0
+  expect lay.items[1].col to be 1
+  expect lay.items[1].row to be 0
+  expect lay.items[0].label to be "L"
+  expect lay.items[1].label to be "R"
+  expect (lay.items[0].index == lay.items[1].index) to be no
+  expect gl.item_at_point(lay, 2, 2).label to be "L"
+  expect gl.item_at_point(lay, 12, 2).label to be "R"
+  expect gl.item_index_at_point(lay, 2, 2) to be lay.items[0].index
+  expect gl.item_index_at_point(lay, 12, 2) to be lay.items[1].index
+end
+
+
+test "aliasing and mutation isolation"
+  import gui_grid_layout as gl
+  let def = {columns: [10, "1fr"], rows: [10], gap: 2, padding: 1}
+  let items = [{label: "a"}, {label: "b"}]
+  let before_def_cols = length of def.columns
+  let before_items_label = items[0].label
+  let lay = gl.layout_grid({x: 0, y: 0, width: 50, height: 20}, def, items)
+  let frame = gl.render_rbos_fb({x: 0, y: 0, width: 50, height: 20}, def, items, {})
+  let wasm = gl.render_wasm({x: 0, y: 0, width: 50, height: 20}, def, items, {})
+  let lines = gl.tui_lines(lay, {})
+  expect (length of def.columns) to be before_def_cols
+  expect def.columns[0] to be 10
+  expect items[0].label to be before_items_label
+  expect items[1].label to be "b"
+  expect (length of items) to be 2
+  expect lay.items[0].x to be 1
+  expect lay.items[1].x to be 13
+  expect frame.target to be "rbos-fb"
+  expect wasm.commands to be frame.commands
+  expect (length of lines) to be 20
+  let first = gl.make_item(0, 0, 1, 1, {label: "first"})
+  let moved = gl.sanitize_item(first, 9)
+  expect first.label to be "first"
+  expect moved.label to be "first"
+  let a = gl.sanitize_track({fr: 1})
+  let b = gl.sanitize_track(a)
+  expect a.value to be 1
+  expect b.value to be 1
+end
+
+test "maximum dimensions and bounded work"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let i = 0
+  while i < 100
+    set cols to push(cols, "1fr")
+    set rows to push(rows, "1fr")
+    set i to i + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 1e308, height: 1e308}, {columns: cols, rows: rows}, [{label: "x"}])
+  expect lay.container.width to be 1000000
+  expect lay.container.height to be 1000000
+  expect lay.columns.count to be 64
+  expect lay.rows.count to be 64
+  expect lay.items[0].width to be 15625
+  expect lay.items[0].height to be 15625
+  let big_items = []
+  let j = 0
+  while j < 700
+    set big_items to push(big_items, {label: j})
+    set j to j + 1
+  end
+  let capped = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows}, big_items)
+  expect capped.count to be 512
+  expect capped.placed_count to be 512
+  expect capped.items[511].col to be 63
+  expect capped.items[511].row to be 7
+  let overflow = gl.layout_grid({x: 0, y: 0, width: 10, height: 10}, {columns: [10], rows: [10]}, [
+    {col: 0, row: 0}, {col: 0, row: 0}, {label: "third"}
+  ])
+  expect overflow.placed_count to be 2
+  expect overflow.items[2].overflow to be yes
+  let gap_huge = gl.layout_grid({x: 0, y: 0, width: 10, height: 10}, {columns: [1, 1, 1], rows: [10], column_gap: 1e308}, [{label: "x"}])
+  expect gap_huge.columns.gap to be 65535
+  expect gap_huge.columns.sizes to be [1, 1, 1]
+  expect gap_huge.items[0].placed to be yes
+end
+
+test "worst-case saturated auto placement stays bounded and deterministic"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let i = 0
+  while i < 64
+    set cols to push(cols, "1fr")
+    set rows to push(rows, "1fr")
+    set i to i + 1
+  end
+  // Four explicit 32x32 items tile the whole 64x64 grid; every auto item must
+  // fail quickly with no placement.
+  let items = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "q1"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "q2"},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: "q3"},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: "q4"}
+  ]
+  let j = 0
+  while j < 508
+    set items to push(items, {label: "auto"})
+    set j to j + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows}, items)
+  expect lay.count to be 512
+  expect lay.placed_count to be 4
+  expect lay.items[0].overflow to be no
+  expect lay.items[3].placed to be yes
+  expect lay.items[4].overflow to be yes
+  expect lay.items[4].placed to be no
+  expect lay.items[511].overflow to be yes
+  expect lay.items[511].col to be 0 - 1
+  expect lay.items[511].row to be 0 - 1
+end
+
+test "saturated grid with many auto items does not scan unbounded and keeps structure"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let i = 0
+  while i < 64
+    set cols to push(cols, "1px")
+    set rows to push(rows, "1px")
+    set i to i + 1
+  end
+  let items = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "a"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "b"},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: "c"},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: "d"}
+  ]
+  let j = 0
+  while j < 200
+    set items to push(items, {label: "x"})
+    set j to j + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 64, height: 64}, {columns: cols, rows: rows}, items)
+  expect lay.count to be 204
+  expect lay.placed_count to be 4
+  expect lay.items[0].placed to be yes
+  expect lay.items[3].placed to be yes
+  expect lay.items[4].overflow to be yes
+  expect lay.items[203].overflow to be yes
+  // A partially filled grid should still place auto items in the first free row.
+  let items2 = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "big1"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "big2"}
+  ]
+  let k = 0
+  while k < 100
+    set items2 to push(items2, {label: "f"})
+    set k to k + 1
+  end
+  let lay2 = gl.layout_grid({x: 0, y: 0, width: 64, height: 64}, {columns: cols, rows: rows}, items2)
+  expect lay2.placed_count to be 102
+  expect lay2.items[2].row to be 32
+  expect lay2.items[2].col to be 0
+  expect lay2.items[101].row to be 33
+  expect lay2.items[101].col to be 35
+  // Fully occupied grid with many auto items should short-circuit.
+  let items3 = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "q1"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "q2"},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: "q3"},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: "q4"}
+  ]
+  let m = 0
+  while m < 200
+    set items3 to push(items3, {label: "z"})
+    set m to m + 1
+  end
+  let lay3 = gl.layout_grid({x: 0, y: 0, width: 64, height: 64}, {columns: cols, rows: rows}, items3)
+  expect lay3.placed_count to be 4
+  expect lay3.items[4].overflow to be yes
+  expect lay3.items[203].overflow to be yes
+end
+
+test "oversized label is capped and render stays bounded"
+  import gui_grid_layout as gl
+  let big = ""
+  let i = 0
+  while i < 20000
+    set big to big + "X"
+    set i to i + 1
+  end
+  expect text.grapheme_count(gl.sanitize_line(big)) to be 4096
+  expect text.grapheme_count(gl.truncate_text(big, 5000)) to be 4096
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 2}, {columns: [20], rows: [1, 1]}, [
+    {label: big}
+  ])
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 2
+  expect text.grapheme_count(lines[0]) to be 20
+  expect lines[1] to be "                    "
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].width to be 20
+  expect text.grapheme_count(frame.commands[3].text) to be 20
+  let wide = gl.layout_grid({x: 0, y: 0, width: 160, height: 1}, {columns: [160], rows: [1]}, [{label: big}])
+  let wlines = gl.tui_lines(wide, {})
+  expect text.grapheme_count(wlines[0]) to be 160
+  let wframe = gl.render_rbos_fb_layout(wide, {})
+  expect wframe.commands[3].width to be 160
+  expect text.grapheme_count(wframe.commands[3].text) to be 160
+end
+
+test "rendering clipped UTF-8 and text helpers"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 8, height: 2}, {columns: [8], rows: [2]}, [{label: "é中🙂abcde"}])
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].text to be gl.fit_text("é中🙂abcde", 8)
+  expect text.grapheme_count(frame.commands[3].text) to be 8
+  expect gl.safe_text(nothing) to be ""
+  expect gl.safe_text(yes) to be "yes"
+  expect gl.safe_text(no) to be "no"
+  expect gl.safe_text(12) to be "12"
+  expect gl.safe_text([1, 2]) to be "[1, 2]"
+  expect gl.spaces(-1) to be ""
+  expect gl.spaces(1e308) to be gl.spaces(4096)
+  expect gl.color_or("", "#abc") to be "#abc"
+  expect gl.color_or(5, "#abc") to be "#abc"
+  expect gl.color_or("#fff", "#abc") to be "#fff"
+end
+
+test "TUI rendering control chars are stripped from labels"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 10, height: 2}, {columns: [10], rows: [1, 1]}, [
+    {label: "A[31mBC D‮E"}
+  ])
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 2
+  expect text.contains(lines[0], "") to be no
+  expect text.contains(lines[0], "") to be no
+  expect text.contains(lines[0], " ") to be no
+  expect text.contains(lines[0], "‮") to be no
+  expect lines[0] to be "A [31mB C "
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect text.contains(frame.commands[3].text, "") to be no
+end
+
+test "control-character injection hardening for labels and colors"
+  import gui_grid_layout as gl
+  let line = gl.sanitize_line("ok[31m   \u202ered")
+  expect text.contains(line, "") to be no
+  expect text.contains(line, " ") to be no
+  expect text.contains(line, "") to be no
+  expect text.contains(line, " ") to be no
+  expect text.contains(line, " ") to be no
+  expect text.contains(line, "\u202e") to be no
+  expect text.contains(line, "ok") to be yes
+  expect text.contains(line, "red") to be yes
+  expect gl.color_or("#A0b1C2", "#fff") to be "#A0b1C2"
+  expect gl.color_or("#12345678", "#fff") to be "#12345678"
+  expect gl.color_or("[31mred", "#abc") to be "#abc"
+  expect gl.color_or("red", "#abc") to be "#abc"
+  expect gl.color_or("#12", "#abc") to be "#abc"
+  expect gl.color_or("#12345g", "#abc") to be "#abc"
+  let lay = gl.layout_grid({x: 0, y: 0, width: 8, height: 2}, {columns: [8], rows: [2]}, [
+    {label: "a[31mb", background: "[41m", color: "#12 "}
+  ])
+  let rendered = gl.render_tui(lay, {})
+  expect text.contains(rendered, "") to be no
+  expect text.contains(rendered, " ") to be no
+  expect text.contains(rendered, "a [31mb") to be yes
+  let frame = gl.render_rbos_fb_layout(lay, {background: "[40m"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  expect frame.commands[3].op to be "draw_text"
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect frame.commands[3].color to be "#e6edf3"
+
+  // OSC/CSI/ESC payloads and NUL must be neutralized; colors must stay strict hex.
+  let payload = "A]8;;https://evil.exampleB[2JC"
+  let clean_payload = gl.sanitize_line(payload)
+  expect text.contains(clean_payload, "") to be no
+  expect text.contains(clean_payload, "") to be no
+  expect text.contains(clean_payload, "A") to be yes
+  expect text.contains(clean_payload, "B") to be yes
+  expect text.contains(clean_payload, "C") to be yes
+  expect gl.color_or("[38;2;255;0;0m", "#112233") to be "#112233"
+  expect gl.color_or("#00ff00 ", "#112233") to be "#112233"
+  let lay2 = gl.layout_grid({x: 0, y: 0, width: 20, height: 1}, {columns: [20], rows: [1]}, [
+    {label: payload, color: "rgb(255,0,0)", background: "41m"}
+  ])
+  let line2 = gl.render_tui(lay2, {})
+  expect text.contains(line2, "") to be no
+  expect text.contains(line2, "") to be no
+  let frame2b = gl.render_rbos_fb_layout(lay2, {})
+  expect frame2b.commands[3].color to be "#e6edf3"
+  expect frame2b.commands[2].color to be "#1b2430"
+  expect text.contains(frame2b.commands[3].text, "") to be no
+end
+
+test "C1 bidi and line-separator controls are stripped and colors validated"
+  import gui_grid_layout as gl
+  // C1: U+0085 NEL, U+009B CSI; bidi: U+202A..U+202E, U+2066..U+2069; separators: U+2028 U+2029
+  let raw = "ABC‪D‫E‬F‭G‮H⁦I⁧J⁨K⁩L M N"
+  let clean = gl.sanitize_line(raw)
+  expect text.contains(clean, "") to be no
+  expect text.contains(clean, "") to be no
+  expect text.contains(clean, "‪") to be no
+  expect text.contains(clean, "‮") to be no
+  expect text.contains(clean, "⁦") to be no
+  expect text.contains(clean, "⁩") to be no
+  expect text.contains(clean, " ") to be no
+  expect text.contains(clean, " ") to be no
+  expect text.contains(clean, "A") to be yes
+  expect text.contains(clean, "N") to be yes
+  // Colors must be strict hex (#RGB/#RGBA/#RRGGBB/#RRGGBBAA) only
+  expect gl.color_or("#abc", "#000") to be "#abc"
+  expect gl.color_or("#abcd", "#000") to be "#abcd"
+  expect gl.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gl.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gl.color_or("rgb(1,2,3)", "#000") to be "#000"
+  expect gl.color_or("name", "#000") to be "#000"
+  expect gl.color_or("#ab", "#000") to be "#000"
+  expect gl.color_or("#abcdex", "#000") to be "#000"
+  expect gl.color_or(" #fff", "#000") to be "#000"
+  let lay = gl.layout_grid({x:0,y:0,width:8,height:1}, {columns:[8],rows:[1]}, [{label: raw, color: "red", background: "#ggg"}])
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect frame.commands[3].color to be "#e6edf3"
+  expect frame.commands[2].color to be "#1b2430"
+end
+
+test "duplicate indices are remapped and hit testing keeps item identity"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 10}, {columns: [10, 10], rows: [10]}, [
+    {index: 5, col: 0, row: 0, label: "A"},
+    {index: 5, col: 1, row: 0, label: "B"},
+    {index: 5, col: 0, row: 0, label: "C"}
+  ])
+  expect lay.items[0].label to be "A"
+  expect lay.items[0].col to be 0
+  expect lay.items[1].label to be "B"
+  expect lay.items[1].col to be 1
+  expect lay.items[1].x to be 10
+  expect lay.items[2].label to be "C"
+  expect (lay.items[0].index != lay.items[1].index) to be yes
+  expect (lay.items[1].index != lay.items[2].index) to be yes
+  expect (lay.items[0].index != lay.items[2].index) to be yes
+  let top = gl.item_at_point(lay, 5, 5)
+  expect top.label to be "C"
+  expect gl.item_index_at_point(lay, 5, 5) to be lay.items[2].index
+  let right = gl.item_at_point(lay, 15, 5)
+  expect right.label to be "B"
+  expect gl.item_index_at_point(lay, 15, 5) to be lay.items[1].index
+  let sanitized = gl.sanitize_items([{index: 7, label: "x"}, {index: 7, label: "y"}, {index: 7, label: "z"}])
+  expect (sanitized[0].index != sanitized[1].index) to be yes
+  expect (sanitized[1].index != sanitized[2].index) to be yes
+  expect (sanitized[0].index != sanitized[2].index) to be yes
+end
+
+test "occupancy grid bounds auto placement on saturated grids"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let i = 0
+  while i < 64
+    set cols to push(cols, "1fr")
+    set rows to push(rows, "1fr")
+    set i to i + 1
+  end
+  let items = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "q1"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "q2"},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: "q3"},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: "q4"}
+  ]
+  let j = 0
+  while j < 508
+    set items to push(items, {label: "auto"})
+    set j to j + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows}, items)
+  expect lay.count to be 512
+  expect lay.placed_count to be 4
+  expect lay.items[4].placed to be no
+  expect lay.items[4].overflow to be yes
+  expect lay.items[511].placed to be no
+  expect lay.items[511].overflow to be yes
+  let fragmented = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows}, [
+    {col: 0, row: 0, col_span: 32, row_span: 32},
+    {col: 32, row: 0, col_span: 32, row_span: 32},
+    {col: 0, row: 32, col_span: 32, row_span: 32},
+    {col: 32, row: 32, col_span: 32, row_span: 32},
+    {col_span: 32, row_span: 32},
+    {col_span: 32, row_span: 32}
+  ])
+  expect fragmented.placed_count to be 4
+  expect fragmented.items[4].overflow to be yes
+  expect fragmented.items[5].overflow to be yes
+end
+
+test "oversized labels and malformed layout consumers stay bounded"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 10000
+    set parts to push(parts, "x")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let item = gl.sanitize_item({label: huge, background: "[31m"}, 0)
+  expect text.grapheme_count(item.label) to be 4096
+  expect item.background to be ""
+  let lay = gl.layout_grid({x: 0, y: 0, width: 160, height: 4}, {columns: [160], rows: [1, 1, 1, 1]}, [{label: huge}, {label: huge}])
+  expect text.grapheme_count(lay.items[0].label) to be 4096
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 4
+  expect text.grapheme_count(lines[0]) to be 160
+  expect text.grapheme_count(lines[1]) to be 160
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].width to be 160
+  expect text.grapheme_count(frame.commands[3].text) to be 160
+  let raw_layout = {container: {x: 0, y: 0, width: 20, height: 2}, items: [{label: huge, placed: yes, x: 0, y: 0, width: 20, height: 2, background: "", color: " "}]}
+  let raw_lines = gl.tui_lines(raw_layout, {})
+  expect text.grapheme_count(raw_lines[0]) to be 20
+  let raw_frame = gl.render_rbos_fb_layout(raw_layout, {})
+  expect raw_frame.commands[2].color to be "#1b2430"
+  expect raw_frame.commands[3].color to be "#e6edf3"
+  expect raw_frame.commands[3].width to be 20
+  expect text.grapheme_count(raw_frame.commands[3].text) to be 20
+  // A massive non-visible row should not force full text segmentation.
+  let big_row = {container: {x: 0, y: 0, width: 20, height: 2}, items: [{label: huge, placed: yes, x: 0, y: 500, width: 20, height: 2}]}
+  expect gl.tui_lines(big_row, {}) to be ["                    ", "                    "]
+  let big_frame = gl.render_rbos_fb_layout(big_row, {})
+  expect big_frame.commands[0].op to be "fill_rect"
+  expect big_frame.commands[1].op to be "push_clip"
+  expect big_frame.commands[2].op to be "pop_clip"
+  expect gl.tui_lines(nothing, {}) to be []
+  let empty_frame = gl.render_rbos_fb_layout(nothing, {})
+  expect empty_frame.width to be 0
+  expect empty_frame.commands to be []
+end
+
+test "draw_text width and item geometry clamp to frame bounds"
+  import gui_grid_layout as gl
+  let cols = []
+  let i = 0
+  while i < 32
+    set cols to push(cols, "1000000px")
+    set i to i + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 1000000, height: 10}, {columns: cols, rows: [10]}, [
+    {col: 0, row: 0, col_span: 32, label: "wide"}
+  ])
+  expect lay.items[0].width to be 32000000
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.width to be 1000000
+  let draw_seen = no
+  let j = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      set draw_seen to yes
+      expect cmd.width to be 4096
+      expect text.grapheme_count(cmd.text) to be 4096
+      expect cmd.height to be 10
+    end
+    if cmd.op == "fill_rect" then
+      expect (cmd.x >= 0) to be yes
+      expect (cmd.y >= 0) to be yes
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+      expect (cmd.y + cmd.height <= 10) to be yes
+    end
+    set j to j + 1
+  end
+  expect draw_seen to be yes
+end
+
+test "text helpers and draw width clamp on adversarial inputs"
+  import gui_grid_layout as gl
+  // ESC and NUL are replaced with spaces; graphemes are counted after sanitization.
+  expect gl.text_width("A[31mB C") to be 9
+  expect gl.truncate_text("A[2JZ", 10) to be "A [2JZ"
+  expect gl.fit_text("A[2JZ", 8) to be "A [2JZ  "
+  expect gl.color_or("]8;;x", "#112233") to be "#112233"
+  expect gl.color_or("#00ff00 ", "#112233") to be "#112233"
+  expect gl.color_or("rgb(0,0,0)", "#112233") to be "#112233"
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 2}, {columns: [20], rows: [2]}, [
+    {label: "A[31mB C\u202eD", background: "", color: "bad"}
+  ])
+  let line = gl.render_tui(lay, {})
+  expect text.contains(line, "") to be no
+  expect text.contains(line, " ") to be no
+  expect text.contains(line, "\u202e") to be no
+  expect text.contains(line, "") to be no
+  let frame = gl.render_rbos_fb_layout(lay, {text_padding: 5000})
+  // padding larger than item means no draw_text command is emitted
+  let saw_draw = no
+  let di = 0
+  while di < length of frame.commands
+    if frame.commands[di].op == "draw_text" then
+      set saw_draw to yes
+    end
+    set di to di + 1
+  end
+  expect saw_draw to be no
+end
+
+test "forged nested layouts stay bounded and report honest counts"
+  import gui_grid_layout as gl
+  let forged = {
+    container: {x: "left", y: "top", width: 1e308, height: 0 - 1e308},
+    count: 9999,
+    placed_count: 9999,
+    items: [
+      "not-a-record",
+      nothing,
+      {placed: yes, x: "x", y: nothing, width: -5, height: "h", label: "[31m", index: "idx"},
+      {placed: yes, x: 0 - 1e308, y: 0 - 1e308, width: 1e308, height: 1e308, label: "clip", index: 3},
+      {placed: no, x: 0, y: 0, width: 10, height: 10, label: "skip"},
+      {placed: yes, x: 2, y: 1, width: 8, height: 3, label: "ok !", background: "[41m", color: "#abcdef", index: 1e308}
+    ]
+  }
+  expect gl.tui_lines(forged, {text_padding: -7}) to be []
+  let forged_tui = {
+    container: {x: "left", y: "top", width: 1e308, height: 1e308},
+    count: 9999,
+    placed_count: 9999,
+    items: forged.items
+  }
+  let lines = gl.tui_lines(forged_tui, {text_padding: -7})
+  expect (length of lines) to be 64
+  expect text.grapheme_count(lines[0]) to be 160
+  expect text.contains(join(lines, "\n"), "") to be no
+  expect text.contains(join(lines, "\n"), " ") to be no
+  let frame = gl.render_rbos_fb_layout(forged, {border: yes, background: "[40m"})
+  expect frame.width to be 1000000
+  expect frame.height to be 0
+  expect frame.item_count to be 4
+  expect frame.placed_count to be 3
+  expect frame.commands to be []
+  let fixed = {
+    container: {x: 1, y: 1, width: 12, height: 4},
+    count: 99,
+    placed_count: 99,
+    items: forged.items
+  }
+  let frame2 = gl.render_wasm_layout(fixed, {background: "#000000"})
+  expect frame2.target to be "wasm"
+  expect frame2.width to be 12
+  expect frame2.height to be 4
+  expect frame2.item_count to be 4
+  expect frame2.placed_count to be 3
+  expect (length of frame2.commands) to be 5
+  let j = 0
+  while j < length of frame2.commands
+    let cmd = frame2.commands[j]
+    if cmd.op == "fill_rect" then
+      expect (cmd.x >= 1) to be yes
+      expect (cmd.y >= 1) to be yes
+      expect (cmd.x + cmd.width <= 13) to be yes
+      expect (cmd.y + cmd.height <= 5) to be yes
+    end
+    if cmd.op == "draw_text" then
+      expect text.contains(cmd.text, "") to be no
+      expect text.contains(cmd.text, " ") to be no
+      expect (cmd.width <= 4096) to be yes
+    end
+    set j to j + 1
+  end
+  expect (gl.item_at_point(forged, 1, 1) is nothing) to be yes
+  expect (gl.item_index_at_point(forged, 1e308, 1) is nothing) to be yes
+  expect (gl.item_at_point({items: "broken"}, 0, 0) is nothing) to be yes
+  expect (gl.item_index_at_point({items: 5}, 0, 0) is nothing) to be yes
+  let empty_lines = gl.tui_lines({container: "broken", items: 5}, {})
+  expect empty_lines to be []
+  let empty_frame = gl.render_rbos_fb_layout({container: [], count: "x", placed_count: "y", items: 5}, {})
+  expect empty_frame.width to be 0
+  expect empty_frame.commands to be []
+end
+
+test "malformed aliases fall back to valid fields"
+  import gui_grid_layout as gl
+  let g = gl.sanitize_grid({columns: "bad", cols: ["10px", "2fr"], rows: "bad"})
+  expect (length of g.columns) to be 2
+  expect g.columns[0].kind to be "px"
+  expect g.columns[1].value to be 2
+  expect (length of g.rows) to be 1
+  expect g.rows[0].kind to be "auto"
+  let it = gl.sanitize_item({
+    content_width: "bad",
+    preferred_width: 1e308,
+    min_width: 40,
+    content_height: nothing,
+    preferred_height: "bad",
+    min_height: 25
+  }, 0)
+  expect it.content_width to be 1000000
+  expect it.content_height to be 25
+  let it2 = gl.sanitize_item({content_width: "bad", min_width: 40, content_height: [], min_height: 12}, 0)
+  expect it2.content_width to be 40
+  expect it2.content_height to be 12
+  let it3 = gl.sanitize_item({content_width: nothing, min_width: "bad"}, 0)
+  expect it3.content_width to be 0
+end
+
+test "track parsing rejects malformed unicode and numeric overflow"
+  import gui_grid_layout as gl
+  expect (gl.parse_track_text("１fr").value) to be 1
+  expect (gl.parse_track_text("1.2.3fr").value) to be 1
+  expect (gl.parse_track_text(".5fr").value) to be 0.5
+  expect (gl.parse_track_text("5.fr").value) to be 5
+  expect (gl.parse_track_text("999999999999999999999999999999999999999999999999999999999999999fr").value) to be 10000
+  expect (gl.parse_track_text("999999999999999999999999999999999999999999999999999999999999999px").value) to be 1000000
+  expect (gl.parse_track_text("px").kind) to be "px"
+  expect (gl.parse_track_text("fr").kind) to be "fr"
+  expect (gl.sanitize_track({kind: "fr", fr: "bad", value: 3}).value) to be 3
+  expect (gl.sanitize_track({kind: "fr", fr: 1e308, value: 3}).value) to be 10000
+  expect (gl.sanitize_track({kind: "px", px: -4, width: 17}).value) to be 0
+  expect (gl.sanitize_track({auto: yes, min: 1e308}).min) to be 1000000
+  expect (gl.sanitize_track({fr: 1e308}).value) to be 10000
+end
+
+test "placement edge cases for partial axes spans and column flow"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 30, height: 30}, {columns: [10, 10, 10], rows: [10, 10, 10]}, [
+    {col: 1e308, row: 0 - 1e308, col_span: "bad", row_span: nothing},
+    {col: 0 - 1e308, col_span: 1e308, row_span: 1e308},
+    {row: 1e308, col_span: -5, row_span: 1e308}
+  ])
+  expect lay.items[0].col to be 2
+  expect lay.items[0].row to be 0
+  expect lay.items[0].col_span to be 1
+  expect lay.items[0].row_span to be 1
+  expect lay.items[1].col to be 0
+  expect lay.items[1].row to be 1
+  expect lay.items[1].col_span to be 3
+  expect lay.items[1].row_span to be 2
+  expect lay.items[2].placed to be no
+  expect lay.items[2].overflow to be yes
+  expect lay.items[2].row to be 0 - 1
+  expect lay.items[2].col to be 0 - 1
+  expect lay.items[2].col_span to be 1
+  expect lay.items[2].row_span to be 32
+  let column_flow = gl.layout_grid({x: 0, y: 0, width: 30, height: 30}, {columns: [10, 10, 10], rows: [10, 10, 10], flow: "column"}, [
+    {row_span: 2},
+    {col_span: 2},
+    {label: "third"}
+  ])
+  expect column_flow.placed_count to be 3
+  expect column_flow.items[0].col to be 0
+  expect column_flow.items[0].row to be 0
+  expect column_flow.items[0].row_span to be 2
+  expect column_flow.items[1].col to be 0
+  expect column_flow.items[1].row to be 2
+  expect column_flow.items[1].col_span to be 2
+  expect column_flow.items[2].col to be 1
+  expect column_flow.items[2].row to be 0
+  let blocked = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, [
+    {col: 0, row: 0, col_span: 32, row_span: 32},
+    {col: 0, row: 0, col_span: 32, row_span: 32},
+    {col_span: 2, row_span: 2}
+  ])
+  expect blocked.placed_count to be 2
+  expect blocked.items[1].placed to be yes
+  expect blocked.items[2].overflow to be yes
+end
+
+test "track resolution handles malformed intrinsics and zero fr weights"
+  import gui_grid_layout as gl
+  let r = gl.resolve_tracks(["auto", "0fr", "1fr", {kind: "auto", min: 12}], 100, 0, ["bad", -5, 1e308, 4])
+  expect r.sizes to be [0, 0, 88, 12]
+  expect r.total to be 100
+  let r2 = gl.resolve_tracks([1e308, "1fr"], 100, 65535, [1e308])
+  expect r2.sizes to be [1000000, 0]
+  expect r2.gap to be 65535
+  expect r2.offsets to be [0, 1065535]
+end
+
+test "utf8 grapheme indexing and repeated calls do not mutate inputs"
+  import gui_grid_layout as gl
+  expect gl.text_width("中🙂é") to be 3
+  expect gl.truncate_text("中🙂é", 2) to be "中🙂"
+  expect gl.fit_text("中🙂", 4) to be "中🙂  "
+  expect gl.sanitize_line("a\tb\nc\rd") to be "a b c d"
+  let big = join(["é" + "🙂"], "")
+  expect text.grapheme_count(gl.sanitize_line(big)) to be 2
+  let container = {x: 3, y: 4, width: 40, height: 10}
+  let def = {columns: ["10px", "1fr"], rows: [10], gap: 2, padding: 1}
+  let items = [{label: "中🙂", content_width: 20}]
+  let first = gl.layout_grid(container, def, items)
+  let second = gl.layout_grid(container, def, items)
+  expect first.items to be second.items
+  expect first.columns to be second.columns
+  expect def.columns[0] to be "10px"
+  expect items[0].label to be "中🙂"
+  expect gl.render_tui(first, {}) to be gl.render_tui(second, {})
+  expect gl.render_rbos_fb_layout(first, {}).commands to be gl.render_rbos_fb_layout(second, {}).commands
+end
+
+test "forged invalid origin geometry is skipped rather than coerced to zero"
+  import gui_grid_layout as gl
+  let forged = {
+    container: {x: 0, y: 0, width: 8, height: 2},
+    items: [
+      {index: 0, placed: yes, x: "left", y: 0, width: 8, height: 2, label: "badX"},
+      {index: 1, placed: yes, x: 0, y: nothing, width: 8, height: 2, label: "badY"},
+      {index: 2, placed: yes, x: 0, y: 0, width: 8, height: 2, label: "good"}
+    ]
+  }
+  expect (gl.item_at_point(forged, 1, 1) is nothing) to be no
+  expect gl.item_at_point(forged, 1, 1).label to be "good"
+  expect gl.item_index_at_point(forged, 1, 1) to be 2
+  let lines = join(gl.tui_lines(forged, {}), "\n")
+  expect text.contains(lines, "good") to be yes
+  expect text.contains(lines, "badX") to be no
+  expect text.contains(lines, "badY") to be no
+  let frame = gl.render_rbos_fb_layout(forged, {})
+  expect frame.item_count to be 3
+  expect frame.placed_count to be 3
+  expect (length of frame.commands) to be 5
+  expect frame.commands[3].text to be gl.fit_text("good", 8)
+end
+
+test "extended control and format characters are neutralized everywhere"
+  import gui_grid_layout as gl
+  let extra_controls = "\u0600\u0605\u070f\u0890\u08e2\u180b\u2065\ufdd0\ufde0\ufdef\ufff0\ufff8\ufffc"
+  let cleaned = gl.sanitize_line("A" + extra_controls + "B")
+  expect cleaned to be "A        B"
+  expect text.grapheme_count(cleaned) to be 10
+  expect text.contains(cleaned, "\u0600") to be no
+  expect text.contains(cleaned, "\u070f") to be no
+  expect text.contains(cleaned, "\ufdd0") to be no
+  expect text.contains(cleaned, "\ufffc") to be no
+  expect text.contains(cleaned, "A") to be yes
+  expect text.contains(cleaned, "B") to be yes
+  expect gl.color_or("\u0600#fff", "#abc") to be "#abc"
+  expect gl.sanitize_style({background: extra_controls, border_color: "[31m"}).border_color to be "#4a5568"
+  let lay = gl.layout_grid({x: 0, y: 0, width: 12, height: 2}, {columns: [12], rows: [1, 1]}, [
+    {label: "x" + extra_controls + "y", background: extra_controls, color: "\u202e#fff"}
+  ])
+  let rendered = gl.render_tui(lay, {})
+  expect text.contains(rendered, "\u0600") to be no
+  expect text.contains(rendered, "\ufdd0") to be no
+  expect text.contains(rendered, "\ufffc") to be no
+  expect text.grapheme_count(rendered) to be 25
+  let frame = gl.render_rbos_fb_layout(lay, {background: extra_controls})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  let j = 0
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect text.contains(cmd.text, "\u0600") to be no
+      expect text.contains(cmd.text, "\ufffc") to be no
+      expect cmd.color to be "#e6edf3"
+      expect text.grapheme_count(cmd.text) to be cmd.width
+    end
+    set j to j + 1
+  end
+  expect draws to be 1
+end
+
+test "huge multi-byte labels are capped before segmentation"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 6000
+    set parts to push(parts, "🙂")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let clean = gl.sanitize_line("" + huge)
+  expect text.grapheme_count(clean) to be 4096
+  expect text.contains(clean, "") to be no
+  expect gl.text_width(huge) to be 4096
+  let lay = gl.layout_grid({x: 0, y: 0, width: 160, height: 64}, {columns: [160], rows: [64]}, [
+    {label: huge}
+  ])
+  expect text.grapheme_count(lay.items[0].label) to be 4096
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 64
+  let r = 0
+  while r < 64
+    expect text.grapheme_count(lines[r]) to be 160
+    set r to r + 1
+  end
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  let j = 0
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect cmd.width to be 160
+      expect cmd.height to be 64
+      expect text.grapheme_count(cmd.text) to be 160
+    end
+    set j to j + 1
+  end
+  expect draws to be 1
+end
+
+test "near-saturated placement work is bounded in both flows"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let i = 0
+  while i < 16
+    set cols to push(cols, "1fr")
+    set rows to push(rows, "1fr")
+    set i to i + 1
+  end
+  let items = []
+  let r = 0
+  while r < 16
+    let c = 0
+    while c < 16
+      if not (r == 15 and c == 15) then
+        set items to push(items, {col: c, row: r})
+      end
+      set c to c + 1
+    end
+    set r to r + 1
+  end
+  let j = 0
+  while j < 257
+    set items to push(items, {label: "a"})
+    set j to j + 1
+  end
+  expect (length of items) to be 512
+  let row_lay = gl.layout_grid({x: 0, y: 0, width: 160, height: 160}, {columns: cols, rows: rows, flow: "row"}, items)
+  expect row_lay.count to be 512
+  expect row_lay.placed_count to be 256
+  expect row_lay.items[255].placed to be yes
+  expect row_lay.items[256].placed to be no
+  expect row_lay.items[511].overflow to be yes
+  let col_lay = gl.layout_grid({x: 0, y: 0, width: 160, height: 160}, {columns: cols, rows: rows, flow: "column"}, items)
+  expect col_lay.count to be 512
+  expect col_lay.placed_count to be 256
+  expect col_lay.items[255].placed to be yes
+  expect col_lay.items[256].overflow to be yes
+  let big_cols = []
+  let big_rows = []
+  let k = 0
+  while k < 64
+    set big_cols to push(big_cols, "1fr")
+    set big_rows to push(big_rows, "1fr")
+    set k to k + 1
+  end
+  let wide_auto = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: big_cols, rows: big_rows}, [
+    {col_span: 32, row_span: 32}, {col_span: 32, row_span: 32},
+    {col_span: 32, row_span: 32}, {col_span: 32, row_span: 32},
+    {col_span: 32, row_span: 32}
+  ])
+  expect wide_auto.placed_count to be 4
+  expect wide_auto.items[4].overflow to be yes
+end
+
+test "duplicate indices on mixed explicit and auto items keep placements and hit identity"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, [
+    {index: 3, col: 0, row: 0, label: "explicitA"},
+    {index: 3, label: "autoB"},
+    {index: 3, col: 1, row: 0, label: "explicitC"},
+    {index: 3, label: "autoD"},
+    {index: 3, label: "autoE"}
+  ])
+  expect lay.count to be 5
+  expect lay.placed_count to be 4
+  expect lay.items[0].label to be "explicitA"
+  expect lay.items[0].col to be 0
+  expect lay.items[0].row to be 0
+  expect lay.items[1].label to be "autoB"
+  expect lay.items[2].label to be "explicitC"
+  expect lay.items[2].col to be 1
+  expect lay.items[2].row to be 0
+  expect lay.items[3].label to be "autoD"
+  expect lay.items[3].row to be 1
+  let seen = []
+  let i = 0
+  while i < lay.count
+    let k = 0
+    while k < length of seen
+      expect (seen[k] != lay.items[i].index) to be yes
+      set k to k + 1
+    end
+    set seen to push(seen, lay.items[i].index)
+    set i to i + 1
+  end
+  let hit = gl.item_at_point(lay, 15, 5)
+  expect hit.label to be "explicitC"
+  expect gl.item_index_at_point(lay, 15, 5) to be hit.index
+  let hit2 = gl.item_at_point(lay, 5, 15)
+  expect hit2.label to be "autoB"
+  expect gl.item_index_at_point(lay, 5, 15) to be hit2.index
+  let hit3 = gl.item_at_point(lay, 15, 15)
+  expect hit3.label to be "autoD"
+  expect gl.item_index_at_point(lay, 15, 15) to be hit3.index
+end
+
+test "wide bordered draw commands stay inside visible frame bounds"
+  import gui_grid_layout as gl
+  let cols = []
+  let i = 0
+  while i < 32
+    set cols to push(cols, "1000000px")
+    set i to i + 1
+  end
+  let lay = gl.layout_grid({x: 10, y: 5, width: 1000000, height: 10}, {columns: cols, rows: [10]}, [
+    {col: 0, row: 0, col_span: 32, label: "wide"}
+  ])
+  let frame = gl.render_rbos_fb_layout(lay, {border: yes, text_padding: 64})
+  expect frame.width to be 1000000
+  expect frame.height to be 10
+  let j = 0
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect cmd.width to be 4096
+      expect cmd.height to be 10
+      expect text.grapheme_count(cmd.text) to be cmd.width
+      expect (cmd.x + cmd.width <= 10 + frame.width) to be yes
+      expect (cmd.y + cmd.height <= 5 + frame.height) to be yes
+    end
+    if cmd.op == "fill_rect" then
+      expect (cmd.x >= 10) to be yes
+      expect (cmd.y >= 5) to be yes
+      expect (cmd.x + cmd.width <= 1000010) to be yes
+      expect (cmd.y + cmd.height <= 15) to be yes
+    end
+    set j to j + 1
+  end
+  expect draws to be 1
+end
+
+test "blocked stripes and fragmented free cells keep placement bounded in both flows"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let i = 0
+  while i < 64
+    set cols to push(cols, "1fr")
+    set rows to push(rows, "1fr")
+    set i to i + 1
+  end
+  let row_items = [
+    {col: 0, row: 31, col_span: 32, row_span: 32},
+    {col: 32, row: 31, col_span: 32, row_span: 32}
+  ]
+  let j = 0
+  while j < 510
+    set row_items to push(row_items, {col_span: 32, row_span: 32})
+    set j to j + 1
+  end
+  let row_lay = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows, flow: "row"}, row_items)
+  expect row_lay.count to be 512
+  expect row_lay.placed_count to be 4
+  expect row_lay.items[4].overflow to be yes
+  expect row_lay.items[511].overflow to be yes
+  let col_items = [
+    {col: 31, row: 0, col_span: 32, row_span: 32},
+    {col: 31, row: 32, col_span: 32, row_span: 32}
+  ]
+  let k = 0
+  while k < 510
+    set col_items to push(col_items, {col_span: 32, row_span: 32})
+    set k to k + 1
+  end
+  let col_lay = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows, flow: "column"}, col_items)
+  expect col_lay.count to be 512
+  expect col_lay.placed_count to be 4
+  expect col_lay.items[4].overflow to be yes
+  expect col_lay.items[511].overflow to be yes
+  expect text.contains(gl.sanitize_line("x\u06ddy"), "\u06dd") to be no
+end
+
+test "safe_text and cluster-level control stripping stay bounded"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 6000
+    set parts to push(parts, "🙂")
+    set i to i + 1
+  end
+  let huge = "" + join(parts, "")
+  let clean = gl.safe_text(huge)
+  expect text.grapheme_count(clean) to be 4096
+  expect text.contains(clean, "") to be no
+  expect gl.safe_text({tag: "[31m", val: "\u202e"}) to be gl.sanitize_line(gl.safe_text({tag: "[31m", val: "\u202e"}))
+  expect text.contains(gl.safe_text({tag: "[31m", val: "\u202e"}), "") to be no
+  expect text.contains(gl.safe_text({tag: "[31m", val: "\u202e"}), "\u202e") to be no
+  // Control code points merged into a single grapheme cluster by combining marks.
+  let clusters = "a\u0301[31mb\u0301\u202ec\u200dd e f"
+  let cleaned_clusters = gl.sanitize_line(clusters)
+  expect text.contains(cleaned_clusters, "") to be no
+  expect text.contains(cleaned_clusters, "\u202e") to be no
+  expect text.contains(cleaned_clusters, "\u200d") to be no
+  expect text.contains(cleaned_clusters, " ") to be no
+  expect text.contains(cleaned_clusters, " ") to be no
+  expect text.grapheme_count(cleaned_clusters) to be text.grapheme_count(clusters)
+  expect ((length of gl.sanitize_line(huge)) <= 4096) to be yes
+  expect gl.text_width(huge) to be 4096
+  expect text.grapheme_count(gl.truncate_text(huge, 3)) to be 3
+  expect text.contains(gl.truncate_text(huge, 3), "") to be no
+  expect text.grapheme_count(gl.fit_text(huge, 6)) to be 6
+  expect text.contains(gl.fit_text(huge, 6), "") to be no
+  expect gl.text_width(nothing) to be 0
+  expect gl.truncate_text("abc", 0) to be ""
+  expect gl.fit_text("abc", 0) to be ""
+end
+
+test "strict color normalization rejects controls and malformed nested values"
+  import gui_grid_layout as gl
+  expect gl.color_or("#abc", "#000") to be "#abc"
+  expect gl.color_or("#abcd", "#000") to be "#abcd"
+  expect gl.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gl.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gl.color_or("#abcde", "#000") to be "#000"
+  expect gl.color_or("#aabbc", "#000") to be "#000"
+  expect gl.color_or("#aabbccd", "#000") to be "#000"
+  expect gl.color_or("rgb(1,2,3)", "#000") to be "#000"
+  expect gl.color_or("red", "#000") to be "#000"
+  expect gl.color_or("#abc", "#000") to be "#000"
+  expect gl.color_or("#ab\u200bc", "#000") to be "#000"
+  expect gl.color_or("#ＡＢＣ", "#000") to be "#000"
+  let style = gl.sanitize_style({
+    background: "#123456",
+    item_background: "[41m#fff",
+    alternate_background: "#12345",
+    text_color: "\u202e#fff",
+    border_color: "#abcd",
+    text_padding: 1e308,
+    border: "yes"
+  })
+  expect style.background to be "#123456"
+  expect style.item_background to be "#1b2430"
+  expect style.alternate_background to be "#222d3a"
+  expect style.text_color to be "#e6edf3"
+  expect style.border_color to be "#abcd"
+  expect style.text_padding to be 64
+  expect style.border to be no
+  let item = gl.sanitize_item({background: "#1234", color: "#fff"}, 0)
+  expect item.background to be "#1234"
+  expect item.color to be ""
+end
+
+test "find_layout_item validates indices on generated and forged layouts"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 10}, {columns: [10, 10], rows: [10]}, [
+    {index: 4, col: 0, row: 0, label: "first"},
+    {index: 4, col: 1, row: 0, label: "second"}
+  ])
+  expect (lay.items[0].index != lay.items[1].index) to be yes
+  expect gl.find_layout_item(lay, lay.items[0].index).label to be "first"
+  expect gl.find_layout_item(lay, lay.items[1].index).label to be "second"
+  expect (gl.find_layout_item(lay, 4) is nothing) to be no
+  expect (gl.find_layout_item(lay, "4") is nothing) to be yes
+  expect (gl.find_layout_item(lay, 1e308) is nothing) to be yes
+  expect (gl.find_layout_item(nothing, 0) is nothing) to be yes
+  expect (gl.find_layout_item({items: "bad"}, 0) is nothing) to be yes
+  let forged = {
+    items: ["junk", nothing, {label: "bad-index", index: "x"}, {label: "ok", index: 9, placed: yes, x: 0, y: 0, width: 10, height: 10}]
+  }
+  expect gl.find_layout_item(forged, 9).label to be "ok"
+  expect (gl.find_layout_item(forged, "x") is nothing) to be yes
+  expect gl.item_index_at_point(forged, 5, 5) to be 9
+  expect gl.item_at_point(forged, 5, 5).label to be "ok"
+end
+
+test "512 oversized labels and saturated placement stay bounded across all renderers"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 4200
+    set parts to push(parts, "🙂")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let dirty = "[31m" + huge
+  let cols = []
+  let rows = []
+  let k = 0
+  while k < 64
+    set cols to push(cols, "1fr")
+    set rows to push(rows, "1fr")
+    set k to k + 1
+  end
+  let items = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: dirty},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: dirty},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: dirty},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: dirty}
+  ]
+  let j = 0
+  while j < 508
+    set items to push(items, {label: huge, background: "[41m", color: "#12 "})
+    set j to j + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 640, height: 640}, {columns: cols, rows: rows}, items)
+  expect lay.count to be 512
+  expect lay.placed_count to be 4
+  let lines = gl.tui_lines(lay, {text_padding: 999})
+  expect (length of lines) to be 64
+  let r = 0
+  while r < 64
+    expect text.grapheme_count(lines[r]) to be 160
+    set r to r + 1
+  end
+  let rendered = gl.render_tui(lay, {})
+  expect text.contains(rendered, "") to be no
+  expect text.contains(rendered, " ") to be no
+  let frame = gl.render_rbos_fb_layout(lay, {background: "[40m", border: yes})
+  expect frame.width to be 640
+  expect frame.height to be 640
+  let n = 0
+  let draws = 0
+  while n < length of frame.commands
+    let cmd = frame.commands[n]
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect (cmd.width <= 4096) to be yes
+      expect (cmd.x + cmd.width <= 640) to be yes
+      expect text.grapheme_count(cmd.text) to be cmd.width
+      expect text.contains(cmd.text, "") to be no
+      expect text.contains(cmd.color, "") to be no
+    end
+    if cmd.op == "fill_rect" then
+      expect (cmd.x >= 0) to be yes
+      expect (cmd.y >= 0) to be yes
+      expect (cmd.x + cmd.width <= 640) to be yes
+      expect (cmd.y + cmd.height <= 640) to be yes
+      expect text.contains(cmd.color, "") to be no
+    end
+    set n to n + 1
+  end
+  expect draws to be 4
+  let many_labels = []
+  let m = 0
+  while m < 160
+    set many_labels to push(many_labels, {label: huge})
+    set m to m + 1
+  end
+  let wide = gl.layout_grid({x: 0, y: 0, width: 160, height: 64}, {columns: [160], rows: rows}, many_labels)
+  let wide_lines = gl.tui_lines(wide, {})
+  expect (length of wide_lines) to be 64
+  expect text.grapheme_count(wide_lines[0]) to be 160
+  expect text.contains(join(wide_lines, "\n"), "") to be no
+  let wide_frame = gl.render_wasm_layout(wide, {})
+  let w = 0
+  let wdraws = 0
+  while w < length of wide_frame.commands
+    let cmd = wide_frame.commands[w]
+    if cmd.op == "draw_text" then
+      set wdraws to wdraws + 1
+      expect text.grapheme_count(cmd.text) to be 160
+      expect text.contains(cmd.text, "") to be no
+    end
+    set w to w + 1
+  end
+  expect wdraws to be 64
+end
+
+test "additional format controls and offscreen oversized labels stay bounded"
+  import gui_grid_layout as gl
+  let cleaned = gl.sanitize_line("A\u17b4\u17b5B")
+  expect text.contains(cleaned, "\u17b4") to be no
+  expect text.contains(cleaned, "\u17b5") to be no
+  expect (text.grapheme_count(cleaned) <= 3) to be yes
+  let parts = []
+  let i = 0
+  while i < 20000
+    set parts to push(parts, "🙂")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let forged = {
+    container: {x: 0, y: 0, width: 8, height: 2},
+    items: [
+      {index: 0, placed: yes, x: 0, y: 10, width: 8, height: 2, label: huge},
+      {index: 1, placed: yes, x: 0, y: 0, width: 8, height: 2, label: "ok"}
+    ]
+  }
+  let lines = gl.tui_lines(forged, {})
+  expect (length of lines) to be 2
+  expect lines[0] to be "ok      "
+  expect text.contains(join(lines, "\n"), "🙂") to be no
+end
+
+test "partially offscreen frame items clip to the visible viewport"
+  import gui_grid_layout as gl
+  let forged = {
+    container: {x: 0, y: 0, width: 20, height: 4},
+    items: [
+      {index: 1, placed: yes, x: -5, y: -1, width: 30, height: 8, label: "clip"}
+    ]
+  }
+  let frame = gl.render_rbos_fb_layout(forged, {})
+  expect frame.item_count to be 1
+  expect frame.placed_count to be 1
+  expect (length of frame.commands) to be 5
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].x to be 0
+  expect frame.commands[2].y to be 0
+  expect frame.commands[2].width to be 20
+  expect frame.commands[2].height to be 4
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].x to be 0
+  expect frame.commands[3].width to be 20
+  expect frame.commands[3].height to be 4
+  expect frame.commands[3].text to be gl.fit_text("clip", 20)
+  expect frame.commands[3].color to be "#e6edf3"
+end
+
+test "C1 bidi and line-separator controls are stripped and colors validated"
+  import gui_grid_layout as gl
+  // C1: U+0085 NEL, U+009B CSI; bidi: U+202A..U+202E, U+2066..U+2069; separators: U+2028 U+2029
+  let raw = "ABC‪D‫E‬F‭G‮H⁦I⁧J⁨K⁩L M N"
+  let clean = gl.sanitize_line(raw)
+  expect text.contains(clean, "") to be no
+  expect text.contains(clean, "") to be no
+  expect text.contains(clean, "‪") to be no
+  expect text.contains(clean, "‮") to be no
+  expect text.contains(clean, "⁦") to be no
+  expect text.contains(clean, "⁩") to be no
+  expect text.contains(clean, " ") to be no
+  expect text.contains(clean, " ") to be no
+  expect text.contains(clean, "A") to be yes
+  expect text.contains(clean, "N") to be yes
+  // Colors must be strict hex (#RGB/#RGBA/#RRGGBB/#RRGGBBAA) only
+  expect gl.color_or("#abc", "#000") to be "#abc"
+  expect gl.color_or("#abcd", "#000") to be "#abcd"
+  expect gl.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gl.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gl.color_or("rgb(1,2,3)", "#000") to be "#000"
+  expect gl.color_or("name", "#000") to be "#000"
+  expect gl.color_or("#ab", "#000") to be "#000"
+  expect gl.color_or("#abcdex", "#000") to be "#000"
+  expect gl.color_or(" #fff", "#000") to be "#000"
+  let lay = gl.layout_grid({x:0,y:0,width:8,height:1}, {columns:[8],rows:[1]}, [{label: raw, color: "red", background: "#ggg"}])
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect text.contains(frame.commands[3].text, "") to be no
+  expect frame.commands[3].color to be "#e6edf3"
+  expect frame.commands[2].color to be "#1b2430"
+end
+
+test "place_items keeps duplicate explicit indices distinct"
+  import gui_grid_layout as gl
+  let placed = gl.place_items([
+    {index: 2, col: 0, row: 0, label: "a"},
+    {index: 2, col: 1, row: 0, label: "b"}
+  ], 2, 1, "row")
+  expect (length of placed) to be 2
+  expect placed[0].col to be 0
+  expect placed[1].col to be 1
+  expect (placed[0].index != placed[1].index) to be yes
+  expect placed[0].label to be "a"
+  expect placed[1].label to be "b"
+  expect placed[0].placed to be yes
+  expect placed[1].placed to be yes
+end
+
+
+test "supplementary format controls and noncharacters are stripped everywhere"
+  import gui_grid_layout as gl
+  let sup = "𑂽𓐰𛲠𝅳󠀁󠀠󠁿"
+  let nonchars = "🿾🿿𯿾𯿿􏿿"
+  let sample = "A|" + sup + "|B" + nonchars + "|C"
+  let cleaned = gl.sanitize_line(sample)
+  expect text.contains(cleaned, "𑂽") to be no
+  expect text.contains(cleaned, "𓐰") to be no
+  expect text.contains(cleaned, "𛲠") to be no
+  expect text.contains(cleaned, "𝅳") to be no
+  expect text.contains(cleaned, "󠀁") to be no
+  expect text.contains(cleaned, "󠀠") to be no
+  expect text.contains(cleaned, "󠁿") to be no
+  expect text.contains(cleaned, "🿾") to be no
+  expect text.contains(cleaned, "🿿") to be no
+  expect text.contains(cleaned, "𯿾") to be no
+  expect text.contains(cleaned, "𯿿") to be no
+  expect text.contains(cleaned, "􏿿") to be no
+  expect text.contains(cleaned, "A") to be yes
+  expect text.contains(cleaned, "C") to be yes
+  expect ((text.grapheme_count(cleaned) > 0) and (text.grapheme_count(cleaned) <= text.grapheme_count(sample))) to be yes
+  expect gl.color_or(sup + "#fff", "#abc") to be "#abc"
+  expect gl.color_or(nonchars + "#abc", "#def") to be "#def"
+  expect gl.sanitize_style({background: sup, text_color: nonchars}).background to be "#101418"
+  expect gl.sanitize_style({background: sup, text_color: nonchars}).text_color to be "#e6edf3"
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 1}, {columns: [20], rows: [1]}, [
+    {label: "X|" + sup + "|Y" + nonchars}
+  ])
+  let rendered = gl.render_tui(lay, {})
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  let draw_text = frame.commands[3].text
+  expect frame.commands[3].op to be "draw_text"
+  expect text.grapheme_count(draw_text) to be 20
+  expect text.contains(rendered, "𑂽") to be no
+  expect text.contains(draw_text, "𑂽") to be no
+  expect text.contains(rendered, "𓐰") to be no
+  expect text.contains(draw_text, "𓐰") to be no
+  expect text.contains(rendered, "𛲠") to be no
+  expect text.contains(draw_text, "𛲠") to be no
+  expect text.contains(rendered, "𝅳") to be no
+  expect text.contains(draw_text, "𝅳") to be no
+  expect text.contains(rendered, "󠀁") to be no
+  expect text.contains(draw_text, "󠀁") to be no
+  expect text.contains(rendered, "󠀠") to be no
+  expect text.contains(draw_text, "󠀠") to be no
+  expect text.contains(rendered, "󠁿") to be no
+  expect text.contains(draw_text, "󠁿") to be no
+  expect text.contains(rendered, "🿾") to be no
+  expect text.contains(draw_text, "🿾") to be no
+  expect text.contains(rendered, "🿿") to be no
+  expect text.contains(draw_text, "🿿") to be no
+  expect text.contains(rendered, "𯿾") to be no
+  expect text.contains(draw_text, "𯿾") to be no
+  expect text.contains(rendered, "𯿿") to be no
+  expect text.contains(draw_text, "𯿿") to be no
+  expect text.contains(rendered, "􏿿") to be no
+  expect text.contains(draw_text, "􏿿") to be no
+  expect text.contains(rendered, "X") to be yes
+  expect text.contains(draw_text, "X") to be yes
+end
+
+test "TUI left-clipped labels show the visible segment within bounded work"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 32
+    set parts to push(parts, "0123456789")
+    set i to i + 1
+  end
+  let digits = join(parts, "")
+  let raw = {
+    container: {x: 0, y: 0, width: 20, height: 1},
+    items: [{index: 0, placed: yes, x: 0 - 300, y: 0, width: 320, height: 1, label: digits}]
+  }
+  let lines = gl.tui_lines(raw, {})
+  expect (length of lines) to be 1
+  expect text.grapheme_count(lines[0]) to be 20
+  expect lines[0] to be "01234567890123456789"
+  let padded = gl.tui_lines(raw, {text_padding: 5})
+  expect text.grapheme_count(padded[0]) to be 20
+  expect padded[0] to be "56789012345678901234"
+  let far = {
+    container: {x: 0, y: 0, width: 8, height: 1},
+    items: [{index: 0, placed: yes, x: 0 - 100000, y: 0, width: 100008, height: 1, label: digits}]
+  }
+  expect gl.tui_lines(far, {}) to be ["        "]
+end
+
+test "wide tall and clipped draw geometry stays inside the visible frame"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 5000
+    set parts to push(parts, "x")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let forged = {
+    container: {x: 10, y: 7, width: 24, height: 5},
+    count: 999,
+    placed_count: 999,
+    items: [
+      {index: 0, placed: yes, x: -5, y: -2, width: 1000000, height: 1000000, label: huge},
+      {index: 1, placed: yes, x: 30, y: 7, width: 1000000, height: 5, label: "edge"},
+      {index: 2, placed: yes, x: 10, y: 10, width: 24, height: 1000000, label: "bottom"}
+    ]
+  }
+  let frame = gl.render_wasm_layout(forged, {})
+  expect frame.width to be 24
+  expect frame.height to be 5
+  expect frame.item_count to be 3
+  expect frame.placed_count to be 3
+  let j = 0
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "fill_rect" then
+      expect (cmd.width > 0) to be yes
+      expect (cmd.height > 0) to be yes
+      expect (cmd.x >= 10) to be yes
+      expect (cmd.y >= 7) to be yes
+      expect (cmd.x + cmd.width <= 34) to be yes
+      expect (cmd.y + cmd.height <= 12) to be yes
+    end
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect (cmd.width > 0) to be yes
+      expect (cmd.width <= 4096) to be yes
+      expect (cmd.height > 0) to be yes
+      expect (cmd.height <= 5) to be yes
+      expect (cmd.x >= 10) to be yes
+      expect (cmd.y >= 7) to be yes
+      expect (cmd.x + cmd.width <= 34) to be yes
+      expect (cmd.y + cmd.height <= 12) to be yes
+      expect text.grapheme_count(cmd.text) to be cmd.width
+    end
+    set j to j + 1
+  end
+  expect draws to be 3
+end
+
+test "explicit index collisions with fallback indices preserve slots and hit identity"
+  import gui_grid_layout as gl
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 20}, {columns: [10, 10], rows: [10, 10]}, [
+    {index: 1, col: 0, row: 0, label: "explicitOne"},
+    {label: "autoFallback"},
+    {index: 2, col: 1, row: 0, label: "explicitTwo"}
+  ])
+  expect lay.count to be 3
+  expect lay.placed_count to be 3
+  expect lay.items[0].label to be "explicitOne"
+  expect lay.items[0].col to be 0
+  expect lay.items[0].row to be 0
+  expect lay.items[2].label to be "explicitTwo"
+  expect lay.items[2].col to be 1
+  expect lay.items[2].row to be 0
+  expect lay.items[1].label to be "autoFallback"
+  expect lay.items[1].col to be 0
+  expect lay.items[1].row to be 1
+  expect (lay.items[0].index != lay.items[1].index) to be yes
+  expect (lay.items[1].index != lay.items[2].index) to be yes
+  expect (lay.items[0].index != lay.items[2].index) to be yes
+  expect gl.item_at_point(lay, 5, 5).label to be "explicitOne"
+  expect gl.item_at_point(lay, 15, 5).label to be "explicitTwo"
+  expect gl.item_at_point(lay, 5, 15).label to be "autoFallback"
+  expect gl.find_layout_item(lay, lay.items[0].index).label to be "explicitOne"
+  expect gl.find_layout_item(lay, lay.items[1].index).label to be "autoFallback"
+  expect gl.find_layout_item(lay, lay.items[2].index).label to be "explicitTwo"
+end
+
+test "malformed aliases fall back to finite sibling fields"
+  import gui_grid_layout as gl
+  let g = gl.sanitize_grid({
+    gap: 7,
+    column_gap: "bad",
+    col_gap: nothing,
+    row_gap: "",
+    padding: "bad"
+  })
+  expect g.column_gap to be 7
+  expect g.row_gap to be 7
+  let g2 = gl.sanitize_grid({gap: "bad", column_gap: 3, col_gap: 9, row_gap: 4})
+  expect g2.column_gap to be 3
+  expect g2.row_gap to be 4
+  let it = gl.sanitize_item({
+    col: "bad",
+    column: 2,
+    row: 1.9,
+    col_span: "bad",
+    colspan: 3,
+    row_span: " ",
+    rowspan: 2
+  }, 0)
+  expect it.col to be 2
+  expect it.row to be 1
+  expect it.col_span to be 3
+  expect it.row_span to be 2
+  let it2 = gl.sanitize_item({col: 0 - 1e308, column: 5, row: -3}, 0)
+  expect (it2.col is nothing) to be yes
+  expect (it2.row is nothing) to be yes
+end
+
+test "tiny bordered items never emit zero-size rectangles"
+  import gui_grid_layout as gl
+  let two_by_two = gl.render_rbos_fb({x: 0, y: 0, width: 2, height: 2}, {columns: [2], rows: [2]}, [
+    {label: "x"}
+  ], {border: yes})
+  let saw_side = 0
+  let i = 0
+  while i < length of two_by_two.commands
+    let cmd = two_by_two.commands[i]
+    if cmd.op == "fill_rect" then
+      expect (cmd.width > 0) to be yes
+      expect (cmd.height > 0) to be yes
+      expect (cmd.x >= 0) to be yes
+      expect (cmd.y >= 0) to be yes
+      expect (cmd.x + cmd.width <= 2) to be yes
+      expect (cmd.y + cmd.height <= 2) to be yes
+    end
+    if cmd.op == "draw_text" then
+      expect cmd.width to be 0
+    end
+    set saw_side to saw_side + 1
+    set i to i + 1
+  end
+  expect saw_side to be 6
+  let tall = gl.render_wasm({x: 0, y: 0, width: 2, height: 3}, {columns: [2], rows: [3]}, [
+    {label: "y"}
+  ], {border: yes})
+  let side_count = 0
+  let j = 0
+  while j < length of tall.commands
+    let cmd = tall.commands[j]
+    if cmd.op == "fill_rect" then
+      expect (cmd.width > 0) to be yes
+      expect (cmd.height > 0) to be yes
+      if cmd.height > 1 then
+        set side_count to side_count + 1
+      end
+      expect (cmd.x >= 0) to be yes
+      expect (cmd.y >= 0) to be yes
+      expect (cmd.x + cmd.width <= 2) to be yes
+      expect (cmd.y + cmd.height <= 3) to be yes
+    end
+    set j to j + 1
+  end
+  expect side_count to be 2
+end
+
+test "512 duplicate indices are remapped to distinct stable identities"
+  import gui_grid_layout as gl
+  let raw = []
+  let i = 0
+  while i < 512
+    set raw to push(raw, {index: 9, label: i})
+    set i to i + 1
+  end
+  let items = gl.sanitize_items(raw)
+  expect (length of items) to be 512
+  let seen = []
+  let j = 0
+  let duplicate_found = no
+  while j < 512
+    let idx = items[j].index
+    let k = 0
+    while k < length of seen
+      if seen[k] == idx then
+        set duplicate_found to yes
+      end
+      set k to k + 1
+    end
+    set seen to push(seen, idx)
+    set j to j + 1
+  end
+  expect duplicate_found to be no
+  expect items[0].index to be 9
+  expect items[1].index to be 1
+  let placed = gl.place_items(raw, 64, 8, "row")
+  expect placed[511].placed to be yes
+  expect placed[0].index != placed[511].index to be yes
+end
+
+test "narrow forged items cap label work and strip controls at the visible span"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 20000
+    set parts to push(parts, "x")
+    set i to i + 1
+  end
+  let huge = "[31m" + join(parts, "")
+  let forged = {
+    container: {x: 0, y: 0, width: 6, height: 2},
+    items: [
+      {index: 0, placed: yes, x: 3, y: 0, width: 3, height: 2, label: huge, color: "#abc"},
+      {index: 1, placed: yes, x: 0, y: 0, width: 3, height: 2, label: "okay\u202e ", background: "#def"}
+    ]
+  }
+  let lines = gl.tui_lines(forged, {})
+  expect (length of lines) to be 2
+  expect text.grapheme_count(lines[0]) to be 6
+  expect text.contains(lines[0], "") to be no
+  expect text.contains(lines[0], " ") to be no
+  expect text.contains(lines[0], "\u202e") to be no
+  expect lines[0] to be "oka [3"
+  expect lines[1] to be "      "
+  let frame = gl.render_wasm_layout(forged, {background: "[40m"})
+  expect frame.width to be 6
+  expect frame.height to be 2
+  let j = 0
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect (cmd.width <= 3) to be yes
+      expect text.grapheme_count(cmd.text) to be cmd.width
+      expect text.contains(cmd.text, "") to be no
+      expect text.contains(cmd.text, " ") to be no
+    end
+    if cmd.op == "fill_rect" then
+      expect (cmd.x + cmd.width <= 6) to be yes
+      expect (cmd.y + cmd.height <= 2) to be yes
+    end
+    set j to j + 1
+  end
+  expect draws to be 2
+end
+
+test "hit testing rejects forged malformed item indices"
+  import gui_grid_layout as gl
+  let lay = {
+    container: {x: 0, y: 0, width: 20, height: 10},
+    items: [
+      {placed: yes, x: 0, y: 0, width: 10, height: 10, label: "bad-huge", index: 1e308},
+      {placed: yes, x: 0, y: 0, width: 10, height: 10, label: "bad-frac", index: 1.5},
+      {placed: yes, x: 0, y: 0, width: 10, height: 10, label: "bad-neg", index: -2},
+      {placed: yes, x: 0, y: 0, width: 10, height: 10, label: "good", index: 3}
+    ]
+  }
+  expect gl.item_index_at_point(lay, 5, 5) to be 3
+  expect gl.find_layout_item(lay, 3).label to be "good"
+  expect (gl.find_layout_item(lay, 1.5) is nothing) to be yes
+  expect (gl.find_layout_item(lay, -2) is nothing) to be yes
+  expect (gl.find_layout_item(lay, 1e308) is nothing) to be yes
+end
+
+test "oversized labels are capped and render commands stay bounded"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 6000
+    set parts to push(parts, "é中🙂x")
+    set i to i + 1
+  end
+  let huge = "[31m" + join(parts, "") + "TAIL"
+  let lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 2}, {columns: [20], rows: [1, 1]}, [
+    {label: huge}
+  ])
+  let item_label = lay.items[0].label
+  expect text.contains(item_label, "") to be no
+  expect text.contains(item_label, "") to be no
+  expect (text.grapheme_count(item_label) <= 4096) to be yes
+  expect (text.grapheme_count(item_label) > 0) to be yes
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 2
+  expect text.grapheme_count(lines[0]) to be 20
+  expect text.contains(lines[0], "") to be no
+  expect text.contains(lines[0], "") to be no
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  let draw = frame.commands[3]
+  expect draw.op to be "draw_text"
+  expect draw.width to be 20
+  expect text.grapheme_count(draw.text) to be 20
+  expect text.contains(draw.text, "") to be no
+end
+
+test "item_at_point skips forged invalid item indices"
+  import gui_grid_layout as gl
+  let lay = {
+    container: {x: 0, y: 0, width: 20, height: 10},
+    items: [
+      {index: 3, placed: yes, x: 0, y: 0, width: 10, height: 10, label: "valid"},
+      {index: 1.5, placed: yes, x: 0, y: 0, width: 10, height: 10, label: "fractional"},
+      {placed: yes, x: 0, y: 0, width: 10, height: 10, label: "missing"},
+      {index: 1e308, placed: yes, x: 0, y: 0, width: 10, height: 10, label: "huge"}
+    ]
+  }
+  let hit = gl.item_at_point(lay, 5, 5)
+  expect hit.label to be "valid"
+  expect gl.item_index_at_point(lay, 5, 5) to be 3
+end
+
+test "sanitize_line caps clean input without controls and preserves utf8"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 20000
+    set parts to push(parts, "a")
+    set i to i + 1
+  end
+  let clean_huge = gl.sanitize_line(join(parts, ""))
+  expect (text.grapheme_count(clean_huge) <= 4096) to be yes
+  expect (text.grapheme_count(clean_huge) > 0) to be yes
+  let mixed = gl.sanitize_line("ok[31m中‮😀end")
+  expect text.contains(mixed, "") to be no
+  expect text.contains(mixed, "‮") to be no
+  expect text.contains(mixed, "") to be no
+  expect text.contains(mixed, "中") to be yes
+  expect text.contains(mixed, "end") to be yes
+end
+
+test "collision-heavy duplicate indices remap within bounded slots"
+  import gui_grid_layout as gl
+  let raw = []
+  let i = 0
+  while i < 512
+    set raw to push(raw, {index: (i * 37) % 64, label: i})
+    set i to i + 1
+  end
+  let items = gl.sanitize_items(raw)
+  expect (length of items) to be 512
+  expect items[0].index to be 0
+  let seen = []
+  let j = 0
+  while j < 512
+    let idx = items[j].index
+    expect (idx >= 0 and idx <= 8192) to be yes
+    let k = 0
+    while k < length of seen
+      expect (seen[k] != idx) to be yes
+      set k to k + 1
+    end
+    set seen to push(seen, idx)
+    set j to j + 1
+  end
+end
+
+test "forged extreme frame geometry stays clamped and text bounded"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 5000
+    set parts to push(parts, "🙂")
+    set i to i + 1
+  end
+  let forged = {
+    container: {x: -1000000, y: -1000000, width: 1e308, height: 1e308},
+    items: [
+      {index: 1, placed: yes, x: -1000000, y: -1000000, width: 1e308, height: 1e308, label: join(parts, ""), background: "\u001b[41m", color: "\u009b31m"}
+    ]
+  }
+  let frame = gl.render_rbos_fb_layout(forged, {background: "red", border: yes, text_padding: 999})
+  expect frame.width to be 1000000
+  expect frame.height to be 1000000
+  expect frame.commands[0].color to be "#101418"
+  let j = 0
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect (cmd.width > 0) to be yes
+      expect (cmd.width <= 4096) to be yes
+      expect (cmd.height > 0) to be yes
+      expect (cmd.height <= 1000000) to be yes
+      expect (cmd.x + cmd.width <= 0) to be yes
+      expect (cmd.y + cmd.height <= 0) to be yes
+      expect text.grapheme_count(cmd.text) to be cmd.width
+    end
+    if cmd.op == "fill_rect" then
+      expect (cmd.width > 0) to be yes
+      expect (cmd.height > 0) to be yes
+      expect (cmd.x + cmd.width <= 0) to be yes
+      expect (cmd.y + cmd.height <= 0) to be yes
+    end
+    set j to j + 1
+  end
+  expect draws to be 1
+end
+
+test "ESC and NUL in labels and colors are stripped in TUI and framebuffer output"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 10
+    set parts to push(parts, "X")
+    set i to i + 1
+  end
+  let base = join(parts, "")
+  let lay = gl.layout_grid({x:0,y:0,width:20,height:1}, {columns:[20],rows:[1]}, [
+    {label: base, color: "nope", background: "also-nope"}
+  ])
+  let tui = gl.render_tui(lay, {})
+  expect text.contains(tui, "X") to be yes
+  let frame = gl.render_rbos_fb_layout(lay, {background: "bad", text_color: "bad2", border_color: "bad3"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  expect frame.commands[3].color to be "#e6edf3"
+  // strict hex validation
+  expect gl.color_or("#abc", "#000") to be "#abc"
+  expect gl.color_or("#abcd", "#000") to be "#abcd"
+  expect gl.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gl.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gl.color_or("red", "#000") to be "#000"
+  expect gl.color_or("rgb(0,0,0)", "#000") to be "#000"
+  expect gl.color_or(" #fff", "#000") to be "#000"
+  expect gl.color_or("#12", "#000") to be "#000"
+  expect gl.color_or("#gggggg", "#000") to be "#000"
+  expect gl.color_or("", "#000") to be "#000"
+end
+
+test "footprint short-circuit bounds saturated mixed-span placement in both flows"
+  import gui_grid_layout as gl
+  let tracks64 = []
+  let t = 0
+  while t < 64
+    set tracks64 to push(tracks64, 1)
+    set t to t + 1
+  end
+  let tiles = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "TL"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "TR"},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: "BL"},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: "BR"}
+  ]
+  let i = 0
+  while i < 508
+    set tiles to push(tiles, {col_span: (i % 4) + 1, row_span: ((i + 1) % 4) + 1, label: "auto" + to_text(i)})
+    set i to i + 1
+  end
+  let def64 = {columns: tracks64, rows: tracks64}
+  let row_lay = gl.layout_grid({x: 0, y: 0, width: 64, height: 64}, def64, tiles)
+  expect row_lay.count to be 512
+  expect row_lay.placed_count to be 4
+  expect row_lay.items[4].placed to be no
+  expect row_lay.items[511].overflow to be yes
+  let placed_only = gl.place_items(tiles, 64, 64, "row")
+  expect (length of placed_only) to be 512
+  expect placed_only[0].col to be 0
+  expect placed_only[3].col to be 32
+  expect placed_only[4].placed to be no
+  let col_def = {columns: tracks64, rows: tracks64, flow: "column"}
+  let col_lay = gl.layout_grid({x: 0, y: 0, width: 64, height: 64}, col_def, tiles)
+  expect col_lay.placed_count to be 4
+  expect col_lay.items[511].overflow to be yes
+  let free_one = gl.layout_grid({x: 0, y: 0, width: 4, height: 2}, {columns: [1, 1, 1, 1], rows: [1, 1]}, [
+    {col: 0, row: 0, col_span: 3, row_span: 2, label: "bulk"},
+    {col: 3, row: 1, col_span: 1, row_span: 1, label: "corner", index: 999},
+    {col_span: 1, row_span: 2, label: "tooBig"},
+    {col_span: 1, row_span: 1, label: "fits"}
+  ])
+  expect free_one.items[1].placed to be yes
+  expect free_one.items[2].placed to be no
+  expect free_one.items[2].overflow to be yes
+  expect free_one.items[3].placed to be yes
+  expect free_one.items[3].col to be 3
+  expect free_one.items[3].row to be 0
+  expect free_one.placed_count to be 3
+end
+
+test "control characters in targets nested coercions and styles are stripped"
+  import gui_grid_layout as gl
+  let target = gl.safe_target("fb\u001b[31m\u0000\u202eX")
+  expect text.contains(target, "\u001b") to be no
+  expect text.contains(target, "\u0000") to be no
+  expect text.contains(target, "\u202e") to be no
+  expect text.contains(target, "X") to be yes
+  let nested = gl.sanitize_line({tag: "A\u001b[2JB\u0007", seq: [1, "\u009b31m"]})
+  expect text.contains(nested, "\u001b") to be no
+  expect text.contains(nested, "\u0007") to be no
+  expect text.contains(nested, "\u009b") to be no
+  let forged = {
+    container: {x: 0, y: 0, width: 12, height: 2},
+    items: [{index: 1, placed: yes, x: 0, y: 0, width: 12, height: 2, label: "A\u001b[31m\u0000B", background: "\u001b[41m", color: "\u202e31m"}]
+  }
+  let tui = gl.render_tui(forged, {})
+  expect text.contains(tui, "\u001b") to be no
+  expect text.contains(tui, "\u0000") to be no
+  expect text.contains(tui, "\u202e") to be no
+  expect text.contains(tui, "A") to be yes
+  let frame = gl.render_rbos_fb_layout(forged, {background: "\u001b[41m", item_background: "\u009b44m", alternate_background: "not-a-color", text_color: "rgb(1,2,3)", border_color: "\u202e[31m"})
+  expect frame.target to be "rbos-fb"
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[2].color to be "#1b2430"
+  expect frame.commands[3].color to be "#e6edf3"
+  expect text.contains(frame.commands[3].text, "\u001b") to be no
+  expect text.contains(frame.commands[3].text, "\u0000") to be no
+  let j = 0
+  while j < length of frame.commands
+    let c = frame.commands[j]
+    if is_text(c.color) then
+      expect gl.color_or(c.color, "#101418") to be c.color
+    else
+      expect (c.color is nothing) to be yes
+    end
+    set j to j + 1
+  end
+end
+
+test "left-clipped oversized control-laden labels stay bounded in TUI and frame"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 2000
+    set parts to push(parts, "A\u001b[31mB\u0000")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let forged = {
+    container: {x: 0, y: 0, width: 160, height: 4},
+    items: [{index: 1, placed: yes, x: -5000, y: 0, width: 1000000, height: 4, label: huge}]
+  }
+  let lines = gl.tui_lines(forged, {})
+  expect (length of lines) to be 4
+  let r = 0
+  while r < length of lines
+    expect text.grapheme_count(lines[r]) to be 160
+    expect text.contains(lines[r], "\u001b") to be no
+    expect text.contains(lines[r], "\u0000") to be no
+    set r to r + 1
+  end
+  let frame = gl.render_wasm_layout(forged, {})
+  let draws = 0
+  let j = 0
+  while j < length of frame.commands
+    let c = frame.commands[j]
+    if c.op == "draw_text" then
+      set draws to draws + 1
+      expect (c.width > 0 and c.width <= 4096) to be yes
+      expect (c.height > 0 and c.height <= 1000000) to be yes
+      expect text.grapheme_count(c.text) to be c.width
+      expect text.contains(c.text, "\u001b") to be no
+      expect text.contains(c.text, "\u0000") to be no
+    end
+    set j to j + 1
+  end
+  expect draws to be 1
+end
+
+test "forged items crossing viewport from far left clip to visible frame"
+  import gui_grid_layout as gl
+  let forged = {
+    container: {x: 100, y: 50, width: 40, height: 10},
+    count: 999,
+    placed_count: 999,
+    items: [
+      {index: 1, placed: yes, x: -1000000, y: -1000000, width: 1e308, height: 1e308, label: "far"},
+      {index: 2, placed: yes, x: 110, y: 55, width: 10, height: 2, label: "ok", color: "\u001b[31m", background: "\u009b41m"}
+    ]
+  }
+  let frame = gl.render_rbos_fb_layout(forged, {border: yes, background: "red"})
+  expect frame.width to be 40
+  expect frame.height to be 10
+  expect frame.item_count to be 2
+  expect frame.placed_count to be 2
+  let j = 0
+  let item_fills = []
+  let draws = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "fill_rect" then
+      expect cmd.x >= 100 to be yes
+      expect cmd.y >= 50 to be yes
+      expect cmd.x + cmd.width <= 140 to be yes
+      expect cmd.y + cmd.height <= 60 to be yes
+      expect cmd.width > 0 to be yes
+      expect cmd.height > 0 to be yes
+      if cmd.y >= 50 and cmd.height <= 10 and cmd.x >= 100 and cmd.width <= 40 then
+        set item_fills to push(item_fills, cmd)
+      end
+    end
+    if cmd.op == "draw_text" then
+      set draws to draws + 1
+      expect cmd.x >= 100 to be yes
+      expect cmd.y >= 50 to be yes
+      expect cmd.x + cmd.width <= 140 to be yes
+      expect cmd.y + cmd.height <= 60 to be yes
+      expect cmd.width <= 4096 to be yes
+      expect text.contains(cmd.text, "\u001b") to be no
+      expect text.contains(cmd.text, "\u009b") to be no
+      expect gl.color_or(cmd.color, "#101418") to be cmd.color
+    end
+    set j to j + 1
+  end
+  expect draws to be 2
+  // The far-left forged item covers the whole 40x10 viewport from its left edge.
+  expect item_fills[0].x to be 100
+  expect item_fills[0].y to be 50
+  expect item_fills[0].width to be 40
+  expect item_fills[0].height to be 10
+  // Fully offscreen far-left item with finite width ending before the frame is skipped.
+  let skipped = {
+    container: {x: 100, y: 50, width: 40, height: 10},
+    items: [
+      {index: 1, placed: yes, x: -1000000, y: -1000000, width: 100, height: 100, label: "gone"}
+    ]
+  }
+  let skipped_frame = gl.render_rbos_fb_layout(skipped, {})
+  expect skipped_frame.item_count to be 1
+  expect skipped_frame.placed_count to be 1
+  expect (length of skipped_frame.commands) to be 3
+  expect skipped_frame.commands[0].op to be "fill_rect"
+  expect skipped_frame.commands[1].op to be "push_clip"
+  expect skipped_frame.commands[2].op to be "pop_clip"
+end
+
+test "hit testing overlap and no-mutation invariants"
+  import gui_grid_layout as gl
+  let items = [
+    {label: "A", col: 0, row: 0},
+    {label: "B", col: 1, row: 0}
+  ]
+  let def = {columns: [10, 10], rows: [10]}
+  let box = {x: 5, y: 7, width: 20, height: 10}
+  let lay = gl.layout_grid(box, def, items)
+  expect lay.items[0].x to be 5
+  expect lay.items[1].x to be 15
+  expect (length of items) to be 2
+  expect items[0].label to be "A"
+  expect def.columns[0] to be 10
+  expect box.x to be 5
+
+  expect gl.item_index_at_point(lay, 5, 7) to be 0
+  expect gl.item_index_at_point(lay, 14, 9) to be 0
+  expect gl.item_index_at_point(lay, 15, 7) to be 1
+  expect gl.item_index_at_point(lay, 24, 16) to be 1
+  expect (gl.item_index_at_point(lay, 4, 7) is nothing) to be yes
+  expect (gl.item_index_at_point(lay, 25, 7) is nothing) to be yes
+  expect (gl.item_index_at_point(lay, 5, 17) is nothing) to be yes
+  expect (gl.item_index_at_point(lay, "x", 7) is nothing) to be yes
+  expect (gl.item_index_at_point(nothing, 5, 7) is nothing) to be yes
+  let hit = gl.item_at_point(lay, 16, 8)
+  expect hit.label to be "B"
+  expect (gl.item_at_point(lay, 100, 100) is nothing) to be yes
+  expect (gl.item_at_point({}, 0, 0) is nothing) to be yes
+
+  // explicit item reserves the only 1x1 cell; auto item overflows
+  let overlap = gl.layout_grid({x: 0, y: 0, width: 10, height: 10}, {columns: [10], rows: [10]}, [
+    {label: "base"},
+    {label: "top", col: 0, row: 0}
+  ])
+  expect overlap.placed_count to be 1
+  expect overlap.items[0].placed to be no
+  expect overlap.items[0].overflow to be yes
+  expect overlap.items[1].placed to be yes
+  expect overlap.items[1].label to be "top"
+  let top = gl.item_at_point(overlap, 1, 1)
+  expect top.label to be "top"
+end
+
+test "empty track strings zero-fr and malformed gap aliases"
+  import gui_grid_layout as gl
+  expect gl.sanitize_track("").kind to be "fr"
+  expect gl.sanitize_track("   ").kind to be "fr"
+  let zfr = gl.sanitize_track("0fr")
+  expect zfr.kind to be "fr"
+  expect zfr.value to be 0
+  let zpx = gl.sanitize_track("0px")
+  expect zpx.kind to be "px"
+  expect zpx.value to be 0
+  let ws = gl.sanitize_track("  12  ")
+  expect ws.kind to be "px"
+  expect ws.value to be 12
+  // column_gap is malformed -> falls back to gap; row_gap missing -> falls back to gap
+  let g = gl.sanitize_grid({columns: ["1fr"], rows: ["1fr"], column_gap: "bad", gap: 5, row_gap: nothing})
+  expect g.column_gap to be 5
+  expect g.row_gap to be 5
+  let g2 = gl.sanitize_grid({columns: ["1fr"], rows: ["1fr"], col_gap: 3, gap: 9})
+  expect g2.column_gap to be 3
+  expect g2.row_gap to be 9
+  let g3 = gl.sanitize_grid({columns: ["1fr"], rows: ["1fr"], row_gap: "bad", gap: 7})
+  expect g3.row_gap to be 7
+end
+
+test "worst-case auto-placement fails fast when grid is fully occupied"
+  import gui_grid_layout as gl
+  let cols = []
+  let rows = []
+  let k = 0
+  while k < 64
+    set cols to push(cols, 1)
+    set rows to push(rows, 1)
+    set k to k + 1
+  end
+  let items = [
+    {col: 0, row: 0, col_span: 32, row_span: 32, label: "q1"},
+    {col: 32, row: 0, col_span: 32, row_span: 32, label: "q2"},
+    {col: 0, row: 32, col_span: 32, row_span: 32, label: "q3"},
+    {col: 32, row: 32, col_span: 32, row_span: 32, label: "q4"}
+  ]
+  let n = 0
+  while n < 508
+    set items to push(items, {label: "auto"})
+    set n to n + 1
+  end
+  let lay = gl.layout_grid({x: 0, y: 0, width: 64, height: 64}, {columns: cols, rows: rows}, items)
+  expect lay.count to be 512
+  expect lay.placed_count to be 4
+  expect lay.items[0].placed to be yes
+  expect lay.items[3].placed to be yes
+  expect lay.items[4].overflow to be yes
+  expect lay.items[4].placed to be no
+  expect lay.items[511].overflow to be yes
+  expect lay.items[511].col to be -1
+end
+
+test "oversized label render complexity stays bounded for wide/tall items"
+  import gui_grid_layout as gl
+  let parts = []
+  let i = 0
+  while i < 5000
+    set parts to push(parts, "x")
+    set i to i + 1
+  end
+  let big = join(parts, "")
+  // 160-wide single-row item with huge label: should only render first row, capped width
+  let lay = gl.layout_grid({x: 0, y: 0, width: 160, height: 3}, {columns: [160], rows: [1, 1, 1]}, [
+    {label: big, col: 0, row: 0, row_span: 3}
+  ])
+  let lines = gl.tui_lines(lay, {})
+  expect (length of lines) to be 3
+  expect text.grapheme_count(lines[0]) to be 160
+  // rows without label content stay blank
+  expect lines[1] to be gl.spaces(160)
+  expect lines[2] to be gl.spaces(160)
+  let frame = gl.render_rbos_fb_layout(lay, {})
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].width to be 160
+  expect frame.commands[3].height to be 3
+  expect text.grapheme_count(frame.commands[3].text) to be 160
+end
