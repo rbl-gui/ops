@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2026-12-24T12:02:54.408Z level=INFO run=e4a6ce71 message=event event.id=evt_2a7eecb48002EMSj1Q7lMFwiRJ event.created=1798113774408 event.type=command.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=449 role=server
+timestamp=2026-12-24T12:02:54.444Z level=INFO run=e4a6ce71 message="watcher started" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=485 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const r = await Promise.allSettled([\n  tools.glob({pattern:\"**/*\", path:\"/home/runner/work/ops/ops/target-repo/src\"}),\n  tools.glob({pattern:\"**/*\", path:\"/home/runner/work/ops/ops/target-repo/tests\"})\n]);\nreturn r.map(x=>x.status===\"fulfilled\"?x.value:\"ERR\");"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead . 
+> reviewer · deepseek-v4.1-flash-free
+[0m⚙ [0mexecute {"code":"const r = await Promise.allSettled([\n  tools.glob({pattern:\"**/gui_navigation/**\", path:\"/home/runner/work/ops/ops/target-repo\"}),\n  tools.glob({pattern:\"**/gui-021/**\", path:\"/home/runner/work/ops/ops/target-repo\"})\n]);\nreturn r;"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_navigation/src/gui_navigation.rbl 
+[0m→ [0mRead components/gui_navigation/tests/gui_navigation_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_navigation/src/gui_navigation.rbl [90m[offset=1033][0m
+> reviewer · deepseek-v4.1-flash-free
+- **[BLOCKER] Arbitrary color-string injection**: `color_or` (`src/gui_navigation.rbl:288-295`) accepts any non-empty text as a color with no format, control-character, or length validation; `sanitize_layout` (`src/gui_navigation.rbl:727-736`) and `sanitize_tab_layout` (`src/gui_navigation.rbl:1597-1603`) then pass it directly into framebuffer/WASM command streams (`src/gui_navigation.rbl:750-752`, `src/gui_navigation.rbl:783`, `src/gui_navigation.rbl:1720-1739`). Escape sequences, CSS/command delimiters, newlines, or multi-MB payloads are accepted. Fix: strictly parse `#RGB`/`#RRGGBB`, reject otherwise, and cap input before counting graphemes. Tests `tests/gui_navigation_test.rbl:40-41,912-943` never feed hostile non-empty colors.
+
+- **[BLOCKER] `tabs_resolve` leaks unclamped `active` through `state`**: `src/gui_navigation.rbl:1347` writes raw `s.active` into returned `state.active`, while top-level `active` is resolved/clamped. Public APIs then return/use the poisoned value: `tabs_start_drag` (`1408,1411,1417`), `tabs_drag_over` (`1429,1432,1435`), `tabs_cancel_drag` (`1440`), `tabs_drop` no-move paths (`1490,1498`), `tabs_move` invalid paths (`1512,1515`), `tab_close` blocked paths (`1534,1538,1541`), `tab_close_active` empty (`1576`). A state with `active: 99` on a 3-tab list can return `state.active: 99`; callers indexing by it can OOB. Fix: store resolved/clamped active (or `nothing` when empty) in `state`, and never read `res.state.active` where resolved values exist. Tests `593-600` only assert top-level `.active`, missing `.state.active`.
+
+- **[BLOCKER] Record-to-text data leakage in labels**: `item_label` (`src/gui_navigation.rbl:276-286`) falls back to `safe_text(item)` (`164-184`), which serializes an entire record/list into text when `label`/`title` is missing or non-text. That text flows into menu labels (`824`), tab titles (`1275-1277`), and fuzzy results (`471-474`), potentially exposing internal fields/secrets and storing huge strings. Fix: only use explicit text `label`/`title`; otherwise return `""` or a capped scalar description; never stringify arbitrary records.
+
+- **[MAJOR] Incomplete control-character sanitization**: `sanitize_line` (`src/gui_navigation.rbl:186-191`) only replaces `\r`, `\n`, `\t`. ESC (`\x1b`), NUL, other C0/C1 controls, and bidi override characters survive into TUI/framebuffer text, enabling terminal escape/display-spoof injection. Fix: strip or replace all control/format characters and enforce a length cap. Tests `tests/gui_navigation_test.rbl:19,30-31` cover only CR/LF/TAB.
+
+- **[MAJOR] Unbounded CPU/memory DoS paths**: `truncate_text` builds grapheme arrays for the entire string before taking the first `N` graphemes (`src/gui_navigation.rbl:214-220`); `stable_sort_entries` is an O(n²) insertion sort (`430-455`); `fuzzy_filter_with` processes an unbounded item list and stores full unbounded labels (`457-479`); `menu_rows` emits output proportional to unbounded node count (`1171-1179`); `tab_geometry` computes full `text_width(title)` before clamping (`1625-1626`). Attacker-controlled labels/lists cause quadratic or linear-with-huge-constant exhaustion. Fix: cap item counts and label lengths at entry, reject/truncate before grapheme materialization, replace quadratic sort with bounded/native sort, and cap row output. Tests `64-70` only cap the query, not labels or item counts.
+
+- **[MAJOR] Derived framebuffer extents overflow coordinate contract**: `max_coord_value() = 1000000` (`src/gui_navigation.rbl:121-123`), but `build_palette_frame` computes `frame_h = (height + 1) * row_height` (`745`) where `height` can be `1000` and `row_height` `100000` (`101-103,719-725`), yielding `100,100,000`; `build_menu_frame` similarly computes `rows * row_height` (`1205-1208,1227`), and draw commands use `x + padding` / `x + width` beyond `±1,000,000` (`759,787,1248,1586-1593`). Raster backend arithmetic can overflow or reject/misclip commands. Fix: clamp derived width/height/draw coordinates against `max_coord_value`, validate multiplication, and bound `x+width`/`y+height`. Tests `912-943` only test input fields individually, not derived extents.
+
+- **Test gaps**: no hostile non-empty color tests (`tests/gui_navigation_test.rbl:40-41,912-943`); no `.state.active` assertions after out-of-range tabs state (`593-618,640-678,707-735`); no ESC/NUL/bidi sanitization tests (`19`); no huge-label/item-count/O(n²) DoS tests (`64-70`); no record-without-text-label tests (`37-39,82-86`); line `318` asserts nonexistent `wasm.utils`, which is vacuous.
+
+NEEDS_MORE_SLICES: Harden state and input invariants — strict color/control sanitization, eliminate record-to-label leakage, cap label/item sizes and quadratic filtering, resolve tabs active consistently across all APIs, and bound derived framebuffer extents, with hostile regression tests.
+
+VERDICT: NOT CLEAN
+timestamp=2026-12-24T12:05:36.032Z level=INFO run=e4a6ce71 message="Sent HTTP response" http.span=161963 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:05:36.041Z level=INFO run=e4a6ce71 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:05:36.041Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=162082 role=server
+timestamp=2026-12-24T12:05:36.043Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:05:36.043Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:05:36.044Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:05:36.044Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:05:36.045Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:05:36.045Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:05:36.045Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:05:36.045Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:05:36.045Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:05:36.046Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:05:36.046Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:05:36.046Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:05:36.046Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:05:36.046Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:05:36.046Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:05:36.054Z level=INFO run=e4a6ce71 message="watcher stopped" path=/etc type=entries http.span=162095 role=server
+timestamp=2026-12-24T12:05:36.054Z level=INFO run=e4a6ce71 message="watcher stopped" path=/ type=entries http.span=162095 role=server
+timestamp=2026-12-24T12:05:36.054Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home type=entries http.span=162095 role=server
+timestamp=2026-12-24T12:05:36.054Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner type=entries http.span=162095 role=server
+timestamp=2026-12-24T12:05:36.055Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work type=entries http.span=162096 role=server
+timestamp=2026-12-24T12:05:36.055Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=162096 role=server
+timestamp=2026-12-24T12:05:36.055Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=162096 role=server
+timestamp=2026-12-24T12:05:36.055Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=162096 role=server
+timestamp=2026-12-24T12:05:36.055Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=162096 role=server
+timestamp=2026-12-24T12:05:36.059Z level=INFO run=e4a6ce71 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=162100 role=server

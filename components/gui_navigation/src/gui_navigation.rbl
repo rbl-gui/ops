@@ -1,0 +1,1952 @@
+import text
+
+module gui_navigation
+  export max_items_value
+  export max_height_value
+  export max_text_width_value
+  export max_query_len
+  export max_menu_depth
+  export max_frame_width_value
+  export max_coord_value
+  export clamp_whole
+  export flag_or
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export marker_text
+  export marker_blank
+  export tui_row
+  export item_label
+  export color_or
+  export clamp_query_text
+  export fuzzy_score
+  export fuzzy_score_with
+  export fuzzy_match
+  export fuzzy_filter
+  export fuzzy_filter_with
+  export clamp_palette
+  export new_palette
+  export palette_set_query
+  export palette_append_text
+  export palette_backspace
+  export palette_clear
+  export palette_with_case
+  export palette_view
+  export palette_move
+  export palette_page
+  export palette_select
+  export palette_confirm
+  export palette_selected
+  export palette_query_row
+  export palette_tui_rows
+  export render_tui_palette
+  export sanitize_layout
+  export render_rbos_fb_palette
+  export render_wasm_palette
+  export palette_fb_frame
+  export menu_node
+  export menu_node_selectable
+  export clamp_menu_state
+  export new_menu
+  export menu_open
+  export menu_close
+  export menu_toggle
+  export menu_current
+  export menu_move
+  export menu_activate
+  export menu_back
+  export menu_set_path
+  export menu_trail
+  export menu_row
+  export menu_rows
+  export render_tui_menu
+  export render_rbos_fb_menu
+  export render_wasm_menu
+  export menu_fb_frame
+  export tab_title
+  export tab_closable
+  export clamp_tabs_state
+  export new_tabs
+  export tabs_resolve
+  export tab_select
+  export tabs_next
+  export tabs_prev
+  export tabs_start_drag
+  export tabs_drag_over
+  export tabs_cancel_drag
+  export tabs_drop
+  export tabs_move
+  export tab_close
+  export tab_close_active
+  export sanitize_tab_layout
+  export tab_geometry
+  export tab_at_x
+  export tabs_strip_text
+  export render_tui_tabs
+  export render_rbos_fb_tabs
+  export render_wasm_tabs
+  export tabs_fb_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and normalization helpers
+  // ---------------------------------------------------------------------------
+
+  to max_items_value()
+    give 1000000000
+  end
+
+  to max_height_value()
+    give 1000
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_query_len()
+    give 256
+  end
+
+  to max_menu_depth()
+    give 16
+  end
+
+  to max_frame_width_value()
+    give 4096
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_filter_items_value()
+    give 1000
+  end
+
+  to max_label_value()
+    give 256
+  end
+
+  to max_menu_rows_value()
+    give 1000
+  end
+
+  to clamp_extent(gnv_clamp_extent_origin, gnv_clamp_extent_extent)
+    let gnv_clamp_extent_max = max_coord_value()
+    let gnv_clamp_extent_e = clamp_whole(gnv_clamp_extent_extent, 0, 0, gnv_clamp_extent_max)
+    let gnv_clamp_extent_avail = gnv_clamp_extent_max - gnv_clamp_extent_origin
+    if gnv_clamp_extent_avail < 0 then
+      give 0
+    end
+    if gnv_clamp_extent_e > gnv_clamp_extent_avail then
+      set gnv_clamp_extent_e to gnv_clamp_extent_avail
+    end
+    if gnv_clamp_extent_e < 0 then
+      set gnv_clamp_extent_e to 0
+    end
+    give gnv_clamp_extent_e
+  end
+
+  to capped_product(gnv_capped_product_a, gnv_capped_product_b, gnv_capped_product_cap)
+    let gnv_capped_product_c = clamp_whole(gnv_capped_product_cap, 0, 0, max_coord_value())
+    let gnv_capped_product_x = clamp_whole(gnv_capped_product_a, 0, 0, gnv_capped_product_c)
+    let gnv_capped_product_y = clamp_whole(gnv_capped_product_b, 0, 0, gnv_capped_product_c)
+    if gnv_capped_product_c <= 0 then
+      give 0
+    end
+    if gnv_capped_product_x <= 0 or gnv_capped_product_y <= 0 then
+      give 0
+    end
+    if gnv_capped_product_x > floor(gnv_capped_product_c / gnv_capped_product_y) then
+      give gnv_capped_product_c
+    end
+    give gnv_capped_product_x * gnv_capped_product_y
+  end
+
+  to clamp_whole(gnv_clamp_whole_value, gnv_clamp_whole_fallback, gnv_clamp_whole_least, gnv_clamp_whole_most)
+    if not (is_number(gnv_clamp_whole_value)) then
+      give gnv_clamp_whole_fallback
+    end
+    if gnv_clamp_whole_value != gnv_clamp_whole_value then
+      give gnv_clamp_whole_fallback
+    end
+    if gnv_clamp_whole_value < gnv_clamp_whole_least then
+      give gnv_clamp_whole_least
+    end
+    if gnv_clamp_whole_value > gnv_clamp_whole_most then
+      give gnv_clamp_whole_most
+    end
+    give floor(gnv_clamp_whole_value)
+  end
+
+  to flag_or(gnv_flag_or_value, gnv_flag_or_fallback)
+    if gnv_flag_or_value == yes then
+      give yes
+    end
+    if gnv_flag_or_value == no then
+      give no
+    end
+    give gnv_flag_or_fallback
+  end
+
+  to copy_list(gnv_copy_list_values)
+    let gnv_copy_list_out = []
+    if is_list(gnv_copy_list_values) then
+      let gnv_copy_list_i = 0
+      let gnv_copy_list_n = length of gnv_copy_list_values
+      while gnv_copy_list_i < gnv_copy_list_n
+        set gnv_copy_list_out to push(gnv_copy_list_out, gnv_copy_list_values[gnv_copy_list_i])
+        set gnv_copy_list_i to gnv_copy_list_i + 1
+      end
+    end
+    give gnv_copy_list_out
+  end
+
+  to capped_tabs_list(gnv_capped_tabs_list_tabs)
+    let gnv_capped_tabs_list_out = []
+    if is_list(gnv_capped_tabs_list_tabs) then
+      let gnv_capped_tabs_list_i = 0
+      let gnv_capped_tabs_list_cap = max_filter_items_value()
+      let gnv_capped_tabs_list_n = length of gnv_capped_tabs_list_tabs
+      while gnv_capped_tabs_list_i < gnv_capped_tabs_list_cap and gnv_capped_tabs_list_i < gnv_capped_tabs_list_n
+        set gnv_capped_tabs_list_out to push(gnv_capped_tabs_list_out, gnv_capped_tabs_list_tabs[gnv_capped_tabs_list_i])
+        set gnv_capped_tabs_list_i to gnv_capped_tabs_list_i + 1
+      end
+    end
+    give gnv_capped_tabs_list_out
+  end
+
+  to control_format_pattern()
+    // C0/C1 controls, bidi overrides/isolates, invisible/format chars, noncharacters, and risky planes.
+    give "[\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u034f\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u0890-\\u0891\\u08e2\\u115f-\\u1160\\u17b4-\\u17b5\\u180e\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\u3164\\ufdd0-\\ufdef\\ufeff\\uffa0\\ufff0-\\uffff𛲠-𛲣𝅳-𝅺󠀁-󠁿𑂽𑃍𓐰-𓐿]"
+  end
+
+  to sanitize_line(gnv_sanitize_line_value)
+    let gnv_sanitize_line_s = ""
+    if is_text(gnv_sanitize_line_value) then
+      set gnv_sanitize_line_s to gnv_sanitize_line_value
+    else
+      if is_number(gnv_sanitize_line_value) then
+        set gnv_sanitize_line_s to to_text(gnv_sanitize_line_value)
+      else
+        if type_of(gnv_sanitize_line_value) == "yes/no" then
+          set gnv_sanitize_line_s to to_text(gnv_sanitize_line_value)
+        end
+      end
+    end
+    let gnv_sanitize_line_max = max_text_width_value()
+    let gnv_sanitize_line_byte_cap = gnv_sanitize_line_max * 8
+    if length of gnv_sanitize_line_s > gnv_sanitize_line_byte_cap then
+      set gnv_sanitize_line_s to text.slice(gnv_sanitize_line_s, 0, gnv_sanitize_line_byte_cap)
+    end
+    set gnv_sanitize_line_s to regex_replace(gnv_sanitize_line_s, control_format_pattern(), " ")
+    if text.grapheme_count(gnv_sanitize_line_s) > gnv_sanitize_line_max then
+      set gnv_sanitize_line_s to text.slice(gnv_sanitize_line_s, 0, gnv_sanitize_line_max)
+    end
+    give gnv_sanitize_line_s
+  end
+
+  to safe_text(gnv_safe_text_value)
+    let gnv_safe_text_out = ""
+    if gnv_safe_text_value is nothing then
+      give ""
+    end
+    if is_text(gnv_safe_text_value) then
+      set gnv_safe_text_out to gnv_safe_text_value
+    else
+      if is_number(gnv_safe_text_value) then
+        set gnv_safe_text_out to to_text(gnv_safe_text_value)
+      else
+        if is_list(gnv_safe_text_value) then
+          // Bounded scalar-only rendering: never stringify nested records/lists.
+          let gnv_safe_text_parts = []
+          let gnv_safe_text_i = 0
+          let gnv_safe_text_n = length of gnv_safe_text_value
+          while gnv_safe_text_i < gnv_safe_text_n and gnv_safe_text_i < 64
+            let gnv_safe_text_item = gnv_safe_text_value[gnv_safe_text_i]
+            let gnv_safe_text_piece = ""
+            if is_text(gnv_safe_text_item) then
+              set gnv_safe_text_piece to gnv_safe_text_item
+            else
+              if is_number(gnv_safe_text_item) and gnv_safe_text_item == gnv_safe_text_item then
+                set gnv_safe_text_piece to to_text(gnv_safe_text_item)
+              else
+                if type_of(gnv_safe_text_item) == "yes/no" then
+                  set gnv_safe_text_piece to to_text(gnv_safe_text_item)
+                end
+              end
+            end
+            if length of gnv_safe_text_piece > 64 then
+              set gnv_safe_text_piece to text.slice(gnv_safe_text_piece, 0, 64)
+            end
+            set gnv_safe_text_parts to push(gnv_safe_text_parts, gnv_safe_text_piece)
+            set gnv_safe_text_i to gnv_safe_text_i + 1
+          end
+          set gnv_safe_text_out to "[" + join(gnv_safe_text_parts, ", ") + "]"
+        else
+          if is_record(gnv_safe_text_value) then
+            // Never stringify records: arbitrary fields may contain private data.
+            set gnv_safe_text_out to ""
+          else
+            if type_of(gnv_safe_text_value) == "yes/no" then
+              set gnv_safe_text_out to to_text(gnv_safe_text_value)
+            end
+          end
+        end
+      end
+    end
+    let gnv_safe_text_cap = max_text_width_value() * 8
+    if length of gnv_safe_text_out > gnv_safe_text_cap then
+      set gnv_safe_text_out to text.slice(gnv_safe_text_out, 0, gnv_safe_text_cap)
+    end
+    give sanitize_line(gnv_safe_text_out)
+  end
+
+  to spaces(gnv_spaces_count)
+    let gnv_spaces_n = clamp_whole(gnv_spaces_count, 0, 0, max_text_width_value())
+    let gnv_spaces_out = ""
+    let gnv_spaces_i = 0
+    while gnv_spaces_i < gnv_spaces_n
+      set gnv_spaces_out to gnv_spaces_out + " "
+      set gnv_spaces_i to gnv_spaces_i + 1
+    end
+    give gnv_spaces_out
+  end
+
+  to text_width(gnv_text_width_value)
+    give text.grapheme_count(sanitize_line(gnv_text_width_value))
+  end
+
+  to truncate_text(gnv_truncate_text_value, gnv_truncate_text_width)
+    let gnv_truncate_text_w = clamp_whole(gnv_truncate_text_width, 0, 0, max_text_width_value())
+    if gnv_truncate_text_w == 0 then
+      give ""
+    end
+    let gnv_truncate_text_s = sanitize_line(gnv_truncate_text_value)
+    if text.grapheme_count(gnv_truncate_text_s) <= gnv_truncate_text_w then
+      give gnv_truncate_text_s
+    end
+    give text.slice(gnv_truncate_text_s, 0, gnv_truncate_text_w)
+  end
+
+  to fit_text(gnv_fit_text_value, gnv_fit_text_width)
+    let gnv_fit_text_w = clamp_whole(gnv_fit_text_width, 0, 0, max_text_width_value())
+    if gnv_fit_text_w == 0 then
+      give ""
+    end
+    let gnv_fit_text_body = truncate_text(gnv_fit_text_value, gnv_fit_text_w)
+    let gnv_fit_text_used = text.grapheme_count(gnv_fit_text_body)
+    let gnv_fit_text_pad = gnv_fit_text_w - gnv_fit_text_used
+    if gnv_fit_text_pad > 0 then
+      give gnv_fit_text_body + spaces(gnv_fit_text_pad)
+    end
+    give gnv_fit_text_body
+  end
+
+  to marker_text(gnv_marker_text_marker)
+    if not (is_text(gnv_marker_text_marker)) then
+      give "> "
+    end
+    let gnv_marker_text_clean = sanitize_line(gnv_marker_text_marker)
+    let gnv_marker_text_n = text.grapheme_count(gnv_marker_text_clean)
+    if gnv_marker_text_n == 0 then
+      give "> "
+    end
+    if gnv_marker_text_n > 8 then
+      give text.slice(gnv_marker_text_clean, 0, 8)
+    end
+    give gnv_marker_text_clean
+  end
+
+  to marker_blank(gnv_marker_blank_marker)
+    give spaces(text.grapheme_count(marker_text(gnv_marker_blank_marker)))
+  end
+
+  to tui_row(gnv_tui_row_index, gnv_tui_row_label, gnv_tui_row_selected, gnv_tui_row_width, gnv_tui_row_marker)
+    let gnv_tui_row_w = clamp_whole(gnv_tui_row_width, 0, 0, max_text_width_value())
+    if gnv_tui_row_w == 0 then
+      give ""
+    end
+    let gnv_tui_row_m = marker_text(gnv_tui_row_marker)
+    let gnv_tui_row_marker_count = text.grapheme_count(gnv_tui_row_m)
+    let gnv_tui_row_prefix = marker_blank(gnv_tui_row_m)
+    if is_number(gnv_tui_row_selected) then
+      if gnv_tui_row_selected == gnv_tui_row_index then
+        set gnv_tui_row_prefix to gnv_tui_row_m
+      end
+    end
+    if gnv_tui_row_w <= gnv_tui_row_marker_count then
+      give fit_text(gnv_tui_row_prefix, gnv_tui_row_w)
+    end
+    give gnv_tui_row_prefix + fit_text(gnv_tui_row_label, gnv_tui_row_w - gnv_tui_row_marker_count)
+  end
+
+  to item_label(gnv_item_label_item)
+    if is_record(gnv_item_label_item) then
+      if is_text(gnv_item_label_item.label) then
+        give truncate_text(gnv_item_label_item.label, max_label_value())
+      end
+      if is_text(gnv_item_label_item.title) then
+        give truncate_text(gnv_item_label_item.title, max_label_value())
+      end
+      give ""
+    end
+    if is_text(gnv_item_label_item) then
+      give truncate_text(gnv_item_label_item, max_label_value())
+    end
+    if is_number(gnv_item_label_item) then
+      give truncate_text(to_text(gnv_item_label_item), max_label_value())
+    end
+    if type_of(gnv_item_label_item) == "yes/no" then
+      give to_text(gnv_item_label_item)
+    end
+    give ""
+  end
+
+  to is_hex_color(gnv_is_hex_color_value)
+    if not (is_text(gnv_is_hex_color_value)) then
+      give no
+    end
+    if length of gnv_is_hex_color_value > 7 then
+      give no
+    end
+    if regex_is_match(gnv_is_hex_color_value, "^#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])$") then
+      give yes
+    end
+    give no
+  end
+
+  to color_or(gnv_color_or_value, gnv_color_or_fallback)
+    if is_hex_color(gnv_color_or_value) then
+      give gnv_color_or_value
+    end
+    if is_hex_color(gnv_color_or_fallback) then
+      give gnv_color_or_fallback
+    end
+    give "#101418"
+  end
+
+  to clamp_query_text(gnv_clamp_query_text_value)
+    if not (is_text(gnv_clamp_query_text_value)) then
+      give ""
+    end
+    let gnv_clamp_query_text_clean = sanitize_line(gnv_clamp_query_text_value)
+    give truncate_text(gnv_clamp_query_text_clean, max_query_len())
+  end
+
+  to is_boundary_char(gnv_is_boundary_char_ch)
+    if gnv_is_boundary_char_ch == " " then
+      give yes
+    end
+    if gnv_is_boundary_char_ch == "-" then
+      give yes
+    end
+    if gnv_is_boundary_char_ch == "_" then
+      give yes
+    end
+    if gnv_is_boundary_char_ch == "." then
+      give yes
+    end
+    if gnv_is_boundary_char_ch == "/" then
+      give yes
+    end
+    if gnv_is_boundary_char_ch == ":" then
+      give yes
+    end
+    if gnv_is_boundary_char_ch == "\\" then
+      give yes
+    end
+    give no
+  end
+
+  to fuzzy_score_with(gnv_fuzzy_score_with_query, gnv_fuzzy_score_with_target, gnv_fuzzy_score_with_case_sensitive)
+    let gnv_fuzzy_score_with_q = clamp_query_text(gnv_fuzzy_score_with_query)
+    let gnv_fuzzy_score_with_t = truncate_text(gnv_fuzzy_score_with_target, max_label_value())
+    let gnv_fuzzy_score_with_qn = text.grapheme_count(gnv_fuzzy_score_with_q)
+    let gnv_fuzzy_score_with_tn = text.grapheme_count(gnv_fuzzy_score_with_t)
+    if gnv_fuzzy_score_with_qn == 0 then
+      give {matched: yes, score: 0, positions: []}
+    end
+    if gnv_fuzzy_score_with_tn == 0 then
+      give {matched: no, score: -1, positions: []}
+    end
+    let gnv_fuzzy_score_with_q_norm = gnv_fuzzy_score_with_q
+    let gnv_fuzzy_score_with_t_norm = gnv_fuzzy_score_with_t
+    if gnv_fuzzy_score_with_case_sensitive != yes then
+      set gnv_fuzzy_score_with_q_norm to text.lowercase(gnv_fuzzy_score_with_q)
+      set gnv_fuzzy_score_with_t_norm to text.lowercase(gnv_fuzzy_score_with_t)
+    end
+    let gnv_fuzzy_score_with_qg = text.graphemes(gnv_fuzzy_score_with_q_norm)
+    let gnv_fuzzy_score_with_tg = text.graphemes(gnv_fuzzy_score_with_t_norm)
+    let gnv_fuzzy_score_with_qgn = length of gnv_fuzzy_score_with_qg
+    let gnv_fuzzy_score_with_tgn = length of gnv_fuzzy_score_with_tg
+    if gnv_fuzzy_score_with_qgn > gnv_fuzzy_score_with_tgn then
+      give {matched: no, score: -1, positions: []}
+    end
+    let gnv_fuzzy_score_with_positions = []
+    let gnv_fuzzy_score_with_qi = 0
+    let gnv_fuzzy_score_with_ti = 0
+    let gnv_fuzzy_score_with_failed = no
+    while gnv_fuzzy_score_with_qi < gnv_fuzzy_score_with_qgn and not gnv_fuzzy_score_with_failed
+      let gnv_fuzzy_score_with_found = no
+      while gnv_fuzzy_score_with_ti < gnv_fuzzy_score_with_tgn and not gnv_fuzzy_score_with_found
+        if gnv_fuzzy_score_with_tg[gnv_fuzzy_score_with_ti] == gnv_fuzzy_score_with_qg[gnv_fuzzy_score_with_qi] then
+          set gnv_fuzzy_score_with_positions to push(gnv_fuzzy_score_with_positions, gnv_fuzzy_score_with_ti)
+          set gnv_fuzzy_score_with_found to yes
+        end
+        set gnv_fuzzy_score_with_ti to gnv_fuzzy_score_with_ti + 1
+      end
+      if not gnv_fuzzy_score_with_found then
+        set gnv_fuzzy_score_with_failed to yes
+      else
+        set gnv_fuzzy_score_with_qi to gnv_fuzzy_score_with_qi + 1
+      end
+    end
+    if gnv_fuzzy_score_with_failed then
+      give {matched: no, score: -1, positions: []}
+    end
+    let gnv_fuzzy_score_with_score = 0
+    let gnv_fuzzy_score_with_prev = 0 - 2
+    let gnv_fuzzy_score_with_contiguous = yes
+    let gnv_fuzzy_score_with_pi = 0
+    while gnv_fuzzy_score_with_pi < length of gnv_fuzzy_score_with_positions
+      let gnv_fuzzy_score_with_pos = gnv_fuzzy_score_with_positions[gnv_fuzzy_score_with_pi]
+      set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score + 10
+      if gnv_fuzzy_score_with_pos == 0 then
+        set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score + 20
+      else
+        if is_boundary_char(gnv_fuzzy_score_with_tg[gnv_fuzzy_score_with_pos - 1]) then
+          set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score + 15
+        end
+      end
+      if gnv_fuzzy_score_with_pi > 0 then
+        if gnv_fuzzy_score_with_pos == gnv_fuzzy_score_with_prev + 1 then
+          set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score + 15
+        else
+          set gnv_fuzzy_score_with_contiguous to no
+          let gnv_fuzzy_score_with_gap = gnv_fuzzy_score_with_pos - gnv_fuzzy_score_with_prev - 1
+          set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score - gnv_fuzzy_score_with_gap
+          if gnv_fuzzy_score_with_gap > 8 then
+            set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score - 10
+          end
+        end
+      end
+      set gnv_fuzzy_score_with_prev to gnv_fuzzy_score_with_pos
+      set gnv_fuzzy_score_with_pi to gnv_fuzzy_score_with_pi + 1
+    end
+    if gnv_fuzzy_score_with_positions[0] == 0 and gnv_fuzzy_score_with_contiguous then
+      set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score + 30
+      if gnv_fuzzy_score_with_qgn == gnv_fuzzy_score_with_tgn then
+        set gnv_fuzzy_score_with_score to gnv_fuzzy_score_with_score + 50
+      end
+    end
+    if gnv_fuzzy_score_with_score < 0 then
+      set gnv_fuzzy_score_with_score to 0
+    end
+    give {matched: yes, score: gnv_fuzzy_score_with_score, positions: gnv_fuzzy_score_with_positions}
+  end
+
+  to fuzzy_score(gnv_fuzzy_score_query, gnv_fuzzy_score_target)
+    give fuzzy_score_with(gnv_fuzzy_score_query, gnv_fuzzy_score_target, no)
+  end
+
+  to fuzzy_match(gnv_fuzzy_match_query, gnv_fuzzy_match_target)
+    give fuzzy_score_with(gnv_fuzzy_match_query, gnv_fuzzy_match_target, no).matched
+  end
+
+  to stable_sort_entries(gnv_stable_sort_entries_entries)
+    let gnv_stable_sort_entries_sorted = []
+    if not (is_list(gnv_stable_sort_entries_entries)) then
+      give gnv_stable_sort_entries_sorted
+    end
+    let gnv_stable_sort_entries_decorated = []
+    let gnv_stable_sort_entries_i = 0
+    let gnv_stable_sort_entries_cap = max_filter_items_value()
+    let gnv_stable_sort_entries_n = length of gnv_stable_sort_entries_entries
+    while gnv_stable_sort_entries_i < gnv_stable_sort_entries_n and gnv_stable_sort_entries_i < gnv_stable_sort_entries_cap
+      let gnv_stable_sort_entries_entry = gnv_stable_sort_entries_entries[gnv_stable_sort_entries_i]
+      let gnv_stable_sort_entries_score = 0
+      if is_record(gnv_stable_sort_entries_entry) then
+        if is_number(gnv_stable_sort_entries_entry.score) then
+          if gnv_stable_sort_entries_entry.score == gnv_stable_sort_entries_entry.score then
+            set gnv_stable_sort_entries_score to clamp_whole(gnv_stable_sort_entries_entry.score, 0, 0 - max_items_value(), max_items_value())
+          end
+        end
+      end
+      let gnv_stable_sort_entries_key = (0 - gnv_stable_sort_entries_score) * (gnv_stable_sort_entries_cap + 1) + gnv_stable_sort_entries_i
+      set gnv_stable_sort_entries_decorated to push(gnv_stable_sort_entries_decorated, {sort_key: gnv_stable_sort_entries_key, entry: gnv_stable_sort_entries_entry})
+      set gnv_stable_sort_entries_i to gnv_stable_sort_entries_i + 1
+    end
+    let gnv_stable_sort_entries_native = sort(gnv_stable_sort_entries_decorated, "sort_key")
+    let gnv_stable_sort_entries_j = 0
+    while gnv_stable_sort_entries_j < length of gnv_stable_sort_entries_native
+      set gnv_stable_sort_entries_sorted to push(gnv_stable_sort_entries_sorted, gnv_stable_sort_entries_native[gnv_stable_sort_entries_j].entry)
+      set gnv_stable_sort_entries_j to gnv_stable_sort_entries_j + 1
+    end
+    give gnv_stable_sort_entries_sorted
+  end
+
+  to fuzzy_filter_with(gnv_fuzzy_filter_with_items, gnv_fuzzy_filter_with_query, gnv_fuzzy_filter_with_case_sensitive)
+    let gnv_fuzzy_filter_with_out = []
+    if not (is_list(gnv_fuzzy_filter_with_items)) then
+      give gnv_fuzzy_filter_with_out
+    end
+    let gnv_fuzzy_filter_with_cs = no
+    if gnv_fuzzy_filter_with_case_sensitive == yes then
+      set gnv_fuzzy_filter_with_cs to yes
+    end
+    let gnv_fuzzy_filter_with_q = clamp_query_text(gnv_fuzzy_filter_with_query)
+    let gnv_fuzzy_filter_with_i = 0
+    let gnv_fuzzy_filter_with_cap = max_filter_items_value()
+    let gnv_fuzzy_filter_with_n = length of gnv_fuzzy_filter_with_items
+    while gnv_fuzzy_filter_with_i < gnv_fuzzy_filter_with_n and gnv_fuzzy_filter_with_i < gnv_fuzzy_filter_with_cap
+      let gnv_fuzzy_filter_with_item = gnv_fuzzy_filter_with_items[gnv_fuzzy_filter_with_i]
+      let gnv_fuzzy_filter_with_label = truncate_text(item_label(gnv_fuzzy_filter_with_item), max_label_value())
+      let gnv_fuzzy_filter_with_scored = fuzzy_score_with(gnv_fuzzy_filter_with_q, gnv_fuzzy_filter_with_label, gnv_fuzzy_filter_with_cs)
+      if gnv_fuzzy_filter_with_scored.matched then
+        set gnv_fuzzy_filter_with_out to push(gnv_fuzzy_filter_with_out, {index: gnv_fuzzy_filter_with_i, item: gnv_fuzzy_filter_with_item, label: gnv_fuzzy_filter_with_label, score: gnv_fuzzy_filter_with_scored.score, positions: gnv_fuzzy_filter_with_scored.positions})
+      end
+      set gnv_fuzzy_filter_with_i to gnv_fuzzy_filter_with_i + 1
+    end
+    give stable_sort_entries(gnv_fuzzy_filter_with_out)
+  end
+
+  to fuzzy_filter(gnv_fuzzy_filter_items, gnv_fuzzy_filter_query)
+    give fuzzy_filter_with(gnv_fuzzy_filter_items, gnv_fuzzy_filter_query, no)
+  end
+
+  to clamp_palette(gnv_clamp_palette_state)
+    if not (is_record(gnv_clamp_palette_state)) then
+      give {query: "", selected: 0, height: 10, scroll_top: 0, case_sensitive: no}
+    end
+    let gnv_clamp_palette_query = clamp_query_text(gnv_clamp_palette_state.query)
+    let gnv_clamp_palette_height = clamp_whole(gnv_clamp_palette_state.height, 10, 0, max_height_value())
+    let gnv_clamp_palette_scroll_top = clamp_whole(gnv_clamp_palette_state.scroll_top, 0, 0, max_items_value())
+    let gnv_clamp_palette_selected = nothing
+    if is_number(gnv_clamp_palette_state.selected) then
+      if gnv_clamp_palette_state.selected == gnv_clamp_palette_state.selected then
+        set gnv_clamp_palette_selected to clamp_whole(gnv_clamp_palette_state.selected, 0, 0, max_items_value())
+      end
+    end
+    let gnv_clamp_palette_cs = no
+    if gnv_clamp_palette_state.case_sensitive == yes then
+      set gnv_clamp_palette_cs to yes
+    end
+    give {query: gnv_clamp_palette_query, selected: gnv_clamp_palette_selected, height: gnv_clamp_palette_height, scroll_top: gnv_clamp_palette_scroll_top, case_sensitive: gnv_clamp_palette_cs}
+  end
+
+  to new_palette(gnv_new_palette_height)
+    give clamp_palette({query: "", selected: 0, height: gnv_new_palette_height, scroll_top: 0, case_sensitive: no})
+  end
+
+  to palette_set_query(gnv_palette_set_query_state, gnv_palette_set_query_query)
+    let gnv_palette_set_query_pal_state = clamp_palette(gnv_palette_set_query_state)
+    let gnv_palette_set_query_pal_query = clamp_query_text(gnv_palette_set_query_query)
+    give {query: gnv_palette_set_query_pal_query, selected: 0, height: gnv_palette_set_query_pal_state.height, scroll_top: 0, case_sensitive: gnv_palette_set_query_pal_state.case_sensitive}
+  end
+
+  to palette_append_text(gnv_palette_append_text_state, gnv_palette_append_text_chunk)
+    let gnv_palette_append_text_s = clamp_palette(gnv_palette_append_text_state)
+    let gnv_palette_append_text_extra = clamp_query_text(gnv_palette_append_text_chunk)
+    give palette_set_query(gnv_palette_append_text_s, gnv_palette_append_text_s.query + gnv_palette_append_text_extra)
+  end
+
+  to palette_backspace(gnv_palette_backspace_state)
+    let gnv_palette_backspace_s = clamp_palette(gnv_palette_backspace_state)
+    let gnv_palette_backspace_clusters = text.graphemes(gnv_palette_backspace_s.query)
+    let gnv_palette_backspace_n = length of gnv_palette_backspace_clusters
+    if gnv_palette_backspace_n == 0 then
+      give palette_set_query(gnv_palette_backspace_s, "")
+    end
+    give palette_set_query(gnv_palette_backspace_s, join(take(gnv_palette_backspace_clusters, gnv_palette_backspace_n - 1), ""))
+  end
+
+  to palette_clear(gnv_palette_clear_state)
+    give palette_set_query(gnv_palette_clear_state, "")
+  end
+
+  to palette_with_case(gnv_palette_with_case_state, gnv_palette_with_case_case_sensitive)
+    let gnv_palette_with_case_s = clamp_palette(gnv_palette_with_case_state)
+    let gnv_palette_with_case_cs = no
+    if gnv_palette_with_case_case_sensitive == yes then
+      set gnv_palette_with_case_cs to yes
+    end
+    give {query: gnv_palette_with_case_s.query, selected: 0, height: gnv_palette_with_case_s.height, scroll_top: 0, case_sensitive: gnv_palette_with_case_cs}
+  end
+
+  to palette_view(gnv_palette_view_items, gnv_palette_view_state)
+    let gnv_palette_view_s = clamp_palette(gnv_palette_view_state)
+    let gnv_palette_view_results = fuzzy_filter_with(gnv_palette_view_items, gnv_palette_view_s.query, gnv_palette_view_s.case_sensitive)
+    let gnv_palette_view_count = length of gnv_palette_view_results
+    let gnv_palette_view_selected = nothing
+    if gnv_palette_view_count > 0 then
+      let gnv_palette_view_sel = 0
+      if is_number(gnv_palette_view_s.selected) then
+        set gnv_palette_view_sel to floor(gnv_palette_view_s.selected)
+      end
+      if gnv_palette_view_sel < 0 then
+        set gnv_palette_view_sel to 0
+      end
+      if gnv_palette_view_sel >= gnv_palette_view_count then
+        set gnv_palette_view_sel to gnv_palette_view_count - 1
+      end
+      set gnv_palette_view_selected to gnv_palette_view_sel
+    end
+    let gnv_palette_view_scroll_top = gnv_palette_view_s.scroll_top
+    if gnv_palette_view_s.height <= 0 or gnv_palette_view_count <= 0 then
+      set gnv_palette_view_scroll_top to 0
+    else
+      if is_number(gnv_palette_view_selected) then
+        if gnv_palette_view_selected < gnv_palette_view_scroll_top then
+          set gnv_palette_view_scroll_top to gnv_palette_view_selected
+        end
+        if gnv_palette_view_selected >= gnv_palette_view_scroll_top + gnv_palette_view_s.height then
+          set gnv_palette_view_scroll_top to gnv_palette_view_selected - gnv_palette_view_s.height + 1
+        end
+      end
+      let gnv_palette_view_limit = gnv_palette_view_count - gnv_palette_view_s.height
+      if gnv_palette_view_limit < 0 then
+        set gnv_palette_view_limit to 0
+      end
+      if gnv_palette_view_scroll_top > gnv_palette_view_limit then
+        set gnv_palette_view_scroll_top to gnv_palette_view_limit
+      end
+      if gnv_palette_view_scroll_top < 0 then
+        set gnv_palette_view_scroll_top to 0
+      end
+      if is_number(gnv_palette_view_selected) then
+        if gnv_palette_view_selected < gnv_palette_view_scroll_top then
+          set gnv_palette_view_scroll_top to gnv_palette_view_selected
+        end
+      end
+    end
+    let gnv_palette_view_active = nothing
+    if is_number(gnv_palette_view_selected) then
+      set gnv_palette_view_active to gnv_palette_view_results[gnv_palette_view_selected]
+    end
+    give {results: gnv_palette_view_results, count: gnv_palette_view_count, selected: gnv_palette_view_selected, active: gnv_palette_view_active, scroll_top: gnv_palette_view_scroll_top, height: gnv_palette_view_s.height, query: gnv_palette_view_s.query, case_sensitive: gnv_palette_view_s.case_sensitive}
+  end
+
+  to palette_sync_state(gnv_palette_sync_state_state, gnv_palette_sync_state_view)
+    let gnv_palette_sync_state_s = clamp_palette(gnv_palette_sync_state_state)
+    give {query: gnv_palette_sync_state_s.query, selected: gnv_palette_sync_state_view.selected, height: gnv_palette_sync_state_s.height, scroll_top: gnv_palette_sync_state_view.scroll_top, case_sensitive: gnv_palette_sync_state_s.case_sensitive}
+  end
+
+  to palette_move(gnv_palette_move_items, gnv_palette_move_state, gnv_palette_move_delta)
+    let gnv_palette_move_s = clamp_palette(gnv_palette_move_state)
+    let gnv_palette_move_view = palette_view(gnv_palette_move_items, gnv_palette_move_s)
+    if gnv_palette_move_view.count == 0 then
+      give {query: gnv_palette_move_s.query, selected: nothing, height: gnv_palette_move_s.height, scroll_top: 0, case_sensitive: gnv_palette_move_s.case_sensitive}
+    end
+    let gnv_palette_move_base = 0
+    if is_number(gnv_palette_move_view.selected) then
+      set gnv_palette_move_base to gnv_palette_move_view.selected
+    end
+    let gnv_palette_move_step = clamp_whole(gnv_palette_move_delta, 0, 0 - max_items_value(), max_items_value())
+    let gnv_palette_move_target = gnv_palette_move_base + gnv_palette_move_step
+    if gnv_palette_move_target < 0 then
+      set gnv_palette_move_target to 0
+    end
+    if gnv_palette_move_target >= gnv_palette_move_view.count then
+      set gnv_palette_move_target to gnv_palette_move_view.count - 1
+    end
+    let gnv_palette_move_next = {query: gnv_palette_move_s.query, selected: gnv_palette_move_target, height: gnv_palette_move_s.height, scroll_top: gnv_palette_move_view.scroll_top, case_sensitive: gnv_palette_move_s.case_sensitive}
+    let gnv_palette_move_next_view = palette_view(gnv_palette_move_items, gnv_palette_move_next)
+    give palette_sync_state(gnv_palette_move_next, gnv_palette_move_next_view)
+  end
+
+  to palette_page(gnv_palette_page_items, gnv_palette_page_state, gnv_palette_page_direction)
+    let gnv_palette_page_s = clamp_palette(gnv_palette_page_state)
+    let gnv_palette_page_dir = clamp_whole(gnv_palette_page_direction, 0, 0 - 1, 1)
+    let gnv_palette_page_step = 0
+    if gnv_palette_page_dir > 0 then
+      set gnv_palette_page_step to gnv_palette_page_s.height
+    end
+    if gnv_palette_page_dir < 0 then
+      set gnv_palette_page_step to 0 - gnv_palette_page_s.height
+    end
+    give palette_move(gnv_palette_page_items, gnv_palette_page_s, gnv_palette_page_step)
+  end
+
+  to palette_select(gnv_palette_select_items, gnv_palette_select_state, gnv_palette_select_index)
+    let gnv_palette_select_s = clamp_palette(gnv_palette_select_state)
+    let gnv_palette_select_view = palette_view(gnv_palette_select_items, gnv_palette_select_s)
+    if gnv_palette_select_view.count == 0 then
+      give {query: gnv_palette_select_s.query, selected: nothing, height: gnv_palette_select_s.height, scroll_top: 0, case_sensitive: gnv_palette_select_s.case_sensitive}
+    end
+    if not (is_number(gnv_palette_select_index)) then
+      give {query: gnv_palette_select_s.query, selected: nothing, height: gnv_palette_select_s.height, scroll_top: 0, case_sensitive: gnv_palette_select_s.case_sensitive}
+    end
+    if gnv_palette_select_index != gnv_palette_select_index then
+      give {query: gnv_palette_select_s.query, selected: nothing, height: gnv_palette_select_s.height, scroll_top: 0, case_sensitive: gnv_palette_select_s.case_sensitive}
+    end
+    let gnv_palette_select_target = clamp_whole(gnv_palette_select_index, 0, 0, gnv_palette_select_view.count - 1)
+    let gnv_palette_select_next = {query: gnv_palette_select_s.query, selected: gnv_palette_select_target, height: gnv_palette_select_s.height, scroll_top: gnv_palette_select_view.scroll_top, case_sensitive: gnv_palette_select_s.case_sensitive}
+    give palette_sync_state(gnv_palette_select_next, palette_view(gnv_palette_select_items, gnv_palette_select_next))
+  end
+
+  to palette_selected(gnv_palette_selected_items, gnv_palette_selected_state)
+    let gnv_palette_selected_s = clamp_palette(gnv_palette_selected_state)
+    let gnv_palette_selected_view = palette_view(gnv_palette_selected_items, gnv_palette_selected_s)
+    if gnv_palette_selected_view.active is nothing then
+      give {found: no, index: nothing, position: nothing, item: nothing, result: nothing, state: palette_sync_state(gnv_palette_selected_s, gnv_palette_selected_view)}
+    end
+    give {found: yes, index: gnv_palette_selected_view.active.index, position: gnv_palette_selected_view.selected, item: gnv_palette_selected_view.active.item, result: gnv_palette_selected_view.active, state: palette_sync_state(gnv_palette_selected_s, gnv_palette_selected_view)}
+  end
+
+  to palette_confirm(gnv_palette_confirm_items, gnv_palette_confirm_state)
+    give palette_selected(gnv_palette_confirm_items, gnv_palette_confirm_state)
+  end
+
+  to palette_query_row(gnv_palette_query_row_state, gnv_palette_query_row_width)
+    let gnv_palette_query_row_w = clamp_whole(gnv_palette_query_row_width, 0, 0, max_text_width_value())
+    if gnv_palette_query_row_w == 0 then
+      give ""
+    end
+    let gnv_palette_query_row_s = clamp_palette(gnv_palette_query_row_state)
+    let gnv_palette_query_row_prefix = "> "
+    if gnv_palette_query_row_w <= 2 then
+      give fit_text(gnv_palette_query_row_prefix, gnv_palette_query_row_w)
+    end
+    give gnv_palette_query_row_prefix + fit_text(gnv_palette_query_row_s.query, gnv_palette_query_row_w - 2)
+  end
+
+  to palette_tui_rows(gnv_palette_tui_rows_items, gnv_palette_tui_rows_state, gnv_palette_tui_rows_width, gnv_palette_tui_rows_marker)
+    let gnv_palette_tui_rows_s = clamp_palette(gnv_palette_tui_rows_state)
+    let gnv_palette_tui_rows_view = palette_view(gnv_palette_tui_rows_items, gnv_palette_tui_rows_s)
+    let gnv_palette_tui_rows_w = clamp_whole(gnv_palette_tui_rows_width, 0, 0, max_text_width_value())
+    let gnv_palette_tui_rows_rows = []
+    let gnv_palette_tui_rows_offset = 0
+    while gnv_palette_tui_rows_offset < gnv_palette_tui_rows_s.height
+      let gnv_palette_tui_rows_pos = gnv_palette_tui_rows_view.scroll_top + gnv_palette_tui_rows_offset
+      if gnv_palette_tui_rows_pos < gnv_palette_tui_rows_view.count then
+        let gnv_palette_tui_rows_entry = gnv_palette_tui_rows_view.results[gnv_palette_tui_rows_pos]
+        set gnv_palette_tui_rows_rows to push(gnv_palette_tui_rows_rows, tui_row(gnv_palette_tui_rows_pos, gnv_palette_tui_rows_entry.label, gnv_palette_tui_rows_view.selected, gnv_palette_tui_rows_w, gnv_palette_tui_rows_marker))
+      else
+        set gnv_palette_tui_rows_rows to push(gnv_palette_tui_rows_rows, fit_text("", gnv_palette_tui_rows_w))
+      end
+      set gnv_palette_tui_rows_offset to gnv_palette_tui_rows_offset + 1
+    end
+    give gnv_palette_tui_rows_rows
+  end
+
+  to palette_tui_rows_default(gnv_palette_tui_rows_default_items, gnv_palette_tui_rows_default_state, gnv_palette_tui_rows_default_width)
+    give palette_tui_rows(gnv_palette_tui_rows_default_items, gnv_palette_tui_rows_default_state, gnv_palette_tui_rows_default_width, "> ")
+  end
+
+  to render_tui_palette(gnv_render_tui_palette_items, gnv_render_tui_palette_state, gnv_render_tui_palette_width)
+    let gnv_render_tui_palette_s = clamp_palette(gnv_render_tui_palette_state)
+    let gnv_render_tui_palette_prompt = palette_query_row(gnv_render_tui_palette_s, gnv_render_tui_palette_width)
+    let gnv_render_tui_palette_rows = palette_tui_rows(gnv_render_tui_palette_items, gnv_render_tui_palette_s, gnv_render_tui_palette_width, "> ")
+    if length of gnv_render_tui_palette_rows == 0 then
+      give gnv_render_tui_palette_prompt
+    end
+    give gnv_render_tui_palette_prompt + "\n" + join(gnv_render_tui_palette_rows, "\n")
+  end
+
+  to sanitize_layout(gnv_sanitize_layout_layout)
+    let gnv_sanitize_layout_source = {}
+    if is_record(gnv_sanitize_layout_layout) then
+      set gnv_sanitize_layout_source to gnv_sanitize_layout_layout
+    end
+    let gnv_sanitize_layout_x = clamp_whole(gnv_sanitize_layout_source.x, 0, 0 - max_coord_value(), max_coord_value())
+    let gnv_sanitize_layout_y = clamp_whole(gnv_sanitize_layout_source.y, 0, 0 - max_coord_value(), max_coord_value())
+    let gnv_sanitize_layout_width = clamp_whole(gnv_sanitize_layout_source.width, 320, 0, max_frame_width_value())
+    let gnv_sanitize_layout_max_rows = clamp_whole(gnv_sanitize_layout_source.height, 0, 0, max_height_value())
+    let gnv_sanitize_layout_padding = clamp_whole(gnv_sanitize_layout_source.padding, 1, 0, 64)
+    let gnv_sanitize_layout_gap = clamp_whole(gnv_sanitize_layout_source.gap, 0, 0, 64)
+    let gnv_sanitize_layout_row_height = clamp_whole(gnv_sanitize_layout_source.row_height, 1, 1, 100000)
+    let gnv_sanitize_layout_marker = marker_text(gnv_sanitize_layout_source.marker)
+    let gnv_sanitize_layout_bg = color_or(gnv_sanitize_layout_source.background, "#101418")
+    let gnv_sanitize_layout_row_bg = color_or(gnv_sanitize_layout_source.row_background, "#101418")
+    let gnv_sanitize_layout_alt_bg = color_or(gnv_sanitize_layout_source.alternate_background, "#161c22")
+    let gnv_sanitize_layout_selected_bg = color_or(gnv_sanitize_layout_source.selected_background, "#2b6cb0")
+    let gnv_sanitize_layout_query_bg = color_or(gnv_sanitize_layout_source.query_background, "#0b0f14")
+    let gnv_sanitize_layout_fg = color_or(gnv_sanitize_layout_source.text_color, "#e6edf3")
+    let gnv_sanitize_layout_selected_fg = color_or(gnv_sanitize_layout_source.selected_text_color, "#ffffff")
+    let gnv_sanitize_layout_prompt_color = color_or(gnv_sanitize_layout_source.prompt_color, "#9fb3c8")
+    let gnv_sanitize_layout_track = color_or(gnv_sanitize_layout_source.scrollbar_track_color, "#222a33")
+    let gnv_sanitize_layout_thumb = color_or(gnv_sanitize_layout_source.scrollbar_thumb_color, "#4a5568")
+    give {x: gnv_sanitize_layout_x, y: gnv_sanitize_layout_y, width: gnv_sanitize_layout_width, max_rows: gnv_sanitize_layout_max_rows, padding: gnv_sanitize_layout_padding, gap: gnv_sanitize_layout_gap, row_height: gnv_sanitize_layout_row_height, marker: gnv_sanitize_layout_marker, bg: gnv_sanitize_layout_bg, row_bg: gnv_sanitize_layout_row_bg, alt_bg: gnv_sanitize_layout_alt_bg, selected_bg: gnv_sanitize_layout_selected_bg, query_bg: gnv_sanitize_layout_query_bg, fg: gnv_sanitize_layout_fg, selected_fg: gnv_sanitize_layout_selected_fg, prompt_color: gnv_sanitize_layout_prompt_color, track: gnv_sanitize_layout_track, thumb: gnv_sanitize_layout_thumb}
+  end
+
+  to build_palette_frame(gnv_build_palette_frame_target, gnv_build_palette_frame_items, gnv_build_palette_frame_state, gnv_build_palette_frame_layout)
+    let gnv_build_palette_frame_s = clamp_palette(gnv_build_palette_frame_state)
+    let gnv_build_palette_frame_lay = sanitize_layout(gnv_build_palette_frame_layout)
+    let gnv_build_palette_frame_view = palette_view(gnv_build_palette_frame_items, gnv_build_palette_frame_s)
+    let gnv_build_palette_frame_frame_w = clamp_extent(gnv_build_palette_frame_lay.x, gnv_build_palette_frame_lay.width)
+    let gnv_build_palette_frame_frame_h = clamp_extent(gnv_build_palette_frame_lay.y, capped_product(gnv_build_palette_frame_s.height + 1, gnv_build_palette_frame_lay.row_height, max_coord_value()))
+    let gnv_build_palette_frame_commands = []
+    if gnv_build_palette_frame_frame_w <= 0 or gnv_build_palette_frame_frame_h <= 0 then
+      give {target: gnv_build_palette_frame_target, width: gnv_build_palette_frame_frame_w, height: gnv_build_palette_frame_frame_h, total: gnv_build_palette_frame_view.count, visible_count: 0, selected: gnv_build_palette_frame_view.selected, scroll_top: gnv_build_palette_frame_view.scroll_top, query: gnv_build_palette_frame_view.query, commands: gnv_build_palette_frame_commands}
+    end
+    let gnv_build_palette_frame_row_h = clamp_extent(gnv_build_palette_frame_lay.y, gnv_build_palette_frame_lay.row_height)
+    set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "fill_rect", x: gnv_build_palette_frame_lay.x, y: gnv_build_palette_frame_lay.y, width: gnv_build_palette_frame_frame_w, height: gnv_build_palette_frame_frame_h, color: gnv_build_palette_frame_lay.bg})
+    set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "push_clip", x: gnv_build_palette_frame_lay.x, y: gnv_build_palette_frame_lay.y, width: gnv_build_palette_frame_frame_w, height: gnv_build_palette_frame_frame_h})
+    if gnv_build_palette_frame_row_h > 0 then
+      set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "fill_rect", x: gnv_build_palette_frame_lay.x, y: gnv_build_palette_frame_lay.y, width: gnv_build_palette_frame_frame_w, height: gnv_build_palette_frame_row_h, color: gnv_build_palette_frame_lay.query_bg})
+    end
+    let gnv_build_palette_frame_inner_w = gnv_build_palette_frame_frame_w - gnv_build_palette_frame_lay.padding * 2
+    if gnv_build_palette_frame_inner_w < 0 then
+      set gnv_build_palette_frame_inner_w to 0
+    end
+    let gnv_build_palette_frame_text_x = gnv_build_palette_frame_lay.x + gnv_build_palette_frame_lay.padding
+    if gnv_build_palette_frame_text_x > max_coord_value() then
+      set gnv_build_palette_frame_text_x to max_coord_value()
+    end
+    if gnv_build_palette_frame_text_x < 0 - max_coord_value() then
+      set gnv_build_palette_frame_text_x to 0 - max_coord_value()
+    end
+    set gnv_build_palette_frame_inner_w to clamp_extent(gnv_build_palette_frame_text_x, gnv_build_palette_frame_inner_w)
+    if gnv_build_palette_frame_inner_w > 0 and gnv_build_palette_frame_row_h > 0 then
+      let gnv_build_palette_frame_qrow = palette_query_row(gnv_build_palette_frame_s, gnv_build_palette_frame_inner_w)
+      set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "draw_text", x: gnv_build_palette_frame_text_x, y: gnv_build_palette_frame_lay.y, width: gnv_build_palette_frame_inner_w, height: gnv_build_palette_frame_row_h, text: gnv_build_palette_frame_qrow, color: gnv_build_palette_frame_lay.prompt_color})
+    end
+    let gnv_build_palette_frame_offset = 0
+    let gnv_build_palette_frame_rendered = 0
+    while gnv_build_palette_frame_offset < gnv_build_palette_frame_s.height
+      let gnv_build_palette_frame_pos = gnv_build_palette_frame_view.scroll_top + gnv_build_palette_frame_offset
+      if gnv_build_palette_frame_pos < gnv_build_palette_frame_view.count then
+        let gnv_build_palette_frame_py = gnv_build_palette_frame_lay.y + capped_product(gnv_build_palette_frame_offset + 1, gnv_build_palette_frame_lay.row_height, max_coord_value())
+        if gnv_build_palette_frame_py > max_coord_value() then
+          set gnv_build_palette_frame_py to max_coord_value()
+        end
+        if gnv_build_palette_frame_py < 0 - max_coord_value() then
+          set gnv_build_palette_frame_py to 0 - max_coord_value()
+        end
+        let gnv_build_palette_frame_rh = clamp_extent(gnv_build_palette_frame_py, gnv_build_palette_frame_lay.row_height)
+        if gnv_build_palette_frame_rh > 0 then
+          let gnv_build_palette_frame_entry = gnv_build_palette_frame_view.results[gnv_build_palette_frame_pos]
+          let gnv_build_palette_frame_row_bg = gnv_build_palette_frame_lay.row_bg
+          if gnv_build_palette_frame_pos % 2 != 0 then
+            set gnv_build_palette_frame_row_bg to gnv_build_palette_frame_lay.alt_bg
+          end
+          let gnv_build_palette_frame_text_color = gnv_build_palette_frame_lay.fg
+          let gnv_build_palette_frame_is_selected = no
+          if is_number(gnv_build_palette_frame_view.selected) then
+            if gnv_build_palette_frame_view.selected == gnv_build_palette_frame_pos then
+              set gnv_build_palette_frame_is_selected to yes
+            end
+          end
+          if gnv_build_palette_frame_is_selected then
+            set gnv_build_palette_frame_row_bg to gnv_build_palette_frame_lay.selected_bg
+            set gnv_build_palette_frame_text_color to gnv_build_palette_frame_lay.selected_fg
+          end
+          set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "fill_rect", x: gnv_build_palette_frame_lay.x, y: gnv_build_palette_frame_py, width: gnv_build_palette_frame_frame_w, height: gnv_build_palette_frame_rh, color: gnv_build_palette_frame_row_bg})
+          let gnv_build_palette_frame_row_text_x = gnv_build_palette_frame_text_x
+          let gnv_build_palette_frame_row_inner_w = clamp_extent(gnv_build_palette_frame_row_text_x, gnv_build_palette_frame_inner_w)
+          if gnv_build_palette_frame_row_inner_w > 0 then
+            let gnv_build_palette_frame_line = tui_row(gnv_build_palette_frame_pos, gnv_build_palette_frame_entry.label, gnv_build_palette_frame_view.selected, gnv_build_palette_frame_row_inner_w, gnv_build_palette_frame_lay.marker)
+            if text.grapheme_count(gnv_build_palette_frame_line) > 0 then
+              set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "draw_text", x: gnv_build_palette_frame_row_text_x, y: gnv_build_palette_frame_py, width: gnv_build_palette_frame_row_inner_w, height: gnv_build_palette_frame_rh, text: gnv_build_palette_frame_line, color: gnv_build_palette_frame_text_color})
+            end
+          end
+          set gnv_build_palette_frame_rendered to gnv_build_palette_frame_rendered + 1
+        end
+      end
+      set gnv_build_palette_frame_offset to gnv_build_palette_frame_offset + 1
+    end
+    set gnv_build_palette_frame_commands to push(gnv_build_palette_frame_commands, {op: "pop_clip"})
+    give {target: gnv_build_palette_frame_target, width: gnv_build_palette_frame_frame_w, height: gnv_build_palette_frame_frame_h, total: gnv_build_palette_frame_view.count, visible_count: gnv_build_palette_frame_rendered, selected: gnv_build_palette_frame_view.selected, scroll_top: gnv_build_palette_frame_view.scroll_top, query: gnv_build_palette_frame_view.query, commands: gnv_build_palette_frame_commands}
+  end
+
+  to render_rbos_fb_palette(gnv_render_rbos_fb_palette_items, gnv_render_rbos_fb_palette_state, gnv_render_rbos_fb_palette_layout)
+    give build_palette_frame("rbos-fb", gnv_render_rbos_fb_palette_items, gnv_render_rbos_fb_palette_state, gnv_render_rbos_fb_palette_layout)
+  end
+
+  to render_wasm_palette(gnv_render_wasm_palette_items, gnv_render_wasm_palette_state, gnv_render_wasm_palette_layout)
+    give build_palette_frame("wasm", gnv_render_wasm_palette_items, gnv_render_wasm_palette_state, gnv_render_wasm_palette_layout)
+  end
+
+  to palette_fb_frame(gnv_palette_fb_frame_items, gnv_palette_fb_frame_state, gnv_palette_fb_frame_layout)
+    give render_rbos_fb_palette(gnv_palette_fb_frame_items, gnv_palette_fb_frame_state, gnv_palette_fb_frame_layout)
+  end
+
+  to menu_nodes(gnv_menu_nodes_nodes)
+    if is_list(gnv_menu_nodes_nodes) then
+      give gnv_menu_nodes_nodes
+    end
+    give []
+  end
+
+  to menu_node(gnv_menu_node_node)
+    if not (is_record(gnv_menu_node_node)) then
+      give {label: truncate_text(sanitize_line(gnv_menu_node_node), max_label_value()), enabled: yes, separator: no, children: [], id: nothing}
+    end
+    let gnv_menu_node_label = truncate_text(sanitize_line(item_label(gnv_menu_node_node)), max_label_value())
+    let gnv_menu_node_enabled = yes
+    if gnv_menu_node_node.enabled == no then
+      set gnv_menu_node_enabled to no
+    end
+    let gnv_menu_node_separator = no
+    if gnv_menu_node_node.separator == yes then
+      set gnv_menu_node_separator to yes
+    end
+    let gnv_menu_node_children = []
+    if is_list(gnv_menu_node_node.children) then
+      set gnv_menu_node_children to gnv_menu_node_node.children
+    end
+    let gnv_menu_node_id = nothing
+    if not (gnv_menu_node_node.id is nothing) then
+      set gnv_menu_node_id to gnv_menu_node_node.id
+    end
+    give {label: gnv_menu_node_label, enabled: gnv_menu_node_enabled, separator: gnv_menu_node_separator, children: gnv_menu_node_children, id: gnv_menu_node_id}
+  end
+
+  to menu_node_selectable(gnv_menu_node_selectable_node)
+    let gnv_menu_node_selectable_norm = menu_node(gnv_menu_node_selectable_node)
+    if gnv_menu_node_selectable_norm.separator then
+      give no
+    end
+    if not gnv_menu_node_selectable_norm.enabled then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_menu_state(gnv_clamp_menu_state_state)
+    if not (is_record(gnv_clamp_menu_state_state)) then
+      give {open: yes, path: [], cursor: 0}
+    end
+    let gnv_clamp_menu_state_open = flag_or(gnv_clamp_menu_state_state.open, yes)
+    let gnv_clamp_menu_state_path = []
+    if is_list(gnv_clamp_menu_state_state.path) then
+      let gnv_clamp_menu_state_i = 0
+      let gnv_clamp_menu_state_n = length of gnv_clamp_menu_state_state.path
+      while gnv_clamp_menu_state_i < gnv_clamp_menu_state_n and length of gnv_clamp_menu_state_path < max_menu_depth() and gnv_clamp_menu_state_i < max_menu_rows_value()
+        let gnv_clamp_menu_state_raw = gnv_clamp_menu_state_state.path[gnv_clamp_menu_state_i]
+        if is_number(gnv_clamp_menu_state_raw) then
+          if gnv_clamp_menu_state_raw == gnv_clamp_menu_state_raw then
+            let gnv_clamp_menu_state_idx = floor(gnv_clamp_menu_state_raw)
+            if gnv_clamp_menu_state_idx >= 0 and gnv_clamp_menu_state_idx <= max_items_value() then
+              set gnv_clamp_menu_state_path to push(gnv_clamp_menu_state_path, gnv_clamp_menu_state_idx)
+            end
+          end
+        end
+        set gnv_clamp_menu_state_i to gnv_clamp_menu_state_i + 1
+      end
+    end
+    let gnv_clamp_menu_state_cursor = clamp_whole(gnv_clamp_menu_state_state.cursor, 0, 0, max_items_value())
+    give {open: gnv_clamp_menu_state_open, path: gnv_clamp_menu_state_path, cursor: gnv_clamp_menu_state_cursor}
+  end
+
+  to first_selectable_index(gnv_first_selectable_index_level)
+    let gnv_first_selectable_index_i = 0
+    let gnv_first_selectable_index_n = length of gnv_first_selectable_index_level
+    let gnv_first_selectable_index_cap = max_menu_rows_value()
+    while gnv_first_selectable_index_i < gnv_first_selectable_index_n and gnv_first_selectable_index_i < gnv_first_selectable_index_cap
+      if menu_node_selectable(gnv_first_selectable_index_level[gnv_first_selectable_index_i]) then
+        give gnv_first_selectable_index_i
+      end
+      set gnv_first_selectable_index_i to gnv_first_selectable_index_i + 1
+    end
+    give nothing
+  end
+
+  to new_menu(gnv_new_menu_nodes)
+    let gnv_new_menu_level = menu_nodes(gnv_new_menu_nodes)
+    let gnv_new_menu_first = first_selectable_index(gnv_new_menu_level)
+    let gnv_new_menu_cursor = 0
+    if is_number(gnv_new_menu_first) then
+      set gnv_new_menu_cursor to gnv_new_menu_first
+    end
+    give {open: yes, path: [], cursor: gnv_new_menu_cursor}
+  end
+
+  to menu_open(gnv_menu_open_state)
+    let gnv_menu_open_s = clamp_menu_state(gnv_menu_open_state)
+    give {open: yes, path: gnv_menu_open_s.path, cursor: gnv_menu_open_s.cursor}
+  end
+
+  to menu_close(gnv_menu_close_state)
+    let gnv_menu_close_s = clamp_menu_state(gnv_menu_close_state)
+    give {open: no, path: gnv_menu_close_s.path, cursor: gnv_menu_close_s.cursor}
+  end
+
+  to nearest_selectable_index(gnv_nearest_selectable_index_level, gnv_nearest_selectable_index_target, gnv_nearest_selectable_index_direction)
+    let gnv_nearest_selectable_index_n = length of gnv_nearest_selectable_index_level
+    let gnv_nearest_selectable_index_cap = max_menu_rows_value()
+    if gnv_nearest_selectable_index_n > gnv_nearest_selectable_index_cap then
+      set gnv_nearest_selectable_index_n to gnv_nearest_selectable_index_cap
+    end
+    if gnv_nearest_selectable_index_n == 0 then
+      give nothing
+    end
+    let gnv_nearest_selectable_index_t = clamp_whole(gnv_nearest_selectable_index_target, 0, 0, gnv_nearest_selectable_index_n - 1)
+    let gnv_nearest_selectable_index_i = 0
+    if gnv_nearest_selectable_index_direction >= 0 then
+      set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_t
+      while gnv_nearest_selectable_index_i < gnv_nearest_selectable_index_n
+        if menu_node_selectable(gnv_nearest_selectable_index_level[gnv_nearest_selectable_index_i]) then
+          give gnv_nearest_selectable_index_i
+        end
+        set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_i + 1
+      end
+      set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_t - 1
+      while gnv_nearest_selectable_index_i >= 0
+        if menu_node_selectable(gnv_nearest_selectable_index_level[gnv_nearest_selectable_index_i]) then
+          give gnv_nearest_selectable_index_i
+        end
+        set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_i - 1
+      end
+    else
+      set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_t
+      while gnv_nearest_selectable_index_i >= 0
+        if menu_node_selectable(gnv_nearest_selectable_index_level[gnv_nearest_selectable_index_i]) then
+          give gnv_nearest_selectable_index_i
+        end
+        set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_i - 1
+      end
+      set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_t + 1
+      while gnv_nearest_selectable_index_i < gnv_nearest_selectable_index_n
+        if menu_node_selectable(gnv_nearest_selectable_index_level[gnv_nearest_selectable_index_i]) then
+          give gnv_nearest_selectable_index_i
+        end
+        set gnv_nearest_selectable_index_i to gnv_nearest_selectable_index_i + 1
+      end
+    end
+    give nothing
+  end
+
+  to menu_current(gnv_menu_current_nodes, gnv_menu_current_state)
+    let gnv_menu_current_s = clamp_menu_state(gnv_menu_current_state)
+    let gnv_menu_current_level = menu_nodes(gnv_menu_current_nodes)
+    let gnv_menu_current_ancestors = []
+    let gnv_menu_current_valid_path = []
+    let gnv_menu_current_walked = yes
+    let gnv_menu_current_i = 0
+    while gnv_menu_current_i < length of gnv_menu_current_s.path and gnv_menu_current_walked
+      let gnv_menu_current_idx = gnv_menu_current_s.path[gnv_menu_current_i]
+      if gnv_menu_current_idx >= 0 and gnv_menu_current_idx < length of gnv_menu_current_level then
+        let gnv_menu_current_raw = gnv_menu_current_level[gnv_menu_current_idx]
+        let gnv_menu_current_norm = menu_node(gnv_menu_current_raw)
+        let gnv_menu_current_kids = gnv_menu_current_norm.children
+        if length of gnv_menu_current_kids > 0 then
+          set gnv_menu_current_ancestors to push(gnv_menu_current_ancestors, {index: gnv_menu_current_idx, label: gnv_menu_current_norm.label, node: gnv_menu_current_norm, raw: gnv_menu_current_raw})
+          set gnv_menu_current_valid_path to push(gnv_menu_current_valid_path, gnv_menu_current_idx)
+          set gnv_menu_current_level to gnv_menu_current_kids
+        else
+          set gnv_menu_current_walked to no
+        end
+      else
+        set gnv_menu_current_walked to no
+      end
+      set gnv_menu_current_i to gnv_menu_current_i + 1
+    end
+    let gnv_menu_current_cursor = 0
+    let gnv_menu_current_selected_index = nothing
+    if length of gnv_menu_current_level > 0 then
+      let gnv_menu_current_target = nearest_selectable_index(gnv_menu_current_level, gnv_menu_current_s.cursor, 1)
+      if is_number(gnv_menu_current_target) then
+        set gnv_menu_current_selected_index to gnv_menu_current_target
+        set gnv_menu_current_cursor to gnv_menu_current_target
+      end
+    end
+    let gnv_menu_current_selected = nothing
+    if is_number(gnv_menu_current_selected_index) then
+      set gnv_menu_current_selected to menu_node(gnv_menu_current_level[gnv_menu_current_selected_index])
+    end
+    let gnv_menu_current_norm_state = {open: gnv_menu_current_s.open, path: gnv_menu_current_valid_path, cursor: gnv_menu_current_cursor}
+    give {level: gnv_menu_current_level, nodes: gnv_menu_current_level, count: length of gnv_menu_current_level, depth: length of gnv_menu_current_valid_path, path: gnv_menu_current_valid_path, ancestors: gnv_menu_current_ancestors, cursor: gnv_menu_current_selected_index, selected: gnv_menu_current_selected, state: gnv_menu_current_norm_state, has_parent: length of gnv_menu_current_valid_path > 0}
+  end
+
+  to menu_toggle(gnv_menu_toggle_nodes, gnv_menu_toggle_state)
+    let gnv_menu_toggle_s = clamp_menu_state(gnv_menu_toggle_state)
+    if gnv_menu_toggle_s.open then
+      give menu_close(gnv_menu_toggle_s)
+    end
+    let gnv_menu_toggle_cur = menu_current(gnv_menu_toggle_nodes, gnv_menu_toggle_s)
+    give menu_open(gnv_menu_toggle_cur.state)
+  end
+
+  to menu_move(gnv_menu_move_nodes, gnv_menu_move_state, gnv_menu_move_delta)
+    let gnv_menu_move_cur = menu_current(gnv_menu_move_nodes, gnv_menu_move_state)
+    if gnv_menu_move_cur.count == 0 then
+      give gnv_menu_move_cur.state
+    end
+    let gnv_menu_move_level = gnv_menu_move_cur.level
+    let gnv_menu_move_base = 0
+    if is_number(gnv_menu_move_cur.cursor) then
+      set gnv_menu_move_base to gnv_menu_move_cur.cursor
+    end
+    let gnv_menu_move_step = clamp_whole(gnv_menu_move_delta, 0, 0 - max_items_value(), max_items_value())
+    if gnv_menu_move_step == 0 then
+      give gnv_menu_move_cur.state
+    end
+    let gnv_menu_move_target = gnv_menu_move_base + gnv_menu_move_step
+    if gnv_menu_move_target < 0 then
+      set gnv_menu_move_target to 0
+    end
+    if gnv_menu_move_target >= gnv_menu_move_cur.count then
+      set gnv_menu_move_target to gnv_menu_move_cur.count - 1
+    end
+    let gnv_menu_move_direction = 1
+    if gnv_menu_move_step < 0 then
+      set gnv_menu_move_direction to 0 - 1
+    end
+    let gnv_menu_move_chosen = nearest_selectable_index(gnv_menu_move_level, gnv_menu_move_target, gnv_menu_move_direction)
+    let gnv_menu_move_cursor = gnv_menu_move_base
+    if is_number(gnv_menu_move_chosen) then
+      set gnv_menu_move_cursor to gnv_menu_move_chosen
+    end
+    give {open: gnv_menu_move_cur.state.open, path: gnv_menu_move_cur.state.path, cursor: gnv_menu_move_cursor}
+  end
+
+  to menu_activate(gnv_menu_activate_nodes, gnv_menu_activate_state)
+    let gnv_menu_activate_cur = menu_current(gnv_menu_activate_nodes, gnv_menu_activate_state)
+    if not gnv_menu_activate_cur.state.open then
+      give {handled: no, opened: no, activated: no, state: gnv_menu_activate_cur.state, item: nothing, path: gnv_menu_activate_cur.state.path}
+    end
+    if gnv_menu_activate_cur.selected is nothing then
+      give {handled: no, opened: no, activated: no, state: gnv_menu_activate_cur.state, item: nothing, path: gnv_menu_activate_cur.state.path}
+    end
+    let gnv_menu_activate_selected = gnv_menu_activate_cur.selected
+    if gnv_menu_activate_selected.separator then
+      give {handled: no, opened: no, activated: no, state: gnv_menu_activate_cur.state, item: gnv_menu_activate_selected, path: gnv_menu_activate_cur.state.path}
+    end
+    if not gnv_menu_activate_selected.enabled then
+      give {handled: no, opened: no, activated: no, state: gnv_menu_activate_cur.state, item: gnv_menu_activate_selected, path: gnv_menu_activate_cur.state.path}
+    end
+    let gnv_menu_activate_kids = gnv_menu_activate_selected.children
+    if length of gnv_menu_activate_kids > 0 then
+      if length of gnv_menu_activate_cur.state.path >= max_menu_depth() then
+        give {handled: no, opened: no, activated: no, state: gnv_menu_activate_cur.state, item: gnv_menu_activate_selected, path: gnv_menu_activate_cur.state.path}
+      end
+      let gnv_menu_activate_new_path = copy_list(gnv_menu_activate_cur.state.path)
+      set gnv_menu_activate_new_path to push(gnv_menu_activate_new_path, gnv_menu_activate_cur.cursor)
+      let gnv_menu_activate_first = first_selectable_index(gnv_menu_activate_kids)
+      let gnv_menu_activate_next_cursor = 0
+      if is_number(gnv_menu_activate_first) then
+        set gnv_menu_activate_next_cursor to gnv_menu_activate_first
+      end
+      let gnv_menu_activate_next_state = {open: yes, path: gnv_menu_activate_new_path, cursor: gnv_menu_activate_next_cursor}
+      give {handled: yes, opened: yes, activated: no, state: gnv_menu_activate_next_state, item: gnv_menu_activate_selected, path: gnv_menu_activate_new_path}
+    end
+    give {handled: yes, opened: no, activated: yes, state: gnv_menu_activate_cur.state, item: gnv_menu_activate_selected, path: gnv_menu_activate_cur.state.path}
+  end
+
+  to menu_back(gnv_menu_back_nodes, gnv_menu_back_state)
+    let gnv_menu_back_cur = menu_current(gnv_menu_back_nodes, gnv_menu_back_state)
+    let gnv_menu_back_path = gnv_menu_back_cur.state.path
+    let gnv_menu_back_depth = length of gnv_menu_back_path
+    if gnv_menu_back_depth == 0 then
+      give {handled: no, closed: no, state: gnv_menu_back_cur.state, path: [], item: gnv_menu_back_cur.selected}
+    end
+    let gnv_menu_back_parent_index = gnv_menu_back_path[gnv_menu_back_depth - 1]
+    let gnv_menu_back_new_path = take(gnv_menu_back_path, gnv_menu_back_depth - 1)
+    let gnv_menu_back_next_state = {open: gnv_menu_back_cur.state.open, path: gnv_menu_back_new_path, cursor: gnv_menu_back_parent_index}
+    let gnv_menu_back_next_cur = menu_current(gnv_menu_back_nodes, gnv_menu_back_next_state)
+    give {handled: yes, closed: no, state: gnv_menu_back_next_cur.state, path: gnv_menu_back_next_cur.state.path, item: gnv_menu_back_next_cur.selected}
+  end
+
+  to menu_set_path(gnv_menu_set_path_nodes, gnv_menu_set_path_state, gnv_menu_set_path_path)
+    let gnv_menu_set_path_s = clamp_menu_state(gnv_menu_set_path_state)
+    let gnv_menu_set_path_raw_path = []
+    if is_list(gnv_menu_set_path_path) then
+      set gnv_menu_set_path_raw_path to gnv_menu_set_path_path
+    end
+    let gnv_menu_set_path_level = menu_nodes(gnv_menu_set_path_nodes)
+    let gnv_menu_set_path_valid_path = []
+    let gnv_menu_set_path_walked = yes
+    let gnv_menu_set_path_i = 0
+    while gnv_menu_set_path_i < length of gnv_menu_set_path_raw_path and gnv_menu_set_path_i < max_menu_rows_value() and gnv_menu_set_path_walked and length of gnv_menu_set_path_valid_path < max_menu_depth()
+      let gnv_menu_set_path_raw = gnv_menu_set_path_raw_path[gnv_menu_set_path_i]
+      if is_number(gnv_menu_set_path_raw) then
+        if gnv_menu_set_path_raw == gnv_menu_set_path_raw then
+          let gnv_menu_set_path_idx = floor(gnv_menu_set_path_raw)
+          if gnv_menu_set_path_idx >= 0 and gnv_menu_set_path_idx < length of gnv_menu_set_path_level then
+            let gnv_menu_set_path_node = menu_node(gnv_menu_set_path_level[gnv_menu_set_path_idx])
+            let gnv_menu_set_path_kids = gnv_menu_set_path_node.children
+            if length of gnv_menu_set_path_kids > 0 then
+              set gnv_menu_set_path_valid_path to push(gnv_menu_set_path_valid_path, gnv_menu_set_path_idx)
+              set gnv_menu_set_path_level to gnv_menu_set_path_kids
+            else
+              set gnv_menu_set_path_walked to no
+            end
+          else
+            set gnv_menu_set_path_walked to no
+          end
+        else
+          set gnv_menu_set_path_walked to no
+        end
+      else
+        set gnv_menu_set_path_walked to no
+      end
+      set gnv_menu_set_path_i to gnv_menu_set_path_i + 1
+    end
+    let gnv_menu_set_path_first = first_selectable_index(gnv_menu_set_path_level)
+    let gnv_menu_set_path_cursor = 0
+    if is_number(gnv_menu_set_path_first) then
+      set gnv_menu_set_path_cursor to gnv_menu_set_path_first
+    end
+    let gnv_menu_set_path_next = {open: gnv_menu_set_path_s.open, path: gnv_menu_set_path_valid_path, cursor: gnv_menu_set_path_cursor}
+    let gnv_menu_set_path_cur = menu_current(gnv_menu_set_path_nodes, gnv_menu_set_path_next)
+    give {found: length of gnv_menu_set_path_valid_path == length of gnv_menu_set_path_raw_path, state: gnv_menu_set_path_cur.state, current: gnv_menu_set_path_cur}
+  end
+
+  to menu_trail(gnv_menu_trail_nodes, gnv_menu_trail_state)
+    let gnv_menu_trail_cur = menu_current(gnv_menu_trail_nodes, gnv_menu_trail_state)
+    let gnv_menu_trail_out = []
+    let gnv_menu_trail_i = 0
+    while gnv_menu_trail_i < length of gnv_menu_trail_cur.ancestors
+      set gnv_menu_trail_out to push(gnv_menu_trail_out, gnv_menu_trail_cur.ancestors[gnv_menu_trail_i].label)
+      set gnv_menu_trail_i to gnv_menu_trail_i + 1
+    end
+    give gnv_menu_trail_out
+  end
+
+  to menu_row(gnv_menu_row_index, gnv_menu_row_node, gnv_menu_row_selected, gnv_menu_row_width, gnv_menu_row_marker)
+    let gnv_menu_row_w = clamp_whole(gnv_menu_row_width, 0, 0, max_text_width_value())
+    if gnv_menu_row_w == 0 then
+      give ""
+    end
+    let gnv_menu_row_norm = menu_node(gnv_menu_row_node)
+    if gnv_menu_row_norm.separator then
+      give fit_text("---", gnv_menu_row_w)
+    end
+    let gnv_menu_row_m = marker_text(gnv_menu_row_marker)
+    let gnv_menu_row_mc = text.grapheme_count(gnv_menu_row_m)
+    let gnv_menu_row_prefix = marker_blank(gnv_menu_row_m)
+    if is_number(gnv_menu_row_selected) then
+      if gnv_menu_row_selected == gnv_menu_row_index then
+        set gnv_menu_row_prefix to gnv_menu_row_m
+      end
+    end
+    if gnv_menu_row_w <= gnv_menu_row_mc then
+      give fit_text(gnv_menu_row_prefix, gnv_menu_row_w)
+    end
+    let gnv_menu_row_available = gnv_menu_row_w - gnv_menu_row_mc
+    let gnv_menu_row_suffix = ""
+    if length of gnv_menu_row_norm.children > 0 and gnv_menu_row_available >= 2 then
+      set gnv_menu_row_suffix to " >"
+    end
+    let gnv_menu_row_suffix_w = text.grapheme_count(gnv_menu_row_suffix)
+    let gnv_menu_row_inner = gnv_menu_row_available - gnv_menu_row_suffix_w
+    if gnv_menu_row_inner < 0 then
+      set gnv_menu_row_inner to 0
+    end
+    give gnv_menu_row_prefix + fit_text(gnv_menu_row_norm.label, gnv_menu_row_inner) + gnv_menu_row_suffix
+  end
+
+  to menu_rows(gnv_menu_rows_nodes, gnv_menu_rows_state, gnv_menu_rows_width, gnv_menu_rows_marker)
+    let gnv_menu_rows_cur = menu_current(gnv_menu_rows_nodes, gnv_menu_rows_state)
+    let gnv_menu_rows_rows = []
+    let gnv_menu_rows_i = 0
+    let gnv_menu_rows_cap = max_menu_rows_value()
+    while gnv_menu_rows_i < gnv_menu_rows_cur.count and gnv_menu_rows_i < gnv_menu_rows_cap
+      set gnv_menu_rows_rows to push(gnv_menu_rows_rows, menu_row(gnv_menu_rows_i, gnv_menu_rows_cur.level[gnv_menu_rows_i], gnv_menu_rows_cur.cursor, gnv_menu_rows_width, gnv_menu_rows_marker))
+      set gnv_menu_rows_i to gnv_menu_rows_i + 1
+    end
+    give gnv_menu_rows_rows
+  end
+
+  to render_tui_menu(gnv_render_tui_menu_nodes, gnv_render_tui_menu_state, gnv_render_tui_menu_width)
+    let gnv_render_tui_menu_rows = menu_rows(gnv_render_tui_menu_nodes, gnv_render_tui_menu_state, gnv_render_tui_menu_width, "> ")
+    if length of gnv_render_tui_menu_rows == 0 then
+      give ""
+    end
+    give join(gnv_render_tui_menu_rows, "\n")
+  end
+
+  to build_menu_frame(gnv_build_menu_frame_target, gnv_build_menu_frame_nodes, gnv_build_menu_frame_state, gnv_build_menu_frame_layout)
+    let gnv_build_menu_frame_lay = sanitize_layout(gnv_build_menu_frame_layout)
+    let gnv_build_menu_frame_cur = menu_current(gnv_build_menu_frame_nodes, gnv_build_menu_frame_state)
+    let gnv_build_menu_frame_total = gnv_build_menu_frame_cur.count
+    let gnv_build_menu_frame_row_cap = max_menu_rows_value()
+    if gnv_build_menu_frame_lay.max_rows > 0 then
+      if gnv_build_menu_frame_lay.max_rows < gnv_build_menu_frame_row_cap then
+        set gnv_build_menu_frame_row_cap to gnv_build_menu_frame_lay.max_rows
+      end
+    end
+    let gnv_build_menu_frame_rows = 0
+    if gnv_build_menu_frame_total < gnv_build_menu_frame_row_cap then
+      set gnv_build_menu_frame_rows to gnv_build_menu_frame_total
+    else
+      set gnv_build_menu_frame_rows to gnv_build_menu_frame_row_cap
+    end
+    let gnv_build_menu_frame_frame_w = clamp_extent(gnv_build_menu_frame_lay.x, gnv_build_menu_frame_lay.width)
+    let gnv_build_menu_frame_frame_h = clamp_extent(gnv_build_menu_frame_lay.y, capped_product(gnv_build_menu_frame_rows, gnv_build_menu_frame_lay.row_height, max_coord_value()))
+    let gnv_build_menu_frame_commands = []
+    if gnv_build_menu_frame_frame_w <= 0 or gnv_build_menu_frame_frame_h <= 0 or gnv_build_menu_frame_rows <= 0 then
+      give {target: gnv_build_menu_frame_target, width: gnv_build_menu_frame_frame_w, height: gnv_build_menu_frame_frame_h, total: gnv_build_menu_frame_total, visible_count: 0, depth: gnv_build_menu_frame_cur.depth, selected_index: gnv_build_menu_frame_cur.cursor, path: gnv_build_menu_frame_cur.path, commands: gnv_build_menu_frame_commands}
+    end
+    let gnv_build_menu_frame_start_row = 0
+    if is_number(gnv_build_menu_frame_cur.cursor) then
+      if gnv_build_menu_frame_cur.cursor >= gnv_build_menu_frame_rows then
+        set gnv_build_menu_frame_start_row to gnv_build_menu_frame_cur.cursor - gnv_build_menu_frame_rows + 1
+      end
+    end
+    set gnv_build_menu_frame_commands to push(gnv_build_menu_frame_commands, {op: "fill_rect", x: gnv_build_menu_frame_lay.x, y: gnv_build_menu_frame_lay.y, width: gnv_build_menu_frame_frame_w, height: gnv_build_menu_frame_frame_h, color: gnv_build_menu_frame_lay.bg})
+    set gnv_build_menu_frame_commands to push(gnv_build_menu_frame_commands, {op: "push_clip", x: gnv_build_menu_frame_lay.x, y: gnv_build_menu_frame_lay.y, width: gnv_build_menu_frame_frame_w, height: gnv_build_menu_frame_frame_h})
+    let gnv_build_menu_frame_inner_w = gnv_build_menu_frame_frame_w - gnv_build_menu_frame_lay.padding * 2
+    if gnv_build_menu_frame_inner_w < 0 then
+      set gnv_build_menu_frame_inner_w to 0
+    end
+    let gnv_build_menu_frame_text_x = gnv_build_menu_frame_lay.x + gnv_build_menu_frame_lay.padding
+    if gnv_build_menu_frame_text_x > max_coord_value() then
+      set gnv_build_menu_frame_text_x to max_coord_value()
+    end
+    if gnv_build_menu_frame_text_x < 0 - max_coord_value() then
+      set gnv_build_menu_frame_text_x to 0 - max_coord_value()
+    end
+    set gnv_build_menu_frame_inner_w to clamp_extent(gnv_build_menu_frame_text_x, gnv_build_menu_frame_inner_w)
+    let gnv_build_menu_frame_offset = 0
+    let gnv_build_menu_frame_rendered = 0
+    while gnv_build_menu_frame_offset < gnv_build_menu_frame_rows
+      let gnv_build_menu_frame_idx = gnv_build_menu_frame_start_row + gnv_build_menu_frame_offset
+      if gnv_build_menu_frame_idx < gnv_build_menu_frame_total then
+        let gnv_build_menu_frame_py = gnv_build_menu_frame_lay.y + capped_product(gnv_build_menu_frame_offset, gnv_build_menu_frame_lay.row_height, max_coord_value())
+        if gnv_build_menu_frame_py > max_coord_value() then
+          set gnv_build_menu_frame_py to max_coord_value()
+        end
+        if gnv_build_menu_frame_py < 0 - max_coord_value() then
+          set gnv_build_menu_frame_py to 0 - max_coord_value()
+        end
+        let gnv_build_menu_frame_rh = clamp_extent(gnv_build_menu_frame_py, gnv_build_menu_frame_lay.row_height)
+        if gnv_build_menu_frame_rh > 0 then
+          let gnv_build_menu_frame_row_bg = gnv_build_menu_frame_lay.row_bg
+          if gnv_build_menu_frame_idx % 2 != 0 then
+            set gnv_build_menu_frame_row_bg to gnv_build_menu_frame_lay.alt_bg
+          end
+          let gnv_build_menu_frame_text_color = gnv_build_menu_frame_lay.fg
+          let gnv_build_menu_frame_is_selected = no
+          if is_number(gnv_build_menu_frame_cur.cursor) then
+            if gnv_build_menu_frame_cur.cursor == gnv_build_menu_frame_idx then
+              set gnv_build_menu_frame_is_selected to yes
+            end
+          end
+          if gnv_build_menu_frame_is_selected then
+            set gnv_build_menu_frame_row_bg to gnv_build_menu_frame_lay.selected_bg
+            set gnv_build_menu_frame_text_color to gnv_build_menu_frame_lay.selected_fg
+          end
+          let gnv_build_menu_frame_raw = gnv_build_menu_frame_cur.level[gnv_build_menu_frame_idx]
+          let gnv_build_menu_frame_norm = menu_node(gnv_build_menu_frame_raw)
+          if gnv_build_menu_frame_norm.separator then
+            set gnv_build_menu_frame_row_bg to gnv_build_menu_frame_lay.bg
+          end
+          set gnv_build_menu_frame_commands to push(gnv_build_menu_frame_commands, {op: "fill_rect", x: gnv_build_menu_frame_lay.x, y: gnv_build_menu_frame_py, width: gnv_build_menu_frame_frame_w, height: gnv_build_menu_frame_rh, color: gnv_build_menu_frame_row_bg})
+          let gnv_build_menu_frame_row_inner_w = clamp_extent(gnv_build_menu_frame_text_x, gnv_build_menu_frame_inner_w)
+          if gnv_build_menu_frame_row_inner_w > 0 then
+            let gnv_build_menu_frame_line = menu_row(gnv_build_menu_frame_idx, gnv_build_menu_frame_raw, gnv_build_menu_frame_cur.cursor, gnv_build_menu_frame_row_inner_w, gnv_build_menu_frame_lay.marker)
+            if text.grapheme_count(gnv_build_menu_frame_line) > 0 then
+              set gnv_build_menu_frame_commands to push(gnv_build_menu_frame_commands, {op: "draw_text", x: gnv_build_menu_frame_text_x, y: gnv_build_menu_frame_py, width: gnv_build_menu_frame_row_inner_w, height: gnv_build_menu_frame_rh, text: gnv_build_menu_frame_line, color: gnv_build_menu_frame_text_color})
+            end
+          end
+          set gnv_build_menu_frame_rendered to gnv_build_menu_frame_rendered + 1
+        end
+      end
+      set gnv_build_menu_frame_offset to gnv_build_menu_frame_offset + 1
+    end
+    set gnv_build_menu_frame_commands to push(gnv_build_menu_frame_commands, {op: "pop_clip"})
+    give {target: gnv_build_menu_frame_target, width: gnv_build_menu_frame_frame_w, height: gnv_build_menu_frame_frame_h, total: gnv_build_menu_frame_total, visible_count: gnv_build_menu_frame_rendered, depth: gnv_build_menu_frame_cur.depth, selected_index: gnv_build_menu_frame_cur.cursor, path: gnv_build_menu_frame_cur.path, commands: gnv_build_menu_frame_commands}
+  end
+
+  to render_rbos_fb_menu(gnv_render_rbos_fb_menu_nodes, gnv_render_rbos_fb_menu_state, gnv_render_rbos_fb_menu_layout)
+    give build_menu_frame("rbos-fb", gnv_render_rbos_fb_menu_nodes, gnv_render_rbos_fb_menu_state, gnv_render_rbos_fb_menu_layout)
+  end
+
+  to render_wasm_menu(gnv_render_wasm_menu_nodes, gnv_render_wasm_menu_state, gnv_render_wasm_menu_layout)
+    give build_menu_frame("wasm", gnv_render_wasm_menu_nodes, gnv_render_wasm_menu_state, gnv_render_wasm_menu_layout)
+  end
+
+  to menu_fb_frame(gnv_menu_fb_frame_nodes, gnv_menu_fb_frame_state, gnv_menu_fb_frame_layout)
+    give render_rbos_fb_menu(gnv_menu_fb_frame_nodes, gnv_menu_fb_frame_state, gnv_menu_fb_frame_layout)
+  end
+
+  to tab_title(gnv_tab_title_tab)
+    give truncate_text(sanitize_line(item_label(gnv_tab_title_tab)), max_label_value())
+  end
+
+  to tab_closable(gnv_tab_closable_tab)
+    if is_record(gnv_tab_closable_tab) then
+      if gnv_tab_closable_tab.closable == no then
+        give no
+      end
+    end
+    give yes
+  end
+
+  to clamp_tabs_state(gnv_clamp_tabs_state_state)
+    if not (is_record(gnv_clamp_tabs_state_state)) then
+      give {active: 0, drag: nothing, drop: nothing}
+    end
+    let gnv_clamp_tabs_state_active = clamp_whole(gnv_clamp_tabs_state_state.active, 0, 0, max_items_value())
+    let gnv_clamp_tabs_state_drag = nothing
+    if is_number(gnv_clamp_tabs_state_state.drag) then
+      if gnv_clamp_tabs_state_state.drag == gnv_clamp_tabs_state_state.drag then
+        set gnv_clamp_tabs_state_drag to clamp_whole(gnv_clamp_tabs_state_state.drag, 0, 0, max_items_value())
+      end
+    end
+    let gnv_clamp_tabs_state_drop = nothing
+    if is_number(gnv_clamp_tabs_state_state.drop) then
+      if gnv_clamp_tabs_state_state.drop == gnv_clamp_tabs_state_state.drop then
+        set gnv_clamp_tabs_state_drop to clamp_whole(gnv_clamp_tabs_state_state.drop, 0, 0, max_items_value())
+      end
+    end
+    if gnv_clamp_tabs_state_drag is nothing then
+      set gnv_clamp_tabs_state_drop to nothing
+    end
+    give {active: gnv_clamp_tabs_state_active, drag: gnv_clamp_tabs_state_drag, drop: gnv_clamp_tabs_state_drop}
+  end
+
+  to new_tabs(gnv_new_tabs_active)
+    give clamp_tabs_state({active: gnv_new_tabs_active, drag: nothing, drop: nothing})
+  end
+
+  to tabs_resolve(gnv_tabs_resolve_tabs, gnv_tabs_resolve_state)
+    let gnv_tabs_resolve_list = capped_tabs_list(gnv_tabs_resolve_tabs)
+    let gnv_tabs_resolve_s = clamp_tabs_state(gnv_tabs_resolve_state)
+    let gnv_tabs_resolve_n = length of gnv_tabs_resolve_list
+    let gnv_tabs_resolve_active = nothing
+    if gnv_tabs_resolve_n > 0 then
+      let gnv_tabs_resolve_idx = gnv_tabs_resolve_s.active
+      if gnv_tabs_resolve_idx < 0 then
+        set gnv_tabs_resolve_idx to 0
+      end
+      if gnv_tabs_resolve_idx >= gnv_tabs_resolve_n then
+        set gnv_tabs_resolve_idx to gnv_tabs_resolve_n - 1
+      end
+      set gnv_tabs_resolve_active to gnv_tabs_resolve_idx
+    end
+    let gnv_tabs_resolve_drag = nothing
+    if is_number(gnv_tabs_resolve_s.drag) then
+      if gnv_tabs_resolve_s.drag >= 0 and gnv_tabs_resolve_s.drag < gnv_tabs_resolve_n then
+        set gnv_tabs_resolve_drag to gnv_tabs_resolve_s.drag
+      end
+    end
+    let gnv_tabs_resolve_drop = nothing
+    if gnv_tabs_resolve_drag is not nothing then
+      if is_number(gnv_tabs_resolve_s.drop) then
+        if gnv_tabs_resolve_s.drop >= 0 and gnv_tabs_resolve_s.drop < gnv_tabs_resolve_n then
+          set gnv_tabs_resolve_drop to gnv_tabs_resolve_s.drop
+        end
+      end
+    end
+    let gnv_tabs_resolve_state_out = {active: gnv_tabs_resolve_active, drag: gnv_tabs_resolve_drag, drop: gnv_tabs_resolve_drop}
+    give {count: gnv_tabs_resolve_n, active: gnv_tabs_resolve_active, drag: gnv_tabs_resolve_drag, drop: gnv_tabs_resolve_drop, state: gnv_tabs_resolve_state_out}
+  end
+
+  to tab_select(gnv_tab_select_tabs, gnv_tab_select_state, gnv_tab_select_index)
+    let gnv_tab_select_res = tabs_resolve(gnv_tab_select_tabs, gnv_tab_select_state)
+    if gnv_tab_select_res.count == 0 then
+      give {active: gnv_tab_select_res.active, drag: gnv_tab_select_res.drag, drop: gnv_tab_select_res.drop}
+    end
+    if not (is_number(gnv_tab_select_index)) then
+      give {active: gnv_tab_select_res.active, drag: gnv_tab_select_res.drag, drop: gnv_tab_select_res.drop}
+    end
+    if gnv_tab_select_index != gnv_tab_select_index then
+      give {active: gnv_tab_select_res.active, drag: gnv_tab_select_res.drag, drop: gnv_tab_select_res.drop}
+    end
+    give {active: clamp_whole(gnv_tab_select_index, 0, 0, gnv_tab_select_res.count - 1), drag: gnv_tab_select_res.drag, drop: gnv_tab_select_res.drop}
+  end
+
+  to tabs_next(gnv_tabs_next_tabs, gnv_tabs_next_state)
+    let gnv_tabs_next_res = tabs_resolve(gnv_tabs_next_tabs, gnv_tabs_next_state)
+    if gnv_tabs_next_res.count == 0 then
+      give {active: nothing, drag: nothing, drop: nothing}
+    end
+    let gnv_tabs_next_base = 0
+    if is_number(gnv_tabs_next_res.active) then
+      set gnv_tabs_next_base to gnv_tabs_next_res.active
+    end
+    let gnv_tabs_next_next = gnv_tabs_next_base + 1
+    if gnv_tabs_next_next >= gnv_tabs_next_res.count then
+      set gnv_tabs_next_next to 0
+    end
+    give {active: gnv_tabs_next_next, drag: gnv_tabs_next_res.drag, drop: gnv_tabs_next_res.drop}
+  end
+
+  to tabs_prev(gnv_tabs_prev_tabs, gnv_tabs_prev_state)
+    let gnv_tabs_prev_res = tabs_resolve(gnv_tabs_prev_tabs, gnv_tabs_prev_state)
+    if gnv_tabs_prev_res.count == 0 then
+      give {active: nothing, drag: nothing, drop: nothing}
+    end
+    let gnv_tabs_prev_base = 0
+    if is_number(gnv_tabs_prev_res.active) then
+      set gnv_tabs_prev_base to gnv_tabs_prev_res.active
+    end
+    let gnv_tabs_prev_prev = gnv_tabs_prev_base - 1
+    if gnv_tabs_prev_prev < 0 then
+      set gnv_tabs_prev_prev to gnv_tabs_prev_res.count - 1
+    end
+    give {active: gnv_tabs_prev_prev, drag: gnv_tabs_prev_res.drag, drop: gnv_tabs_prev_res.drop}
+  end
+
+  to tabs_start_drag(gnv_tabs_start_drag_tabs, gnv_tabs_start_drag_state, gnv_tabs_start_drag_index)
+    let gnv_tabs_start_drag_res = tabs_resolve(gnv_tabs_start_drag_tabs, gnv_tabs_start_drag_state)
+    if gnv_tabs_start_drag_res.count == 0 then
+      give {active: gnv_tabs_start_drag_res.active, drag: nothing, drop: nothing}
+    end
+    if not (is_number(gnv_tabs_start_drag_index)) then
+      give {active: gnv_tabs_start_drag_res.active, drag: nothing, drop: nothing}
+    end
+    if gnv_tabs_start_drag_index != gnv_tabs_start_drag_index then
+      give {active: gnv_tabs_start_drag_res.active, drag: nothing, drop: nothing}
+    end
+    let gnv_tabs_start_drag_idx = clamp_whole(gnv_tabs_start_drag_index, 0, 0, gnv_tabs_start_drag_res.count - 1)
+    give {active: gnv_tabs_start_drag_res.active, drag: gnv_tabs_start_drag_idx, drop: gnv_tabs_start_drag_idx}
+  end
+
+  to tabs_drag_over(gnv_tabs_drag_over_tabs, gnv_tabs_drag_over_state, gnv_tabs_drag_over_target_index)
+    let gnv_tabs_drag_over_res = tabs_resolve(gnv_tabs_drag_over_tabs, gnv_tabs_drag_over_state)
+    if gnv_tabs_drag_over_res.count == 0 then
+      give {active: gnv_tabs_drag_over_res.active, drag: nothing, drop: nothing}
+    end
+    if gnv_tabs_drag_over_res.drag is nothing then
+      give {active: gnv_tabs_drag_over_res.active, drag: nothing, drop: nothing}
+    end
+    if not (is_number(gnv_tabs_drag_over_target_index)) then
+      give {active: gnv_tabs_drag_over_res.active, drag: gnv_tabs_drag_over_res.drag, drop: nothing}
+    end
+    if gnv_tabs_drag_over_target_index != gnv_tabs_drag_over_target_index then
+      give {active: gnv_tabs_drag_over_res.active, drag: gnv_tabs_drag_over_res.drag, drop: nothing}
+    end
+    let gnv_tabs_drag_over_idx = clamp_whole(gnv_tabs_drag_over_target_index, 0, 0, gnv_tabs_drag_over_res.count - 1)
+    give {active: gnv_tabs_drag_over_res.active, drag: gnv_tabs_drag_over_res.drag, drop: gnv_tabs_drag_over_idx}
+  end
+
+  to tabs_cancel_drag(gnv_tabs_cancel_drag_tabs, gnv_tabs_cancel_drag_state)
+    let gnv_tabs_cancel_drag_res = tabs_resolve(gnv_tabs_cancel_drag_tabs, gnv_tabs_cancel_drag_state)
+    give {active: gnv_tabs_cancel_drag_res.active, drag: nothing, drop: nothing}
+  end
+
+  to adjust_active_after_move(gnv_adjust_active_after_move_active, gnv_adjust_active_after_move_source_idx, gnv_adjust_active_after_move_target_idx)
+    if gnv_adjust_active_after_move_active is nothing then
+      give 0
+    end
+    if gnv_adjust_active_after_move_active == gnv_adjust_active_after_move_source_idx then
+      give gnv_adjust_active_after_move_target_idx
+    end
+    if gnv_adjust_active_after_move_source_idx < gnv_adjust_active_after_move_active and gnv_adjust_active_after_move_active <= gnv_adjust_active_after_move_target_idx then
+      give gnv_adjust_active_after_move_active - 1
+    end
+    if gnv_adjust_active_after_move_target_idx <= gnv_adjust_active_after_move_active and gnv_adjust_active_after_move_active < gnv_adjust_active_after_move_source_idx then
+      give gnv_adjust_active_after_move_active + 1
+    end
+    give gnv_adjust_active_after_move_active
+  end
+
+  to reorder_list(gnv_reorder_list_tabs, gnv_reorder_list_source_idx, gnv_reorder_list_target_idx)
+    let gnv_reorder_list_list = []
+    if is_list(gnv_reorder_list_tabs) then
+      set gnv_reorder_list_list to gnv_reorder_list_tabs
+    end
+    let gnv_reorder_list_n = length of gnv_reorder_list_list
+    let gnv_reorder_list_out = []
+    let gnv_reorder_list_moved = gnv_reorder_list_list[gnv_reorder_list_source_idx]
+    let gnv_reorder_list_i = 0
+    while gnv_reorder_list_i < gnv_reorder_list_n
+      if gnv_reorder_list_i != gnv_reorder_list_source_idx then
+        if length of gnv_reorder_list_out == gnv_reorder_list_target_idx then
+          set gnv_reorder_list_out to push(gnv_reorder_list_out, gnv_reorder_list_moved)
+        end
+        set gnv_reorder_list_out to push(gnv_reorder_list_out, gnv_reorder_list_list[gnv_reorder_list_i])
+      end
+      set gnv_reorder_list_i to gnv_reorder_list_i + 1
+    end
+    if length of gnv_reorder_list_out < gnv_reorder_list_n then
+      set gnv_reorder_list_out to push(gnv_reorder_list_out, gnv_reorder_list_moved)
+    end
+    give gnv_reorder_list_out
+  end
+
+  to tabs_drop(gnv_tabs_drop_tabs, gnv_tabs_drop_state)
+    let gnv_tabs_drop_res = tabs_resolve(gnv_tabs_drop_tabs, gnv_tabs_drop_state)
+    let gnv_tabs_drop_list = capped_tabs_list(gnv_tabs_drop_tabs)
+    if gnv_tabs_drop_res.drag is nothing then
+      give {tabs: copy_list(gnv_tabs_drop_list), state: {active: gnv_tabs_drop_res.active, drag: nothing, drop: nothing}, moved: no, source: nothing, target: nothing, active: gnv_tabs_drop_res.active}
+    end
+    let gnv_tabs_drop_source_idx = gnv_tabs_drop_res.drag
+    let gnv_tabs_drop_target_idx = gnv_tabs_drop_source_idx
+    if is_number(gnv_tabs_drop_res.drop) then
+      set gnv_tabs_drop_target_idx to gnv_tabs_drop_res.drop
+    end
+    if gnv_tabs_drop_source_idx == gnv_tabs_drop_target_idx then
+      give {tabs: copy_list(gnv_tabs_drop_list), state: {active: gnv_tabs_drop_res.active, drag: nothing, drop: nothing}, moved: no, source: gnv_tabs_drop_source_idx, target: gnv_tabs_drop_target_idx, active: gnv_tabs_drop_res.active}
+    end
+    let gnv_tabs_drop_out = reorder_list(gnv_tabs_drop_list, gnv_tabs_drop_source_idx, gnv_tabs_drop_target_idx)
+    let gnv_tabs_drop_new_active = adjust_active_after_move(gnv_tabs_drop_res.active, gnv_tabs_drop_source_idx, gnv_tabs_drop_target_idx)
+    let gnv_tabs_drop_next_state = {active: gnv_tabs_drop_new_active, drag: nothing, drop: nothing}
+    give {tabs: gnv_tabs_drop_out, state: gnv_tabs_drop_next_state, moved: yes, source: gnv_tabs_drop_source_idx, target: gnv_tabs_drop_target_idx, active: gnv_tabs_drop_new_active}
+  end
+
+  to tabs_move(gnv_tabs_move_tabs, gnv_tabs_move_state, gnv_tabs_move_from_index, gnv_tabs_move_to_index)
+    let gnv_tabs_move_res = tabs_resolve(gnv_tabs_move_tabs, gnv_tabs_move_state)
+    if gnv_tabs_move_res.count == 0 then
+      give {tabs: capped_tabs_list(gnv_tabs_move_tabs), state: {active: nothing, drag: nothing, drop: nothing}, moved: no, source: nothing, target: nothing, active: nothing}
+    end
+    if not (is_number(gnv_tabs_move_from_index)) or not (is_number(gnv_tabs_move_to_index)) then
+      give {tabs: capped_tabs_list(gnv_tabs_move_tabs), state: {active: gnv_tabs_move_res.active, drag: nothing, drop: nothing}, moved: no, source: nothing, target: nothing, active: gnv_tabs_move_res.active}
+    end
+    if gnv_tabs_move_from_index != gnv_tabs_move_from_index or gnv_tabs_move_to_index != gnv_tabs_move_to_index then
+      give {tabs: capped_tabs_list(gnv_tabs_move_tabs), state: {active: gnv_tabs_move_res.active, drag: nothing, drop: nothing}, moved: no, source: nothing, target: nothing, active: gnv_tabs_move_res.active}
+    end
+    let gnv_tabs_move_source_idx = clamp_whole(gnv_tabs_move_from_index, 0, 0, gnv_tabs_move_res.count - 1)
+    let gnv_tabs_move_target_idx = clamp_whole(gnv_tabs_move_to_index, 0, 0, gnv_tabs_move_res.count - 1)
+    let gnv_tabs_move_temp = {active: gnv_tabs_move_res.active, drag: gnv_tabs_move_source_idx, drop: gnv_tabs_move_target_idx}
+    let gnv_tabs_move_result = tabs_drop(gnv_tabs_move_tabs, gnv_tabs_move_temp)
+    give gnv_tabs_move_result
+  end
+
+  to tab_close(gnv_tab_close_tabs, gnv_tab_close_state, gnv_tab_close_index)
+    let gnv_tab_close_res = tabs_resolve(gnv_tab_close_tabs, gnv_tab_close_state)
+    let gnv_tab_close_list = capped_tabs_list(gnv_tab_close_tabs)
+    if gnv_tab_close_res.count == 0 then
+      give {tabs: [], state: {active: nothing, drag: nothing, drop: nothing}, closed: no, reason: "empty", index: nothing, active: nothing}
+    end
+    if not (is_number(gnv_tab_close_index)) or gnv_tab_close_index != gnv_tab_close_index then
+      give {tabs: copy_list(gnv_tab_close_list), state: {active: gnv_tab_close_res.active, drag: nothing, drop: nothing}, closed: no, reason: "invalid-index", index: nothing, active: gnv_tab_close_res.active}
+    end
+    let gnv_tab_close_idx = floor(gnv_tab_close_index)
+    if gnv_tab_close_idx < 0 or gnv_tab_close_idx >= gnv_tab_close_res.count then
+      give {tabs: copy_list(gnv_tab_close_list), state: {active: gnv_tab_close_res.active, drag: nothing, drop: nothing}, closed: no, reason: "out-of-range", index: nothing, active: gnv_tab_close_res.active}
+    end
+    if not tab_closable(gnv_tab_close_list[gnv_tab_close_idx]) then
+      give {tabs: copy_list(gnv_tab_close_list), state: {active: gnv_tab_close_res.active, drag: nothing, drop: nothing}, closed: no, reason: "not-closable", index: gnv_tab_close_idx, active: gnv_tab_close_res.active}
+    end
+    let gnv_tab_close_out = []
+    let gnv_tab_close_i = 0
+    while gnv_tab_close_i < gnv_tab_close_res.count
+      if gnv_tab_close_i != gnv_tab_close_idx then
+        set gnv_tab_close_out to push(gnv_tab_close_out, gnv_tab_close_list[gnv_tab_close_i])
+      end
+      set gnv_tab_close_i to gnv_tab_close_i + 1
+    end
+    let gnv_tab_close_old_active = 0
+    if is_number(gnv_tab_close_res.active) then
+      set gnv_tab_close_old_active to gnv_tab_close_res.active
+    end
+    let gnv_tab_close_new_active = gnv_tab_close_old_active
+    if gnv_tab_close_res.count - 1 <= 0 then
+      set gnv_tab_close_new_active to nothing
+    else
+      if gnv_tab_close_idx < gnv_tab_close_old_active then
+        set gnv_tab_close_new_active to gnv_tab_close_old_active - 1
+      end
+      if gnv_tab_close_idx == gnv_tab_close_old_active then
+        if gnv_tab_close_old_active >= gnv_tab_close_res.count - 1 then
+          set gnv_tab_close_new_active to gnv_tab_close_res.count - 2
+        end
+      end
+    end
+    let gnv_tab_close_next_state = {active: gnv_tab_close_new_active, drag: nothing, drop: nothing}
+    let gnv_tab_close_next_res = tabs_resolve(gnv_tab_close_out, gnv_tab_close_next_state)
+    give {tabs: gnv_tab_close_out, state: gnv_tab_close_next_state, closed: yes, reason: "closed", index: gnv_tab_close_idx, active: gnv_tab_close_next_res.active}
+  end
+
+  to tab_close_active(gnv_tab_close_active_tabs, gnv_tab_close_active_state)
+    let gnv_tab_close_active_res = tabs_resolve(gnv_tab_close_active_tabs, gnv_tab_close_active_state)
+    if gnv_tab_close_active_res.active is nothing then
+      give {tabs: capped_tabs_list(gnv_tab_close_active_tabs), state: {active: nothing, drag: nothing, drop: nothing}, closed: no, reason: "empty", index: nothing, active: nothing}
+    end
+    give tab_close(gnv_tab_close_active_tabs, gnv_tab_close_active_state, gnv_tab_close_active_res.active)
+  end
+
+  to sanitize_tab_layout(gnv_sanitize_tab_layout_layout)
+    let gnv_sanitize_tab_layout_source = {}
+    if is_record(gnv_sanitize_tab_layout_layout) then
+      set gnv_sanitize_tab_layout_source to gnv_sanitize_tab_layout_layout
+    end
+    let gnv_sanitize_tab_layout_x = clamp_whole(gnv_sanitize_tab_layout_source.x, 0, 0 - max_coord_value(), max_coord_value())
+    let gnv_sanitize_tab_layout_y = clamp_whole(gnv_sanitize_tab_layout_source.y, 0, 0 - max_coord_value(), max_coord_value())
+    let gnv_sanitize_tab_layout_width = clamp_whole(gnv_sanitize_tab_layout_source.width, 320, 0, max_frame_width_value())
+    let gnv_sanitize_tab_layout_height = clamp_whole(gnv_sanitize_tab_layout_source.height, 1, 0, max_height_value())
+    let gnv_sanitize_tab_layout_padding = clamp_whole(gnv_sanitize_tab_layout_source.padding, 1, 0, 64)
+    let gnv_sanitize_tab_layout_gap = clamp_whole(gnv_sanitize_tab_layout_source.gap, 0, 0, 64)
+    let gnv_sanitize_tab_layout_min_tab_width = clamp_whole(gnv_sanitize_tab_layout_source.min_tab_width, 4, 1, 64)
+    let gnv_sanitize_tab_layout_max_tab_width = clamp_whole(gnv_sanitize_tab_layout_source.max_tab_width, 24, 1, max_text_width_value())
+    if gnv_sanitize_tab_layout_max_tab_width < gnv_sanitize_tab_layout_min_tab_width then
+      set gnv_sanitize_tab_layout_max_tab_width to gnv_sanitize_tab_layout_min_tab_width
+    end
+    let gnv_sanitize_tab_layout_bg = color_or(gnv_sanitize_tab_layout_source.background, "#101418")
+    let gnv_sanitize_tab_layout_tab_bg = color_or(gnv_sanitize_tab_layout_source.tab_background, "#161c22")
+    let gnv_sanitize_tab_layout_active_bg = color_or(gnv_sanitize_tab_layout_source.active_background, "#2b6cb0")
+    let gnv_sanitize_tab_layout_drag_bg = color_or(gnv_sanitize_tab_layout_source.drag_background, "#374151")
+    let gnv_sanitize_tab_layout_drop_bg = color_or(gnv_sanitize_tab_layout_source.drop_background, "#3b82f6")
+    let gnv_sanitize_tab_layout_fg = color_or(gnv_sanitize_tab_layout_source.text_color, "#e6edf3")
+    let gnv_sanitize_tab_layout_active_fg = color_or(gnv_sanitize_tab_layout_source.active_text_color, "#ffffff")
+    give {x: gnv_sanitize_tab_layout_x, y: gnv_sanitize_tab_layout_y, width: gnv_sanitize_tab_layout_width, height: gnv_sanitize_tab_layout_height, padding: gnv_sanitize_tab_layout_padding, gap: gnv_sanitize_tab_layout_gap, min_tab_width: gnv_sanitize_tab_layout_min_tab_width, max_tab_width: gnv_sanitize_tab_layout_max_tab_width, bg: gnv_sanitize_tab_layout_bg, tab_bg: gnv_sanitize_tab_layout_tab_bg, active_bg: gnv_sanitize_tab_layout_active_bg, drag_bg: gnv_sanitize_tab_layout_drag_bg, drop_bg: gnv_sanitize_tab_layout_drop_bg, fg: gnv_sanitize_tab_layout_fg, active_fg: gnv_sanitize_tab_layout_active_fg}
+  end
+
+  to tab_geometry(gnv_tab_geometry_tabs, gnv_tab_geometry_state, gnv_tab_geometry_layout)
+    let gnv_tab_geometry_lay = sanitize_tab_layout(gnv_tab_geometry_layout)
+    let gnv_tab_geometry_list = capped_tabs_list(gnv_tab_geometry_tabs)
+    let gnv_tab_geometry_res = tabs_resolve(gnv_tab_geometry_list, gnv_tab_geometry_state)
+    let gnv_tab_geometry_entries = []
+    let gnv_tab_geometry_width = clamp_extent(gnv_tab_geometry_lay.x, gnv_tab_geometry_lay.width)
+    let gnv_tab_geometry_cursor_x = gnv_tab_geometry_lay.x
+    let gnv_tab_geometry_limit_x = gnv_tab_geometry_lay.x + gnv_tab_geometry_width
+    if gnv_tab_geometry_limit_x > max_coord_value() then
+      set gnv_tab_geometry_limit_x to max_coord_value()
+    end
+    let gnv_tab_geometry_height = clamp_extent(gnv_tab_geometry_lay.y, gnv_tab_geometry_lay.height)
+    let gnv_tab_geometry_i = 0
+    let gnv_tab_geometry_stopped = no
+    if gnv_tab_geometry_height <= 0 then
+      set gnv_tab_geometry_stopped to yes
+    end
+    let gnv_tab_geometry_max_tabs = 10000
+    while gnv_tab_geometry_i < gnv_tab_geometry_res.count and not gnv_tab_geometry_stopped and length of gnv_tab_geometry_entries < gnv_tab_geometry_max_tabs
+      let gnv_tab_geometry_remaining = gnv_tab_geometry_limit_x - gnv_tab_geometry_cursor_x
+      if gnv_tab_geometry_remaining <= 0 then
+        set gnv_tab_geometry_stopped to yes
+      else
+        let gnv_tab_geometry_title = truncate_text(tab_title(gnv_tab_geometry_list[gnv_tab_geometry_i]), gnv_tab_geometry_lay.max_tab_width)
+        let gnv_tab_geometry_desired = text_width(gnv_tab_geometry_title) + gnv_tab_geometry_lay.padding * 2
+        if gnv_tab_geometry_desired < gnv_tab_geometry_lay.min_tab_width then
+          set gnv_tab_geometry_desired to gnv_tab_geometry_lay.min_tab_width
+        end
+        if gnv_tab_geometry_desired > gnv_tab_geometry_lay.max_tab_width then
+          set gnv_tab_geometry_desired to gnv_tab_geometry_lay.max_tab_width
+        end
+        if length of gnv_tab_geometry_entries > 0 and gnv_tab_geometry_remaining < gnv_tab_geometry_lay.min_tab_width then
+          set gnv_tab_geometry_stopped to yes
+        else
+          let gnv_tab_geometry_w = gnv_tab_geometry_desired
+          if gnv_tab_geometry_w > gnv_tab_geometry_remaining then
+            set gnv_tab_geometry_w to gnv_tab_geometry_remaining
+          end
+          if gnv_tab_geometry_w <= 0 then
+            set gnv_tab_geometry_stopped to yes
+          else
+            let gnv_tab_geometry_inner = gnv_tab_geometry_w - gnv_tab_geometry_lay.padding * 2
+            if gnv_tab_geometry_inner < 0 then
+              set gnv_tab_geometry_inner to 0
+            end
+            let gnv_tab_geometry_fitted = fit_text(gnv_tab_geometry_title, gnv_tab_geometry_inner)
+            let gnv_tab_geometry_is_active = no
+            if is_number(gnv_tab_geometry_res.active) then
+              if gnv_tab_geometry_res.active == gnv_tab_geometry_i then
+                set gnv_tab_geometry_is_active to yes
+              end
+            end
+            set gnv_tab_geometry_entries to push(gnv_tab_geometry_entries, {index: gnv_tab_geometry_i, x: gnv_tab_geometry_cursor_x, y: gnv_tab_geometry_lay.y, width: gnv_tab_geometry_w, height: gnv_tab_geometry_height, title: gnv_tab_geometry_fitted, label: gnv_tab_geometry_title, active: gnv_tab_geometry_is_active})
+            set gnv_tab_geometry_cursor_x to gnv_tab_geometry_cursor_x + gnv_tab_geometry_w + gnv_tab_geometry_lay.gap
+            set gnv_tab_geometry_i to gnv_tab_geometry_i + 1
+          end
+        end
+      end
+    end
+    let gnv_tab_geometry_overflow = no
+    if gnv_tab_geometry_i < gnv_tab_geometry_res.count then
+      set gnv_tab_geometry_overflow to yes
+    end
+    give {x: gnv_tab_geometry_lay.x, y: gnv_tab_geometry_lay.y, width: gnv_tab_geometry_width, height: gnv_tab_geometry_height, tabs: gnv_tab_geometry_entries, count: length of gnv_tab_geometry_entries, total: gnv_tab_geometry_res.count, active: gnv_tab_geometry_res.active, drag: gnv_tab_geometry_res.drag, drop: gnv_tab_geometry_res.drop, overflow: gnv_tab_geometry_overflow, padding: gnv_tab_geometry_lay.padding, gap: gnv_tab_geometry_lay.gap}
+  end
+
+  to tab_at_x(gnv_tab_at_x_tabs, gnv_tab_at_x_state, gnv_tab_at_x_layout, gnv_tab_at_x_x)
+    if not (is_number(gnv_tab_at_x_x)) then
+      give nothing
+    end
+    if gnv_tab_at_x_x != gnv_tab_at_x_x then
+      give nothing
+    end
+    let gnv_tab_at_x_geo = tab_geometry(gnv_tab_at_x_tabs, gnv_tab_at_x_state, gnv_tab_at_x_layout)
+    let gnv_tab_at_x_i = 0
+    while gnv_tab_at_x_i < length of gnv_tab_at_x_geo.tabs
+      let gnv_tab_at_x_entry = gnv_tab_at_x_geo.tabs[gnv_tab_at_x_i]
+      if gnv_tab_at_x_x >= gnv_tab_at_x_entry.x and gnv_tab_at_x_x < gnv_tab_at_x_entry.x + gnv_tab_at_x_entry.width then
+        give gnv_tab_at_x_entry.index
+      end
+      set gnv_tab_at_x_i to gnv_tab_at_x_i + 1
+    end
+    give nothing
+  end
+
+  to tabs_strip_text(gnv_tabs_strip_text_tabs, gnv_tabs_strip_text_state, gnv_tabs_strip_text_width)
+    let gnv_tabs_strip_text_w = clamp_whole(gnv_tabs_strip_text_width, 0, 0, max_text_width_value())
+    if gnv_tabs_strip_text_w == 0 then
+      give ""
+    end
+    let gnv_tabs_strip_text_geo = tab_geometry(gnv_tabs_strip_text_tabs, gnv_tabs_strip_text_state, {width: gnv_tabs_strip_text_w, padding: 1, gap: 1, min_tab_width: 3, max_tab_width: gnv_tabs_strip_text_w, height: 1})
+    let gnv_tabs_strip_text_parts = []
+    let gnv_tabs_strip_text_i = 0
+    while gnv_tabs_strip_text_i < length of gnv_tabs_strip_text_geo.tabs
+      let gnv_tabs_strip_text_entry = gnv_tabs_strip_text_geo.tabs[gnv_tabs_strip_text_i]
+      let gnv_tabs_strip_text_part = " " + gnv_tabs_strip_text_entry.title + " "
+      if gnv_tabs_strip_text_entry.active then
+        set gnv_tabs_strip_text_part to "[" + gnv_tabs_strip_text_entry.title + "]"
+      end
+      set gnv_tabs_strip_text_parts to push(gnv_tabs_strip_text_parts, gnv_tabs_strip_text_part)
+      set gnv_tabs_strip_text_i to gnv_tabs_strip_text_i + 1
+    end
+    give fit_text(join(gnv_tabs_strip_text_parts, "|"), gnv_tabs_strip_text_w)
+  end
+
+  to render_tui_tabs(gnv_render_tui_tabs_tabs, gnv_render_tui_tabs_state, gnv_render_tui_tabs_width)
+    give tabs_strip_text(gnv_render_tui_tabs_tabs, gnv_render_tui_tabs_state, gnv_render_tui_tabs_width)
+  end
+
+  to build_tabs_frame(gnv_build_tabs_frame_target, gnv_build_tabs_frame_tabs, gnv_build_tabs_frame_state, gnv_build_tabs_frame_layout)
+    let gnv_build_tabs_frame_lay = sanitize_tab_layout(gnv_build_tabs_frame_layout)
+    let gnv_build_tabs_frame_geo = tab_geometry(gnv_build_tabs_frame_tabs, gnv_build_tabs_frame_state, gnv_build_tabs_frame_layout)
+    let gnv_build_tabs_frame_frame_w = clamp_extent(gnv_build_tabs_frame_lay.x, gnv_build_tabs_frame_lay.width)
+    let gnv_build_tabs_frame_frame_h = clamp_extent(gnv_build_tabs_frame_lay.y, gnv_build_tabs_frame_lay.height)
+    let gnv_build_tabs_frame_commands = []
+    if gnv_build_tabs_frame_frame_w <= 0 or gnv_build_tabs_frame_frame_h <= 0 then
+      give {target: gnv_build_tabs_frame_target, width: gnv_build_tabs_frame_frame_w, height: gnv_build_tabs_frame_frame_h, total: gnv_build_tabs_frame_geo.total, visible_count: 0, active: gnv_build_tabs_frame_geo.active, drag: gnv_build_tabs_frame_geo.drag, drop: gnv_build_tabs_frame_geo.drop, overflow: gnv_build_tabs_frame_geo.overflow, tabs: gnv_build_tabs_frame_geo.tabs, commands: gnv_build_tabs_frame_commands}
+    end
+    set gnv_build_tabs_frame_commands to push(gnv_build_tabs_frame_commands, {op: "fill_rect", x: gnv_build_tabs_frame_lay.x, y: gnv_build_tabs_frame_lay.y, width: gnv_build_tabs_frame_frame_w, height: gnv_build_tabs_frame_frame_h, color: gnv_build_tabs_frame_lay.bg})
+    set gnv_build_tabs_frame_commands to push(gnv_build_tabs_frame_commands, {op: "push_clip", x: gnv_build_tabs_frame_lay.x, y: gnv_build_tabs_frame_lay.y, width: gnv_build_tabs_frame_frame_w, height: gnv_build_tabs_frame_frame_h})
+    let gnv_build_tabs_frame_i = 0
+    while gnv_build_tabs_frame_i < length of gnv_build_tabs_frame_geo.tabs
+      let gnv_build_tabs_frame_entry = gnv_build_tabs_frame_geo.tabs[gnv_build_tabs_frame_i]
+      let gnv_build_tabs_frame_bg = gnv_build_tabs_frame_lay.tab_bg
+      if gnv_build_tabs_frame_entry.active then
+        set gnv_build_tabs_frame_bg to gnv_build_tabs_frame_lay.active_bg
+      end
+      if is_number(gnv_build_tabs_frame_geo.drag) then
+        if gnv_build_tabs_frame_geo.drag == gnv_build_tabs_frame_entry.index then
+          set gnv_build_tabs_frame_bg to gnv_build_tabs_frame_lay.drag_bg
+        end
+      end
+      if is_number(gnv_build_tabs_frame_geo.drop) then
+        if gnv_build_tabs_frame_geo.drop == gnv_build_tabs_frame_entry.index then
+          set gnv_build_tabs_frame_bg to gnv_build_tabs_frame_lay.drop_bg
+        end
+      end
+      set gnv_build_tabs_frame_commands to push(gnv_build_tabs_frame_commands, {op: "fill_rect", x: gnv_build_tabs_frame_entry.x, y: gnv_build_tabs_frame_entry.y, width: gnv_build_tabs_frame_entry.width, height: gnv_build_tabs_frame_entry.height, color: gnv_build_tabs_frame_bg})
+      let gnv_build_tabs_frame_inner = gnv_build_tabs_frame_entry.width - gnv_build_tabs_frame_lay.padding * 2
+      if gnv_build_tabs_frame_inner < 0 then
+        set gnv_build_tabs_frame_inner to 0
+      end
+      let gnv_build_tabs_frame_tx = gnv_build_tabs_frame_entry.x + gnv_build_tabs_frame_lay.padding
+      if gnv_build_tabs_frame_tx > max_coord_value() then
+        set gnv_build_tabs_frame_tx to max_coord_value()
+      end
+      if gnv_build_tabs_frame_tx < 0 - max_coord_value() then
+        set gnv_build_tabs_frame_tx to 0 - max_coord_value()
+      end
+      let gnv_build_tabs_frame_inner_clamped = clamp_extent(gnv_build_tabs_frame_tx, gnv_build_tabs_frame_inner)
+      if gnv_build_tabs_frame_inner_clamped > 0 then
+        let gnv_build_tabs_frame_color = gnv_build_tabs_frame_lay.fg
+        if gnv_build_tabs_frame_entry.active then
+          set gnv_build_tabs_frame_color to gnv_build_tabs_frame_lay.active_fg
+        end
+        let gnv_build_tabs_frame_text_line = fit_text(gnv_build_tabs_frame_entry.title, gnv_build_tabs_frame_inner_clamped)
+        if text.grapheme_count(gnv_build_tabs_frame_text_line) > 0 then
+          set gnv_build_tabs_frame_commands to push(gnv_build_tabs_frame_commands, {op: "draw_text", x: gnv_build_tabs_frame_tx, y: gnv_build_tabs_frame_entry.y, width: gnv_build_tabs_frame_inner_clamped, height: gnv_build_tabs_frame_entry.height, text: gnv_build_tabs_frame_text_line, color: gnv_build_tabs_frame_color})
+        end
+      end
+      set gnv_build_tabs_frame_i to gnv_build_tabs_frame_i + 1
+    end
+    set gnv_build_tabs_frame_commands to push(gnv_build_tabs_frame_commands, {op: "pop_clip"})
+    give {target: gnv_build_tabs_frame_target, width: gnv_build_tabs_frame_frame_w, height: gnv_build_tabs_frame_frame_h, total: gnv_build_tabs_frame_geo.total, visible_count: gnv_build_tabs_frame_geo.count, active: gnv_build_tabs_frame_geo.active, drag: gnv_build_tabs_frame_geo.drag, drop: gnv_build_tabs_frame_geo.drop, overflow: gnv_build_tabs_frame_geo.overflow, tabs: gnv_build_tabs_frame_geo.tabs, commands: gnv_build_tabs_frame_commands}
+  end
+
+  to render_rbos_fb_tabs(gnv_render_rbos_fb_tabs_tabs, gnv_render_rbos_fb_tabs_state, gnv_render_rbos_fb_tabs_layout)
+    give build_tabs_frame("rbos-fb", gnv_render_rbos_fb_tabs_tabs, gnv_render_rbos_fb_tabs_state, gnv_render_rbos_fb_tabs_layout)
+  end
+
+  to render_wasm_tabs(gnv_render_wasm_tabs_tabs, gnv_render_wasm_tabs_state, gnv_render_wasm_tabs_layout)
+    give build_tabs_frame("wasm", gnv_render_wasm_tabs_tabs, gnv_render_wasm_tabs_state, gnv_render_wasm_tabs_layout)
+  end
+
+  to tabs_fb_frame(gnv_tabs_fb_frame_tabs, gnv_tabs_fb_frame_state, gnv_tabs_fb_frame_layout)
+    give render_rbos_fb_tabs(gnv_tabs_fb_frame_tabs, gnv_tabs_fb_frame_state, gnv_tabs_fb_frame_layout)
+  end
+
+end

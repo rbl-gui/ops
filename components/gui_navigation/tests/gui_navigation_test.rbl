@@ -1,0 +1,2274 @@
+test "navigation text helpers are UTF-8 grapheme safe"
+  import gui_navigation as gn
+  expect gn.clamp_whole("x", 7, 0, 10) to be 7
+  expect gn.clamp_whole(nothing, 7, 0, 10) to be 7
+  expect gn.clamp_whole(yes, 7, 0, 10) to be 7
+  expect gn.clamp_whole(12.9, 0, 0, 10) to be 10
+  expect gn.clamp_whole(-5, 0, 0, 10) to be 0
+  expect gn.clamp_whole(3.8, 0, 0, 10) to be 3
+  expect gn.clamp_whole(1e308, 0, 0, 10) to be 10
+  expect gn.clamp_whole(-1e308, 0, 0, 10) to be 0
+  expect gn.flag_or(yes, no) to be yes
+  expect gn.flag_or(no, yes) to be no
+  expect gn.flag_or("x", no) to be no
+  expect gn.safe_text(nothing) to be ""
+  expect gn.safe_text(42) to be "42"
+  expect gn.safe_text("ok") to be "ok"
+  expect gn.safe_text(yes) to be "yes"
+  expect gn.safe_text([1, 2]) to be "[1, 2]"
+  expect gn.sanitize_line("a\nb\tc\rd") to be "a b c d"
+  expect gn.sanitize_line("a\u001bb\u0000c\u202ed") to be "a b c d"
+  expect gn.sanitize_line("a\u200eb\u2066c\u007fd") to be "a b c d"
+  expect gn.sanitize_line("a\u0085b\u2028c\u2029d") to be "a b c d"
+  expect gn.sanitize_line("a\u200db\u206ac\ufeffd") to be "a b c d"
+  expect gn.sanitize_line("x\u061cy\u06ddz\u202a") to be "x y z "
+  let long_label_i = 0
+  let long_label = ""
+  while long_label_i < 5000
+    set long_label to long_label + "x"
+    set long_label_i to long_label_i + 1
+  end
+  expect gn.text_width(gn.sanitize_line(long_label)) to be 4096
+  expect gn.text_width("héllo") to be 5
+  expect gn.text_width("🙂🙂") to be 2
+  expect gn.truncate_text("aé中🙂z", 3) to be "aé中"
+  expect gn.truncate_text("héllo", 0) to be ""
+  expect gn.fit_text("中", 4) to be "中   "
+  expect gn.fit_text("héllo", 0) to be ""
+  expect gn.fit_text("héllo", -3) to be ""
+  expect gn.fit_text("🙂🙂", 1) to be "🙂"
+  expect gn.marker_text("") to be "> "
+  expect gn.marker_text(nothing) to be "> "
+  expect gn.marker_text("123456789") to be "12345678"
+  expect gn.marker_text("a\nb") to be "a b"
+  expect gn.marker_blank("* ") to be "  "
+  expect gn.tui_row(0, "abc", 0, 8, "> ") to be "> abc   "
+  expect gn.tui_row(0, "abc", 1, 8, "> ") to be "  abc   "
+  expect gn.tui_row(0, "abc", 0, 1, "> ") to be ">"
+  expect gn.tui_row(0, "abc", 0, 0, "> ") to be ""
+  expect gn.item_label({label: "L", title: "T"}) to be "L"
+  expect gn.item_label({title: "T"}) to be "T"
+  expect gn.item_label("plain") to be "plain"
+  expect gn.item_label({secret: "x", nested: {v: 1}}) to be ""
+  expect gn.item_label({label: 5}) to be ""
+  expect gn.item_label([1, 2]) to be ""
+  expect gn.menu_node({secret: "x"}).label to be ""
+  expect gn.tab_title({secret: "x"}) to be ""
+  let leak_hits = gn.fuzzy_filter([{secret: "x"}], "")
+  expect (length of leak_hits) to be 1
+  expect leak_hits[0].label to be ""
+  expect gn.color_or("", "#fff") to be "#fff"
+  expect gn.color_or("#abc", "#fff") to be "#abc"
+  expect gn.color_or("#A1B2C3", "#fff") to be "#A1B2C3"
+  expect gn.color_or("red", "#fff") to be "#fff"
+  expect gn.color_or("#abcd", "#fff") to be "#fff"
+  expect gn.color_or("#gggggg", "#fff") to be "#fff"
+  expect gn.color_or("#abc\n", "#fff") to be "#fff"
+  expect gn.color_or("\u001b[31m", "#fff") to be "#fff"
+  expect gn.color_or("bad", "bad") to be "#101418"
+  expect gn.color_or("javascript:alert(1)", "#223344") to be "#223344"
+  expect gn.color_or("url(#x)", "#223344") to be "#223344"
+  expect gn.color_or("rgb(1,2,3)", "#223344") to be "#223344"
+  expect gn.color_or(" #fff", "#223344") to be "#223344"
+  expect gn.color_or("#fff ", "#223344") to be "#223344"
+  expect gn.color_or("#00ff00;foo", "#223344") to be "#223344"
+end
+
+test "fuzzy scoring and filtering rank and normalize safely"
+  import gui_navigation as gn
+  expect gn.fuzzy_match("", "anything") to be yes
+  expect gn.fuzzy_match("x", "") to be no
+  expect gn.fuzzy_match("alp", "alpha") to be yes
+  expect gn.fuzzy_match("ALP", "alpha") to be yes
+  expect gn.fuzzy_score_with("ALP", "alpha", yes).matched to be no
+  expect gn.fuzzy_score_with("alp", "alpha", yes).matched to be yes
+  expect gn.fuzzy_match("alp", "beta") to be no
+  expect gn.fuzzy_match("hé", "héllo") to be yes
+  let uni = gn.fuzzy_score("él", "héllo")
+  expect uni.matched to be yes
+  expect uni.positions to be [1, 2]
+  let exact = gn.fuzzy_score("abc", "abc")
+  let later = gn.fuzzy_score("abc", "xxabc")
+  expect exact.score to be 160
+  expect (exact.score > later.score) to be yes
+  expect gn.fuzzy_score("abc", "abc").positions to be [0, 1, 2]
+  expect gn.clamp_query_text(nothing) to be ""
+  expect gn.clamp_query_text(123) to be ""
+  let fuzz_long_i = 0
+  let fuzz_long_src = ""
+  while fuzz_long_i < 300
+    set fuzz_long_src to fuzz_long_src + "a"
+    set fuzz_long_i to fuzz_long_i + 1
+  end
+  expect gn.text_width(gn.clamp_query_text(fuzz_long_src)) to be 256
+  let items = ["alphabet", "beta", "alpha", "alp"]
+  let filtered = gn.fuzzy_filter(items, "alp")
+  expect (length of filtered) to be 3
+  expect filtered[0].label to be "alp"
+  expect filtered[0].index to be 3
+  expect filtered[0].score to be 160
+  expect filtered[1].label to be "alphabet"
+  expect filtered[1].index to be 0
+  expect filtered[2].label to be "alpha"
+  expect filtered[2].index to be 2
+  expect filtered[1].score to be filtered[2].score
+  let mixed = [nothing, 123, "abc", {label: "abc"}]
+  let mixed_hits = gn.fuzzy_filter(mixed, "a")
+  expect (length of mixed_hits) to be 2
+  expect mixed_hits[0].index to be 2
+  expect mixed_hits[1].index to be 3
+  expect gn.fuzzy_filter("bad", "a") to be []
+  expect gn.fuzzy_filter(nothing, "") to be []
+  let all = gn.fuzzy_filter([nothing, 5], "")
+  expect (length of all) to be 2
+  expect all[0].label to be ""
+  expect all[1].label to be "5"
+  let upper = gn.fuzzy_filter(["ALPHA", "Beta"], "alp")
+  expect (length of upper) to be 1
+  expect upper[0].label to be "ALPHA"
+  expect items to be ["alphabet", "beta", "alpha", "alp"]
+end
+
+test "palette state normalization and query editing"
+  import gui_navigation as gn
+  let p = gn.new_palette(5)
+  expect p.query to be ""
+  expect p.selected to be 0
+  expect p.height to be 5
+  expect p.scroll_top to be 0
+  expect p.case_sensitive to be no
+  expect gn.new_palette(-3).height to be 0
+  expect gn.new_palette(1e308).height to be 1000
+  expect gn.new_palette("bad").height to be 10
+  let defaults = gn.clamp_palette(nothing)
+  expect defaults.query to be ""
+  expect defaults.height to be 10
+  expect defaults.selected to be 0
+  expect gn.clamp_palette("bad").height to be 10
+  let dirty = gn.clamp_palette({query: "a\nb\tc", selected: -5, height: -2, scroll_top: -7, case_sensitive: "x"})
+  expect dirty.query to be "a b c"
+  expect dirty.selected to be 0
+  expect dirty.height to be 0
+  expect dirty.scroll_top to be 0
+  expect dirty.case_sensitive to be no
+  let huge = gn.clamp_palette({query: 99, selected: 1e308, height: 1e308, scroll_top: 1e308, case_sensitive: yes})
+  expect huge.query to be ""
+  expect huge.selected to be 1000000000
+  expect huge.height to be 1000
+  expect huge.scroll_top to be 1000000000
+  expect huge.case_sensitive to be yes
+  let setq = gn.palette_set_query(p, "alp\nbeta")
+  expect setq.query to be "alp beta"
+  expect setq.selected to be 0
+  expect gn.palette_append_text(setq, "\tgamma").query to be "alp beta gamma"
+  expect gn.palette_append_text(setq, nothing).query to be "alp beta"
+  let pal_long_i = 0
+  let pal_long_src = ""
+  while pal_long_i < 300
+    set pal_long_src to pal_long_src + "a"
+    set pal_long_i to pal_long_i + 1
+  end
+  let longq = gn.palette_set_query(p, pal_long_src)
+  expect gn.text_width(longq.query) to be 256
+  let uni = gn.palette_set_query(p, "aé🙂")
+  expect gn.palette_backspace(uni).query to be "aé"
+  expect gn.palette_backspace(gn.palette_backspace(uni)).query to be "a"
+  expect gn.palette_backspace(gn.palette_backspace(gn.palette_backspace(uni))).query to be ""
+  expect gn.palette_backspace(gn.palette_set_query(p, "")).query to be ""
+  expect gn.palette_clear(uni).query to be ""
+  expect gn.palette_with_case(p, "x").case_sensitive to be no
+  expect gn.palette_with_case(p, yes).case_sensitive to be yes
+  expect p.query to be ""
+end
+
+test "palette view selection scrolling and confirmation"
+  import gui_navigation as gn
+  let items = ["alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa"]
+  let p = gn.new_palette(3)
+  let v0 = gn.palette_view(items, p)
+  expect v0.count to be 10
+  expect v0.selected to be 0
+  expect v0.scroll_top to be 0
+  expect v0.active.item to be "alpha"
+  let sel5 = gn.palette_select(items, p, 5)
+  expect sel5.selected to be 5
+  expect sel5.scroll_top to be 3
+  let v5 = gn.palette_view(items, sel5)
+  expect v5.active.item to be "zeta"
+  expect v5.active.index to be 5
+  let sel_big = gn.palette_select(items, p, 999)
+  expect sel_big.selected to be 9
+  expect sel_big.scroll_top to be 7
+  expect (gn.palette_select(items, p, "x").selected is nothing) to be yes
+  expect gn.palette_view(items, gn.palette_select(items, p, "x")).selected to be 0
+  let moved = gn.palette_move(items, p, 3)
+  expect moved.selected to be 3
+  expect moved.scroll_top to be 1
+  let moved2 = gn.palette_move(items, moved, 3)
+  expect moved2.selected to be 6
+  expect moved2.scroll_top to be 4
+  expect gn.palette_move(items, moved2, -1e308).selected to be 0
+  expect gn.palette_move(items, moved2, 1e308).selected to be 9
+  expect gn.palette_move(items, moved2, "x").selected to be 6
+  let paged = gn.palette_page(items, p, 1)
+  expect paged.selected to be 3
+  expect paged.scroll_top to be 1
+  let paged_back = gn.palette_page(items, paged, -1)
+  expect paged_back.selected to be 0
+  expect paged_back.scroll_top to be 0
+  expect gn.palette_page(items, p, "x").selected to be 0
+  let aitems = ["a0", "a1", "a2", "a3", "a4", "b0"]
+  let pa = gn.palette_set_query(gn.new_palette(2), "a")
+  let va = gn.palette_view(aitems, pa)
+  expect va.count to be 5
+  let pa_sel = gn.palette_select(aitems, pa, 4)
+  expect pa_sel.selected to be 4
+  expect pa_sel.scroll_top to be 3
+  let conf = gn.palette_confirm(aitems, pa_sel)
+  expect conf.found to be yes
+  expect conf.index to be 4
+  expect conf.position to be 4
+  expect conf.item to be "a4"
+  expect conf.result.label to be "a4"
+  let none = gn.palette_confirm(aitems, gn.palette_set_query(gn.new_palette(2), "zzz"))
+  expect none.found to be no
+  expect (none.index is nothing) to be yes
+  expect (none.item is nothing) to be yes
+  expect none.state.selected to be nothing
+  let empty_conf = gn.palette_confirm([], p)
+  expect empty_conf.found to be no
+  let selected_now = gn.palette_selected(items, sel5)
+  expect selected_now.found to be yes
+  expect selected_now.item to be "zeta"
+  expect p.selected to be 0
+  expect p.query to be ""
+  expect (length of items) to be 10
+end
+
+test "palette case sensitivity preserves query and results"
+  import gui_navigation as gn
+  let items = ["Alpha", "beta", "ALPINE"]
+  let p = gn.palette_set_query(gn.new_palette(5), "alp")
+  let v = gn.palette_view(items, p)
+  expect v.count to be 2
+  expect v.results[0].label to be "Alpha"
+  expect v.results[1].label to be "ALPINE"
+  let cs = gn.palette_with_case(p, yes)
+  expect cs.case_sensitive to be yes
+  expect cs.query to be "alp"
+  let vc = gn.palette_view(items, cs)
+  expect vc.count to be 0
+  expect (vc.selected is nothing) to be yes
+  let cs2 = gn.palette_set_query(cs, "Alp")
+  expect cs2.case_sensitive to be yes
+  expect cs2.query to be "Alp"
+  let vc2 = gn.palette_view(items, cs2)
+  expect vc2.count to be 1
+  expect vc2.active.item to be "Alpha"
+end
+
+test "palette TUI rows and rendering edge cases"
+  import gui_navigation as gn
+  let items = ["a0", "a1", "a2", "b0"]
+  let p = gn.palette_set_query(gn.new_palette(2), "a")
+  expect gn.palette_query_row(p, 6) to be "> a   "
+  expect gn.palette_query_row(p, 0) to be ""
+  expect gn.palette_query_row(p, 1) to be ">"
+  expect gn.palette_query_row(p, 2) to be "> "
+  let rows = gn.palette_tui_rows(items, p, 6, "> ")
+  expect rows to be ["> a0  ", "  a1  "]
+  expect gn.render_tui_palette(items, p, 6) to be "> a   \n> a0  \n  a1  "
+  let zero_rows = gn.palette_tui_rows(items, p, 0, "> ")
+  expect zero_rows to be ["", ""]
+  expect (length of gn.palette_tui_rows(items, p, -4, "> ")) to be 2
+  let zero_h = gn.new_palette(0)
+  expect gn.palette_tui_rows(items, zero_h, 8, "> ") to be []
+  expect gn.render_tui_palette(items, zero_h, 8) to be ">       "
+  let custom = gn.palette_tui_rows(items, p, 6, "* ")
+  expect custom to be ["* a0  ", "  a1  "]
+  let moved = gn.palette_select(items, p, 3)
+  let scrolled_rows = gn.palette_tui_rows(items, moved, 6, "> ")
+  expect scrolled_rows to be ["  a1  ", "> a2  "]
+  let was_z = gn.palette_tui_rows(["alphabet"], p, 8, "")
+  expect was_z[0] to be "> alphab"
+end
+
+test "palette framebuffer and WASM command streams"
+  import gui_navigation as gn
+  let items = ["alpha", "beta", "gamma"]
+  let p = gn.palette_set_query(gn.new_palette(5), "a")
+  let layout = {x: 2, y: 3, width: 18, padding: 1, row_height: 2, marker: "> "}
+  let frame = gn.render_rbos_fb_palette(items, p, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 18
+  expect frame.height to be 12
+  expect frame.total to be 3
+  expect frame.visible_count to be 3
+  expect frame.selected to be 0
+  expect frame.scroll_top to be 0
+  expect frame.query to be "a"
+  let cmds = frame.commands
+  expect (length of cmds) to be 11
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 2
+  expect cmds[0].y to be 3
+  expect cmds[0].width to be 18
+  expect cmds[0].height to be 12
+  expect cmds[0].color to be "#101418"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[1].width to be 18
+  expect cmds[1].height to be 12
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[2].y to be 3
+  expect cmds[2].height to be 2
+  expect cmds[2].color to be "#0b0f14"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].x to be 3
+  expect cmds[3].y to be 3
+  expect cmds[3].width to be 16
+  expect cmds[3].text to be "> a             "
+  expect cmds[3].color to be "#9fb3c8"
+  expect cmds[4].op to be "fill_rect"
+  expect cmds[4].y to be 5
+  expect cmds[4].width to be 18
+  expect cmds[4].height to be 2
+  expect cmds[4].color to be "#2b6cb0"
+  expect cmds[5].op to be "draw_text"
+  expect cmds[5].x to be 3
+  expect cmds[5].y to be 5
+  expect cmds[5].text to be "> alpha         "
+  expect cmds[5].color to be "#ffffff"
+  expect cmds[6].op to be "fill_rect"
+  expect cmds[6].y to be 7
+  expect cmds[6].color to be "#161c22"
+  expect cmds[7].text to be "  beta          "
+  expect cmds[8].y to be 9
+  expect cmds[8].color to be "#101418"
+  expect cmds[9].text to be "  gamma         "
+  expect cmds[10].op to be "pop_clip"
+  let wasm = gn.render_wasm_palette(items, p, layout)
+  expect wasm.target to be "wasm"
+  expect wasm.width to be frame.width
+  expect wasm.height to be frame.height
+  expect wasm.commands to be cmds
+  expect gn.palette_fb_frame(items, p, layout).target to be "rbos-fb"
+  let zero_w = gn.render_rbos_fb_palette(items, p, {width: 0})
+  expect zero_w.commands to be []
+  expect zero_w.visible_count to be 0
+  let neg_w = gn.render_rbos_fb_palette(items, p, {width: -12})
+  expect neg_w.width to be 0
+  expect neg_w.commands to be []
+  let zero_h = gn.render_rbos_fb_palette(items, gn.new_palette(0), {width: 10})
+  expect zero_h.height to be 1
+  expect zero_h.visible_count to be 0
+  expect (length of zero_h.commands) to be 5
+  let empty_items = gn.render_rbos_fb_palette([], p, {width: 10})
+  expect empty_items.total to be 0
+  expect empty_items.visible_count to be 0
+  expect (length of empty_items.commands) to be 5
+  let defaults = gn.render_rbos_fb_palette(items, p, nothing)
+  expect defaults.width to be 320
+  expect defaults.height to be 6
+  expect items to be ["alpha", "beta", "gamma"]
+end
+
+test "navigation hostile input bounds and sanitization"
+  import gui_navigation as gn
+  let hostile = "a\u001b[31m\u0000b\u202eLTR\u2066x"
+  let clean = gn.sanitize_line(hostile)
+  expect gn.text_width(clean) to be gn.text_width(clean)
+  expect (regex_is_match(clean, "[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]")) to be no
+  expect gn.sanitize_line("a\u0007b\u0085c\u2028d\u2029e") to be "a b c d e"
+  expect gn.sanitize_line("x\u200ey\u200fz\u061c\u2060") to be "x y z  "
+  let osc = gn.sanitize_line("\u001b]8;;http://x\u0007link\u001b\\")
+  expect (regex_is_match(osc, "[\u0000-\u001f\u007f-\u009f]")) to be no
+  expect (text.contains(osc, "http://x")) to be yes
+  expect (text.contains(osc, "link")) to be yes
+  let huge = ""
+  let i = 0
+  while i < 5000
+    set huge to huge + "x"
+    set i to i + 1
+  end
+  expect gn.text_width(gn.item_label(huge)) to be 256
+  expect gn.text_width(gn.item_label({label: huge})) to be 256
+  expect gn.text_width(gn.item_label({title: huge})) to be 256
+  expect gn.text_width(gn.menu_node({label: huge}).label) to be 256
+  expect gn.text_width(gn.tab_title({label: huge})) to be 256
+  let huge_items = []
+  let j = 0
+  while j < 1205
+    set huge_items to push(huge_items, "item-" + to_text(j) + "-" + huge)
+    set j to j + 1
+  end
+  let hits = gn.fuzzy_filter(huge_items, "item")
+  expect (length of hits) to be 1000
+  expect hits[0].index to be 0
+  expect hits[999].index to be 999
+  expect gn.text_width(hits[0].label) to be 256
+  let qhits = gn.fuzzy_filter(["alpha", "beta"], huge)
+  expect (length of qhits) to be 0
+  let bad_state = gn.clamp_palette({query: huge, selected: 999999999999, height: 999999, scroll_top: 999999999999, case_sensitive: "x"})
+  expect bad_state.height to be 1000
+  expect bad_state.selected to be 1000000000
+  expect bad_state.scroll_top to be 1000000000
+  expect gn.text_width(bad_state.query) to be 256
+  let bad_menu = gn.clamp_menu_state({open: "x", path: [-1, 0.2, 999999999999, "x"], cursor: 999999999999})
+  expect bad_menu.open to be yes
+  expect bad_menu.path to be [0]
+  expect bad_menu.cursor to be 1000000000
+  let bad_tabs = gn.clamp_tabs_state({active: 999999999999, drag: "x", drop: 3})
+  expect bad_tabs.active to be 1000000000
+  expect (bad_tabs.drag is nothing) to be yes
+  expect (bad_tabs.drop is nothing) to be yes
+end
+
+test "nested menu normalization movement and disabled skipping"
+  import gui_navigation as gn
+  let menu = [
+    {id: "file", label: "File", children: [
+      {id: "new", label: "New"},
+      {id: "open", label: "Open", children: [
+        {id: "recent", label: "Recent"},
+        {id: "url", label: "From URL"}
+      ]},
+      {id: "sep", label: "", separator: yes},
+      {id: "save", label: "Save", enabled: no}
+    ]},
+    {id: "edit", label: "Edit", enabled: no},
+    {id: "sep2", label: "", separator: yes},
+    {id: "view", label: "View", children: [
+      {id: "zoom", label: "Zoom In"},
+      {id: "out", label: "Zoom Out"}
+    ]},
+    {id: "help", label: "Help"}
+  ]
+  let st = gn.new_menu(menu)
+  expect st.open to be yes
+  expect st.path to be []
+  expect st.cursor to be 0
+  let cur0 = gn.menu_current(menu, st)
+  expect cur0.selected.label to be "File"
+  expect cur0.selected.id to be "file"
+  expect cur0.count to be 5
+  expect cur0.depth to be 0
+  let moved1 = gn.menu_move(menu, st, 1)
+  expect moved1.cursor to be 3
+  expect gn.menu_current(menu, moved1).selected.label to be "View"
+  let moved2 = gn.menu_move(menu, moved1, 1)
+  expect moved2.cursor to be 4
+  expect gn.menu_current(menu, moved2).selected.label to be "Help"
+  expect gn.menu_move(menu, moved2, 1).cursor to be 4
+  let back1 = gn.menu_move(menu, moved2, -1)
+  expect back1.cursor to be 3
+  let back_far = gn.menu_move(menu, moved1, -2)
+  expect back_far.cursor to be 0
+  expect gn.menu_move(menu, moved1, "x").cursor to be 3
+  let invalid_path = gn.menu_current(menu, {open: yes, path: [0, 9], cursor: 0})
+  expect invalid_path.path to be [0]
+  expect invalid_path.depth to be 1
+  expect invalid_path.selected.label to be "New"
+  let leaf_path = gn.menu_current(menu, {open: yes, path: [0, 0], cursor: 0})
+  expect leaf_path.path to be [0]
+  let all_bad = [{label: "A", enabled: no}, {label: "B", separator: yes}]
+  let bad_cur = gn.menu_current(all_bad, gn.new_menu(all_bad))
+  expect (bad_cur.selected is nothing) to be yes
+  expect (bad_cur.cursor is nothing) to be yes
+  expect gn.menu_activate(all_bad, gn.new_menu(all_bad)).handled to be no
+  let no_nodes = gn.menu_current(nothing, gn.new_menu(nothing))
+  expect no_nodes.count to be 0
+  expect no_nodes.selected is nothing to be yes
+  expect gn.menu_rows(nothing, gn.new_menu(nothing), 10, "> ") to be []
+  expect gn.menu_node("Plain").label to be "Plain"
+  expect gn.menu_node({label: "X", enabled: no}).enabled to be no
+  expect gn.menu_node_selectable({label: "X", separator: yes}) to be no
+  expect gn.menu_node_selectable({label: "X"}) to be yes
+end
+
+test "nested menu activation back path and trail"
+  import gui_navigation as gn
+  let menu = [
+    {id: "file", label: "File", children: [
+      {id: "new", label: "New"},
+      {id: "open", label: "Open", children: [
+        {id: "recent", label: "Recent"},
+        {id: "url", label: "From URL"}
+      ]},
+      {id: "sep", label: "", separator: yes},
+      {id: "save", label: "Save", enabled: no}
+    ]},
+    {id: "edit", label: "Edit", enabled: no},
+    {id: "sep2", label: "", separator: yes},
+    {id: "view", label: "View", children: [
+      {id: "zoom", label: "Zoom In"},
+      {id: "out", label: "Zoom Out"}
+    ]},
+    {id: "help", label: "Help"}
+  ]
+  let st = gn.new_menu(menu)
+  let open_file = gn.menu_activate(menu, st)
+  expect open_file.handled to be yes
+  expect open_file.opened to be yes
+  expect open_file.activated to be no
+  expect open_file.path to be [0]
+  expect open_file.item.label to be "File"
+  expect open_file.state.cursor to be 0
+  let on_open = gn.menu_move(menu, open_file.state, 1)
+  expect on_open.cursor to be 1
+  let open_open = gn.menu_activate(menu, on_open)
+  expect open_open.opened to be yes
+  expect open_open.path to be [0, 1]
+  expect open_open.state.cursor to be 0
+  expect open_open.item.label to be "Open"
+  let deep_cur = gn.menu_current(menu, open_open.state)
+  expect deep_cur.depth to be 2
+  expect deep_cur.selected.label to be "Recent"
+  expect gn.menu_trail(menu, open_open.state) to be ["File", "Open"]
+  let on_url = gn.menu_move(menu, open_open.state, 1)
+  expect gn.menu_current(menu, on_url).selected.label to be "From URL"
+  let leaf = gn.menu_activate(menu, on_url)
+  expect leaf.handled to be yes
+  expect leaf.opened to be no
+  expect leaf.activated to be yes
+  expect leaf.item.id to be "url"
+  expect leaf.path to be [0, 1]
+  let back_one = gn.menu_back(menu, leaf.state)
+  expect back_one.handled to be yes
+  expect back_one.path to be [0]
+  expect gn.menu_current(menu, back_one.state).selected.label to be "Open"
+  let back_root = gn.menu_back(menu, back_one.state)
+  expect back_root.handled to be yes
+  expect back_root.path to be []
+  expect gn.menu_current(menu, back_root.state).selected.label to be "File"
+  let back_none = gn.menu_back(menu, back_root.state)
+  expect back_none.handled to be no
+  expect back_none.path to be []
+  let closed = gn.menu_close(st)
+  expect closed.open to be no
+  let blocked = gn.menu_activate(menu, closed)
+  expect blocked.handled to be no
+  expect blocked.opened to be no
+  expect blocked.activated to be no
+  let toggled = gn.menu_toggle(menu, closed)
+  expect toggled.open to be yes
+  expect gn.menu_open(closed).open to be yes
+  let setp = gn.menu_set_path(menu, st, [0, 1])
+  expect setp.found to be yes
+  expect setp.state.path to be [0, 1]
+  expect setp.state.cursor to be 0
+  expect setp.current.selected.label to be "Recent"
+  let badp = gn.menu_set_path(menu, st, [0, 1, 9])
+  expect badp.found to be no
+  expect badp.state.path to be [0, 1]
+  let leafp = gn.menu_set_path(menu, st, [4])
+  expect leafp.found to be no
+  expect leafp.state.path to be []
+  let sepp = gn.menu_set_path(menu, st, [0, 2])
+  expect sepp.found to be no
+  expect sepp.state.path to be [0]
+  let notpath = gn.menu_set_path(menu, st, "bad")
+  expect notpath.found to be yes
+  expect notpath.state.path to be []
+  expect st.path to be []
+  expect st.cursor to be 0
+end
+
+test "nested menu TUI rows and separators"
+  import gui_navigation as gn
+  let menu = ["One", {label: "Two", children: ["Sub"]}, {label: "Disabled", enabled: no}]
+  let st = gn.new_menu(menu)
+  let rows = gn.menu_rows(menu, st, 8, "> ")
+  expect rows[0] to be "> One   "
+  expect rows[1] to be "  Two  >"
+  expect rows[2] to be "  Disabl"
+  expect gn.render_tui_menu(menu, st, 8) to be "> One   \n  Two  >\n  Disabl"
+  let zero = gn.menu_rows(menu, st, 0, "> ")
+  expect zero to be ["", "", ""]
+  expect (length of gn.menu_rows(menu, st, -5, "> ")) to be 3
+  let sep_menu = ["A", {label: "", separator: yes}, "B"]
+  let sep_rows = gn.menu_rows(sep_menu, gn.new_menu(sep_menu), 5, "> ")
+  expect sep_rows[0] to be "> A  "
+  expect sep_rows[1] to be "---  "
+  expect sep_rows[2] to be "  B  "
+  expect gn.render_tui_menu([], gn.new_menu([]), 10) to be ""
+end
+
+test "nested menu framebuffer and WASM frames"
+  import gui_navigation as gn
+  let menu = [{label: "One"}, {label: "Two", children: ["Sub"]}, {label: "Three"}]
+  let st = gn.new_menu(menu)
+  let layout = {x: 4, y: 5, width: 12, height: 2, row_height: 2, padding: 1}
+  let frame = gn.render_rbos_fb_menu(menu, st, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 12
+  expect frame.height to be 4
+  expect frame.total to be 3
+  expect frame.visible_count to be 2
+  expect frame.depth to be 0
+  expect frame.selected_index to be 0
+  expect frame.path to be []
+  let cmds = frame.commands
+  expect (length of cmds) to be 7
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 4
+  expect cmds[0].y to be 5
+  expect cmds[0].width to be 12
+  expect cmds[0].height to be 4
+  expect cmds[0].color to be "#101418"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[2].y to be 5
+  expect cmds[2].height to be 2
+  expect cmds[2].color to be "#2b6cb0"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].x to be 5
+  expect cmds[3].y to be 5
+  expect cmds[3].width to be 10
+  expect cmds[3].text to be gn.menu_row(0, menu[0], 0, 10, "> ")
+  expect cmds[3].color to be "#ffffff"
+  expect cmds[4].op to be "fill_rect"
+  expect cmds[4].y to be 7
+  expect cmds[4].color to be "#161c22"
+  expect cmds[5].text to be gn.menu_row(1, menu[1], 0, 10, "> ")
+  expect cmds[5].color to be "#e6edf3"
+  expect cmds[6].op to be "pop_clip"
+  let wasm = gn.render_wasm_menu(menu, st, layout)
+  expect wasm.target to be "wasm"
+  expect wasm.commands to be cmds
+  expect gn.menu_fb_frame(menu, st, layout).target to be "rbos-fb"
+  let last = gn.menu_move(menu, gn.menu_move(menu, st, 1), 1)
+  expect last.cursor to be 2
+  let scrolled = gn.render_rbos_fb_menu(menu, last, layout)
+  expect scrolled.selected_index to be 2
+  expect scrolled.visible_count to be 2
+  expect scrolled.commands[2].color to be "#161c22"
+  expect scrolled.commands[4].color to be "#2b6cb0"
+  expect scrolled.commands[5].text to be gn.menu_row(2, menu[2], 2, 10, "> ")
+  let auto = gn.render_rbos_fb_menu(menu, st, {width: 10, height: 0, row_height: 1})
+  expect auto.height to be 3
+  expect auto.visible_count to be 3
+  let empty = gn.render_rbos_fb_menu([], gn.new_menu([]), {width: 10})
+  expect empty.commands to be []
+  expect empty.height to be 0
+  let zero_w = gn.render_rbos_fb_menu(menu, st, {width: 0})
+  expect zero_w.commands to be []
+  expect zero_w.width to be 0
+  let defaults = gn.render_rbos_fb_menu(menu, st, nothing)
+  expect defaults.width to be 320
+  expect defaults.height to be 3
+  expect st.cursor to be 0
+end
+
+test "tabs state cycling normalization and selection"
+  import gui_navigation as gn
+  let tabs = ["One", "Two", "Three"]
+  let st = gn.new_tabs(0)
+  expect st.active to be 0
+  expect (st.drag is nothing) to be yes
+  expect (st.drop is nothing) to be yes
+  let n1 = gn.tabs_next(tabs, st)
+  expect n1.active to be 1
+  let n2 = gn.tabs_next(tabs, n1)
+  expect n2.active to be 2
+  let n3 = gn.tabs_next(tabs, n2)
+  expect n3.active to be 0
+  let p1 = gn.tabs_prev(tabs, st)
+  expect p1.active to be 2
+  expect gn.tabs_prev(tabs, p1).active to be 1
+  let res_hi = gn.tabs_resolve(tabs, gn.new_tabs(99))
+  expect res_hi.active to be 2
+  expect res_hi.state.active to be 2
+  expect res_hi.count to be 3
+  let res_lo = gn.tabs_resolve(tabs, gn.new_tabs(-5))
+  expect res_lo.active to be 0
+  expect res_lo.state.active to be 0
+  let res_empty = gn.tabs_resolve([], gn.new_tabs(3))
+  expect res_empty.count to be 0
+  expect (res_empty.active is nothing) to be yes
+  expect (res_empty.state.active is nothing) to be yes
+  let stale_state = {active: 99, drag: 0, drop: 2}
+  let stale_start = gn.tabs_start_drag(tabs, stale_state, 0)
+  expect stale_start.active to be 2
+  expect stale_start.drag to be 0
+  let stale_over = gn.tabs_drag_over(tabs, stale_start, 1)
+  expect stale_over.active to be 2
+  expect stale_over.drop to be 1
+  let stale_cancel = gn.tabs_cancel_drag(tabs, stale_state)
+  expect stale_cancel.active to be 2
+  expect stale_cancel.drag is nothing to be yes
+  expect stale_cancel.drop is nothing to be yes
+  let stale_drop = gn.tabs_drop(tabs, {active: 99, drag: nothing, drop: nothing})
+  expect stale_drop.state.active to be 2
+  expect stale_drop.moved to be no
+  expect stale_drop.active to be 2
+  let stale_move = gn.tabs_move(tabs, stale_state, "x", 1)
+  expect stale_move.state.active to be 2
+  expect stale_move.moved to be no
+  let stale_close_bad = gn.tab_close(tabs, gn.new_tabs(99), "x")
+  expect stale_close_bad.state.active to be 2
+  expect stale_close_bad.active to be 2
+  expect stale_close_bad.closed to be no
+  let stale_close_neg = gn.tab_close(tabs, gn.new_tabs(99), -1)
+  expect stale_close_neg.state.active to be 2
+  expect stale_close_neg.active to be 2
+  let stale_close_hi = gn.tab_close(tabs, gn.new_tabs(99), 99)
+  expect stale_close_hi.state.active to be 2
+  expect stale_close_hi.active to be 2
+  let blocked_tabs = ["One", {title: "Two", closable: no}, "Three"]
+  let blocked_close = gn.tab_close(blocked_tabs, gn.new_tabs(99), 1)
+  expect blocked_close.state.active to be 2
+  expect blocked_close.active to be 2
+  expect blocked_close.closed to be no
+  expect blocked_close.reason to be "not-closable"
+  expect gn.tabs_next([], st).active is nothing to be yes
+  expect gn.tabs_prev([], st).active is nothing to be yes
+  expect gn.tab_select(tabs, st, 2).active to be 2
+  expect gn.tab_select(tabs, st, -9).active to be 0
+  expect gn.tab_select(tabs, st, 99).active to be 2
+  expect gn.tab_select(tabs, n1, "x").active to be 1
+  let bad_sel = gn.tab_select(tabs, {active: 99, drag: nothing, drop: nothing}, -1)
+  expect bad_sel.active to be 0
+  expect bad_sel.drag is nothing to be yes
+  expect bad_sel.drop is nothing to be yes
+  expect gn.tabs_resolve(tabs, bad_sel).active to be 0
+  let bad_sel2 = gn.tab_select(tabs, {active: -9, drag: nothing, drop: nothing}, 99)
+  expect bad_sel2.active to be 2
+  expect bad_sel2.drag is nothing to be yes
+  expect gn.tabs_resolve(tabs, bad_sel2).active to be 2
+  let bad_sel3 = gn.tab_select(tabs, gn.new_tabs(99), -1)
+  expect bad_sel3.active to be 0
+  expect bad_sel3.drag is nothing to be yes
+  expect gn.tabs_resolve(tabs, bad_sel3).active to be 0
+  let bad_sel4 = gn.tab_select(tabs, gn.new_tabs(-5), 99)
+  expect bad_sel4.active to be 2
+  expect bad_sel4.drag is nothing to be yes
+  expect gn.tabs_resolve(tabs, bad_sel4).active to be 2
+  let empty_sel = gn.tab_select([], {active: 99, drag: 1, drop: 2}, 0)
+  expect empty_sel.active is nothing to be yes
+  expect empty_sel.drag is nothing to be yes
+  expect empty_sel.drop is nothing to be yes
+  expect gn.tabs_resolve("bad", st).count to be 0
+  let defaults = gn.clamp_tabs_state(nothing)
+  expect defaults.active to be 0
+  expect (defaults.drag is nothing) to be yes
+  let huge = gn.clamp_tabs_state({active: 1e308, drag: 12.8, drop: 4.2})
+  expect huge.active to be 1000000000
+  expect huge.drag to be 12
+  expect huge.drop to be 4
+  let no_drag = gn.clamp_tabs_state({active: 1, drag: nothing, drop: 2})
+  expect (no_drag.drop is nothing) to be yes
+  expect st.active to be 0
+end
+
+test "tabs drag reorder and active index tracking"
+  import gui_navigation as gn
+  let tabs = ["A", "B", "C", "D"]
+  let st = gn.new_tabs(1)
+  let drag = gn.tabs_start_drag(tabs, st, 0)
+  expect drag.drag to be 0
+  expect drag.drop to be 0
+  expect drag.active to be 1
+  let over = gn.tabs_drag_over(tabs, drag, 2)
+  expect over.drag to be 0
+  expect over.drop to be 2
+  let dropped = gn.tabs_drop(tabs, over)
+  expect dropped.moved to be yes
+  expect dropped.source to be 0
+  expect dropped.target to be 2
+  expect dropped.tabs to be ["B", "C", "A", "D"]
+  expect dropped.active to be 0
+  expect dropped.state.active to be 0
+  expect (dropped.state.drag is nothing) to be yes
+  expect (dropped.state.drop is nothing) to be yes
+  let moved_d = gn.tabs_move(tabs, gn.new_tabs(1), 3, 1)
+  expect moved_d.moved to be yes
+  expect moved_d.tabs to be ["A", "D", "B", "C"]
+  expect moved_d.active to be 2
+  let moved_fwd = gn.tabs_move(tabs, gn.new_tabs(3), 0, 2)
+  expect moved_fwd.tabs to be ["B", "C", "A", "D"]
+  expect moved_fwd.active to be 3
+  let moved_back = gn.tabs_move(tabs, gn.new_tabs(1), 3, 0)
+  expect moved_back.tabs to be ["D", "A", "B", "C"]
+  expect moved_back.active to be 2
+  let same = gn.tabs_drop(tabs, gn.tabs_drag_over(tabs, gn.tabs_start_drag(tabs, st, 2), 2))
+  expect same.moved to be no
+  expect same.tabs to be tabs
+  let no_drag = gn.tabs_drop(tabs, st)
+  expect no_drag.moved to be no
+  expect no_drag.tabs to be tabs
+  expect no_drag.source is nothing to be yes
+  let invalid = gn.tabs_move(tabs, st, "x", 1)
+  expect invalid.moved to be no
+  expect invalid.tabs to be tabs
+  expect (invalid.state.drag is nothing) to be yes
+  expect gn.tabs_move(tabs, gn.new_tabs(99), "x", 1).state.active to be 3
+  let clamped = gn.tabs_move(tabs, gn.new_tabs(0), -5, 99)
+  expect clamped.moved to be yes
+  expect clamped.tabs to be ["B", "C", "D", "A"]
+  expect clamped.active to be 3
+  let cancelled = gn.tabs_cancel_drag(tabs, over)
+  expect cancelled.active to be 1
+  expect (cancelled.drag is nothing) to be yes
+  expect (cancelled.drop is nothing) to be yes
+  let clamped_drag = gn.tabs_start_drag(tabs, st, 99)
+  expect clamped_drag.drag to be 3
+  expect clamped_drag.drop to be 3
+  expect gn.tabs_start_drag([], st).drag is nothing to be yes
+  let no_drop = gn.tabs_drag_over(tabs, st, 2)
+  expect (no_drop.drag is nothing) to be yes
+  expect (no_drop.drop is nothing) to be yes
+  expect tabs to be ["A", "B", "C", "D"]
+  expect st.active to be 1
+end
+
+test "tabs close behavior and closability guards"
+  import gui_navigation as gn
+  let tabs = ["One", {title: "Two", closable: no}, {label: "Three", closable: yes}]
+  let closed0 = gn.tab_close(tabs, gn.new_tabs(0), 0)
+  expect closed0.closed to be yes
+  expect closed0.index to be 0
+  expect closed0.tabs to be [{title: "Two", closable: no}, {label: "Three", closable: yes}]
+  expect closed0.active to be 0
+  let two = ["Two", "Three"]
+  let closed_after = gn.tab_close(two, gn.new_tabs(0), 1)
+  expect closed_after.closed to be yes
+  expect closed_after.tabs to be ["Two"]
+  expect closed_after.active to be 0
+  let blocked = gn.tab_close(tabs, gn.new_tabs(0), 1)
+  expect blocked.closed to be no
+  expect blocked.reason to be "not-closable"
+  expect blocked.tabs to be tabs
+  expect blocked.active to be 0
+  let only = gn.tab_close(["Only"], gn.new_tabs(0), 0)
+  expect only.closed to be yes
+  expect only.tabs to be []
+  expect only.active is nothing to be yes
+  expect only.state.active is nothing to be yes
+  let empty = gn.tab_close([], gn.new_tabs(0), 0)
+  expect empty.closed to be no
+  expect empty.reason to be "empty"
+  expect empty.index is nothing to be yes
+  expect empty.active is nothing to be yes
+  expect empty.state.active is nothing to be yes
+  let neg = gn.tab_close(tabs, gn.new_tabs(0), -1)
+  expect neg.closed to be no
+  expect neg.reason to be "out-of-range"
+  let high = gn.tab_close(tabs, gn.new_tabs(0), 99)
+  expect high.closed to be no
+  expect high.reason to be "out-of-range"
+  let invalid = gn.tab_close(tabs, gn.new_tabs(0), "x")
+  expect invalid.closed to be no
+  expect invalid.reason to be "invalid-index"
+  let before = gn.tab_close(["A", "B", "C"], gn.new_tabs(2), 0)
+  expect before.closed to be yes
+  expect before.tabs to be ["B", "C"]
+  expect before.active to be 1
+  let after = gn.tab_close(["A", "B", "C"], gn.new_tabs(0), 2)
+  expect after.closed to be yes
+  expect after.tabs to be ["A", "B"]
+  expect after.active to be 0
+  let active_close = gn.tab_close_active(two, gn.new_tabs(1))
+  expect active_close.closed to be yes
+  expect active_close.tabs to be ["Two"]
+  expect active_close.active to be 0
+  let empty_active = gn.tab_close_active([], gn.new_tabs(0))
+  expect empty_active.closed to be no
+  expect empty_active.reason to be "empty"
+  let dragging = gn.tabs_drag_over(tabs, gn.tabs_start_drag(tabs, gn.new_tabs(0), 0), 2)
+  let cleared = gn.tab_close(tabs, dragging, 2)
+  expect cleared.closed to be yes
+  expect (cleared.state.drag is nothing) to be yes
+  expect (cleared.state.drop is nothing) to be yes
+  expect gn.tab_closable("plain") to be yes
+  expect gn.tab_closable({closable: no}) to be no
+  expect gn.tab_closable({closable: yes}) to be yes
+  expect gn.tab_closable(7) to be yes
+end
+
+test "tab geometry overflow and hit testing"
+  import gui_navigation as gn
+  let tabs = ["One", "Two", "Three", "Four"]
+  let st = gn.new_tabs(1)
+  let layout = {x: 2, width: 20, padding: 1, gap: 1, min_tab_width: 3, max_tab_width: 8, height: 2}
+  let geo = gn.tab_geometry(tabs, st, layout)
+  expect geo.total to be 4
+  expect geo.count to be 3
+  expect geo.overflow to be yes
+  expect geo.active to be 1
+  expect geo.height to be 2
+  expect geo.tabs[0].index to be 0
+  expect geo.tabs[0].x to be 2
+  expect geo.tabs[0].width to be 5
+  expect geo.tabs[0].title to be "One"
+  expect geo.tabs[0].active to be no
+  expect geo.tabs[1].index to be 1
+  expect geo.tabs[1].x to be 8
+  expect geo.tabs[1].width to be 5
+  expect geo.tabs[1].title to be "Two"
+  expect geo.tabs[1].active to be yes
+  expect geo.tabs[2].index to be 2
+  expect geo.tabs[2].x to be 14
+  expect geo.tabs[2].width to be 7
+  expect geo.tabs[2].title to be "Three"
+  expect geo.tabs[2].active to be no
+  expect gn.tab_at_x(tabs, st, layout, 2) to be 0
+  expect gn.tab_at_x(tabs, st, layout, 6) to be 0
+  expect gn.tab_at_x(tabs, st, layout, 7) is nothing to be yes
+  expect gn.tab_at_x(tabs, st, layout, 8) to be 1
+  expect gn.tab_at_x(tabs, st, layout, 12) to be 1
+  expect gn.tab_at_x(tabs, st, layout, 13) is nothing to be yes
+  expect gn.tab_at_x(tabs, st, layout, 14) to be 2
+  expect gn.tab_at_x(tabs, st, layout, 20) to be 2
+  expect gn.tab_at_x(tabs, st, layout, 21) is nothing to be yes
+  expect gn.tab_at_x(tabs, st, layout, 1) is nothing to be yes
+  expect gn.tab_at_x(tabs, st, layout, 1e308) is nothing to be yes
+  expect gn.tab_at_x(tabs, st, layout, "x") is nothing to be yes
+  expect gn.tab_at_x(tabs, st, layout, nothing) is nothing to be yes
+  let zero = gn.tab_geometry(tabs, st, {width: 0})
+  expect zero.count to be 0
+  expect zero.overflow to be yes
+  expect zero.tabs to be []
+  expect gn.tab_at_x(tabs, st, {width: 0}, 0) is nothing to be yes
+  let tiny = gn.tab_geometry(tabs, st, {width: 2, padding: 1, min_tab_width: 3})
+  expect tiny.count to be 1
+  expect tiny.tabs[0].width to be 2
+  expect tiny.tabs[0].title to be ""
+  expect tiny.overflow to be yes
+  let forced = gn.tab_geometry(tabs, st, {width: 30, min_tab_width: 10, max_tab_width: 4, padding: 1, gap: 0})
+  expect forced.count to be 3
+  expect forced.tabs[0].width to be 10
+  expect forced.tabs[1].width to be 10
+  expect forced.tabs[2].width to be 10
+  expect forced.tabs[2].title to be "Three   "
+  let uni_tabs = ["héllo🙂", "next"]
+  let uni_geo = gn.tab_geometry(uni_tabs, gn.new_tabs(0), {width: 20, padding: 1, gap: 1, min_tab_width: 3, max_tab_width: 20})
+  expect uni_geo.tabs[0].width to be 8
+  expect gn.text_width(uni_geo.tabs[0].title) to be 6
+  expect uni_geo.tabs[0].title to be "héllo🙂"
+  expect gn.tab_title({title: "T"}) to be "T"
+  expect gn.tab_title("x") to be "x"
+end
+
+test "tabs TUI strip rendering and width limits"
+  import gui_navigation as gn
+  let tabs = ["One", "Two"]
+  let st = gn.new_tabs(0)
+  expect gn.tabs_strip_text(tabs, st, 20) to be "[One]| Two " + gn.spaces(9)
+  expect gn.render_tui_tabs(tabs, st, 11) to be "[One]| Two "
+  let active2 = gn.new_tabs(1)
+  expect gn.render_tui_tabs(tabs, active2, 11) to be " One |[Two]"
+  expect gn.render_tui_tabs(tabs, st, 5) to be "[One]"
+  expect gn.render_tui_tabs(tabs, st, 3) to be "[O]"
+  expect gn.render_tui_tabs(tabs, st, 0) to be ""
+  expect gn.render_tui_tabs(tabs, st, -8) to be ""
+  expect gn.render_tui_tabs([], st, 8) to be gn.spaces(8)
+  let uni = ["hé", "ok"]
+  expect gn.render_tui_tabs(uni, gn.new_tabs(0), 10) to be "[hé]| ok  " + gn.spaces(0)
+end
+
+test "tabs framebuffer and WASM command streams"
+  import gui_navigation as gn
+  let tabs = ["One", "Two", "Three"]
+  let st = gn.new_tabs(0)
+  let layout = {x: 1, y: 2, width: 20, height: 2, padding: 1, gap: 1, min_tab_width: 3, max_tab_width: 8}
+  let frame = gn.render_rbos_fb_tabs(tabs, st, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 20
+  expect frame.height to be 2
+  expect frame.total to be 3
+  expect frame.visible_count to be 3
+  expect frame.active to be 0
+  expect frame.overflow to be no
+  let cmds = frame.commands
+  expect (length of cmds) to be 9
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 1
+  expect cmds[0].y to be 2
+  expect cmds[0].width to be 20
+  expect cmds[0].height to be 2
+  expect cmds[0].color to be "#101418"
+  expect cmds[1].op to be "push_clip"
+  expect cmds[2].op to be "fill_rect"
+  expect cmds[2].x to be 1
+  expect cmds[2].width to be 5
+  expect cmds[2].color to be "#2b6cb0"
+  expect cmds[3].op to be "draw_text"
+  expect cmds[3].x to be 2
+  expect cmds[3].y to be 2
+  expect cmds[3].width to be 3
+  expect cmds[3].text to be "One"
+  expect cmds[3].color to be "#ffffff"
+  expect cmds[4].op to be "fill_rect"
+  expect cmds[4].x to be 7
+  expect cmds[4].width to be 5
+  expect cmds[4].color to be "#161c22"
+  expect cmds[5].op to be "draw_text"
+  expect cmds[5].x to be 8
+  expect cmds[5].text to be "Two"
+  expect cmds[5].color to be "#e6edf3"
+  expect cmds[6].op to be "fill_rect"
+  expect cmds[6].x to be 13
+  expect cmds[6].width to be 7
+  expect cmds[6].color to be "#161c22"
+  expect cmds[7].op to be "draw_text"
+  expect cmds[7].x to be 14
+  expect cmds[7].width to be 5
+  expect cmds[7].text to be "Three"
+  expect cmds[8].op to be "pop_clip"
+  let wasm = gn.render_wasm_tabs(tabs, st, layout)
+  expect wasm.target to be "wasm"
+  expect wasm.commands to be cmds
+  expect gn.tabs_fb_frame(tabs, st, layout).target to be "rbos-fb"
+  let drag_state = gn.tabs_drag_over(tabs, gn.tabs_start_drag(tabs, st, 2), 0)
+  let dragged = gn.render_rbos_fb_tabs(tabs, drag_state, layout)
+  expect dragged.drag to be 2
+  expect dragged.drop to be 0
+  expect dragged.commands[2].color to be "#3b82f6"
+  expect dragged.commands[4].color to be "#161c22"
+  expect dragged.commands[6].color to be "#374151"
+  let overflow = gn.render_rbos_fb_tabs(tabs, st, {width: 11, padding: 1, gap: 1, min_tab_width: 3, max_tab_width: 8})
+  expect overflow.visible_count to be 2
+  expect overflow.overflow to be yes
+  let zero_w = gn.render_rbos_fb_tabs(tabs, st, {width: 0})
+  expect zero_w.commands to be []
+  expect zero_w.visible_count to be 0
+  let zero_h = gn.render_rbos_fb_tabs(tabs, st, {width: 10, height: 0})
+  expect zero_h.commands to be []
+  expect zero_h.height to be 0
+  let defaults = gn.render_rbos_fb_tabs(tabs, st, nothing)
+  expect defaults.width to be 320
+  expect defaults.height to be 1
+  expect defaults.visible_count to be 3
+  let uni = gn.render_rbos_fb_tabs(["hé🙂", "ok"], gn.new_tabs(0), {width: 20, padding: 1, gap: 1, max_tab_width: 10})
+  expect uni.commands[3].text to be "hé🙂"
+end
+
+test "layout sanitizers clamp hostile records"
+  import gui_navigation as gn
+  let lay = gn.sanitize_layout(nothing)
+  expect lay.x to be 0
+  expect lay.y to be 0
+  expect lay.width to be 320
+  expect lay.max_rows to be 0
+  expect lay.padding to be 1
+  expect lay.gap to be 0
+  expect lay.row_height to be 1
+  expect lay.marker to be "> "
+  expect lay.bg to be "#101418"
+  let hostile = gn.sanitize_layout({x: 1e308, y: -1e308, width: 1e308, height: 1e308, padding: -5, gap: 999, row_height: 0, marker: 123, background: "", text_color: ""})
+  expect hostile.x to be 1000000
+  expect hostile.y to be -1000000
+  expect hostile.width to be 4096
+  expect hostile.max_rows to be 1000
+  expect hostile.padding to be 0
+  expect hostile.gap to be 64
+  expect hostile.row_height to be 1
+  expect hostile.marker to be "> "
+  expect hostile.bg to be "#101418"
+  expect hostile.fg to be "#e6edf3"
+  let hostile_colors = gn.sanitize_layout({background: "red", row_background: "rgb(1,2,3)", alternate_background: "#abcd", selected_background: "javascript:x", query_background: "#fff\n", text_color: " #fff", selected_text_color: "#fff ", prompt_color: "url(#x)", scrollbar_track_color: "#00ff00;foo", scrollbar_thumb_color: "\u001b[31m"})
+  expect hostile_colors.bg to be "#101418"
+  expect hostile_colors.row_bg to be "#101418"
+  expect hostile_colors.alt_bg to be "#161c22"
+  expect hostile_colors.selected_bg to be "#2b6cb0"
+  expect hostile_colors.query_bg to be "#0b0f14"
+  expect hostile_colors.fg to be "#e6edf3"
+  expect hostile_colors.selected_fg to be "#ffffff"
+  expect hostile_colors.prompt_color to be "#9fb3c8"
+  expect hostile_colors.track to be "#222a33"
+  expect hostile_colors.thumb to be "#4a5568"
+  let tlay = gn.sanitize_tab_layout(nothing)
+  expect tlay.x to be 0
+  expect tlay.y to be 0
+  expect tlay.width to be 320
+  expect tlay.height to be 1
+  expect tlay.padding to be 1
+  expect tlay.gap to be 0
+  expect tlay.min_tab_width to be 4
+  expect tlay.max_tab_width to be 24
+  let thostile = gn.sanitize_tab_layout({x: -1e308, y: 1e308, width: -10, height: 1e308, padding: 999, gap: -4, min_tab_width: 0, max_tab_width: 100000, tab_background: "#123"})
+  expect thostile.x to be -1000000
+  expect thostile.y to be 1000000
+  expect thostile.width to be 0
+  expect thostile.height to be 1000
+  expect thostile.padding to be 64
+  expect thostile.gap to be 0
+  expect thostile.min_tab_width to be 1
+  expect thostile.max_tab_width to be 4096
+  expect thostile.tab_bg to be "#123"
+  expect thostile.active_bg to be "#2b6cb0"
+  let hostile_nonempty = gn.sanitize_layout({background: "red", row_background: "rgb(1,2,3)", alternate_background: "#abcd", selected_background: "javascript:alert(1)", query_background: "url(javascript:1)", text_color: " #fff", selected_text_color: "#fff ", prompt_color: "blue", scrollbar_track_color: "transparent", scrollbar_thumb_color: "calc(1)"})
+  expect hostile_nonempty.bg to be "#101418"
+  expect hostile_nonempty.row_bg to be "#101418"
+  expect hostile_nonempty.alt_bg to be "#161c22"
+  expect hostile_nonempty.selected_bg to be "#2b6cb0"
+  expect hostile_nonempty.query_bg to be "#0b0f14"
+  expect hostile_nonempty.fg to be "#e6edf3"
+  expect hostile_nonempty.selected_fg to be "#ffffff"
+  expect hostile_nonempty.prompt_color to be "#9fb3c8"
+  expect hostile_nonempty.track to be "#222a33"
+  expect hostile_nonempty.thumb to be "#4a5568"
+  let all_hostile_colors = gn.sanitize_layout({background: "\u001b[31m", row_background: "#123\u0000", alternate_background: "url(x)", selected_background: "#ffff", query_background: "#12", text_color: "#fffffff", selected_text_color: "rgb(0,0,0)", prompt_color: "#abc\r\n", scrollbar_track_color: "none", scrollbar_thumb_color: "#ggg"})
+  expect all_hostile_colors.bg to be "#101418"
+  expect all_hostile_colors.row_bg to be "#101418"
+  expect all_hostile_colors.alt_bg to be "#161c22"
+  expect all_hostile_colors.selected_bg to be "#2b6cb0"
+  expect all_hostile_colors.query_bg to be "#0b0f14"
+  expect all_hostile_colors.fg to be "#e6edf3"
+  expect all_hostile_colors.selected_fg to be "#ffffff"
+  expect all_hostile_colors.prompt_color to be "#9fb3c8"
+  expect all_hostile_colors.track to be "#222a33"
+  expect all_hostile_colors.thumb to be "#4a5568"
+  let thostile_colors = gn.sanitize_tab_layout({background: "\u001b[31m", tab_background: "#12345", active_background: "url(x)"})
+  expect thostile_colors.bg to be "#101418"
+  expect thostile_colors.tab_bg to be "#161c22"
+  expect thostile_colors.active_bg to be "#2b6cb0"
+  let tall_hostile_colors = gn.sanitize_tab_layout({background: "#123\u202e", tab_background: "#12345", active_background: "url(x)", drag_background: "#fff\n", drop_background: "#12", text_color: "#gggggg", active_text_color: "\u0000#fff"})
+  expect tall_hostile_colors.bg to be "#101418"
+  expect tall_hostile_colors.drag_bg to be "#374151"
+  expect tall_hostile_colors.drop_bg to be "#3b82f6"
+  expect tall_hostile_colors.fg to be "#e6edf3"
+  expect tall_hostile_colors.active_fg to be "#ffffff"
+  let thostile_nonempty = gn.sanitize_tab_layout({background: "red", tab_background: "rgb(1,2,3)", active_background: "#abcd", drag_background: "javascript:alert(1)", drop_background: "url(x)", text_color: " #fff", active_text_color: "blue"})
+  expect thostile_nonempty.bg to be "#101418"
+  expect thostile_nonempty.tab_bg to be "#161c22"
+  expect thostile_nonempty.active_bg to be "#2b6cb0"
+  expect thostile_nonempty.drag_bg to be "#374151"
+  expect thostile_nonempty.drop_bg to be "#3b82f6"
+  expect thostile_nonempty.fg to be "#e6edf3"
+  expect thostile_nonempty.active_fg to be "#ffffff"
+end
+
+test "navigation caps hostile labels lists and derived extents"
+  import gui_navigation as gn
+  let big_i = 0
+  let big_s = ""
+  while big_i < 4500
+    set big_s to big_s + "a"
+    set big_i to big_i + 1
+  end
+  expect gn.text_width(gn.sanitize_line(big_s)) to be 4096
+  expect gn.text_width(gn.item_label(big_s)) to be 256
+  expect gn.text_width(gn.item_label({label: big_s})) to be 256
+  expect gn.text_width(gn.item_label({title: big_s})) to be 256
+  expect gn.text_width(gn.menu_node({label: big_s}).label) to be 256
+  expect gn.text_width(gn.tab_title(big_s)) to be 256
+  let long_hit = gn.fuzzy_filter([big_s], "a")
+  expect (length of long_hit) to be 1
+  expect gn.text_width(long_hit[0].label) to be 256
+  let many = []
+  let many_i = 0
+  while many_i < 1200
+    set many to push(many, "Item")
+    set many_i to many_i + 1
+  end
+  expect (length of gn.fuzzy_filter(many, "")) to be 1000
+  expect (length of gn.fuzzy_filter(many, "i")) to be 1000
+  let mrows = gn.menu_rows(many, gn.new_menu(many), 8, "> ")
+  expect (length of mrows) to be 1000
+  let items = ["i0", "i1", "i2", "i3", "i4", "i5", "i6", "i7", "i8", "i9", "i10", "i11"]
+  let p = gn.palette_set_query(gn.new_palette(1000), "")
+  let huge = gn.render_rbos_fb_palette(items, p, {x: 0, y: 0, width: 40, padding: 1, row_height: 100000})
+  expect huge.width to be 40
+  expect huge.height to be 1000000
+  expect (huge.visible_count <= 9) to be yes
+  let hostile = gn.render_rbos_fb_palette(items, p, {x: 1000000, y: 1000000, width: 4096, height: 1000, padding: 64, row_height: 100000})
+  expect hostile.width to be 0
+  expect hostile.height to be 0
+  expect hostile.commands to be []
+  let neg = gn.render_rbos_fb_palette(items, p, {x: -1000000, y: -1000000, width: 4096, padding: 1, row_height: 100000})
+  let pcmds = huge.commands
+  let pi = 0
+  while pi < length of pcmds
+    let pc = pcmds[pi]
+    if pc.op != "pop_clip" then
+      expect (pc.x >= -1000000 and pc.x <= 1000000) to be yes
+      expect (pc.y >= -1000000 and pc.y <= 1000000) to be yes
+      expect (pc.width >= 0 and pc.width <= 1000000) to be yes
+      expect (pc.height >= 0 and pc.height <= 1000000) to be yes
+      expect (pc.x + pc.width <= 1000000) to be yes
+      expect (pc.y + pc.height <= 1000000) to be yes
+    end
+    set pi to pi + 1
+  end
+  let ncmds = neg.commands
+  let ni = 0
+  while ni < length of ncmds
+    let nc = ncmds[ni]
+    if nc.op != "pop_clip" then
+      expect (nc.x >= -1000000 and nc.y >= -1000000) to be yes
+      expect (nc.x + nc.width <= 1000000) to be yes
+      expect (nc.y + nc.height <= 1000000) to be yes
+    end
+    set ni to ni + 1
+  end
+  let mframe = gn.render_rbos_fb_menu(items, gn.new_menu(items), {x: 0, y: 0, width: 40, height: 1000, row_height: 100000})
+  expect mframe.width to be 40
+  expect mframe.height to be 1000000
+  expect (mframe.visible_count <= 10) to be yes
+  let mcmds = mframe.commands
+  let mi = 0
+  while mi < length of mcmds
+    let mc = mcmds[mi]
+    if mc.op != "pop_clip" then
+      expect (mc.x >= 0 and mc.x <= 1000000 and mc.y >= 0 and mc.y <= 1000000) to be yes
+      expect (mc.x + mc.width <= 1000000) to be yes
+      expect (mc.y + mc.height <= 1000000) to be yes
+    end
+    set mi to mi + 1
+  end
+  let edge_geo = gn.tab_geometry(["One"], gn.new_tabs(0), {x: 999999, y: 999999, width: 4096, height: 1000, padding: 64, gap: 1, min_tab_width: 4, max_tab_width: 24})
+  expect edge_geo.count to be 1
+  expect (edge_geo.tabs[0].x + edge_geo.tabs[0].width <= 1000000) to be yes
+  expect (edge_geo.tabs[0].y + edge_geo.tabs[0].height <= 1000000) to be yes
+  let tframe = gn.render_rbos_fb_tabs(["One", "Two"], gn.new_tabs(0), {x: 999999, y: 999999, width: 4096, height: 1000, padding: 64, gap: 1, min_tab_width: 4, max_tab_width: 24})
+  expect tframe.width to be 1
+  expect tframe.height to be 1
+  let tcmds = tframe.commands
+  let ti = 0
+  while ti < length of tcmds
+    let tc = tcmds[ti]
+    if tc.op != "pop_clip" then
+      expect (tc.x >= 0 and tc.x <= 1000000 and tc.y >= 0 and tc.y <= 1000000) to be yes
+      expect (tc.x + tc.width <= 1000000) to be yes
+      expect (tc.y + tc.height <= 1000000) to be yes
+    end
+    set ti to ti + 1
+  end
+  expect (gn.tab_geometry(["One"], gn.new_tabs(0), {x: 1000000, y: 0, width: 4096}).count) to be 0
+end
+
+test "navigation hostile colors and frame command bounds"
+  import gui_navigation as gn
+  let bad_colors = {
+    x: 0,
+    y: 0,
+    width: 20,
+    height: 2,
+    row_height: 2,
+    padding: 1,
+    background: "javascript:alert(1)",
+    row_background: "red",
+    alternate_background: "url(#x)",
+    selected_background: "rgb(0,0,0)",
+    query_background: "#12",
+    text_color: "#fffffff",
+    selected_text_color: " #fff",
+    prompt_color: "#fff ",
+    scrollbar_track_color: "#00ff00;foo",
+    scrollbar_thumb_color: "\u001b[31m"
+  }
+  let p = gn.palette_set_query(gn.new_palette(2), "a")
+  let frame = gn.render_rbos_fb_palette(["alpha", "beta"], p, bad_colors)
+  expect frame.width to be 20
+  expect frame.height to be 6
+  let cmds = frame.commands
+  expect cmds[0].color to be "#101418"
+  expect cmds[2].color to be "#0b0f14"
+  expect cmds[3].color to be "#9fb3c8"
+  expect cmds[4].color to be "#2b6cb0"
+  expect cmds[5].color to be "#ffffff"
+  expect cmds[6].color to be "#161c22"
+  expect cmds[7].color to be "#e6edf3"
+  let mi = 0
+  while mi < length of cmds
+    let c = cmds[mi]
+    if c.op != "pop_clip" then
+      expect (c.x >= -1000000 and c.x <= 1000000) to be yes
+      expect (c.y >= -1000000 and c.y <= 1000000) to be yes
+      expect (c.width >= 0 and c.width <= 1000000) to be yes
+      expect (c.height >= 0 and c.height <= 1000000) to be yes
+      expect (c.x + c.width <= 1000000) to be yes
+      expect (c.y + c.height <= 1000000) to be yes
+    end
+    set mi to mi + 1
+  end
+  let mframe = gn.render_rbos_fb_menu(["One", "Two"], gn.new_menu(["One", "Two"]), bad_colors)
+  let mj = 0
+  while mj < length of mframe.commands
+    let mc = mframe.commands[mj]
+    if mc.op != "pop_clip" then
+      expect (mc.x + mc.width <= 1000000) to be yes
+      expect (mc.y + mc.height <= 1000000) to be yes
+    end
+    set mj to mj + 1
+  end
+  let tframe = gn.render_rbos_fb_tabs(["One", "Two"], gn.new_tabs(0), bad_colors)
+  let tj = 0
+  while tj < length of tframe.commands
+    let tc = tframe.commands[tj]
+    if tc.op != "pop_clip" then
+      expect (tc.x + tc.width <= 1000000) to be yes
+      expect (tc.y + tc.height <= 1000000) to be yes
+    end
+    set tj to tj + 1
+  end
+  let esc = gn.sanitize_line("a\u001b[31mb\u0000c\u200fd\u202ee")
+  expect esc to be "a [31mb c d e"
+  expect (regex_is_match(esc, "[\u001b\u0000\u200f\u202e]")) to be no
+  let nul = gn.sanitize_line("x\u0000y")
+  expect nul to be "x y"
+  let bidi = gn.sanitize_line("safe\u202eunsafe")
+  expect bidi to be "safe unsafe"
+  let many = []
+  let big_label = ""
+  let bi = 0
+  while bi < 300
+    set big_label to big_label + "a"
+    set bi to bi + 1
+  end
+  let i = 0
+  while i < 1205
+    set many to push(many, {label: big_label + to_text(i)})
+    set i to i + 1
+  end
+  let filtered = gn.fuzzy_filter(many, "a")
+  expect (length of filtered) to be 1000
+  expect gn.text_width(filtered[0].label) to be 256
+  let no_text = gn.fuzzy_filter([{secret: "x"}, {nested: {v: 1}}], "")
+  expect (length of no_text) to be 2
+  expect no_text[0].label to be ""
+  expect no_text[1].label to be ""
+end
+
+test "integration palette menu tabs and target parity"
+  import gui_navigation as gn
+  let commands = [
+    {label: "Open File", id: "open"},
+    {label: "Save File", id: "save"},
+    {label: "Toggle Theme", id: "theme"}
+  ]
+  let pal = gn.palette_set_query(gn.new_palette(4), "sf")
+  let view = gn.palette_view(commands, pal)
+  expect view.count to be 1
+  let confirmed = gn.palette_confirm(commands, pal)
+  expect confirmed.found to be yes
+  expect confirmed.index to be 1
+  expect confirmed.item.id to be "save"
+  expect confirmed.item.label to be "Save File"
+  let menu = [
+    {id: "file", label: "File", children: [
+      {id: "open", label: "Open"},
+      {id: "save", label: "Save"}
+    ]},
+    {id: "view", label: "View"}
+  ]
+  let mst = gn.new_menu(menu)
+  let opened = gn.menu_activate(menu, mst)
+  let to_save = gn.menu_move(menu, opened.state, 1)
+  let activated = gn.menu_activate(menu, to_save)
+  expect activated.activated to be yes
+  expect activated.item.id to be confirmed.item.id
+  expect gn.menu_trail(menu, activated.state) to be ["File"]
+  let tabs = ["Palette", "Menu", "Tabs", "Extra"]
+  let moved = gn.tabs_move(tabs, gn.new_tabs(0), 2, 0)
+  expect moved.tabs to be ["Tabs", "Palette", "Menu", "Extra"]
+  expect moved.active to be 1
+  let strip = gn.render_tui_tabs(moved.tabs, moved.state, 40)
+  expect gn.text_width(strip) to be 40
+  let layout = {x: 0, y: 0, width: 30, height: 3, padding: 1, gap: 1}
+  let pf_fb = gn.render_rbos_fb_palette(commands, pal, layout)
+  let pf_wasm = gn.render_wasm_palette(commands, pal, layout)
+  expect pf_fb.commands to be pf_wasm.commands
+  expect pf_fb.width to be pf_wasm.width
+  expect pf_fb.height to be pf_wasm.height
+  expect pf_fb.target to be "rbos-fb"
+  expect pf_wasm.target to be "wasm"
+  let mf_fb = gn.render_rbos_fb_menu(menu, activated.state, layout)
+  let mf_wasm = gn.render_wasm_menu(menu, activated.state, layout)
+  expect mf_fb.commands to be mf_wasm.commands
+  expect mf_fb.depth to be 1
+  let tf_fb = gn.render_rbos_fb_tabs(moved.tabs, moved.state, layout)
+  let tf_wasm = gn.render_wasm_tabs(moved.tabs, moved.state, layout)
+  expect tf_fb.commands to be tf_wasm.commands
+  expect tf_fb.active to be 1
+  expect commands to be [
+    {label: "Open File", id: "open"},
+    {label: "Save File", id: "save"},
+    {label: "Toggle Theme", id: "theme"}
+  ]
+  expect tabs to be ["Palette", "Menu", "Tabs", "Extra"]
+end
+
+test "hostile control format colors and state invariants"
+  import gui_navigation as gn
+  expect gn.sanitize_line("a\u001bb\u0000c\u007fd\u0085e\u009ff") to be "a b c d e f"
+  expect gn.sanitize_line("a\u061cb\u200bc\u202ad\u2066e\ufefff") to be "a b c d e f"
+  expect gn.sanitize_line("a\u00adb\u034fc\u180ed\ufff9e\u2028f") to be "a b c d e f"
+  expect gn.sanitize_line({secret: "hidden", password: "pw"}) to be ""
+  expect gn.sanitize_line([1, 2, 3]) to be ""
+  expect gn.sanitize_line(nothing) to be ""
+  expect gn.sanitize_line(42) to be "42"
+  expect gn.sanitize_line(yes) to be "yes"
+  expect gn.marker_text("\u001b[31m\u0000") to be " [31m "
+  expect gn.clamp_query_text("x\u001b[2J\u202ey") to be "x [2J y"
+  expect gn.item_label({label: "\u001b[31mSecret\u202e"}) to be " [31mSecret "
+  expect gn.item_label({secret: "hidden", nested: {password: "pw"}}) to be ""
+  expect gn.menu_node({secret: "hidden"}).label to be ""
+  expect gn.menu_node([1, 2, 3]).label to be ""
+  expect gn.tab_title({secret: "hidden"}) to be ""
+  expect gn.color_or("#ABCDEF", "#fff") to be "#ABCDEF"
+  expect gn.color_or("#1234567", "#fff") to be "#fff"
+  expect gn.color_or("#12", "#fff") to be "#fff"
+  expect gn.color_or("#123456\u001b[31m", "#fff") to be "#fff"
+  expect gn.color_or("#1234é", "#fff") to be "#fff"
+  expect gn.color_or("rgb(1,2,3)", "#123") to be "#123"
+  expect gn.color_or(123, "#123") to be "#123"
+  let cloak = "a\u001b[31m\u202e" + "secret"
+  let cloak_hit = gn.fuzzy_filter([{label: cloak}], "secret")
+  expect (length of cloak_hit) to be 1
+  expect cloak_hit[0].label to be "a [31m secret"
+  let tabs = ["One", "Two", "Three"]
+  let stale = {active: 99, drag: 0, drop: 2}
+  expect gn.tabs_start_drag(tabs, stale, 0).active to be 2
+  expect gn.tabs_drag_over(tabs, gn.tabs_start_drag(tabs, stale, 0), 1).active to be 2
+  expect gn.tabs_cancel_drag(tabs, stale).active to be 2
+  expect gn.tabs_drop(tabs, {active: 99, drag: nothing, drop: nothing}).state.active to be 2
+  expect gn.tabs_move(tabs, stale, "x", 1).state.active to be 2
+  expect gn.tab_close(tabs, gn.new_tabs(99), "x").state.active to be 2
+  expect gn.tab_close(tabs, gn.new_tabs(99), 99).state.active to be 2
+  expect gn.tab_close_active([], gn.new_tabs(99)).state.active is nothing to be yes
+  expect gn.tabs_resolve(tabs, {active: 1e308, drag: 1e308, drop: 1e308}).state.active to be 2
+  expect (gn.tabs_resolve(tabs, {active: 1e308, drag: 1e308, drop: 1e308}).drag is nothing) to be yes
+  let bad_scores = [
+    {label: "low", score: 0},
+    {label: "nan", score: 1e308 - 1e308},
+    {label: "high", score: 1e308}
+  ]
+  let sorted = gn.stable_sort_entries(bad_scores)
+  expect (length of sorted) to be 3
+  expect sorted[0].label to be "high"
+  expect sorted[1].label to be "low"
+  expect sorted[2].label to be "nan"
+end
+
+test "derived framebuffer extents stay within coordinate contract"
+  import gui_navigation as gn
+  let items = ["alpha", "beta", "gamma"]
+  let huge_pal = gn.palette_set_query(gn.new_palette(1000), "")
+  let huge_menu = ["One", "Two", "Three"]
+  let tab_list = ["One", "Two", "Three"]
+  let hostile_layouts = [
+    {x: 0, y: 0, width: 4096, height: 1000, padding: 64, gap: 64, row_height: 100000},
+    {x: -1000000, y: -1000000, width: 4096, height: 1000, padding: 64, gap: 64, row_height: 100000},
+    {x: 999999, y: 999999, width: 4096, height: 1000, padding: 64, gap: 64, row_height: 100000},
+    {x: 1000000, y: 1000000, width: 4096, height: 1000, padding: 64, gap: 64, row_height: 100000}
+  ]
+  let li = 0
+  while li < length of hostile_layouts
+    let lay = hostile_layouts[li]
+    let frames = [
+      gn.render_rbos_fb_palette(items, huge_pal, lay),
+      gn.render_wasm_palette(items, huge_pal, lay),
+      gn.render_rbos_fb_menu(huge_menu, gn.new_menu(huge_menu), lay),
+      gn.render_wasm_menu(huge_menu, gn.new_menu(huge_menu), lay),
+      gn.render_rbos_fb_tabs(tab_list, gn.new_tabs(0), lay),
+      gn.render_wasm_tabs(tab_list, gn.new_tabs(0), lay)
+    ]
+    let fi = 0
+    while fi < length of frames
+      let frame = frames[fi]
+      expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+      expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+      let cmds = frame.commands
+      let ci = 0
+      while ci < length of cmds
+        let cmd = cmds[ci]
+        if cmd.op != "pop_clip" then
+          expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+          expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+          expect (cmd.width >= 0 and cmd.width <= 1000000) to be yes
+          expect (cmd.height >= 0 and cmd.height <= 1000000) to be yes
+          expect (cmd.x + cmd.width <= 1000000) to be yes
+          expect (cmd.y + cmd.height <= 1000000) to be yes
+        end
+        set ci to ci + 1
+      end
+      set fi to fi + 1
+    end
+    set li to li + 1
+  end
+  let geom = gn.tab_geometry(tab_list, gn.new_tabs(0), hostile_layouts[2])
+  let gi = 0
+  while gi < length of geom.tabs
+    let entry = geom.tabs[gi]
+    expect (entry.x >= -1000000 and entry.x + entry.width <= 1000000) to be yes
+    expect (entry.y >= -1000000 and entry.y + entry.height <= 1000000) to be yes
+    set gi to gi + 1
+  end
+end
+
+test "stable sort ties, tab title bounds and resolved state invariants"
+  import gui_navigation as gn
+  let tied = [
+    {label: "first", score: 7},
+    {label: "second", score: 7},
+    {label: "top", score: 9},
+    {label: "third", score: 7},
+    {label: "plain"}
+  ]
+  let ordered = gn.stable_sort_entries(tied)
+  expect ordered[0].label to be "top"
+  expect ordered[1].label to be "first"
+  expect ordered[2].label to be "second"
+  expect ordered[3].label to be "third"
+  expect ordered[4].label to be "plain"
+  let tied_many = []
+  let tied_i = 0
+  while tied_i < 1200
+    let tied_label = "even"
+    if tied_i % 2 != 0 then
+      set tied_label to "odd"
+    end
+    set tied_many to push(tied_many, {label: tied_label, score: 3})
+    set tied_i to tied_i + 1
+  end
+  let capped_sorted = gn.stable_sort_entries(tied_many)
+  expect (length of capped_sorted) to be 1000
+  expect capped_sorted[0].label to be "even"
+  expect capped_sorted[999].label to be "odd"
+  let huge_title = ""
+  let ht_i = 0
+  while ht_i < 900
+    set huge_title to huge_title + "x"
+    set ht_i to ht_i + 1
+  end
+  let geo_huge = gn.tab_geometry([huge_title, {secret: "pw"}, {label: "\u001b[31mRed\u202e"}], gn.new_tabs(0), {width: 100, padding: 1, gap: 1, min_tab_width: 4, max_tab_width: 24})
+  expect (text.grapheme_count(geo_huge.tabs[0].label) <= 24) to be yes
+  expect (geo_huge.tabs[0].width <= 24) to be yes
+  expect geo_huge.tabs[1].label to be ""
+  expect (text.grapheme_count(geo_huge.tabs[1].title) <= 24) to be yes
+  expect geo_huge.tabs[2].label to be " [31mRed "
+  let stale = {active: 99, drag: 0, drop: 2}
+  let stale_drop = gn.tabs_drop(["A", "B", "C"], stale)
+  expect stale_drop.moved to be yes
+  expect stale_drop.state.active to be 1
+  expect stale_drop.active to be 1
+  let blocked_close = gn.tab_close(["A", {title: "B", closable: no}], gn.new_tabs(99), 1)
+  expect blocked_close.closed to be no
+  expect blocked_close.state.active to be 1
+  expect blocked_close.active to be 1
+  let empty_move = gn.tabs_move([], gn.new_tabs(99), 0, 1)
+  expect empty_move.moved to be no
+  expect empty_move.state.active is nothing to be yes
+  expect empty_move.active is nothing to be yes
+  let closed_active = gn.tab_close_active(["A", "B", "C"], gn.new_tabs(99))
+  expect closed_active.closed to be yes
+  expect closed_active.state.active to be 1
+  expect closed_active.active to be 1
+  expect gn.color_or("#1234567\r\n", "#fff") to be "#fff"
+  expect gn.color_or("#123456\u202e", "#fff") to be "#fff"
+  expect gn.color_or("  #fff", "#fff") to be "#fff"
+  expect gn.color_or("#fff ", "#123") to be "#123"
+end
+
+test "hostile list caps deep menus and unicode control boundaries"
+  import gui_navigation as gn
+  let many_tabs = []
+  let ti = 0
+  while ti < 1200
+    set many_tabs to push(many_tabs, "T" + to_text(ti))
+    set ti to ti + 1
+  end
+  let tres = gn.tabs_resolve(many_tabs, gn.new_tabs(1199))
+  expect tres.count to be 1000
+  expect tres.active to be 999
+  expect tres.state.active to be 999
+  let tdrop = gn.tabs_drop(many_tabs, {active: 1199, drag: 999, drop: 0})
+  expect (length of tdrop.tabs) to be 1000
+  expect tdrop.moved to be yes
+  expect tdrop.state.active to be 0
+  expect tdrop.active to be 0
+  let tmove = gn.tabs_move(many_tabs, gn.new_tabs(999), 999, 0)
+  expect (length of tmove.tabs) to be 1000
+  expect tmove.state.active to be 0
+  let tinvalid = gn.tabs_move(many_tabs, gn.new_tabs(999), "x", 0)
+  expect (length of tinvalid.tabs) to be 1000
+  expect tinvalid.state.active to be 999
+  let tclosed = gn.tab_close(many_tabs, gn.new_tabs(999), 1000)
+  expect tclosed.closed to be no
+  expect tclosed.reason to be "out-of-range"
+  expect (length of tclosed.tabs) to be 1000
+  expect tclosed.state.active to be 999
+  let tgeo = gn.tab_geometry(many_tabs, gn.new_tabs(999), {width: 40, padding: 1, gap: 1, min_tab_width: 4, max_tab_width: 8})
+  expect tgeo.total to be 1000
+  expect tgeo.overflow to be yes
+  expect gn.text_width(gn.tabs_strip_text(many_tabs, gn.new_tabs(999), 40)) to be 40
+  let huge_state = {active: 1e308, drag: 1e308, drop: 1e308}
+  let huge_res = gn.tabs_resolve(["A", "B"], huge_state)
+  expect huge_res.active to be 1
+  expect huge_res.state.active to be 1
+  expect (huge_res.drag is nothing) to be yes
+  expect (huge_res.drop is nothing) to be yes
+  expect gn.tab_at_x(["A", "B"], gn.new_tabs(0), {width: 20}, 1e308) is nothing to be yes
+  let deep = "Leaf"
+  let di = 0
+  while di < 18
+    set deep to [{label: "Level", children: deep}]
+    set di to di + 1
+  end
+  let deep_path = []
+  let pi = 0
+  while pi < 16
+    set deep_path to push(deep_path, 0)
+    set pi to pi + 1
+  end
+  let deep_state = {open: yes, path: deep_path, cursor: 0}
+  let deep_cur = gn.menu_current(deep, deep_state)
+  expect deep_cur.depth to be 16
+  expect (length of deep_cur.state.path) to be 16
+  let deep_act = gn.menu_activate(deep, deep_state)
+  expect deep_act.handled to be no
+  expect deep_act.opened to be no
+  expect (length of deep_act.state.path) to be 16
+  let deep_set = gn.menu_set_path(deep, gn.new_menu(deep), deep_path)
+  expect deep_set.found to be yes
+  expect (length of deep_set.state.path) to be 16
+  let big_emoji = ""
+  let ei = 0
+  while ei < 5000
+    set big_emoji to big_emoji + "🙂"
+    set ei to ei + 1
+  end
+  expect gn.text_width(gn.sanitize_line(big_emoji)) to be 4096
+  expect (regex_is_match(gn.sanitize_line(big_emoji), "\ufffd")) to be no
+  expect gn.text_width(gn.truncate_text(big_emoji, 7)) to be 7
+  let huge_color = "#fff" + big_emoji
+  expect gn.color_or(huge_color, "#abc") to be "#abc"
+  expect gn.color_or("#ABC", huge_color) to be "#ABC"
+  let hostile_layout = {x: -1000000, y: -1000000, width: 4096, padding: 64, row_height: 100000, background: "red;drop", text_color: "#gggggg", prompt_color: "\u001b[31m"}
+  let hostile_frame = gn.render_rbos_fb_palette([{label: "\u001b[31mSecret\u202e", secret: "pw"}], gn.palette_set_query(gn.new_palette(2), "\u001b[2J"), hostile_layout)
+  let fcmds = hostile_frame.commands
+  let fi = 0
+  while fi < length of fcmds
+    let cmd = fcmds[fi]
+    if cmd.op != "pop_clip" then
+      if cmd.op == "fill_rect" or cmd.op == "draw_text" then
+        expect regex_is_match(cmd.color, "^#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])$") to be yes
+      end
+      if cmd.op == "draw_text" then
+        expect (regex_is_match(cmd.text, "\u001b")) to be no
+      end
+      expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+      expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+      expect (cmd.width >= 0 and cmd.width <= 1000000) to be yes
+      expect (cmd.height >= 0 and cmd.height <= 1000000) to be yes
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+      expect (cmd.y + cmd.height <= 1000000) to be yes
+    end
+    set fi to fi + 1
+  end
+end
+
+test "extended unicode format controls and scalar output caps"
+  import gui_navigation as gn
+  expect gn.sanitize_line("a\u0600b\u0605c\u06ddd\u070fe\u0890f\u0891g\u08e2h\ufff0i\ufff8j") to be "a b c d e f g h i j"
+  expect gn.sanitize_line("a\u061cb\u200bc\u202ad\u2066e\ufefff\u200fg") to be "a b c d e f g"
+  expect gn.item_label({label: "x\u0600\u08e2\u202ey"}) to be "x   y"
+  expect gn.clamp_query_text("q\u070f\u0890\u2066z") to be "q   z"
+  let big_part = "01234567890123456789"
+  let big_parts = []
+  let bi = 0
+  while bi < 900
+    set big_parts to push(big_parts, big_part)
+    set bi to bi + 1
+  end
+  expect (gn.text_width(gn.safe_text(big_parts)) <= 4096) to be yes
+  expect (gn.text_width(gn.safe_text({secret: big_parts})) <= 4096) to be yes
+  let marks = "a"
+  let mi = 0
+  while mi < 9000
+    set marks to marks + "\u0301"
+    set mi to mi + 1
+  end
+  expect (gn.text_width(gn.sanitize_line(marks)) <= 4096) to be yes
+  expect (gn.text_width(gn.truncate_text(marks, 32)) <= 32) to be yes
+  expect gn.color_or("#AbCdEf", "#000") to be "#AbCdEf"
+  expect gn.color_or("#abcdef\u0600", "#000") to be "#000"
+  expect gn.color_or("#12345", "not-a-color") to be "#101418"
+end
+
+test "combined hostile labels lists and layouts stay bounded"
+  import gui_navigation as gn
+  let hostile_label = "\u001b[31m\u202eSecret\u0600\u0000" + "Z"
+  let zi = 0
+  while zi < 300
+    set hostile_label to hostile_label + "z"
+    set zi to zi + 1
+  end
+  let big_items = []
+  let ii = 0
+  while ii < 1100
+    set big_items to push(big_items, {label: hostile_label, secret: "do-not-leak"})
+    set ii to ii + 1
+  end
+  let hits = gn.fuzzy_filter(big_items, "secret")
+  expect (length of hits) to be 1000
+  let hi = 0
+  while hi < length of hits
+    expect (gn.text_width(hits[hi].label) <= 256) to be yes
+    set hi to hi + 1
+  end
+  expect (regex_is_match(hits[0].label, "\u001b")) to be no
+  expect (regex_is_match(hits[0].label, "\u202e")) to be no
+  let p = gn.palette_set_query(gn.new_palette(4), "secret")
+  let tui = gn.render_tui_palette(big_items, p, 80)
+  expect (regex_is_match(tui, "\u001b")) to be no
+  let trows = gn.palette_tui_rows(big_items, p, 80, "\u001b[31m")
+  expect (length of trows) to be 4
+  expect (regex_is_match(trows[0], "\u001b")) to be no
+  let menu_tui = gn.render_tui_menu(big_items, gn.new_menu(big_items), 80)
+  expect (regex_is_match(menu_tui, "\u001b")) to be no
+  let tabs_tui = gn.render_tui_tabs(big_items, gn.new_tabs(999), 80)
+  expect (gn.text_width(tabs_tui) <= 80) to be yes
+  expect (regex_is_match(tabs_tui, "\u001b")) to be no
+  let hostile_layout = {x: 999000, y: 999000, width: 200, height: 3, padding: 8, gap: 2, row_height: 100000, background: "\u001b[31m", row_background: "#12345", text_color: "#gggggg", prompt_color: "#12", selected_background: "#fff\u202e"}
+  let frames = [
+    gn.render_rbos_fb_palette(big_items, p, hostile_layout),
+    gn.render_wasm_palette(big_items, p, hostile_layout),
+    gn.render_rbos_fb_menu(big_items, gn.new_menu(big_items), hostile_layout),
+    gn.render_wasm_menu(big_items, gn.new_menu(big_items), hostile_layout),
+    gn.render_rbos_fb_tabs(big_items, gn.new_tabs(999), hostile_layout),
+    gn.render_wasm_tabs(big_items, gn.new_tabs(999), hostile_layout)
+  ]
+  let fi = 0
+  while fi < length of frames
+    let frame = frames[fi]
+    expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+    expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+    let cmds = frame.commands
+    let ci = 0
+    while ci < length of cmds
+      let cmd = cmds[ci]
+      if cmd.op != "pop_clip" then
+        expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+        expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+        expect (cmd.width >= 0 and cmd.width <= 1000000) to be yes
+        expect (cmd.height >= 0 and cmd.height <= 1000000) to be yes
+        expect (cmd.x + cmd.width <= 1000000) to be yes
+        expect (cmd.y + cmd.height <= 1000000) to be yes
+        if cmd.op == "fill_rect" or cmd.op == "draw_text" then
+          expect regex_is_match(cmd.color, "^#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])$") to be yes
+        end
+        if cmd.op == "draw_text" then
+          expect (regex_is_match(cmd.text, "[\u001b\u202e\u0000]")) to be no
+          expect (gn.text_width(cmd.text) <= 4096) to be yes
+        end
+      end
+      set ci to ci + 1
+    end
+    set fi to fi + 1
+  end
+  let tgeo = gn.tab_geometry(big_items, gn.new_tabs(999), hostile_layout)
+  expect tgeo.total to be 1000
+  expect tgeo.overflow to be yes
+  let gi = 0
+  while gi < length of tgeo.tabs
+    let entry = tgeo.tabs[gi]
+    expect (entry.x >= -1000000 and entry.x + entry.width <= 1000000) to be yes
+    expect (entry.y >= -1000000 and entry.y + entry.height <= 1000000) to be yes
+    expect (gn.text_width(entry.title) <= gn.text_width(entry.label)) to be yes
+    set gi to gi + 1
+  end
+  let closed = gn.tab_close(big_items, gn.new_tabs(999), 1000)
+  expect closed.closed to be no
+  expect closed.reason to be "out-of-range"
+  expect (length of closed.tabs) to be 1000
+  expect closed.state.active to be 999
+end
+
+test "remaining hostile state and sanitization boundaries"
+  import gui_navigation as gn
+  expect gn.sanitize_line("\u0001\u000b\u000c\u001f\u007f\u0080\u009f") to be "       "
+  expect gn.sanitize_line("\u2060\u2061\u2062\u2063\u2064\u2065\u2066\u2067\u2068\u2069") to be "          "
+  expect gn.color_or("#FFF", "bad") to be "#FFF"
+  expect gn.color_or("#000000", "bad") to be "#000000"
+  let empty_start = gn.tabs_start_drag([], {active: 99, drag: 0, drop: 0}, 0)
+  expect (empty_start.active is nothing) to be yes
+  expect (empty_start.drag is nothing) to be yes
+  expect (empty_start.drop is nothing) to be yes
+  let empty_over = gn.tabs_drag_over([], {active: 99, drag: 0, drop: 0}, 0)
+  expect (empty_over.active is nothing) to be yes
+  expect (empty_over.drag is nothing) to be yes
+  expect (empty_over.drop is nothing) to be yes
+  let empty_cancel = gn.tabs_cancel_drag([], {active: 99, drag: 0, drop: 0})
+  expect (empty_cancel.active is nothing) to be yes
+  expect (empty_cancel.drag is nothing) to be yes
+  expect (empty_cancel.drop is nothing) to be yes
+  let stale_over = gn.tabs_drag_over(["A", "B", "C"], {active: 99, drag: 0, drop: 1}, 2)
+  expect stale_over.active to be 2
+  expect stale_over.drag to be 0
+  expect stale_over.drop to be 2
+  let no_drag = gn.tabs_drop(["A", "B", "C"], {active: 99, drag: nothing, drop: 1})
+  expect no_drag.moved to be no
+  expect no_drag.active to be 2
+  expect no_drag.state.active to be 2
+  expect (no_drag.state.drag is nothing) to be yes
+  let secret_menu = [{secret: "pw", children: [{secret: "token"}]}]
+  let secret_frame = gn.render_rbos_fb_menu(secret_menu, gn.new_menu(secret_menu), {x: 0, y: 0, width: 20, height: 2, padding: 1})
+  let si = 0
+  while si < length of secret_frame.commands
+    let scmd = secret_frame.commands[si]
+    if scmd.op == "draw_text" then
+      expect (regex_is_match(scmd.text, "pw|token")) to be no
+    end
+    set si to si + 1
+  end
+  let big_query = gn.clamp_query_text("\u001b\u202e" + "q")
+  expect (regex_is_match(big_query, "[\u001b\u202e]")) to be no
+  let huge_height = gn.palette_set_query(gn.new_palette(1000), "")
+  let rows = gn.palette_tui_rows(["a"], huge_height, 8, "> ")
+  expect (length of rows) to be 1000
+  expect (gn.text_width(rows[999]) <= 8) to be yes
+end
+
+test "safe text and extended format controls never leak or exceed caps"
+  import gui_navigation as gn
+  expect gn.safe_text(nothing) to be ""
+  expect gn.safe_text(42) to be "42"
+  expect gn.safe_text(yes) to be "yes"
+  expect gn.safe_text([1, 2]) to be "[1, 2]"
+  expect gn.safe_text("a\u001bb\u0000c\u202ed\u007fe") to be "a b c d e"
+  expect gn.safe_text("a\u0085b\u061cc\u200bd\u2066e\ufefff") to be "a b c d e f"
+  expect (regex_is_match(gn.safe_text("x\u001b[2J\u202ey"), "[\u001b\u202e]")) to be no
+  expect gn.sanitize_line("a\u3164b\uffa0c\ufffed\uffffe") to be "a b c d e"
+  expect gn.sanitize_line("a𛲠b𝅳c󠀁d󠀠e󠁿f") to be "a b c d e f"
+  expect gn.safe_text("a𛲠b󠀠c\u001bd") to be "a b c d"
+  let big_s = ""
+  let bi = 0
+  while bi < 4500
+    set big_s to big_s + "a"
+    set bi to bi + 1
+  end
+  expect gn.text_width(gn.safe_text(big_s)) to be 4096
+  expect (regex_is_match(gn.safe_text({parts: [big_s], color: "\u001b[31m"}), "[\u001b\u0000\u202e]")) to be no
+  expect (gn.text_width(gn.safe_text({parts: [big_s], color: "\u001b[31m"})) <= 4096) to be yes
+  expect gn.color_or("#fff" + big_s, "#abc") to be "#abc"
+  expect gn.color_or(big_s, "#abc") to be "#abc"
+  expect gn.color_or({secret: big_s}, "#abc") to be "#abc"
+  expect gn.color_or([big_s], "#abc") to be "#abc"
+  expect gn.color_or(12, "#abc") to be "#abc"
+  expect gn.color_or(yes, "#abc") to be "#abc"
+  expect gn.color_or(1e308 - 1e308, "#abc") to be "#abc"
+end
+
+test "hostile bounds and resolved tabs state across every api"
+  import gui_navigation as gn
+  let tabs = ["One", "Two", "Three"]
+  let stale = {active: 99, drag: 0, drop: 2}
+  expect gn.tab_select(tabs, stale, 1).active to be 1
+  expect gn.tabs_start_drag(tabs, stale, 0).active to be 2
+  expect gn.tabs_drag_over(tabs, stale, 99).active to be 2
+  expect gn.tabs_drag_over(tabs, stale, 99).drop to be 2
+  expect gn.tabs_cancel_drag(tabs, stale).active to be 2
+  expect gn.tabs_drop(tabs, stale).state.active to be 1
+  expect gn.tabs_move(tabs, stale, 0, 2).state.active to be 1
+  expect gn.tabs_move(tabs, stale, "x", 1).state.active to be 2
+  expect gn.tab_close(tabs, stale, 1).state.active to be 1
+  expect gn.tab_close(tabs, stale, 99).state.active to be 2
+  expect gn.tab_close_active(["Only"], stale).state.active is nothing to be yes
+  expect gn.tabs_resolve([], stale).state.active is nothing to be yes
+  let bad_state = {active: 1e308 - 1e308, drag: 1e308, drop: 1e308}
+  expect gn.tabs_resolve(tabs, bad_state).active to be 0
+  expect gn.tabs_resolve(tabs, bad_state).state.active to be 0
+  let bad_layout = {x: 1e308 - 1e308, y: 1e308, width: 1e308, height: 1e308, padding: 1e308, gap: 1e308, row_height: 1e308, background: "\u001b[31m", text_color: "#12345"}
+  let frames = [
+    gn.render_rbos_fb_palette(["alpha"], gn.palette_set_query(gn.new_palette(1000), ""), bad_layout),
+    gn.render_wasm_palette(["alpha"], gn.palette_set_query(gn.new_palette(1000), ""), bad_layout),
+    gn.render_rbos_fb_menu(["alpha"], gn.new_menu(["alpha"]), bad_layout),
+    gn.render_wasm_menu(["alpha"], gn.new_menu(["alpha"]), bad_layout),
+    gn.render_rbos_fb_tabs(tabs, gn.new_tabs(0), bad_layout),
+    gn.render_wasm_tabs(tabs, gn.new_tabs(0), bad_layout)
+  ]
+  let fi = 0
+  while fi < length of frames
+    let frame = frames[fi]
+    expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+    expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+    let cmds = frame.commands
+    let ci = 0
+    while ci < length of cmds
+      let cmd = cmds[ci]
+      if cmd.op != "pop_clip" then
+        expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+        expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+        expect (cmd.width >= 0 and cmd.width <= 1000000) to be yes
+        expect (cmd.height >= 0 and cmd.height <= 1000000) to be yes
+        expect (cmd.x + cmd.width <= 1000000) to be yes
+        expect (cmd.y + cmd.height <= 1000000) to be yes
+        if cmd.op == "fill_rect" or cmd.op == "draw_text" then
+          expect regex_is_match(cmd.color, "^#([0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]|[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])$") to be yes
+        end
+        if cmd.op == "draw_text" then
+          expect (regex_is_match(cmd.text, "[\u001b\u202e\u0000]")) to be no
+        end
+      end
+      set ci to ci + 1
+    end
+    set fi to fi + 1
+  end
+  let hostile_label = "\u001b[31m\u202eSecret\u0000"
+  let li = 0
+  while li < 200
+    set hostile_label to hostile_label + "Z"
+    set li to li + 1
+  end
+  let huge_items = []
+  let hi = 0
+  while hi < 1200
+    set huge_items to push(huge_items, {label: hostile_label, score: 3, secret: "do-not-leak"})
+    set hi to hi + 1
+  end
+  let hits = gn.fuzzy_filter(huge_items, "secret")
+  expect (length of hits) to be 1000
+  let ki = 0
+  while ki < length of hits
+    expect (gn.text_width(hits[ki].label) <= 256) to be yes
+    expect (regex_is_match(hits[ki].label, "[\u001b\u202e\u0000]")) to be no
+    set ki to ki + 1
+  end
+  let tui_palette = gn.render_tui_palette(huge_items, gn.palette_set_query(gn.new_palette(3), "secret"), 80)
+  let tui_menu = gn.render_tui_menu(huge_items, gn.new_menu(huge_items), 80)
+  let tui_tabs = gn.render_tui_tabs(huge_items, gn.new_tabs(999), 80)
+  expect (regex_is_match(tui_palette, "[\u001b\u202e\u0000]")) to be no
+  expect (regex_is_match(tui_menu, "[\u001b\u202e\u0000]")) to be no
+  expect (regex_is_match(tui_tabs, "[\u001b\u202e\u0000]")) to be no
+  expect (regex_is_match(tui_palette, "do-not-leak")) to be no
+  expect (regex_is_match(tui_menu, "do-not-leak")) to be no
+  expect (regex_is_match(tui_tabs, "do-not-leak")) to be no
+end
+
+test "noncharacters, fallback colors, stale tab state and edge extents"
+  import gui_navigation as gn
+  expect gn.sanitize_line("a\ufdd0b\ufdefc") to be "a b c"
+  expect gn.sanitize_line("a\u001bb\u0000c\u202ed") to be "a b c d"
+  expect gn.color_or("bad", "#abc\u001b") to be "#101418"
+  expect gn.color_or("\u001b[31m", "\u0000") to be "#101418"
+  expect gn.color_or("#abc", "\u001b[31m") to be "#abc"
+  expect gn.item_label({label: 7, title: no, secret: "pw"}) to be ""
+  expect gn.item_label({title: [1, 2], secret: "pw"}) to be ""
+  expect gn.menu_node({label: 7, secret: "pw"}).label to be ""
+  expect gn.tab_title({title: 7, secret: "pw"}) to be ""
+  let tabs = ["A", "B", "C"]
+  let stale = {active: 99, drag: 0, drop: 2}
+  expect gn.tabs_resolve(tabs, stale).state.active to be 2
+  expect gn.tabs_start_drag(tabs, stale, 0).active to be 2
+  expect gn.tabs_drag_over(tabs, gn.tabs_start_drag(tabs, stale, 0), 1).active to be 2
+  expect gn.tabs_cancel_drag(tabs, stale).active to be 2
+  expect gn.tabs_drop(tabs, {active: 99, drag: nothing, drop: 2}).state.active to be 2
+  expect gn.tabs_move(tabs, stale, "x", 2).state.active to be 2
+  expect gn.tab_close(tabs, stale, 99).state.active to be 2
+  let layout = {x: -1000000, y: 999999, width: 4096, height: 1000, padding: 64, gap: 64, row_height: 100000, background: "\u001b[31m", text_color: "#12345"}
+  let pal = gn.render_rbos_fb_palette(["alpha"], gn.palette_set_query(gn.new_palette(1000), ""), layout)
+  let menu = gn.render_rbos_fb_menu(["One", "Two"], gn.new_menu(["One", "Two"]), layout)
+  let tabf = gn.render_rbos_fb_tabs(tabs, gn.new_tabs(0), layout)
+  let frames = [pal, menu, tabf]
+  let fi = 0
+  while fi < length of frames
+    let frame = frames[fi]
+    expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+    expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+    let ci = 0
+    while ci < length of frame.commands
+      let cmd = frame.commands[ci]
+      if cmd.op != "pop_clip" then
+        expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+        expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+        expect (cmd.x + cmd.width <= 1000000) to be yes
+        expect (cmd.y + cmd.height <= 1000000) to be yes
+      end
+      set ci to ci + 1
+    end
+    set fi to fi + 1
+  end
+  let geo = gn.tab_geometry(tabs, gn.new_tabs(0), layout)
+  let gi = 0
+  while gi < length of geo.tabs
+    let entry = geo.tabs[gi]
+    expect (entry.x >= -1000000 and entry.x + entry.width <= 1000000) to be yes
+    expect (entry.y >= -1000000 and entry.y + entry.height <= 1000000) to be yes
+    set gi to gi + 1
+  end
+end
+
+test "menu path scans and huge row offsets stay bounded"
+  import gui_navigation as gn
+  let invalid_path = []
+  let pi = 0
+  while pi < 1500
+    set invalid_path to push(invalid_path, "not-an-index")
+    set pi to pi + 1
+  end
+  let clamped_path = gn.clamp_menu_state({open: yes, path: invalid_path, cursor: 0})
+  expect clamped_path.path to be []
+  let menu = ["Root"]
+  let setp = gn.menu_set_path(menu, gn.new_menu(menu), invalid_path)
+  expect setp.found to be no
+  expect setp.state.path to be []
+  let nodes = []
+  let ni = 0
+  while ni < 12
+    set nodes to push(nodes, "Row-" + to_text(ni))
+    set ni to ni + 1
+  end
+  let state = {open: yes, path: [], cursor: 11}
+  let frame = gn.render_rbos_fb_menu(nodes, state, {x: 0, y: 0, width: 40, height: 1000, padding: 1, row_height: 100000, background: "\u001b[31m"})
+  expect frame.width to be 40
+  expect frame.height to be 1000000
+  expect (frame.visible_count <= 10) to be yes
+  let ci = 0
+  while ci < length of frame.commands
+    let cmd = frame.commands[ci]
+    if cmd.op != "pop_clip" then
+      expect (cmd.x >= 0 and cmd.x <= 1000000) to be yes
+      expect (cmd.y >= 0 and cmd.y <= 1000000) to be yes
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+      expect (cmd.y + cmd.height <= 1000000) to be yes
+    end
+    set ci to ci + 1
+  end
+end
+
+test "hostile sanitization colors labels and tab state regressions"
+  import gui_navigation as gn
+  expect gn.sanitize_line("a\u001b[31mb\u0000c") to be "a [31mb c"
+  expect gn.sanitize_line("x\u202ey\u2066z\u200f") to be "x y z "
+  expect gn.sanitize_line("a\u0007b\u0008c\u000dd") to be "a b c d"
+  let long = ""
+  let i = 0
+  while i < 500
+    set long to long + "é🙂"
+    set i to i + 1
+  end
+  expect (gn.text_width(gn.sanitize_line(long)) <= 4096) to be yes
+  expect gn.color_or("red;drop", "#112233") to be "#112233"
+  expect gn.color_or("#12", "#112233") to be "#112233"
+  expect gn.color_or("#12345", "#112233") to be "#112233"
+  expect gn.color_or("#1234567", "#112233") to be "#112233"
+  expect gn.color_or("#zzzzzz", "#112233") to be "#112233"
+  expect gn.color_or("url(javascript:1)", "#112233") to be "#112233"
+  expect gn.color_or("\u001b[32m#00ff00", "#112233") to be "#112233"
+  expect gn.color_or("#00ff00\u0000", "#112233") to be "#112233"
+  expect gn.color_or("rgb(0,0,0)", "#112233") to be "#112233"
+  expect gn.item_label({secret: "pw", nested: {x: 1}}) to be ""
+  expect gn.item_label({label: 99}) to be ""
+  expect gn.item_label({title: yes}) to be ""
+  let leak = gn.fuzzy_filter([{secret: "pw"}, {title: "ok"}], "")
+  expect leak[0].label to be ""
+  expect leak[1].label to be "ok"
+  let tabs = ["A", "B", "C"]
+  let stale = {active: 999, drag: 88, drop: 77}
+  let sr = gn.tabs_resolve(tabs, stale)
+  expect sr.active to be 2
+  expect sr.state.active to be 2
+  let sd = gn.tabs_start_drag(tabs, stale, 0)
+  expect sd.active to be 2
+  expect gn.tabs_resolve(tabs, sd).active to be 2
+  let so = gn.tabs_drag_over(tabs, sd, 1)
+  expect so.active to be 2
+  expect gn.tabs_resolve(tabs, so).active to be 2
+  let sc = gn.tabs_cancel_drag(tabs, stale)
+  expect sc.active to be 2
+  expect gn.tabs_resolve(tabs, sc).active to be 2
+  let sp = gn.tabs_drop(tabs, stale)
+  expect sp.state.active to be 2
+  expect gn.tabs_resolve(tabs, sp.state).active to be 2
+  let sm = gn.tabs_move(tabs, stale, 0, 2)
+  expect sm.state.active to be 1
+  expect gn.tabs_resolve(tabs, sm.state).active to be 1
+  expect sm.tabs to be ["B", "C", "A"]
+  let bad1 = gn.tab_select(tabs, stale, -1)
+  expect bad1.active to be 0
+  expect gn.tabs_resolve(tabs, bad1).active to be 0
+  let bad2 = gn.tab_select(tabs, stale, 99)
+  expect bad2.active to be 2
+  expect gn.tabs_resolve(tabs, bad2).active to be 2
+  let bad3 = gn.tab_select(tabs, stale, "x")
+  expect bad3.active to be 2
+  expect gn.tabs_resolve(tabs, bad3).active to be 2
+  let closed = gn.tab_close(tabs, stale, 99)
+  expect closed.state.active to be 2
+  expect gn.tabs_resolve(tabs, closed.state).active to be 2
+  let closed2 = gn.tab_close(tabs, stale, -1)
+  expect closed2.state.active to be 2
+  let closed3 = gn.tab_close(tabs, stale, "x")
+  expect closed3.state.active to be 2
+end
+
+test "derived frame extents and hostile huge inputs are bounded"
+  import gui_navigation as gn
+  let many = []
+  let i = 0
+  while i < 5000
+    set many to push(many, "item-" + to_text(i))
+    set i to i + 1
+  end
+  let f = gn.fuzzy_filter(many, "item")
+  expect (length of f) to be 1000
+  let rows = gn.menu_rows(many, gn.new_menu(many), 20, "> ")
+  expect (length of rows) to be 1000
+  let huge_label = ""
+  let j = 0
+  while j < 20000
+    set huge_label to huge_label + "x"
+    set j to j + 1
+  end
+  let frame = gn.render_rbos_fb_palette([huge_label], gn.palette_set_query(gn.new_palette(1000), "x"), {x: 999999, y: 999999, width: 4096, height: 1000, padding: 64, row_height: 100000, background: "bad", selected_background: "\u001b[31m"})
+  expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+  expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+  let ci = 0
+  while ci < length of frame.commands
+    let cmd = frame.commands[ci]
+    if cmd.op != "pop_clip" then
+      expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+      expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+      expect (cmd.y + cmd.height <= 1000000) to be yes
+    end
+    if cmd.op == "draw_text" then
+      expect (gn.text_width(cmd.text) <= 4096) to be yes
+      expect (regex_is_match(cmd.text, "[\u0000\u001b\u202e]")) to be no
+    end
+    set ci to ci + 1
+  end
+  let mframe = gn.render_rbos_fb_menu(many, {open: yes, path: [], cursor: 999999}, {x: 1, y: 1, width: 100, height: 1000, row_height: 100000, padding: 2})
+  expect (mframe.width <= 1000000) to be yes
+  expect (mframe.height <= 1000000) to be yes
+  let tframe = gn.render_rbos_fb_tabs(many, gn.new_tabs(999999), {x: 999990, y: 999990, width: 4096, height: 100000, padding: 64, gap: 64, min_tab_width: 64, max_tab_width: 64})
+  expect (tframe.width <= 1000000) to be yes
+  expect (tframe.height <= 1000000) to be yes
+  let ti = 0
+  while ti < length of tframe.commands
+    let tcmd = tframe.commands[ti]
+    if tcmd.op != "pop_clip" then
+      expect (tcmd.x + tcmd.width <= 1000000) to be yes
+      expect (tcmd.y + tcmd.height <= 1000000) to be yes
+    end
+    set ti to ti + 1
+  end
+end
+
+test "final edge hardenings for stale tabs truncation and C1 controls"
+  import gui_navigation as gn
+  let tabs = ["One", "Two", "Three"]
+  let stale = {active: 99, drag: 2, drop: 0}
+  let next_stale = gn.tabs_next(tabs, stale)
+  expect next_stale.active to be 0
+  expect next_stale.drag to be 2
+  expect next_stale.drop to be 0
+  let prev_stale = gn.tabs_prev(tabs, stale)
+  expect prev_stale.active to be 1
+  expect gn.tabs_resolve(tabs, prev_stale).state.active to be 1
+  let low_stale = {active: -99, drag: nothing, drop: nothing}
+  expect gn.tabs_next(tabs, low_stale).active to be 1
+  expect gn.tabs_prev(tabs, low_stale).active to be 2
+  expect gn.tab_select(tabs, stale, 1e308).active to be 2
+  expect gn.tab_select(tabs, low_stale, -1e308).active to be 0
+  expect gn.tabs_drop(tabs, {active: 99, drag: 0, drop: 2}).state.active to be 1
+  expect gn.tabs_move(tabs, stale, 2, 0).state.active to be 0
+  expect gn.tab_close(tabs, stale, 2).state.active to be 1
+  let huge = ""
+  let hi = 0
+  while hi < 6000
+    set huge to huge + "🙂"
+    set hi to hi + 1
+  end
+  expect gn.text_width(gn.truncate_text(huge, 5)) to be 5
+  expect (regex_is_match(gn.truncate_text(huge, 5), "\ufffd")) to be no
+  let huge_row = gn.tui_row(0, huge, 0, 4096, "\u001b[31m")
+  expect gn.text_width(huge_row) to be 4096
+  expect (regex_is_match(huge_row, "[\u001b\u0000\u202e]")) to be no
+  expect gn.safe_text({secret: "pw", nested: {token: "t"}}) to be ""
+  expect gn.safe_text({label: "not-a-label-path"}) to be ""
+  expect gn.sanitize_line("a\u0000b\u001bc\u007fd\u0080e\u009ff\u202eg") to be "a b c d e f g"
+  expect gn.sanitize_line("a\u202ab\u202bc\u202cd\u202de\u202ef") to be "a b c d e f"
+  let layout = {x: 999999, y: 999999, width: 4096, height: 1000, padding: 64, row_height: 100000}
+  let pf = gn.render_rbos_fb_palette(["x"], gn.new_palette(1000), layout)
+  let mf = gn.render_wasm_menu(["x"], gn.new_menu(["x"]), layout)
+  let tf = gn.render_rbos_fb_tabs(tabs, gn.new_tabs(0), layout)
+  let frames = [pf, mf, tf]
+  let fi = 0
+  while fi < length of frames
+    let frame = frames[fi]
+    expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+    expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+    let ci = 0
+    while ci < length of frame.commands
+      let cmd = frame.commands[ci]
+      if cmd.op != "pop_clip" then
+        expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+        expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+        expect (cmd.x + cmd.width <= 1000000) to be yes
+        expect (cmd.y + cmd.height <= 1000000) to be yes
+      end
+      set ci to ci + 1
+    end
+    set fi to fi + 1
+  end
+end
+
+test "safe text list rendering never leaks nested records or grows unbounded"
+  import gui_navigation as gn
+  expect gn.safe_text([1, 2]) to be "[1, 2]"
+  let nested = gn.safe_text([{secret: "pw"}, [{token: "t"}], "ok", yes, 7])
+  expect (regex_is_match(nested, "pw|token")) to be no
+  expect (text.contains(nested, "ok")) to be yes
+  expect (text.contains(nested, "7")) to be yes
+  let many = []
+  let i = 0
+  while i < 2000
+    set many to push(many, "entry-" + to_text(i))
+    set i to i + 1
+  end
+  let rendered = gn.safe_text(many)
+  expect (gn.text_width(rendered) <= 4096) to be yes
+  expect (regex_is_match(rendered, "entry-1999")) to be no
+  let huge_item = ""
+  let j = 0
+  while j < 5000
+    set huge_item to huge_item + "x"
+    set j to j + 1
+  end
+  expect (gn.text_width(gn.safe_text([huge_item])) <= 4096) to be yes
+end
+
+test "supplementary format controls colors and empty tab dispatch stay safe"
+  import gui_navigation as gn
+  expect gn.sanitize_line("a𑂽b𑃍c𓐰d𓐿e") to be "a b c d e"
+  expect (regex_is_match(gn.sanitize_line("x\u001b[2J\u202ey\u0000"), "[\u001b\u202e\u0000]")) to be no
+  expect gn.marker_text({secret: "pw"}) to be "> "
+  expect gn.tab_title({secret: "pw"}) to be ""
+  let empty_sel = gn.tab_select([], {active: 99, drag: 0, drop: 1}, 0)
+  expect empty_sel.active is nothing to be yes
+  expect empty_sel.drag is nothing to be yes
+  expect empty_sel.drop is nothing to be yes
+  let empty_over = gn.tabs_drag_over([], {active: 99, drag: 0, drop: 1}, 0)
+  expect empty_over.active is nothing to be yes
+  expect (empty_over.drop is nothing) to be yes
+  let stale = {active: 99, drag: 0, drop: 2}
+  expect gn.tab_close(["A", "B", "C"], stale, 0).state.active to be 1
+  expect gn.tab_close(["A", "B", "C"], stale, 2).state.active to be 1
+  let frames = [
+    gn.render_rbos_fb_palette(["a"], gn.new_palette(2), {x: -1000000, y: -1000000, width: 4096, height: 1000, padding: 64, row_height: 100000}),
+    gn.render_wasm_menu(["a"], gn.new_menu(["a"]), {x: 999999, y: -1000000, width: 4096, height: 1000, padding: 64, row_height: 100000}),
+    gn.render_rbos_fb_tabs(["A", "B"], gn.new_tabs(99), {x: -1000000, y: 999999, width: 4096, height: 1000, padding: 64, gap: 64, min_tab_width: 1, max_tab_width: 4096})
+  ]
+  let fi = 0
+  while fi < length of frames
+    let frame = frames[fi]
+    expect (frame.width >= 0 and frame.width <= 1000000) to be yes
+    expect (frame.height >= 0 and frame.height <= 1000000) to be yes
+    let ci = 0
+    while ci < length of frame.commands
+      let cmd = frame.commands[ci]
+      if cmd.op != "pop_clip" then
+        expect (cmd.x >= -1000000 and cmd.x <= 1000000) to be yes
+        expect (cmd.y >= -1000000 and cmd.y <= 1000000) to be yes
+        expect (cmd.x + cmd.width <= 1000000) to be yes
+        expect (cmd.y + cmd.height <= 1000000) to be yes
+      end
+      set ci to ci + 1
+    end
+    set fi to fi + 1
+  end
+end
