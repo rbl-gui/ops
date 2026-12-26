@@ -1,0 +1,61 @@
+ROUND=1
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGlob "**/*" [90min . · 17 matches[0m
+[0m✱ [0mGlob "**/*animation*" [90min . · 2 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_animation/README.md [90m[limit=500][0m
+[0m→ [0mRead components/gui_animation/src/gui_animation.rbl [90m[limit=2000][0m
+[0m→ [0mRead components/gui_animation/tests/gui_animation_test.rbl [90m[limit=2000][0m
+[0m→ [0mRead components/gui_animation/redblue.manifest [90m[limit=500][0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_animation/src/gui_animation.rbl [90m[offset=1528, limit=400][0m
+> reviewer · deepseek-v4.1-flash-free
+[BLOCKER] Terminal/control-character injection in TUI labels: `sanitize_line` replaces only `\r`, `\n`, `\t` (`components/gui_animation/src/gui_animation.rbl:236-241`); ESC/OSC/C0/C1/DEL and Unicode bidi controls survive, flow into `truncate_text` (`:259-270`), `normalize_track` (`:1138`), `tui_bar_row` (`:1336`), and `render_tui` (`:1381-1387`). A malicious label can emit ANSI/OSC 52 terminal escapes. Need strict control+bidi stripping and tests with `\x1b`, `\x07`, NUL, U+202E.
+
+[MAJOR] Color command-stream injection / whitespace bypass: `color_or` (`src/gui_animation.rbl:301-308`) accepts any nonempty text up to 32 graphemes with no color grammar validation, then feeds stage/track/layout colors into commands (`:1141`, `:1199`, `:1242`, `:1257`, `:1414-1416`, `:1430-1445`). `"\n"` passes `grapheme_count > 0` before `truncate_text` turns it into `" "`; arbitrary CSS/WASM payloads like `url(javascript:...)`, `#fff;...`, or `red;...` are emitted. Validate `#RGB/#RGBA/#RRGGBB/#RRGGBBAA` or a fixed palette and test `"\n"`, `" "`, `"url(...)"`, `"#fff;"`.
+
+[MAJOR] Tiny positive duration causes non-finite loop `cycle`/`time`: duration/time bounds have no positive floor (`src/gui_animation.rbl:906`, `:978`, `:992`, `:1017`), and looping computes `cycle = floor(e/d)` then `local = e - cycle*d` (`:1036-1041`). With `d=1e-300` and `e=1e9`, `cycle` overflows to infinity and `local` becomes `-inf`/NaN, leaking non-finite `time`/`cycle` through `:1056-1088` and breaking downstream serialization (“finite” contract). Add minimum positive duration or finite/bounded cycle guard, clamp `local`, and test subnormal/looping durations.
+
+[MAJOR] Tween with max delay + positive duration can never finish: delay and duration are each clamped to `1e9` (`src/gui_animation.rbl:683-684`, `:701`, `:707`), but `sample_tween` clamps elapsed to `1e9` (`:718`) before subtracting delay (`:722`); e.g. delay `1e9`, duration `1` always yields `raw=0, done=no`. `stage_duration` reports `delay+duration` up to `2e9` (`:1269`) while sampling cannot reach it. Bound `delay+duration <= max_duration` or clamp elapsed against the sum; add tests at boundary values.
+
+[MAJOR] Algorithmic DoS from repeated full re-normalization and O(n²) insertion sort per sample: `prepare_keyframes` insertion-sorts (`src/gui_animation.rbl:968-973`), `sanitize_timeline` re-sorts `:988-1003`, and it is called on every `sample_timeline` (`:1028`), via `normalize_track` (`:1146`), `sample_track` (`:1203`, `:1215`), `normalize_stage`/`sample_stage` (`:1238-1242`, `:1283-1299`), and multiple times per `build_frame`/`stage_duration` (`:1421-1425`, `:1525`). Worst-case 256 tracks × 512 keyframes is tens of millions of comparisons/allocations per frame. Avoid re-sanitizing internal normalized data, sort once or with O(n log n), and add large-stage performance regression tests.
+
+[MAJOR] Unbounded pre-truncation text processing DoS: `truncate_text` runs `sanitize_line` (three full-string `replace`s, `:236-242`) and materializes all graphemes with `text.graphemes` (`:264-265`) before taking `width` clusters (`:270`); `color_or` scans the full input at `:303`; `normalize_track` sanitizes twice at `:1138`; `safe_text` calls `to_text` on arbitrary lists/records (`:223-228`). A multi-megabyte label/color causes full copies and cluster lists before caps of 64/32 apply. Cap raw input length before replace/grapheme segmentation and avoid double sanitization; test huge inputs.
+
+[MAJOR] O(w²) string-concatenation rendering DoS: `spaces` (`src/gui_animation.rbl:244-253`) and `tui_bar` (`:1305-1329`) append one character at a time up to width 4096; `fit_text` builds pads similarly (`:273-285`), and `tui_stage_rows`/`render_tui` run this across up to 256 tracks (`:1368-1387`). Worst-case per frame is billions of character copies. Use repeat/chunked builders or preallocated text, lower/derive caps, and add bounded-time/bounded-work tests.
+
+[MAJOR] Display width is grapheme count, not terminal/WASM cell width: `text_width` returns `text.grapheme_count` (`src/gui_animation.rbl:255-256`), and truncation/padding/bar rows trust it (`:264-298`, `:1331-1362`). CJK/emoji/ZWJ/combining/bidi text renders wider or narrower than counted cells, overflowing fixed-width rows and enabling UI layout spoofing. Tests codify the wrong width model (`tests/gui_animation_test.rbl:426`, `:488-494`, `:514-520`). Implement wcwidth-style display columns (wide=2, zero-width=0, bidi stripped) and add CJK/emoji-ZWJ/combining/bidi tests.
+
+[MAJOR] Fake/tautological tests and missing adversarial coverage: `tests/gui_animation_test.rbl:494` compares `tui_bar_row` to `fit_text` (same code path), `:520` does the same for a row, `:743` compares `sample_track` spring value to `spring_value` (both wrap `spring_at`), `:498-499` are duplicate assertions, and `:426`/`:488-494` assert incorrect grapheme-based display width. No tests cover control-character injection, color grammar/whitespace bypass, tiny-duration loop overflow, max-delay completion, huge-input DoS, or render work caps. Add independent expected-value vectors and adversarial cases.
+
+Checked: no path traversal, crypto/constant-time, regex/ReDoS, module-shadowing, or raw byte-indexing surface was found; main risks are injection, time/numeric-edge bugs, and input/frame DoS.
+
+NEEDS_MORE_SLICES: Harden gui_animation for production: strict text/control/bidi and color sanitization with display-width cell layout, finite/bounded looping and delay+duration math, non-quadratic/non-re-sanitizing sampling, raw-length caps before grapheme work, linear string building, and independent adversarial regression tests.
+timestamp=2026-12-24T12:26:38.759Z level=INFO run=5203cfb3 message="Sent HTTP response" http.span=93303 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:26:38.771Z level=INFO run=5203cfb3 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:26:38.771Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=93470 role=server
+timestamp=2026-12-24T12:26:38.775Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:26:38.775Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:26:38.775Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:26:38.775Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:26:38.778Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:26:38.778Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:26:38.778Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:26:38.779Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:26:38.779Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:26:38.779Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:26:38.779Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:26:38.779Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:26:38.780Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:26:38.780Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:26:38.780Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:26:38.793Z level=INFO run=5203cfb3 message="watcher stopped" path=/etc type=entries http.span=93492 role=server
+timestamp=2026-12-24T12:26:38.793Z level=INFO run=5203cfb3 message="watcher stopped" path=/ type=entries http.span=93492 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home type=entries http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner type=entries http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work type=entries http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=93493 role=server
+timestamp=2026-12-24T12:26:38.794Z level=INFO run=5203cfb3 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=93493 role=server
