@@ -1,0 +1,61 @@
+ROUND=1
+[0m⚙ [0mexecute {"code":"const r = await tools.bash({cmd: \"ls -la; find . -maxdepth 4 -iname '*vnode*' -o -path '*gui_vnode*'\"});\nreturn r;"} 
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGlob "**/*vnode*/**" [90m5 matches[0m
+[0m✱ [0mGlob "**/*gui-006*" [90m0 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_vnode/src/gui_vnode.rbl 
+[0m→ [0mRead components/gui_vnode/tests/gui_vnode_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+- **[BLOCKER] Hidden-subtree content leaks through rendering** — `layout_node` zeroes only a hidden node’s own rect and returns without visiting children (`src/gui_vnode.rbl:850-855`), while `collect_render_commands` recurses into all element children regardless of visibility (`src/gui_vnode.rbl:1126-1132`) and `paint_tui_node` does the same (`src/gui_vnode.rbl:1253-1256`). A child carrying a pre-existing/user-supplied rect under `visible: no` renders to `rbos-fb`/TUI/WASM. Tests only cover a hidden leaf text node, not a hidden container (`tests/gui_vnode_test.rbl:483-500`).
+
+- **[BLOCKER] Unbounded recursion / cyclic structures cause stack exhaustion DoS** — No depth cap or cycle detection in `normalize_node` (`src/gui_vnode.rbl:142-206`, recursive call `:184`), `diff_nodes` (`:611-630`), `layout_node` (`:847-960`), `collect_errors` (`:973-1008`), `get_at_path` / `replace_at_path` / `set_children_at_path` (`:643-700`), `collect_render_commands` (`:1098-1135`), or `paint_tui_node` (`:1237-1259`). A self-referential record/list or deep tree hangs/crashes `normalize_tree`, `diff`, `layout`, `commands_for`, and `apply_patches`. Malformed long patch paths also recurse without limit (`:650, :668, :689`).
+
+- **[BLOCKER] TUI terminal-escape / row-framing injection** — `clean_text` (`src/gui_vnode.rbl:75-83`) and `clipped_text` (`:1067-1080`) preserve raw control characters, newlines, and ANSI escapes. `overlay_text` splices them into rows (`:1201-1235`) and `render_tui` joins rows (`:1261-1274`). Untrusted text can emit `\n` to forge extra rows or terminal escape sequences (cursor movement, hyperlinks, clipboard/OSC injection).
+
+- **[BLOCKER] Quadratic/cubic reconciliation and unbounded tree size DoS** — `token_index`/`list_index_of` are linear (`src/gui_vnode.rbl:355-364, 437-439`) and called inside loops (`:509-512, :574, :578, :595`); `list_contains` is linear (`:346-353`) inside O(n) loops (`:546-558`); LIS is O(m²) (`:456-467`); duplicate-key detection is O(n²) (`:129-136, :186`); list inserts/removes copy lists (`:288-344`). There is no node-count, child-count, key-length, or depth limit, so a large tree/patch list causes severe CPU/memory exhaustion.
+
+- **[MAJOR] Malformed patch/path/index types are not validated** — `apply_patch` only checks `is_list(path)` and never validates path elements (`src/gui_vnode.rbl:741-745`); `get_at_path` indexes `children[path[0]]` with only `< 0 / >= length` checks (`:650-658`), so `NaN`, floats, strings, `nothing`, or huge values bypass bounds or throw. Same for `replace_at_path` (`:668-676`) and `set_children_at_path` (`:689-697`). `patch.index`, `from_index`, `to_index` are compared/used without finite-integer validation (`:769, :794-807`). `to_command_stream` also passes arbitrary patch/target values through unsanitized (`:1149-1174`).
+
+- **[MAJOR] Exported helpers accept unsanitized/overflowing inputs** — `clip_rect` does arithmetic on unvalidated `rect.x/y/w/h` and viewport values (`src/gui_vnode.rbl:1022-1049`); `overlay_text` accepts unsanitized/fractional/NaN `x` and `max_width` (`:1201-1235`). Because `export all` exposes these (`:1291`), callers can produce NaN/out-of-range commands or indexing errors. `style_color` also returns unclamped floor values, allowing negative or arbitrarily large colors to reach framebuffer/draw commands (`:1051-1065`).
+
+- **[MAJOR] UTF-8 clipping is codepoint-based, not terminal-cell-width aware** — `length(content)` and `text.slice` count characters (`src/gui_vnode.rbl:1067-1080, :1202, :1213, :1229-1232`). Wide CJK/emoji glyphs occupy 2 cells and combining marks occupy 0, causing row overflow/truncation overlap in TUI. The test suite enshrines the wrong behavior (`tests/gui_vnode_test.rbl:545-556`).
+
+- **[MAJOR] Unsanitized props/style aliasing and outbound leakage** — `normalize_node` retains `raw.props` and `raw.style` by reference without deep sanitization (`src/gui_vnode.rbl:165-173`); `update_node_field` assigns patch-supplied records directly (`:708-725`). Outbound WASM/command records embed the full node (`:1106, :1126-1132, :1157-1169`), so untrusted nested records/keys pass through unfiltered and mutation of a caller’s props/style can alias into normalized/applied trees. Existing mutation tests cover only child lists/text (`tests/gui_vnode_test.rbl:407-422, :692-710`).
+
+- **[MAJOR] Numeric keys are not bounded to safe integer precision** — `clean_key` accepts any finite number (`src/gui_vnode.rbl:85-96`), including values beyond 2⁵³ and huge exponents. Keys can collide or lose identity across WASM/JS/JSON boundaries, while reconciliation relies on exact structural numeric equality (`:423-439`). Tests only cover small integers (`tests/gui_vnode_test.rbl:326-338`).
+
+- **[MAJOR] Hidden nodes still consume layout space** — Parent layout computes `requested` from a child’s `style.w/h` before visibility is evaluated (`src/gui_vnode.rbl:929-947`), while visibility is handled only inside the child’s own `layout_node` (`:850-855`). A `visible: no` sibling with a requested size reserves space and shifts visible siblings.
+
+- **[MAJOR] Test coverage is insufficient / codifies defects** — Missing tests for cyclic/deep trees, hidden containers with rects, control characters/newlines in text, malformed patch path/index types, NaN/float/overflow keys, invalid colors, and props/style aliasing; hidden test is leaf-only (`tests/gui_vnode_test.rbl:483-500`), malformed patch tests omit bad path element types (`:394-405`), and UTF-8 tests assert codepoint width instead of display cells (`:545-556`).
+
+NEEDS_MORE_SLICES: Add hard depth/node/key limits and cycle guards; validate/sanitize all public inputs and patch paths/indices; fix hidden-subtree rendering/layout and terminal control escaping; implement grapheme/display-width TUI clipping; replace O(n²) lookup/reconciliation with bounded hashing/maps; clamp colors and numeric keys; expand adversarial tests to cover all above.
+VERDICT: NOT CLEAN
+timestamp=2026-12-24T11:41:43.798Z level=INFO run=a0d9a3a0 message="Sent HTTP response" http.span=116470 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T11:41:43.811Z level=INFO run=a0d9a3a0 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T11:41:43.811Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=116641 role=server
+timestamp=2026-12-24T11:41:43.818Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T11:41:43.818Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T11:41:43.818Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T11:41:43.818Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T11:41:43.821Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:41:43.821Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:41:43.821Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:41:43.821Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:41:43.821Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:41:43.821Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:41:43.822Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:41:43.822Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:41:43.822Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T11:41:43.822Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:41:43.822Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T11:41:43.834Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/etc type=entries http.span=116664 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/ type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.835Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=116665 role=server
+timestamp=2026-12-24T11:41:43.839Z level=INFO run=a0d9a3a0 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=116669 role=server

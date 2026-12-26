@@ -1,0 +1,2623 @@
+// gui_vnode test suite: unit, keyed-diff minimality, layout/state edge cases,
+// UTF-8 handling, target command streams, and integration patches.
+
+test "constructors: text and element nodes normalize defaults"
+    import gui_vnode
+    set t to gui_vnode.text_node("hello")
+    expect t.kind to be "text"
+    expect t.tag to be "text"
+    expect t.text to be "hello"
+    expect t.key is nothing to be yes
+    expect length(t.children) to be 0
+    set e to gui_vnode.box("root", {direction: "column"}, [t])
+    expect e.kind to be "element"
+    expect e.tag to be "box"
+    expect e.key to be "root"
+    expect length(e.children) to be 1
+end
+
+test "constructors: keyed text and styled helpers keep fields"
+    import gui_vnode
+    set t to gui_vnode.text_keyed("title", "Hi", {fg: 7})
+    expect t.key to be "title"
+    expect t.style.fg to be 7
+    set b to gui_vnode.button("save", "Save", {disabled: no})
+    expect b.tag to be "button"
+    expect b.props.disabled to be no
+    expect b.children[0].text to be "Save"
+end
+
+test "edge constructors: nil and invalid values sanitize safely"
+    import gui_vnode
+    set a to gui_vnode.normalize_tree(nothing)
+    expect a.kind to be "text"
+    expect a.text to be ""
+    set b to gui_vnode.normalize_tree(42)
+    expect b.kind to be "text"
+    expect b.text to be ""
+    set c to gui_vnode.normalize_tree([1, 2])
+    expect c.kind to be "text"
+    expect c.key is nothing to be yes
+    set d to gui_vnode.normalize_tree({kind: "bogus", key: "", tag: "", props: 3, style: "x", children: "no"})
+    expect d.kind to be "text"
+    expect d.key is nothing to be yes
+    expect d.props is {} to be yes
+    expect d.style is {} to be yes
+    expect d.children is [] to be yes
+end
+
+test "edge constructors: non-text content is converted deterministically"
+    import gui_vnode
+    set t to gui_vnode.text_node(123)
+    expect t.text to be "123"
+    set n to gui_vnode.text_node(nothing)
+    expect n.text to be ""
+    set k1 to gui_vnode.text_keyed("", "a", {})
+    expect k1.key is nothing to be yes
+    set k2 to gui_vnode.text_keyed(" ", "a", {})
+    expect k2.key to be " "
+end
+
+test "normalize: duplicate sibling keys are downgraded deterministically"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("dup", "one", {}),
+        gui_vnode.text_keyed("dup", "two", {}),
+        gui_vnode.text_keyed("keep", "three", {})
+    ])
+    set n to gui_vnode.normalize_tree(tree)
+    expect n.children[0].key to be "dup"
+    expect n.children[1].key is nothing to be yes
+    expect n.children[2].key to be "keep"
+    set normalized_again to gui_vnode.normalize_tree(n)
+    expect normalized_again is n to be yes
+end
+
+test "validation: reports non-record, bad kind, text children, duplicate keys"
+    import gui_vnode
+    expect gui_vnode.is_valid_tree(gui_vnode.text_node("ok")) to be yes
+    expect gui_vnode.is_valid_tree(nothing) to be no
+    set bad_kind to {kind: "mystery", key: nothing, tag: "x", text: "", props: {}, style: {}, children: [], rect: nothing}
+    expect gui_vnode.is_valid_tree(bad_kind) to be no
+    set text_with_kid to {kind: "text", key: nothing, tag: "text", text: "x", props: {}, style: {}, children: [gui_vnode.text_node("y")], rect: nothing}
+    expect length(gui_vnode.tree_errors(text_with_kid)) is greater than 0 to be yes
+    set dup to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("k", "a", {}),
+        gui_vnode.text_keyed("k", "b", {})
+    ])
+    expect gui_vnode.is_valid_tree(dup) to be no
+    expect length(gui_vnode.tree_errors(dup)) to be 1
+end
+
+test "diff: identical trees produce no patches"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {gap: 1}, [
+        gui_vnode.text_keyed("a", "alpha", {}),
+        gui_vnode.text_keyed("b", "beta", {})
+    ])
+    set patches to gui_vnode.diff(tree, tree)
+    expect length(patches) to be 0
+    expect gui_vnode.apply_patches(tree, patches) is gui_vnode.normalize_tree(tree) to be yes
+end
+
+test "diff: root text change emits a single update"
+    import gui_vnode
+    set patches to gui_vnode.diff(gui_vnode.text_node("a"), gui_vnode.text_node("b"))
+    expect length(patches) to be 1
+    expect patches[0].op to be "update"
+    expect patches[0].field to be "text"
+    expect patches[0].value to be "b"
+    expect length(patches[0].path) to be 0
+    set next to gui_vnode.apply_patches(gui_vnode.text_node("a"), patches)
+    expect next.text to be "b"
+end
+
+test "diff: props, style, and rect changes emit field updates"
+    import gui_vnode
+    set old to gui_vnode.element("button", "go", {disabled: no}, {fg: 1}, [])
+    set new to gui_vnode.element("button", "go", {disabled: yes}, {fg: 2}, [])
+    set new.rect to {x: 1, y: 2, w: 30, h: 4}
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 3
+    expect patches[0].op to be "update"
+    expect patches[0].field to be "props"
+    expect patches[1].field to be "style"
+    expect patches[2].field to be "rect"
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect applied is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: tag change replaces the node"
+    import gui_vnode
+    set old to gui_vnode.element("box", "k", {}, {}, [gui_vnode.text_node("old")])
+    set new to gui_vnode.element("panel", "k", {}, {}, [gui_vnode.text_node("new")])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "replace"
+    expect patches[0].node.tag to be "panel"
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect applied is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: unkeyed append uses insert and removes use remove"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [gui_vnode.text_node("a")])
+    set new to gui_vnode.box("root", {}, [gui_vnode.text_node("a"), gui_vnode.text_node("b")])
+    set add_patches to gui_vnode.diff(old, new)
+    expect length(add_patches) to be 1
+    expect add_patches[0].op to be "insert"
+    expect add_patches[0].index to be 1
+    expect gui_vnode.apply_patches(old, add_patches) is gui_vnode.normalize_tree(new) to be yes
+    set remove_patches to gui_vnode.diff(new, old)
+    expect length(remove_patches) to be 1
+    expect remove_patches[0].op to be "remove"
+    expect remove_patches[0].index to be 1
+    expect gui_vnode.apply_patches(new, remove_patches) is gui_vnode.normalize_tree(old) to be yes
+end
+
+test "diff: unkeyed text update patches in place"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [gui_vnode.text_node("same"), gui_vnode.text_node("old")])
+    set new to gui_vnode.box("root", {}, [gui_vnode.text_node("same"), gui_vnode.text_node("new")])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "update"
+    expect patches[0].field to be "text"
+    expect patches[0].path is [1] to be yes
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed insert in middle keeps existing identities"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "insert"
+    expect patches[0].index to be 1
+    expect patches[0].key to be "b"
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed remove in middle keeps existing identities"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "remove"
+    expect patches[0].index to be 1
+    expect patches[0].key to be "b"
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed rotation emits one minimal move"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("c", "C", {}),
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "move"
+    expect patches[0].key to be "c"
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed right rotation moves only the last key"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {}),
+        gui_vnode.text_keyed("a", "A", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "move"
+    expect patches[0].key to be "a"
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: reversed keyed list uses n minus one moves"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {}),
+        gui_vnode.text_keyed("d", "D", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("d", "D", {}),
+        gui_vnode.text_keyed("c", "C", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("a", "A", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 3
+    for each p in patches
+        expect p.op to be "move"
+    end
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed shuffle with two non-LIS moves applies exactly"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("c", "C", {}),
+        gui_vnode.text_keyed("d", "D", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("d", "D", {}),
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 2
+    for each p in patches
+        expect p.op to be "move"
+    end
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed swap and inserts combine correctly"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("b", "B", {}),
+        gui_vnode.text_keyed("x", "X", {}),
+        gui_vnode.text_keyed("a", "A", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+    set move_count to 0
+    for each p in patches
+        if p.op is "move" then
+            set move_count to move_count + 1
+        end
+    end
+    expect move_count to be 1
+end
+
+test "diff: mixed keyed and unkeyed children reconcile"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_node("plain"),
+        gui_vnode.text_keyed("k", "keyed", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("k", "changed", {}),
+        gui_vnode.text_node("plain2")
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: keyed numeric keys are supported"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed(1, "one", {}),
+        gui_vnode.text_keyed(2, "two", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed(2, "TWO", {}),
+        gui_vnode.text_keyed(3, "three", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: nested subtree update keeps parent paths valid"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.box("row1", {}, [
+            gui_vnode.text_keyed("a", "old", {}),
+            gui_vnode.text_keyed("b", "same", {})
+        ]),
+        gui_vnode.box("row2", {}, [gui_vnode.text_keyed("c", "tail", {})])
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.box("row1", {}, [
+            gui_vnode.text_keyed("a", "new", {}),
+            gui_vnode.text_keyed("b", "same", {})
+        ]),
+        gui_vnode.box("row2", {}, [gui_vnode.text_keyed("c", "tail2", {})])
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 2
+    expect patches[0].path is [0, 0] to be yes
+    expect patches[1].path is [1, 0] to be yes
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: structural and nested updates apply in one pass"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.box("a", {}, [gui_vnode.text_keyed("inner", "old", {})]),
+        gui_vnode.box("b", {}, [gui_vnode.text_keyed("x", "drop", {})]),
+        gui_vnode.text_keyed("new", "fresh", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("new", "fresh2", {}),
+        gui_vnode.box("a", {}, [gui_vnode.text_keyed("inner", "new", {})]),
+        gui_vnode.box("c", {}, [gui_vnode.text_node("added")])
+    ])
+    set patches to gui_vnode.diff(old, new)
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect applied is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "diff: duplicate keys are normalized before diffing"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("k", "one", {}),
+        gui_vnode.text_keyed("k", "two", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("k", "one", {}),
+        gui_vnode.text_keyed("k", "TWO", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "apply: malformed patches are ignored safely"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("safe")])
+    set same to gui_vnode.apply_patch(tree, nothing)
+    expect same is gui_vnode.normalize_tree(tree) to be yes
+    set same to gui_vnode.apply_patch(tree, {op: "remove", path: [], index: 99, key: nothing})
+    expect same is gui_vnode.normalize_tree(tree) to be yes
+    set same to gui_vnode.apply_patches(tree, "not-a-list")
+    expect same is gui_vnode.normalize_tree(tree) to be yes
+    set same to gui_vnode.apply_patch(tree, {op: "move", path: [], from_index: -1, to_index: 0, key: nothing})
+    expect same is gui_vnode.normalize_tree(tree) to be yes
+end
+
+test "apply: old tree remains unchanged after applying patches"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {})
+    ])
+    set old_snapshot to gui_vnode.normalize_tree(old)
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("b", "B2", {}),
+        gui_vnode.text_keyed("a", "A", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect applied is gui_vnode.normalize_tree(new) to be yes
+    expect old is old_snapshot to be yes
+end
+
+test "edge values: non-record trees and empty trees diff safely"
+    import gui_vnode
+    set patches to gui_vnode.diff(nothing, nothing)
+    expect length(patches) to be 0
+    set patches to gui_vnode.diff(nothing, gui_vnode.text_node("hi"))
+    expect length(patches) to be 1
+    expect patches[0].op to be "update"
+    set patches to gui_vnode.diff(gui_vnode.text_node("x"), "wrong")
+    expect length(patches) to be 1
+    expect patches[0].field to be "text"
+end
+
+test "layout: zero and negative viewport sizes clamp to zero"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("hello")
+    ])
+    set zero to gui_vnode.layout(tree, 0, 0)
+    expect zero.rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect zero.children[0].rect.w to be 0
+    expect zero.children[0].rect.h to be 0
+    set neg to gui_vnode.layout(tree, -20, -5)
+    expect neg.rect.w to be 0
+    expect neg.rect.h to be 0
+    set fractional to gui_vnode.layout(tree, 10.9, 5.2)
+    expect fractional.rect.w to be 10
+    expect fractional.rect.h to be 5
+end
+
+test "layout: huge dimensions and non-finite inputs are bounded"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("x")])
+    set huge to gui_vnode.layout(tree, 10000000, 10000000)
+    expect huge.rect.w to be 4096
+    expect huge.rect.h to be 4096
+    set bad to gui_vnode.layout(tree, "wide", nothing)
+    expect bad.rect.w to be 0
+    expect bad.rect.h to be 0
+    set bool_dim to gui_vnode.layout(tree, yes, no)
+    expect bool_dim.rect.w to be 0
+end
+
+test "layout: padding and gap larger than rect clamp without overflow"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "row", gap: 999, padding: 500}, [
+        gui_vnode.text_node("a"),
+        gui_vnode.text_node("b")
+    ])
+    set laid to gui_vnode.layout(tree, 8, 3)
+    expect laid.rect is {x: 0, y: 0, w: 8, h: 3} to be yes
+    expect laid.children[0].rect.x is greater than or equal to 0 to be yes
+    set right_edge to laid.children[1].rect.x + laid.children[1].rect.w
+    expect right_edge is less than or equal to 8 to be yes
+    for each child in laid.children
+        expect child.rect.w is greater than or equal to 0 to be yes
+        expect child.rect.h is greater than or equal to 0 to be yes
+    end
+end
+
+test "layout: hidden nodes collapse to zero rects"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_keyed("hidden", "secret", {visible: no}),
+        gui_vnode.text_keyed("shown", "visible", {})
+    ])
+    set laid to gui_vnode.layout(tree, 20, 4)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].rect.h to be 0
+    set commands to gui_vnode.commands_for("tui", tree, 20, 4)
+    set hidden_draws to 0
+    for each cmd in commands
+        if cmd.op is "draw_text" and cmd.key is "hidden" then
+            set hidden_draws to hidden_draws + 1
+        end
+    end
+    expect hidden_draws to be 0
+end
+
+test "layout: explicit child sizes are clamped to remaining space"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "row", gap: 1}, [
+        gui_vnode.text_keyed("big", "x", {w: 100}),
+        gui_vnode.text_keyed("small", "y", {w: 3})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 2)
+    expect laid.children[0].rect.w to be 9
+    expect laid.children[1].rect.w to be 0
+    expect laid.children[0].rect.x + laid.children[0].rect.w is less than or equal to 10 to be yes
+end
+
+test "layout: invalid rect fields sanitize to zero"
+    import gui_vnode
+    set raw to gui_vnode.text_node("x")
+    set raw.rect to {x: "left", y: nothing, w: -4, h: 3.9}
+    set laid to gui_vnode.layout(raw, 10, 10)
+    expect laid.rect is {x: 0, y: 0, w: 10, h: 10} to be yes
+end
+
+test "utf8: diff preserves multibyte keys and text"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("é", "café", {}),
+        gui_vnode.text_keyed("世界", "hello", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("世界", "你好", {}),
+        gui_vnode.text_keyed("é", "café", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect applied is gui_vnode.normalize_tree(new) to be yes
+    set moved to 0
+    for each p in patches
+        if p.op is "move" then
+            set moved to moved + 1
+        end
+    end
+    expect moved to be 1
+end
+
+test "utf8: tui rendering clips by display cells and graphemes"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("éééé"),
+        gui_vnode.text_node("世界世界"),
+        gui_vnode.text_node("🎉ab")
+    ])
+    set frame to gui_vnode.render_tui(tree, 4, 3)
+    expect frame is "éééé\n世界\n🎉ab" to be yes
+    set narrow to gui_vnode.render_tui(tree, 3, 3)
+    expect narrow is "ééé\n世 \n🎉a" to be yes
+    set combining to gui_vnode.box("root", {}, [gui_vnode.text_node("e\u0301xy")])
+    expect gui_vnode.render_tui(combining, 2, 1) is "e\u0301x" to be yes
+    expect gui_vnode.clipped_text("世界", 3) is "世" to be yes
+    expect gui_vnode.clipped_text("e\u0301xy", 2) is "e\u0301x" to be yes
+    expect gui_vnode.clipped_text("🎉ab", 1) is "" to be yes
+end
+
+test "tui: render frame pads and clips text"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_keyed("one", "hello", {}),
+        gui_vnode.text_keyed("two", "longer text", {})
+    ])
+    set frame to gui_vnode.render_tui(tree, 5, 2)
+    expect frame is "hello\nlonge" to be yes
+    expect gui_vnode.render_tui(tree, 0, 2) to be ""
+    expect gui_vnode.render_tui(tree, 5, 0) to be ""
+end
+
+test "tui commands: clear and draw_text records are emitted"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_keyed("t", "hi", {fg: 3})
+    ])
+    set commands to gui_vnode.commands_for("tui", tree, 10, 4)
+    expect length(commands) to be 2
+    expect commands[0].op to be "clear"
+    expect commands[0].target to be "tui"
+    expect commands[1].op to be "draw_text"
+    expect commands[1].text to be "hi"
+    expect commands[1].x to be 0
+    expect commands[1].y to be 0
+    expect commands[1].color to be 3
+end
+
+test "rbos-fb commands: clear, background fill, and text draws"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column", padding: 1}, [
+        gui_vnode.text_keyed("t", "frame", {fg: 7})
+    ])
+    set root_style to tree.style
+    set root_style.bg to 42
+    set tree.style to root_style
+    set commands to gui_vnode.commands_for("rbos-fb", tree, 12, 5)
+    expect commands[0].op to be "clear"
+    expect commands[0].target to be "rbos-fb"
+    expect commands[0].w to be 12
+    expect commands[0].h to be 5
+    expect commands[1].op to be "fill_rect"
+    expect commands[1].color to be 42
+    expect commands[1].x to be 0
+    expect commands[1].y to be 0
+    set found_text to no
+    for each cmd in commands
+        if cmd.op is "draw_text" and cmd.text is "frame" then
+            set found_text to yes
+            expect cmd.x to be 1
+            expect cmd.y to be 1
+            expect cmd.w to be 10
+            expect cmd.h to be 1
+        end
+    end
+    expect found_text to be yes
+end
+
+test "rbos-fb commands: zero viewport emits only clear"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("x")])
+    set commands to gui_vnode.commands_for("rbos-fb", tree, -5, 0)
+    expect length(commands) to be 1
+    expect commands[0].op to be "clear"
+    expect commands[0].w to be 0
+    expect commands[0].h to be 0
+end
+
+test "wasm commands: pre-order create stream and patch stream"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_keyed("child", "text", {})])
+    set commands to gui_vnode.commands_for("wasm", tree, 8, 3)
+    expect commands[0].op to be "clear"
+    expect commands[0].target to be "wasm"
+    expect commands[1].op to be "create"
+    expect commands[1].path is [] to be yes
+    expect commands[2].path is [0] to be yes
+    set patches to gui_vnode.diff(tree, gui_vnode.box("root", {}, [gui_vnode.text_keyed("child", "changed", {})]))
+    set stream to gui_vnode.wasm_stream(patches)
+    expect length(stream) to be 1
+    expect stream[0].target to be "wasm"
+    expect stream[0].seq to be 0
+    expect stream[0].op to be "update"
+    expect stream[0].field to be "text"
+    set tui_stream to gui_vnode.tui_patch_stream(patches)
+    set fb_stream to gui_vnode.fb_patch_stream(patches)
+    expect tui_stream[0].target to be "tui"
+    expect fb_stream[0].target to be "rbos-fb"
+end
+
+test "commands: unknown target returns empty list"
+    import gui_vnode
+    expect gui_vnode.commands_for("unknown", gui_vnode.text_node("x"), 10, 10) is [] to be yes
+    expect gui_vnode.to_command_stream(nothing, "wasm") is [] to be yes
+end
+
+test "integration: mount returns next tree and all three target streams"
+    import gui_vnode
+    set old_tree to gui_vnode.column("root", 0, [
+        gui_vnode.text_keyed("a", "alpha", {}),
+        gui_vnode.text_keyed("b", "beta", {})
+    ])
+    set new_tree to gui_vnode.column("root", 0, [
+        gui_vnode.text_keyed("b", "BETA", {}),
+        gui_vnode.text_keyed("c", "gamma", {})
+    ])
+    set result to gui_vnode.mount(old_tree, new_tree)
+    expect result.tree is gui_vnode.normalize_tree(new_tree) to be yes
+    expect length(result.patches) is greater than 0 to be yes
+    expect length(result.tui) to be length(result.patches)
+    expect length(result.fb) to be length(result.patches)
+    expect length(result.wasm) to be length(result.patches)
+    for each cmd in result.wasm
+        expect cmd.target to be "wasm"
+    end
+end
+
+test "large tree: keyed diff stays bounded and exact"
+    import gui_vnode
+    set old_children to []
+    for each i from 0 to 59
+        set old_children to push(old_children, gui_vnode.text_keyed(i, "n{i}", {}))
+    end
+    set new_children to []
+    for each i from 59 to 0 by -1
+        set new_children to push(new_children, gui_vnode.text_keyed(i, "n{i}", {}))
+    end
+    set old to gui_vnode.box("root", {}, old_children)
+    set new to gui_vnode.box("root", {}, new_children)
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 59
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "mutation: patch application does not alter original child lists"
+    import gui_vnode
+    set original_children to [
+        gui_vnode.text_keyed("a", "A", {}),
+        gui_vnode.text_keyed("b", "B", {})
+    ]
+    set old to gui_vnode.box("root", {}, original_children)
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "A2", {}),
+        gui_vnode.text_keyed("c", "C", {})
+    ])
+    set snapshot_children to gui_vnode.normalize_tree(old).children
+    set patches to gui_vnode.diff(old, new)
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect old.children is snapshot_children to be yes
+    expect original_children[0].text to be "A"
+    expect original_children[1].text to be "B"
+    expect applied is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "props/style: normalization sanitizes and de-aliases untrusted records"
+    import gui_vnode
+    set shared_props to {disabled: no, secret: {token: "leak"}, extra: "drop"}
+    set shared_style to {fg: 3, bg: -9, unknown: {deep: 1}, direction: "row"}
+    set raw to {
+        kind: "element", key: "root", tag: "box", text: "",
+        props: shared_props, style: shared_style, children: [], rect: nothing
+    }
+    set n to gui_vnode.normalize_tree(raw)
+    expect n.props is {disabled: no} to be yes
+    expect n.style is {fg: 3, bg: 0, direction: "row"} to be yes
+    set shared_props.disabled to yes
+    set shared_style.fg to 99
+    expect n.props.disabled to be no
+    expect n.style.fg to be 3
+    set constructed_props to {disabled: no}
+    set b to gui_vnode.button("k", "Go", constructed_props)
+    set constructed_props.disabled to yes
+    expect b.props.disabled to be no
+end
+
+test "apply: props and style updates sanitize and cannot alias caller input"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_keyed("k", "x", {})])
+    set new_props to {disabled: yes, secret: [1, 2]}
+    set new_style to {fg: 1, bg: 99999999, nested: {x: 1}}
+    set patch to {
+        op: "update", path: [0], field: "props", value: new_props,
+        key: nothing, index: -1, from_index: -1, to_index: -1, node: nothing
+    }
+    set applied to gui_vnode.apply_patch(tree, patch)
+    expect applied.children[0].props is {disabled: yes} to be yes
+    set style_patch to {
+        op: "update", path: [0], field: "style", value: new_style,
+        key: nothing, index: -1, from_index: -1, to_index: -1, node: nothing
+    }
+    set applied to gui_vnode.apply_patch(applied, style_patch)
+    expect applied.children[0].style is {fg: 1, bg: 16777215} to be yes
+    set new_props.disabled to no
+    expect applied.children[0].props.disabled to be yes
+end
+
+test "outbound streams: sanitize node, value, path, key, and indices"
+    import gui_vnode
+    set raw_node to {
+        kind: "element", key: "bad\u001b", tag: "box", text: "hi\u001b[31m\n",
+        props: {disabled: no, secret: {x: 1}}, style: {fg: 2, unknown: {y: 2}},
+        children: [], rect: nothing
+    }
+    set patch to {
+        op: "update", path: ["not-an-index"], key: "k", index: 1.5,
+        from_index: -3, to_index: 9007199254740992, node: raw_node,
+        field: "props", value: {disabled: yes, secret: {leak: 1}}
+    }
+    set stream to gui_vnode.wasm_stream([patch])
+    expect length(stream) to be 1
+    expect stream[0].target to be "wasm"
+    expect stream[0].path is [] to be yes
+    expect stream[0].index is -1 to be yes
+    expect stream[0].from_index is -1 to be yes
+    expect stream[0].to_index is -1 to be yes
+    expect stream[0].node.props is {disabled: no} to be yes
+    expect stream[0].node.style is {fg: 2} to be yes
+    expect stream[0].value is {disabled: yes} to be yes
+    expect stream[0].node.text is "hi [31m " to be yes
+    expect stream[0].node.key is nothing to be yes
+    expect gui_vnode.tui_patch_stream([patch])[0].target to be "tui"
+    expect gui_vnode.fb_patch_stream([patch])[0].target to be "rbos-fb"
+end
+
+test "keys: numeric keys must be safe bounded integers"
+    import gui_vnode
+    expect gui_vnode.clean_key(1) to be 1
+    expect gui_vnode.clean_key(-42) to be -42
+    expect gui_vnode.clean_key(1.5) is nothing to be yes
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(1e308) is nothing to be yes
+    expect gui_vnode.clean_key("") is nothing to be yes
+    set long_key to ""
+    repeat 300 times
+        set long_key to long_key + "a"
+    end
+    expect gui_vnode.clean_key(long_key) is nothing to be yes
+    set ctrl to gui_vnode.text_keyed("a\u001b", "x", {})
+    expect ctrl.key is nothing to be yes
+    set accepted to gui_vnode.text_keyed(9007199254740991, "x", {})
+    expect accepted.key to be 9007199254740991
+end
+
+test "layout: hidden siblings and hidden containers consume no space"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "row", gap: 1}, [
+        gui_vnode.text_keyed("hidden", "secret", {visible: no, w: 10}),
+        gui_vnode.text_keyed("left", "a", {w: 3}),
+        gui_vnode.text_keyed("right", "b", {w: 3})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 2)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].rect.h to be 0
+    expect laid.children[1].rect.x to be 0
+    expect laid.children[2].rect.x to be 4
+    set container to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.box("hidden-box", {visible: no, direction: "column"}, [
+            gui_vnode.box("inner", {}, [gui_vnode.text_node("deep")])
+        ]),
+        gui_vnode.text_keyed("shown", "ok", {})
+    ])
+    set container_laid to gui_vnode.layout(container, 12, 4)
+    expect container_laid.children[0].rect.w to be 0
+    expect container_laid.children[0].rect.h to be 0
+    expect container_laid.children[0].children[0].rect.w to be 0
+    expect container_laid.children[0].children[0].children[0].rect.w to be 0
+    set commands to gui_vnode.commands_for("wasm", container, 12, 4)
+    for each cmd in commands
+        expect cmd.key is not "hidden-box" to be yes
+    end
+end
+
+test "text: control characters and newlines are escaped safely for terminals"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [
+        gui_vnode.text_node("a\u001b[31m\nb\tc\u007f")
+    ])
+    set normalized to gui_vnode.normalize_tree(tree)
+    expect normalized.children[0].text is "a [31m b c " to be yes
+    set frame to gui_vnode.render_tui(tree, 20, 1)
+    expect text.contains(frame, "\u001b") to be no
+    expect text.contains(frame, "\n") to be no
+    set commands to gui_vnode.commands_for("tui", tree, 20, 1)
+    expect commands[1].text is "a [31m b c " to be yes
+end
+
+test "layout: invalid colors are clamped in styles and commands"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column", padding: 0}, [
+        gui_vnode.text_keyed("t", "x", {fg: -10, bg: 1e308})
+    ])
+    set laid to gui_vnode.layout(tree, 5, 1)
+    expect laid.children[0].style.fg to be 0
+    expect laid.children[0].style.bg to be 16777215
+    set raw to gui_vnode.text_keyed("u", "x", {})
+    set sty to raw.style
+    set sty.fg to 99999999
+    set sty.bg to "bad"
+    set raw.style to sty
+    set commands to gui_vnode.commands_for("tui", raw, 5, 1)
+    expect commands[1].color to be 16777215
+end
+
+test "apply: malformed patch paths and index types are ignored safely"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("safe")])
+    set snapshot to gui_vnode.normalize_tree(tree)
+    set bad_patches to [
+        {op: "update", path: ["0"], field: "text", value: "x"},
+        {op: "update", path: [1.5], field: "text", value: "x"},
+        {op: "update", path: [-1], field: "text", value: "x"},
+        {op: "update", path: [9007199254740992], field: "text", value: "x"},
+        {op: "remove", path: [], index: "0"},
+        {op: "remove", path: [], index: 1.5},
+        {op: "insert", path: [], index: "0", node: gui_vnode.text_node("x")},
+        {op: "insert", path: [0.5], index: 0, node: gui_vnode.text_node("x")},
+        {op: "move", path: [], from_index: "0", to_index: 0},
+        {op: "move", path: [], from_index: 0, to_index: 1.5},
+        {op: "update", path: [], field: "props", value: 42}
+    ]
+    set applied to gui_vnode.apply_patches(tree, bad_patches)
+    expect applied is snapshot to be yes
+    set deep_path to []
+    repeat 100 times
+        set deep_path to push(deep_path, 0)
+    end
+    set applied to gui_vnode.apply_patch(tree, {op: "update", path: deep_path, field: "text", value: "x"})
+    expect applied is snapshot to be yes
+end
+
+test "hardening: deep trees are bounded by depth and node limits"
+    import gui_vnode
+    set deep to gui_vnode.text_node("leaf")
+    repeat 100 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set normalized to gui_vnode.normalize_tree(deep)
+    expect normalized.kind to be "element"
+    set layout_result to gui_vnode.layout(deep, 10, 10)
+    expect layout_result.rect.w to be 10
+    set commands to gui_vnode.commands_for("tui", deep, 10, 10)
+    expect length(commands) is greater than 0 to be yes
+    expect gui_vnode.is_valid_tree(deep) to be no
+    expect length(gui_vnode.tree_errors(deep)) is greater than 0 to be yes
+    set wide_children to []
+    repeat 1100 times
+        set wide_children to push(wide_children, gui_vnode.text_node("x"))
+    end
+    set wide to gui_vnode.box("root", {}, wide_children)
+    set wide_norm to gui_vnode.normalize_tree(wide)
+    expect length(wide_norm.children) to be 1024
+    expect gui_vnode.is_valid_tree(wide) to be no
+end
+
+test "hardening: node budget bounds huge branching trees"
+    import gui_vnode
+    set groups to []
+    repeat 10 times
+        set kids to []
+        repeat 500 times
+            set kids to push(kids, gui_vnode.text_node("x"))
+        end
+        set groups to push(groups, gui_vnode.box("g", {}, kids))
+    end
+    set wide to gui_vnode.box("root", {}, groups)
+    set normalized to gui_vnode.normalize_tree(wide)
+    set descendants to 1
+    for each child in normalized.children
+        set descendants to descendants + 1 + length(child.children)
+    end
+    expect descendants is less than or equal to 4096 to be yes
+    expect descendants is greater than 2000 to be yes
+    expect gui_vnode.is_valid_tree(wide) to be no
+end
+test "hardening: exported helpers sanitize malformed rects, colors, and overlays"
+    import gui_vnode
+    expect gui_vnode.clip_rect({x: "a", y: nothing, w: -5, h: 1e308}, 10, 10) is {x: 0, y: 0, w: 0, h: 10} to be yes
+    expect gui_vnode.clip_rect(nothing, "bad", nothing) is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect gui_vnode.clip_rect({x: -3, y: -2, w: 20, h: 20}, 8, 6) is {x: 0, y: 0, w: 8, h: 6} to be yes
+    expect gui_vnode.style_color({fg: "red", bg: -3}, "fg") to be 0
+    expect gui_vnode.style_color({fg: "red", bg: -3}, "bg") to be 0
+    expect gui_vnode.style_color({fg: 1e308}, "fg") to be 16777215
+    expect gui_vnode.style_color(nothing, "fg") to be 0
+    expect gui_vnode.overlay_text("abcd", "x", "Z", "w") is "abcd" to be yes
+    expect gui_vnode.overlay_text("abcd", -10, "Z", 1) is "Zbcd" to be yes
+    expect gui_vnode.overlay_text("abcd", 999, "Z", 1) is "abcd" to be yes
+    expect gui_vnode.overlay_text("世界", 1, "A", 1) is " A界" to be yes
+    expect gui_vnode.spaces(-5) is "" to be yes
+    expect gui_vnode.valid_patch_path(["0"]) to be no
+    expect gui_vnode.valid_patch_path([1.5]) to be no
+    expect gui_vnode.valid_patch_path([yes]) to be no
+    expect gui_vnode.valid_patch_path([nothing]) to be no
+    expect gui_vnode.valid_patch_path([0, 1, 2]) to be yes
+end
+
+test "hardening: hidden subtree with user rects never leaks into any target"
+    import gui_vnode
+    set hidden_child to gui_vnode.text_keyed("secret", "classified", {})
+    set hidden_child.rect to {x: 1, y: 1, w: 8, h: 1}
+    set hidden_box to gui_vnode.box("hidden-box", {visible: no}, [hidden_child])
+    set hidden_box.rect to {x: 0, y: 0, w: 8, h: 1}
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        hidden_box,
+        gui_vnode.text_keyed("shown", "ok", {})
+    ])
+    for each target in ["tui", "rbos-fb", "wasm"]
+        set commands to gui_vnode.commands_for(target, tree, 10, 3)
+        for each cmd in commands
+            expect cmd.key is not "hidden-box" to be yes
+            expect cmd.key is not "secret" to be yes
+            expect text.contains(cmd.text, "classified") to be no
+        end
+        set stream to gui_vnode.to_command_stream([{op: "create", path: [], node: hidden_box}], target)
+        expect length(stream) to be 1
+        expect stream[0].node.rect.w to be 0
+        expect stream[0].node.children[0].rect.w to be 0
+    end
+end
+
+test "hardening: malformed patch path element types and bad indices are rejected"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("safe")])
+    set snap to gui_vnode.normalize_tree(tree)
+    set bad to [
+        {op: "update", path: [nothing], field: "text", value: "x"},
+        {op: "update", path: [yes], field: "text", value: "x"},
+        {op: "update", path: [no], field: "text", value: "x"},
+        {op: "update", path: [{}], field: "text", value: "x"},
+        {op: "update", path: [[]], field: "text", value: "x"},
+        {op: "remove", path: [], index: nothing},
+        {op: "remove", path: [], index: yes},
+        {op: "remove", path: [], index: -1},
+        {op: "insert", path: [], index: nothing, node: gui_vnode.text_node("x")},
+        {op: "insert", path: [], index: -1, node: gui_vnode.text_node("x")},
+        {op: "move", path: [], from_index: nothing, to_index: 0},
+        {op: "move", path: [], from_index: 0, to_index: nothing},
+        {op: "replace", path: [nothing], node: gui_vnode.text_node("x")}
+    ]
+    expect gui_vnode.apply_patches(tree, bad) is snap to be yes
+end
+
+test "hardening: numeric keys reject float, overflow and unsafe values"
+    import gui_vnode
+    expect gui_vnode.clean_key(0.1) is nothing to be yes
+    expect gui_vnode.clean_key(-0.5) is nothing to be yes
+    expect gui_vnode.clean_key(1.5) is nothing to be yes
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(1e20) is nothing to be yes
+    expect gui_vnode.clean_key(1e308) is nothing to be yes
+    set c to gui_vnode.text_keyed(2.7, "x", {})
+    expect c.key is nothing to be yes
+    set d to gui_vnode.text_keyed(9007199254740992, "x", {})
+    expect d.key is nothing to be yes
+end
+
+test "hardening: invalid colors and non-finite style numbers are clamped"
+    import gui_vnode
+    set t to gui_vnode.text_keyed("k", "x", {fg: -10, bg: 1e308, w: -5, h: 1e308, gap: -2, padding: -1})
+    expect t.style.fg to be 0
+    expect t.style.bg to be 16777215
+    expect t.style.w to be 0
+    expect t.style.h to be 4096
+    expect t.style.gap to be 0
+    expect t.style.padding to be 0
+    set cmds to gui_vnode.commands_for("tui", gui_vnode.box("r", {}, [t]), 10, 2)
+    expect length(cmds) is greater than 0 to be yes
+end
+
+test "hardening: props/style aliasing does not leak caller mutations or nested records"
+    import gui_vnode
+    set props to {disabled: no, nested: {evil: yes}, label: "hi"}
+    set style to {fg: 1, nested: {evil: yes}, direction: "column"}
+    set node to gui_vnode.element("button", "k", props, style, [])
+    set props.disabled to yes
+    set props.label to "changed"
+    set style.fg to 9
+    expect node.props.disabled to be no
+    expect node.props.label to be "hi"
+    expect node.style.fg to be 1
+    expect node.props.nested is nothing to be yes
+    expect node.style.nested is nothing to be yes
+    set tree to gui_vnode.box("root", {}, [node])
+    set patches to gui_vnode.diff(gui_vnode.box("root", {}, []), tree)
+    set stream to gui_vnode.wasm_stream(patches)
+    expect length(stream) is greater than 0 to be yes
+    expect stream[0].node.props.disabled to be no
+end
+
+test "hardening: hidden leaf test does not reserve layout space for visible siblings"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "row"}, [
+        gui_vnode.text_keyed("hid", "secret", {visible: no, w: 100}),
+        gui_vnode.text_keyed("a", "A", {w: 2}),
+        gui_vnode.text_keyed("b", "B", {w: 2})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 1)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[1].rect.x to be 0
+    expect laid.children[1].rect.w to be 2
+    expect laid.children[2].rect.x to be 2
+    expect laid.children[2].rect.w to be 2
+end
+
+test "hardening: control chars in text are neutralized in normalize, render, and commands"
+    import gui_vnode
+    set t to gui_vnode.text_node("hi\nthere\t\u001b[2J")
+    expect text.contains(t.text, "\n") to be no
+    expect text.contains(t.text, "\t") to be no
+    expect text.contains(t.text, "\u001b") to be no
+    set frame to gui_vnode.render_tui(gui_vnode.box("r", {}, [t]), 20, 1)
+    expect text.contains(frame, "\n") to be no
+    set cmds to gui_vnode.commands_for("tui", gui_vnode.box("r", {}, [t]), 20, 1)
+    expect text.contains(cmds[1].text, "\u001b") to be no
+end
+
+test "hardening: deep/cyclic-like nesting is bounded without crash"
+    import gui_vnode
+    set node to gui_vnode.text_node("leaf")
+    repeat 200 times
+        set node to gui_vnode.box("n", {}, [node])
+    end
+    set norm to gui_vnode.normalize_tree(node)
+    expect norm.kind to be "element"
+    set laid to gui_vnode.layout(node, 5, 5)
+    expect laid.rect.w to be 5
+    set cmds to gui_vnode.commands_for("wasm", node, 5, 5)
+    expect cmds[0].op to be "clear"
+    set diffed to gui_vnode.diff(node, node)
+    expect length(diffed) is greater than or equal to 0 to be yes
+end
+
+test "hardening: deep trees are bounded across diff, apply, layout, and render"
+    import gui_vnode
+    set deep to gui_vnode.text_node("leaf")
+    repeat 120 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set limit to 0
+    set cursor to gui_vnode.normalize_tree(deep)
+    while cursor.kind is "element" and length(cursor.children) > 0
+        set limit to limit + 1
+        set cursor to cursor.children[0]
+    end
+    expect limit is less than or equal to 64 to be yes
+    set patches to gui_vnode.diff(deep, deep)
+    expect length(patches) to be 0
+    set next to gui_vnode.apply_patches(deep, patches)
+    expect next is gui_vnode.normalize_tree(deep) to be yes
+    set frame to gui_vnode.render_tui(deep, 6, 2)
+    expect length(frame) is 13 to be yes
+    set commands to gui_vnode.commands_for("wasm", deep, 6, 2)
+    expect length(commands) is greater than 0 to be yes
+    expect length(gui_vnode.tree_errors(deep)) is greater than 0 to be yes
+end
+
+test "hardening: malformed patch path element types are rejected"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("safe")])
+    set snapshot to gui_vnode.normalize_tree(tree)
+    set bad_patches to [
+        {op: "update", path: [yes], field: "text", value: "x"},
+        {op: "update", path: [no], field: "text", value: "x"},
+        {op: "update", path: [nothing], field: "text", value: "x"},
+        {op: "update", path: [{}], field: "text", value: "x"},
+        {op: "update", path: [[]], field: "text", value: "x"},
+        {op: "update", path: ["0"], field: "text", value: "x"},
+        {op: "update", path: [1.5], field: "text", value: "x"},
+        {op: "update", path: [-1], field: "text", value: "x"},
+        {op: "update", path: [9007199254740992], field: "text", value: "x"},
+        {op: "remove", path: [], index: "0"},
+        {op: "remove", path: [], index: 1.5},
+        {op: "remove", path: [], index: nothing},
+        {op: "remove", path: [], index: yes},
+        {op: "insert", path: [], index: "0", node: gui_vnode.text_node("x")},
+        {op: "insert", path: [], index: nothing, node: gui_vnode.text_node("x")},
+        {op: "insert", path: [0.5], index: 0, node: gui_vnode.text_node("x")},
+        {op: "move", path: [], from_index: "0", to_index: 0},
+        {op: "move", path: [], from_index: 0, to_index: 1.5},
+        {op: "move", path: [], from_index: nothing, to_index: 0},
+        {op: "replace", path: [nothing], node: gui_vnode.text_node("x")},
+        {op: "update", path: [], field: "props", value: 42}
+    ]
+    set applied to gui_vnode.apply_patches(tree, bad_patches)
+    expect applied is snapshot to be yes
+end
+
+test "hardening: unsafe numeric keys and bad color/size values are sanitized"
+    import gui_vnode
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(1.25) is nothing to be yes
+    expect gui_vnode.clean_key(-3.5) is nothing to be yes
+    set t to gui_vnode.text_keyed(1.5, "x", {})
+    expect t.key is nothing to be yes
+    set t2 to gui_vnode.text_keyed(9007199254740992, "x", {})
+    expect t2.key is nothing to be yes
+    set bad_style to gui_vnode.text_keyed("k", "x", {fg: "red", bg: -1, gap: 1.2, padding: 2.9, w: 3.7, h: 4.1})
+    expect bad_style.style.fg to be 0
+    expect bad_style.style.bg to be 0
+    expect bad_style.style.gap to be 1
+    expect bad_style.style.padding to be 2
+    expect bad_style.style.w to be 3
+    expect bad_style.style.h to be 4
+end
+
+test "hardening: hidden container with rects does not leak or reserve space"
+    import gui_vnode
+    set hidden_child to gui_vnode.text_keyed("secret", "classified", {})
+    set hidden_child.rect to {x: 5, y: 5, w: 20, h: 3}
+    set hidden_box to gui_vnode.box("hidden-box", {visible: no, w: 20, h: 3}, [hidden_child])
+    set hidden_box.rect to {x: 5, y: 5, w: 20, h: 3}
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        hidden_box,
+        gui_vnode.text_keyed("shown", "ok", {})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 4)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].rect.h to be 0
+    expect laid.children[0].children[0].rect.w to be 0
+    expect laid.children[1].rect.y to be 0
+    for each target in ["tui", "rbos-fb", "wasm"]
+        set commands to gui_vnode.commands_for(target, tree, 10, 4)
+        for each cmd in commands
+            expect cmd.key is not "hidden-box" to be yes
+            expect cmd.key is not "secret" to be yes
+            expect text.contains(cmd.text, "classified") to be no
+        end
+    end
+end
+
+test "hardening: props/style aliasing on normalize and update does not leak"
+    import gui_vnode
+    set props to {disabled: no, secret: {token: "x"}}
+    set style to {fg: 1, nested: {bad: yes}}
+    set raw to {kind: "element", key: "k", tag: "box", text: "", props: props, style: style, children: [], rect: nothing}
+    set n to gui_vnode.normalize_tree(raw)
+    set props.disabled to yes
+    set style.fg to 99
+    expect n.props.disabled to be no
+    expect n.style.fg to be 1
+    expect n.props.secret is nothing to be yes
+    expect n.style.nested is nothing to be yes
+    set base to gui_vnode.box("root", {}, [gui_vnode.text_keyed("c", "hi", {})])
+    set patch_props to {disabled: yes, secret: {token: "z"}}
+    set applied to gui_vnode.apply_patch(base, {op: "update", path: [0], field: "props", value: patch_props, key: nothing, index: -1, from_index: -1, to_index: -1, node: nothing})
+    set patch_props.disabled to no
+    expect applied.children[0].props.disabled to be yes
+    expect applied.children[0].props.secret is nothing to be yes
+end
+
+test "keys: boolean, text, and unsafe numeric keys are filtered"
+    import gui_vnode
+    expect gui_vnode.clean_key(yes) is nothing to be yes
+    expect gui_vnode.clean_key(no) is nothing to be yes
+    expect gui_vnode.clean_key([]) is nothing to be yes
+    expect gui_vnode.clean_key({}) is nothing to be yes
+    expect gui_vnode.clean_key(0.0001) is nothing to be yes
+    expect gui_vnode.clean_key(9007199254740991 * 2) is nothing to be yes
+    expect gui_vnode.clean_key("a\nb") is nothing to be yes
+    expect gui_vnode.clean_key("a\tb") is nothing to be yes
+    expect gui_vnode.clean_key("a\u007f") is nothing to be yes
+    expect gui_vnode.clean_key(0) to be 0
+end
+
+test "text: control characters cannot forge frames or command streams"
+    import gui_vnode
+    set injection to "ok\n\u001b[2J\u001b]8;;http://evil\u0007bad\r\t\u007f"
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node(injection)
+    ])
+    set frame to gui_vnode.render_tui(tree, 40, 1)
+    expect frame to be "ok  [2J ]8;;http://evil bad             "
+    expect text.contains(frame, "\u001b") to be no
+    expect text.contains(frame, "\n") to be no
+    set commands to gui_vnode.commands_for("tui", tree, 40, 1)
+    expect text.contains(commands[1].text, "\u001b") to be no
+    expect text.contains(commands[1].text, "\n") to be no
+    expect commands[1].text to be "ok  [2J ]8;;http://evil bad   "
+    expect gui_vnode.clipped_text("a\nb", 5) to be "a b"
+    expect gui_vnode.overlay_text("hello", 1, "x\ny", 3) to be "hx yo"
+    set patch to {op: "update", path: [], field: "text", value: injection}
+    set stream to gui_vnode.wasm_stream([patch])
+    expect text.contains(stream[0].value, "\u001b") to be no
+    expect text.contains(stream[0].value, "\n") to be no
+end
+
+test "utf8: grapheme clusters and wide glyph overlays stay aligned"
+    import gui_vnode
+    expect gui_vnode.clipped_text("👨‍👩‍👧ab", 4) is "👨‍👩‍👧ab" to be yes
+    expect gui_vnode.clipped_text("👨‍👩‍👧ab", 3) is "👨‍👩‍👧a" to be yes
+    expect gui_vnode.clipped_text("🎉ab", 2) is "🎉" to be yes
+    expect gui_vnode.clipped_text("e\u0301\u0301xy", 2) is "e\u0301\u0301x" to be yes
+    expect gui_vnode.clipped_text("\u0301abc", 2) is "ab" to be yes
+    expect gui_vnode.overlay_text("世界", 1, "A", 1) is " A界" to be yes
+    expect gui_vnode.overlay_text("世界", 0, "A", 1) is "A 界" to be yes
+    expect gui_vnode.clipped_text("世界", 0) is "" to be yes
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("👨‍👩‍👧hello"),
+        gui_vnode.text_node("e\u0301世界!")
+    ])
+    expect gui_vnode.render_tui(tree, 4, 2) is "👨‍👩‍👧he\ne\u0301世 " to be yes
+end
+
+test "hardening: adversarial patch batches cannot poison command streams"
+    import gui_vnode
+    set malicious to {
+        op: "\u001b[31m",
+        path: [0, "bad", -1],
+        key: "k\u001b",
+        index: 1.5,
+        from_index: -9,
+        to_index: 9007199254740992,
+        node: {kind: "text", key: "x\u0007", tag: "text", text: "bad\n\u001b[2J", props: {secret: {x: 1}}, style: {fg: -1, nested: {y: 2}}, children: [], rect: {x: "x", y: 0, w: 999999, h: 2}},
+        field: "text",
+        value: "v\u001b\n"
+    }
+    set stream to gui_vnode.to_command_stream([malicious, "junk", 7], "wasm")
+    expect length(stream) to be 1
+    expect stream[0].target to be "wasm"
+    expect stream[0].path is [] to be yes
+    expect stream[0].key is nothing to be yes
+    expect stream[0].index is -1 to be yes
+    expect stream[0].from_index is -1 to be yes
+    expect stream[0].to_index is -1 to be yes
+    expect stream[0].node.key is nothing to be yes
+    expect stream[0].node.text to be "bad  [2J"
+    expect stream[0].node.props is {} to be yes
+    expect stream[0].node.style.fg to be 0
+    expect stream[0].node.rect.w to be 4096
+    expect text.contains(stream[0].value, "\u001b") to be no
+    expect text.contains(stream[0].op, "\u001b") to be no
+    expect stream[0].node.children is [] to be yes
+    expect stream[0].node.rect is {x: 0, y: 0, w: 4096, h: 2} to be yes
+    expect gui_vnode.to_command_stream([malicious], "unknown")[0].target is "unknown" to be yes
+end
+
+test "hardening: huge, negative, and nil numeric inputs are rejected for keys and layout"
+    import gui_vnode
+    set inf to 1e308
+    set nilk to nothing
+    set ninf to -1e308
+    expect gui_vnode.clean_key(nilk) is nothing to be yes
+    expect gui_vnode.clean_key(inf) is nothing to be yes
+    expect gui_vnode.clean_key(ninf) is nothing to be yes
+    set tree to gui_vnode.box("root", {gap: inf, padding: -2}, [
+        gui_vnode.text_keyed(nilk, "x", {w: inf, h: -5, fg: inf, bg: -2}),
+        gui_vnode.text_keyed(inf, "y", {})
+    ])
+    set norm to gui_vnode.normalize_tree(tree)
+    expect norm.children[0].key is nothing to be yes
+    expect norm.children[1].key is nothing to be yes
+    expect norm.style.gap to be 4096
+    expect norm.style.padding to be 0
+    expect norm.children[0].style.w to be 4096
+    expect norm.children[0].style.h to be 0
+    expect norm.children[0].style.fg to be 16777215
+    expect norm.children[0].style.bg to be 0
+    set laid to gui_vnode.layout(tree, inf, -10)
+    expect laid.rect.w to be 4096
+    expect laid.rect.h to be 0
+end
+
+test "hardening: hidden rect-bearing subtrees do not leak into tui frame or commands"
+    import gui_vnode
+    set hidden to gui_vnode.box("h", {visible: no}, [
+        gui_vnode.text_keyed("secret", "TOPSECRET", {})
+    ])
+    set hidden.rect to {x: 0, y: 0, w: 20, h: 1}
+    set child to hidden.children[0]
+    set child.rect to {x: 0, y: 0, w: 20, h: 1}
+    set hidden.children to [child]
+    set tree to gui_vnode.box("root", {direction: "column"}, [hidden, gui_vnode.text_keyed("v", "ok", {})])
+    set frame to gui_vnode.render_tui(tree, 10, 2)
+    expect text.contains(frame, "TOPSECRET") to be no
+    set cmds to gui_vnode.commands_for("tui", tree, 10, 2)
+    for each cmd in cmds
+        expect text.contains(cmd.text, "TOPSECRET") to be no
+        expect cmd.key is not "secret" to be yes
+    end
+end
+
+test "hardening: patch node/value sanitization prevents aliasing and nested leaks"
+    import gui_vnode
+    set props to {disabled: yes, nested: {bad: 1}}
+    set style to {fg: 9, nested: {bad: 1}}
+    set node to gui_vnode.element("box", "x", props, style, [gui_vnode.text_node("hi")])
+    set patch to gui_vnode.patch_replace([], node)
+    set props.disabled to no
+    set style.fg to 1
+    expect patch.node.props.disabled to be yes
+    expect patch.node.style.fg to be 9
+    expect patch.node.props.nested is nothing to be yes
+    set stream to gui_vnode.wasm_stream([patch])
+    expect stream[0].node.props.disabled to be yes
+    expect stream[0].node.style.fg to be 9
+    set update to gui_vnode.patch_update([], "props", {disabled: yes, nested: {x: 1}})
+    expect update.value is {disabled: yes} to be yes
+end
+
+test "props/style: outbound command nodes never alias caller records"
+    import gui_vnode
+    set caller_props to {disabled: no, secret: {x: 1}}
+    set caller_style to {fg: 5, bg: -2, hidden: {y: 2}}
+    set raw_node to {
+        kind: "element", key: "k", tag: "box", text: "hi",
+        props: caller_props, style: caller_style, children: [], rect: nothing
+    }
+    set stream to gui_vnode.wasm_stream([{op: "replace", path: [], node: raw_node}])
+    expect stream[0].node.props is {disabled: no} to be yes
+    expect stream[0].node.style is {fg: 5, bg: 0} to be yes
+    set caller_props.disabled to yes
+    set caller_style.fg to 99
+    expect stream[0].node.props.disabled to be no
+    expect stream[0].node.style.fg to be 5
+end
+
+test "hardening: bounded reconciliation on 256 reversed keyed children"
+    import gui_vnode
+    set old_children to []
+    for each i from 0 to 255
+        set old_children to push(old_children, gui_vnode.text_keyed(i, "n{i}", {}))
+    end
+    set new_children to []
+    for each i from 255 to 0 by -1
+        set new_children to push(new_children, gui_vnode.text_keyed(i, "n{i}", {}))
+    end
+    set old to gui_vnode.box("root", {}, old_children)
+    set new to gui_vnode.box("root", {}, new_children)
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 255
+    for each p in patches
+        expect p.op to be "move"
+    end
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "hardening: patch batches and child inserts are bounded"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("seed")])
+    set patches to []
+    for each i from 0 to 4099
+        set patches to push(patches, {op: "update", path: [], field: "text", value: "v{i}"})
+    end
+    set applied to gui_vnode.apply_patches(tree, patches)
+    expect applied.text to be "v4095"
+    set stream to gui_vnode.wasm_stream(patches)
+    expect length(stream) to be 4096
+    expect stream[4095].seq to be 4095
+    set kids to []
+    repeat 1024 times
+        set kids to push(kids, gui_vnode.text_node("x"))
+    end
+    set full to gui_vnode.box("root", {}, kids)
+    set over to gui_vnode.apply_patch(full, {op: "insert", path: [], index: 0, node: gui_vnode.text_node("y")})
+    expect length(over.children) to be 1024
+end
+
+test "hardening: constructors copy child lists and replacement patches de-alias"
+    import gui_vnode
+    set source_children to [gui_vnode.text_node("one")]
+    set boxed to gui_vnode.box("root", {}, source_children)
+    set source_children to push(source_children, gui_vnode.text_node("two"))
+    expect length(boxed.children) to be 1
+    set props to {disabled: no, nested: {x: 1}}
+    set style to {fg: 4, extra: {y: 2}}
+    set replacement to {
+        kind: "element", key: "r", tag: "box", text: "",
+        props: props, style: style, children: [], rect: nothing
+    }
+    set applied to gui_vnode.apply_patch(gui_vnode.box("root", {}, []), {op: "replace", path: [], node: replacement})
+    expect applied.props is {disabled: no} to be yes
+    expect applied.style is {fg: 4} to be yes
+    set props.disabled to yes
+    set style.fg to 99
+    expect applied.props.disabled to be no
+    expect applied.style.fg to be 4
+end
+
+test "text: bidi and C1 controls are neutralized in all outputs"
+    import gui_vnode
+    set dirty to "a\u202eb\u2066c\u0085d"
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node(dirty)])
+    set normalized to gui_vnode.normalize_tree(tree)
+    expect normalized.children[0].text to be "a b c d"
+    set frame to gui_vnode.render_tui(tree, 10, 1)
+    expect text.contains(frame, "\u202e") to be no
+    expect text.contains(frame, "\u2066") to be no
+    expect text.contains(frame, "\u0085") to be no
+    set stream to gui_vnode.wasm_stream([{op: "update", path: [], field: "text", value: dirty}])
+    expect stream[0].value to be "a b c d"
+end
+
+test "hardening: signed zero key normalization and deep hidden collapse"
+    import gui_vnode
+    expect gui_vnode.clean_key(0) to be 0
+    expect gui_vnode.clean_key(-0.0) to be 0
+    set deep to gui_vnode.text_node("leaf")
+    repeat 90 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set hidden to gui_vnode.box("hidden", {visible: no}, [deep])
+    set normalized to gui_vnode.normalize_tree(hidden)
+    set depth to 0
+    set cursor to normalized
+    while cursor.kind is "element" and length(cursor.children) > 0
+        expect cursor.rect.w to be 0
+        set depth to depth + 1
+        set cursor to cursor.children[0]
+    end
+    expect depth is less than or equal to 64 to be yes
+    set laid to gui_vnode.layout(hidden, 20, 20)
+    expect laid.rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+end
+
+test "utf8: wide combining glyphs and control sanitization in clipped cells"
+    import gui_vnode
+    expect gui_vnode.clipped_text("世\u0301界", 2) is "世\u0301" to be yes
+    expect gui_vnode.clipped_text("世\u0301界", 3) is "世\u0301" to be yes
+    expect gui_vnode.clipped_text("a\u202eb", 2) is "a " to be yes
+    expect gui_vnode.clipped_text("a\nb", 1) is "a" to be yes
+    expect gui_vnode.overlay_text("世界", 0, "a", 1) is "a 界" to be yes
+    expect gui_vnode.overlay_text("世界", 1, "a", 1) is " a界" to be yes
+end
+
+test "hardening: exported recursive helpers bound raw deep trees"
+    import gui_vnode
+    set deep to gui_vnode.text_node("leaf")
+    repeat 100 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set rows to []
+    repeat 4 times
+        set rows to push(rows, "    ")
+    end
+    set painted to gui_vnode.paint_tui_node(deep, rows, 4, 4)
+    expect length(painted) to be 4
+    set commands to gui_vnode.collect_render_commands("wasm", deep, [], 4, 4, [])
+    expect length(commands) is greater than 0 to be yes
+    set len to 0
+    set cursor to gui_vnode.layout_node(deep, {x: 0, y: 0, w: 4, h: 4})
+    while cursor.kind is "element" and length(cursor.children) > 0
+        set len to len + 1
+        set cursor to cursor.children[0]
+    end
+    expect len is less than or equal to 64 to be yes
+    set zero to gui_vnode.collapse_subtree(deep, {x: 0, y: 0, w: 0, h: 0})
+    expect zero.rect.w to be 0
+    expect gui_vnode.diff_nodes(deep, deep, [], []) is [] to be yes
+end
+
+test "hardening: self-referential record attempts stay bounded"
+    import gui_vnode
+    set node to {kind: "element", key: "self", tag: "box", text: "", props: {}, style: {}, children: [], rect: nothing}
+    set loop_list to [node]
+    set node.children to loop_list
+    set normalized to gui_vnode.normalize_tree(node)
+    expect normalized.key to be "self"
+    expect length(normalized.children) to be 1
+    expect gui_vnode.diff(node, node) is [] to be yes
+    expect length(gui_vnode.tree_errors(node)) is greater than or equal to 0 to be yes
+    expect gui_vnode.render_tui(node, 4, 1) to be "    "
+    expect length(gui_vnode.commands_for("wasm", node, 4, 1)) is greater than 0 to be yes
+    expect gui_vnode.apply_patches(node, [{op: "update", path: [0], field: "text", value: "z"}]) is not node to be yes
+end
+
+test "keys: unsafe numeric keys are dropped in normalized trees and command streams"
+    import gui_vnode
+    set bad_keys to [1.5, -2.25, 9007199254740992, -9007199254740992, 1e308]
+    set kids to []
+    for each k in bad_keys
+        set kids to push(kids, gui_vnode.text_keyed(k, "x", {}))
+    end
+    set normalized to gui_vnode.normalize_tree(gui_vnode.box("root", {}, kids))
+    expect length(normalized.children) to be 5
+    for each child in normalized.children
+        expect child.key is nothing to be yes
+    end
+    set stream to gui_vnode.wasm_stream([{op: "insert", path: [], index: 0, key: 9007199254740992, node: kids[0]}])
+    expect stream[0].key is nothing to be yes
+    expect stream[0].node.key is nothing to be yes
+    expect gui_vnode.clean_key(nothing) is nothing to be yes
+    set a to gui_vnode.box("root", {}, [gui_vnode.text_keyed(-0.0, "a", {})])
+    set b to gui_vnode.box("root", {}, [gui_vnode.text_keyed(0, "a", {})])
+    expect gui_vnode.diff(a, b) is [] to be yes
+end
+
+test "hardening: props.hidden collapses the entire subtree across targets"
+    import gui_vnode
+    set secret to gui_vnode.text_keyed("secret", "classified", {})
+    set holder to gui_vnode.box("hidden", {disabled: no}, [secret])
+    set holder_props to holder.props
+    set holder_props.hidden to yes
+    set holder.props to holder_props
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        holder,
+        gui_vnode.text_keyed("shown", "ok", {})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 2)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].children[0].rect.w to be 0
+    expect laid.children[1].rect.y to be 0
+    for each target in ["tui", "rbos-fb", "wasm"]
+        set commands to gui_vnode.commands_for(target, tree, 10, 2)
+        for each cmd in commands
+            expect cmd.key is not "hidden" to be yes
+            expect cmd.key is not "secret" to be yes
+            expect text.contains(cmd.text, "classified") to be no
+        end
+    end
+end
+
+test "text: oversized and pathological strings clip without row overflow"
+    import gui_vnode
+    set big to ""
+    repeat 5000 times
+        set big to big + "世"
+    end
+    expect length(gui_vnode.clean_text(big)) to be 4096
+    expect gui_vnode.clipped_text(big, 7) is "世世世" to be yes
+    expect gui_vnode.clipped_text("\u0301\u0301\u0301", 3) is "" to be yes
+    expect gui_vnode.clipped_text("\u001b\u001b", 3) is "  " to be yes
+    expect gui_vnode.overlay_text("世界", 2, "A", 1) is "世A " to be yes
+end
+
+test "hardening: single patch re-normalizes keys and hidden subtree rects"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "one", {}),
+        gui_vnode.text_keyed("b", "two", {})
+    ])
+    set relabeled to gui_vnode.apply_patch(gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("a", "one", {}),
+        gui_vnode.text_keyed("b", "two", {})
+    ]), {op: "update", path: [0], field: "key", value: "b"})
+    expect relabeled.children[0].key to be "b"
+    expect relabeled.children[1].key is nothing to be yes
+    set nested to gui_vnode.box("root", {}, [
+        gui_vnode.box("holder", {}, [gui_vnode.text_keyed("secret", "x", {})])
+    ])
+    set hidden to gui_vnode.apply_patch(nested, {op: "update", path: [0], field: "style", value: {visible: no}})
+    expect hidden.children[0].rect.w to be 0
+    expect hidden.children[0].rect.h to be 0
+    expect hidden.children[0].children[0].rect.w to be 0
+    expect gui_vnode.layout(hidden, 10, 2).children[0].rect.w to be 0
+end
+
+test "hardening: non-scalar node text and integral numeric key canonicalization"
+    import gui_vnode
+    set blob to {kind: "text", key: 1.0, tag: "text", text: {nested: {deep: 1}}, props: {}, style: {}, children: [], rect: nothing}
+    set normalized to gui_vnode.normalize_tree(blob)
+    expect normalized.text is "" to be yes
+    expect normalized.key to be 1
+    set cyclic_text to {kind: "text", key: nothing, tag: "text", text: [], props: {}, style: {}, children: [], rect: nothing}
+    expect gui_vnode.normalize_tree(cyclic_text).text is "" to be yes
+    expect gui_vnode.clean_key(1.0) to be 1
+    expect gui_vnode.clean_key(-0.0) to be 0
+    expect gui_vnode.clean_key(-1e308) is nothing to be yes
+end
+
+test "utf8: ideographic space and separate combining mark after wide glyph"
+    import gui_vnode
+    expect gui_vnode.clipped_text("\u3000ab", 2) is "\u3000" to be yes
+    expect gui_vnode.clipped_text("\u3000ab", 3) is "\u3000a" to be yes
+    expect gui_vnode.render_tui(gui_vnode.box("root", {}, [gui_vnode.text_node("\u3000x")]), 3, 1) is "\u3000x" to be yes
+    expect gui_vnode.clipped_text("世\u0301x", 2) is "世\u0301" to be yes
+end
+
+test "hardening: props.hidden collapses normalized trees and outbound patch nodes"
+    import gui_vnode
+    set secret to gui_vnode.text_keyed("secret", "classified", {})
+    set secret.rect to {x: 2, y: 2, w: 8, h: 1}
+    set holder to gui_vnode.box("hidden", {disabled: no}, [secret])
+    set holder.rect to {x: 1, y: 1, w: 9, h: 2}
+    set holder_props to holder.props
+    set holder_props.hidden to yes
+    set holder.props to holder_props
+    set normalized to gui_vnode.normalize_tree(holder)
+    expect normalized.rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect normalized.children[0].rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect normalized.children[0].text is "" to be yes
+    set stream to gui_vnode.wasm_stream([{op: "replace", path: [], node: holder}])
+    expect stream[0].node.children[0].text is "" to be yes
+    expect stream[0].node.children[0].rect.w to be 0
+    set applied to gui_vnode.apply_patch(gui_vnode.box("root", {}, []), {op: "replace", path: [], node: holder})
+    expect applied.rect.w to be 0
+    expect applied.children[0].rect.w to be 0
+    expect applied.children[0].text is "" to be yes
+    set caller_props to holder.props
+    set caller_props.hidden to no
+    expect normalized.props.hidden to be yes
+end
+
+test "text: embedded zero-width format chars are neutralized without breaking emoji"
+    import gui_vnode
+    set invisible to "a\u200bb\u200cc\u200dd\u200ee\ufefff"
+    expect gui_vnode.clean_text(invisible) is "a   d e f" to be yes
+    expect gui_vnode.text_has_control("b\u200d") to be yes
+    expect gui_vnode.clean_key("b\u200d") is nothing to be yes
+    expect gui_vnode.clean_key("b\ufeff") is nothing to be yes
+    expect gui_vnode.text_has_control("👨‍👩‍👧") to be no
+    expect gui_vnode.clean_key("👨‍👩‍👧") is "👨‍👩‍👧" to be yes
+    expect gui_vnode.clipped_text(invisible, 9) is "a   d e f" to be yes
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node(invisible)])
+    expect gui_vnode.render_tui(tree, 9, 1) is "a   d e f" to be yes
+end
+
+test "utf8: East Asian compatibility widths count display cells accurately"
+    import gui_vnode
+    expect gui_vnode.clipped_text("\ufe30\ufe4c", 2) is "\ufe30" to be yes
+    expect gui_vnode.clipped_text("\ufe30\ufe4c", 3) is "\ufe30\ufe4c" to be yes
+    expect gui_vnode.overlay_text("世界", 1, "\ufe30", 2) is " \ufe30 " to be yes
+    expect gui_vnode.render_tui(gui_vnode.box("root", {}, [gui_vnode.text_node("\ufe30\ufe4c")]), 3, 1) is "\ufe30\ufe4c" to be yes
+end
+
+test "hardening: clip_rect keeps degenerate and off-viewport origins inside bounds"
+    import gui_vnode
+    expect gui_vnode.clip_rect({x: 50, y: 50, w: 10, h: 10}, 10, 10) is {x: 10, y: 10, w: 0, h: 0} to be yes
+    expect gui_vnode.clip_rect({x: -50, y: -50, w: 10, h: 10}, 10, 10) is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect gui_vnode.clip_rect({x: 1e308, y: 1e308, w: -1e308, h: 1e308}, 5, 5) is {x: 5, y: 5, w: 0, h: 0} to be yes
+    expect gui_vnode.clip_rect({x: -1e308, y: -1e308, w: 1e308, h: 1e308}, 5, 5) is {x: 0, y: 0, w: 0, h: 0} to be yes
+end
+
+test "validation: tree_errors reports invalid fields, keys, and control payloads"
+    import gui_vnode
+    set bad_key to {kind: "text", key: 1.5, tag: "text", text: "ok", props: {}, style: {}, children: [], rect: nothing}
+    expect gui_vnode.is_valid_tree(bad_key) to be no
+    expect length(gui_vnode.tree_errors(bad_key)) to be 1
+    set bad_fields to {kind: "element", key: nothing, tag: "box\u001b", text: "a\nb", props: [], style: 7, children: "no", rect: "no"}
+    set errors to gui_vnode.tree_errors(bad_fields)
+    expect length(errors) is greater than or equal to 6 to be yes
+    expect gui_vnode.is_valid_tree(gui_vnode.text_node("ok")) to be yes
+end
+
+test "hardening: adversarial deep patch nodes and non-scalar overlay args stay bounded"
+    import gui_vnode
+    set deep to gui_vnode.text_node("leaf")
+    repeat 100 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("safe")])
+    set applied to gui_vnode.apply_patch(tree, {op: "replace", path: [0], node: deep})
+    expect gui_vnode.is_valid_tree(applied) to be yes
+    set depth to 0
+    set cursor to applied
+    while cursor.kind is "element" and length(cursor.children) > 0
+        set depth to depth + 1
+        set cursor to cursor.children[0]
+    end
+    expect depth is less than or equal to 64 to be yes
+    expect gui_vnode.render_tui(applied, 6, 2) is "      \n      " to be yes
+    expect gui_vnode.overlay_text("abcd", 1e308, "X", 1e308) is "abcd" to be yes
+    expect gui_vnode.overlay_text("abcd", -1e308, "X", -1e308) is "abcd" to be yes
+    expect length(gui_vnode.spaces(1e308)) to be 4096
+    expect gui_vnode.spaces(-1e308) is "" to be yes
+end
+
+test "diff: text and numeric key signature namespaces never collide"
+    import gui_vnode
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("n:1", "text", {}),
+        gui_vnode.text_keyed(1, "number", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed(1, "number", {}),
+        gui_vnode.text_keyed("n:1", "text", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 1
+    expect patches[0].op to be "move"
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "hardening: public render, diff, and layout helpers sanitize raw inputs"
+    import gui_vnode
+    set raw_child to {
+        kind: "text", key: "s\u001b", tag: "text", text: "secret\u001b\n",
+        props: {disabled: no, leak: {x: 1}}, style: {fg: 2, nested: {y: 2}},
+        children: [], rect: {x: 0, y: 0, w: 5, h: 1}
+    }
+    set raw to {
+        kind: "element", key: "r\u001b", tag: "box", text: "root\u001b",
+        props: {disabled: no, secret: {token: "leak"}},
+        style: {fg: 2, unknown: {deep: 1}},
+        children: [raw_child], rect: {x: 1, y: 1, w: 6, h: 1}
+    }
+    set cmds to gui_vnode.collect_render_commands("wasm", raw, ["bad"], 10, 2, [])
+    expect length(cmds) is greater than 1 to be yes
+    for each cmd in cmds
+        expect gui_vnode.valid_patch_path(cmd.path) to be yes
+        if is_record(cmd.node) then
+            expect cmd.node.props is {disabled: no} to be yes
+            expect cmd.node.style is {fg: 2} to be yes
+            expect cmd.node.key is nothing to be yes
+        end
+        expect text.contains(to_text(cmd), "leak") to be no
+        expect text.contains(to_text(cmd), "\u001b") to be no
+    end
+    expect gui_vnode.collect_render_commands("bogus", raw, [], 10, 2, []) is [] to be yes
+    set hidden_raw to {
+        kind: "element", key: "hidden", tag: "box", text: "",
+        props: {hidden: yes}, style: {}, children: [raw_child],
+        rect: {x: 1, y: 1, w: 5, h: 1}
+    }
+    expect length(gui_vnode.collect_render_commands("wasm", hidden_raw, [], 10, 2, [])) to be 0
+    set replacement to {
+        kind: "element", key: "r\u001b", tag: "panel", text: "new\u001b",
+        props: {disabled: yes, secret: {token: "leak"}}, style: {bg: -4, nested: {z: 1}},
+        children: [], rect: {x: 2, y: 2, w: 3, h: 1}
+    }
+    set old_plain to {
+        kind: "element", key: "r", tag: "box", text: "",
+        props: {disabled: no, secret: {token: "leak"}}, style: {fg: 1, nested: {a: 1}},
+        children: [], rect: nothing
+    }
+    set patches to gui_vnode.diff_nodes(old_plain, replacement, ["bad"], [])
+    expect length(patches) to be 1
+    expect patches[0].op to be "replace"
+    expect patches[0].path is [] to be yes
+    expect patches[0].node.props is {disabled: yes} to be yes
+    expect patches[0].node.style is {bg: 0} to be yes
+    expect patches[0].node.key is nothing to be yes
+    expect patches[0].node.text is "new " to be yes
+    set hidden to gui_vnode.box("h", {visible: no}, [gui_vnode.text_node("hidden")])
+    set hidden.rect to {x: 3, y: 3, w: 8, h: 2}
+    set laid to gui_vnode.layout_node(hidden, {x: 0, y: 0, w: 10, h: 4})
+    expect laid.rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect laid.text is "" to be yes
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].text is "" to be yes
+    set colored to gui_vnode.layout_node(gui_vnode.text_keyed("c", "x", {fg: 1e308, bg: -9}), {x: 0, y: 0, w: 4, h: 1})
+    expect colored.style.fg is 16777215 to be yes
+    expect colored.style.bg is 0 to be yes
+end
+
+test "hardening: hashing handles long common key prefixes without drift"
+    import gui_vnode
+    set prefix to "common-prefix-0123456789-abcdefghijklmnopqrstuvwxyz"
+    set old_children to []
+    set new_children to []
+    for each i from 0 to 63
+        set old_children to push(old_children, gui_vnode.text_keyed(prefix + to_text(i), "n{i}", {}))
+    end
+    for each i from 63 to 0 by -1
+        set new_children to push(new_children, gui_vnode.text_keyed(prefix + to_text(i), "n{i}", {}))
+    end
+    set old to gui_vnode.box("root", {}, old_children)
+    set new to gui_vnode.box("root", {}, new_children)
+    set patches to gui_vnode.diff(old, new)
+    expect length(patches) to be 63
+    for each p in patches
+        expect p.op to be "move"
+    end
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "hardening: exported reconciliation and list helpers tolerate malformed inputs"
+    import gui_vnode
+    expect gui_vnode.diff_nodes_budget(nothing, nothing, [], [], 0) is [] to be yes
+    expect gui_vnode.diff_nodes_budget(42, "x", "bad", "bad", 0) is [] to be yes
+    expect gui_vnode.reconcile_children("bad", [], [], [], 0) is [] to be yes
+    expect gui_vnode.reconcile_children([], "bad", [], [], 0) is [] to be yes
+    expect gui_vnode.tokens_for("bad") is [] to be yes
+    expect gui_vnode.tokens_for([nothing, 42, {key: "k"}]) is [
+        {keyed: no, key: nothing, ord: 0},
+        {keyed: no, key: nothing, ord: 1},
+        {keyed: yes, key: "k", ord: -1}
+    ] to be yes
+    expect gui_vnode.token_index("bad", nothing) is -1 to be yes
+    expect gui_vnode.token_signature(nothing) is "z:" to be yes
+    expect gui_vnode.bucket_of(42) to be 0
+    expect gui_vnode.sig_set_has(gui_vnode.empty_buckets(), nothing) to be no
+    expect gui_vnode.sig_set_has([], "k:s") to be no
+    expect gui_vnode.sig_set_add(42, "k:s") is 42 to be yes
+    expect gui_vnode.build_token_index("bad") is gui_vnode.empty_buckets() to be yes
+    expect gui_vnode.lookup_token([], nothing) is -1 to be yes
+    expect gui_vnode.copy_without_key(42).kind is "text" to be yes
+    expect gui_vnode.with_key(42, "a").kind is "text" to be yes
+    expect gui_vnode.lis_flags("bad") is [] to be yes
+    expect gui_vnode.can_emit_patch("bad") to be no
+    expect gui_vnode.child_key_or_nothing(42) is nothing to be yes
+    expect gui_vnode.list_replace_at("x", 0, 1) is [] to be yes
+    expect gui_vnode.list_insert_at("x", 0, 1) is [1] to be yes
+    expect gui_vnode.list_remove_at("x", 0) is [] to be yes
+    expect gui_vnode.list_splice_at("x", 0, 0, 1) is [1] to be yes
+    expect gui_vnode.list_contains("x", 1) to be no
+    expect gui_vnode.list_index_of("x", 1) is -1 to be yes
+    expect gui_vnode.list_concat("x", 42) is [] to be yes
+    expect gui_vnode.path_extend("x", 0) is [0] to be yes
+    expect gui_vnode.count_visible_children("x") to be 0
+    expect gui_vnode.style_number("x", "w") to be 0
+    expect gui_vnode.clean_rect("bad") is {x: 0, y: 0, w: 0, h: 0} to be yes
+    set node to gui_vnode.box("r", {}, [gui_vnode.text_node("x")])
+    expect gui_vnode.node_hidden({style: 42, props: 42}) to be no
+    expect gui_vnode.chunk_has_control(42) to be no
+    expect gui_vnode.first_codepoint(42) to be 0
+    expect gui_vnode.grapheme_width(42) to be 1
+    expect gui_vnode.get_at_path(node, 42) is nothing to be yes
+    expect gui_vnode.replace_at_path(node, 42, node) is node to be yes
+    expect gui_vnode.set_children_at_path(node, 42, []) is node to be yes
+    expect gui_vnode.element(42, nothing, nothing, nothing, nothing).tag is "box" to be yes
+    expect gui_vnode.normalize_tree({kind: "bogus", tag: 42}).kind is "text" to be yes
+    expect gui_vnode.update_node_field(gui_vnode.text_node("a"), "tag", 42).tag is "text" to be yes
+end
+
+test "hardening: exported recursive render and layout helpers tolerate malformed children"
+    import gui_vnode
+    set bad to {
+        kind: "element", key: "k", tag: "box", text: "",
+        props: {}, style: {}, children: "bad",
+        rect: {x: 0, y: 0, w: 4, h: 1}
+    }
+    set painted to gui_vnode.paint_tui_node(bad, ["    "], 4, 1)
+    expect length(painted) to be 1
+    expect gui_vnode.paint_tui_node(bad, "bad", 4, 1) is "bad" to be yes
+    set laid to gui_vnode.layout_node(bad, {x: 0, y: 0, w: 4, h: 1})
+    expect laid.children is [] to be yes
+    expect length(gui_vnode.collect_render_commands("wasm", bad, [], 4, 1, [])) to be 1
+    expect gui_vnode.collect_render_commands_budget("wasm", bad, [], 4, 1, "bad", 0) is [] to be yes
+    expect gui_vnode.paint_tui_node_budget(bad, "bad", 4, 1, 0) is "bad" to be yes
+    expect gui_vnode.render_tui(bad, 4, 1) is "    " to be yes
+end
+
+test "text: additional bidi, format, and interlinear controls are neutralized"
+    import gui_vnode
+    set dirty to "a\u061cb\u180ec\u034fd\ufff9e\ufffbf"
+    expect gui_vnode.text_has_control(dirty) to be yes
+    expect gui_vnode.clean_text(dirty) is "a b  d e f" to be yes
+    expect gui_vnode.clean_key(dirty) is nothing to be yes
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node(dirty)])
+    set frame to gui_vnode.render_tui(tree, 20, 1)
+    expect frame is "a b  d e f          " to be yes
+    expect text.contains(frame, "\u061c") to be no
+    expect text.contains(frame, "\u180e") to be no
+    expect text.contains(frame, "\ufff9") to be no
+    set commands to gui_vnode.commands_for("tui", tree, 20, 1)
+    expect commands[1].text is "a b  d e f" to be yes
+    set stream to gui_vnode.wasm_stream([{op: "update", path: [], field: "text", value: dirty}])
+    expect stream[0].value is "a b  d e f" to be yes
+end
+
+test "keys: safe integer boundaries, length limits, and signature namespaces"
+    import gui_vnode
+    expect gui_vnode.clean_key(9007199254740991) to be 9007199254740991
+    expect gui_vnode.clean_key(-9007199254740991) to be -9007199254740991
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(1e100) is nothing to be yes
+    set exact to ""
+    repeat 256 times
+        set exact to exact + "k"
+    end
+    expect gui_vnode.clean_key(exact) is exact to be yes
+    expect gui_vnode.clean_key(exact + "k") is nothing to be yes
+    expect gui_vnode.signature_for_key("n:7") is "s:n:7" to be yes
+    expect gui_vnode.signature_for_key(7) is "n:7" to be yes
+    expect gui_vnode.signature_for_key([]) is "z:" to be yes
+end
+
+test "diff: patch emission stays within the same bound as apply_patches"
+    import gui_vnode
+    set old_kids to []
+    set new_kids to []
+    for each i from 0 to 299
+        set old_kids to push(old_kids, gui_vnode.text_keyed(i, "old", {fg: 1}))
+        set new_kids to push(new_kids, gui_vnode.text_keyed(i, "new", {fg: 2}))
+    end
+    set old_tree to gui_vnode.box("root", {}, old_kids)
+    set new_tree to gui_vnode.box("root", {}, new_kids)
+    set patches to gui_vnode.diff(old_tree, new_tree)
+    expect length(patches) to be 600
+    expect gui_vnode.apply_patches(old_tree, patches) is gui_vnode.normalize_tree(new_tree) to be yes
+    set full to []
+    for each i from 0 to 4095
+        set full to push(full, {op: "update", path: [], field: "text", value: "x"})
+    end
+    expect gui_vnode.can_emit_patch(full) to be no
+    expect gui_vnode.diff_nodes_budget(gui_vnode.text_node("a"), gui_vnode.text_node("b"), [], full, 0) is full to be yes
+    expect length(gui_vnode.wasm_stream(full)) to be 4096
+end
+
+test "hardening: hidden subtree toggling through diff and apply never leaks"
+    import gui_vnode
+    set secret to gui_vnode.text_keyed("secret", "classified", {})
+    set secret.rect to {x: 2, y: 2, w: 8, h: 1}
+    set holder to gui_vnode.box("holder", {}, [secret])
+    set holder.rect to {x: 1, y: 1, w: 9, h: 2}
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        holder,
+        gui_vnode.text_keyed("shown", "ok", {})
+    ])
+    set hide_patch to {op: "update", path: [0], field: "style", value: {visible: no}}
+    set hidden to gui_vnode.apply_patch(tree, hide_patch)
+    expect hidden.children[0].rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect hidden.children[0].children[0].text is "" to be yes
+    for each target in ["tui", "rbos-fb", "wasm"]
+        set commands to gui_vnode.commands_for(target, hidden, 10, 3)
+        for each cmd in commands
+            expect cmd.key is not "secret" to be yes
+            expect text.contains(cmd.text, "classified") to be no
+        end
+    end
+    set frame to gui_vnode.render_tui(hidden, 10, 3)
+    expect text.contains(frame, "classified") to be no
+    expect text.contains(frame, "ok") to be yes
+    set show_patch to {op: "update", path: [0], field: "style", value: {visible: yes}}
+    set shown_again to gui_vnode.apply_patch(hidden, show_patch)
+    expect shown_again.children[0].style.visible to be yes
+    expect gui_vnode.layout(shown_again, 10, 3).children[0].rect.h is greater than 0 to be yes
+    set diff_patches to gui_vnode.diff(hidden, shown_again)
+    expect length(diff_patches) is greater than 0 to be yes
+    expect gui_vnode.apply_patches(hidden, diff_patches) is shown_again to be yes
+end
+
+test "utf8: wide glyph overlays at odd offsets never overflow frame rows"
+    import gui_vnode
+    expect gui_vnode.overlay_text("世界", 1, "🎉", 2) is " 🎉 " to be yes
+    expect gui_vnode.overlay_text("世界", 0, "🎉", 2) is "🎉界" to be yes
+    expect gui_vnode.overlay_text("ab世", 1, "🎉", 2) is "a🎉 " to be yes
+    expect gui_vnode.clipped_text("a🎉b", 3) is "a🎉" to be yes
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("世界"),
+        gui_vnode.text_node("a🎉b")
+    ])
+    set frame to gui_vnode.render_tui(tree, 3, 2)
+    expect frame is "世 \na🎉" to be yes
+    expect text.grapheme_count(frame) to be 5
+end
+
+test "hardening: exported constructors sanitize raw records and cannot alias"
+    import gui_vnode
+    set caller_props to {disabled: no, secret: {token: "leak"}}
+    set caller_style to {fg: 4, bg: -7, nested: {deep: 1}}
+    set raw_node to {
+        kind: "element", key: "k\u001b", tag: "box\u001b", text: "hi\u001b\n",
+        props: caller_props, style: caller_style,
+        children: [], rect: {x: 0, y: 0, w: 5, h: 1}
+    }
+    set p to gui_vnode.patch_replace(["bad", -1], raw_node)
+    expect p.path is [] to be yes
+    expect p.node.key is nothing to be yes
+    expect p.node.text is "hi  " to be yes
+    expect p.node.props is {disabled: no} to be yes
+    expect p.node.style is {fg: 4, bg: 0} to be yes
+    set caller_props.disabled to yes
+    set caller_style.fg to 99
+    expect p.node.props.disabled to be no
+    expect p.node.style.fg to be 4
+    set cmd to gui_vnode.command_record("wasm", "\u001bcreate", ["bad"], "k\u001b", -99, 1e308, 99999, -4, "x\n\u001b[31m", -8, raw_node)
+    expect cmd.target is "wasm" to be yes
+    expect cmd.op is " create" to be yes
+    expect cmd.path is [] to be yes
+    expect cmd.key is nothing to be yes
+    expect cmd.x to be -99
+    expect cmd.y to be 1000000
+    expect cmd.w to be 4096
+    expect cmd.h to be 0
+    expect cmd.text is "x  [31m" to be yes
+    expect cmd.color to be 0
+    expect cmd.node.props is {disabled: no} to be yes
+    set keyed to gui_vnode.with_key(raw_node, "ok\u001b")
+    expect keyed.key is nothing to be yes
+    expect keyed.props is {disabled: no} to be yes
+    expect keyed.style is {fg: 4, bg: 0} to be yes
+    expect keyed.text is "hi  " to be yes
+    set collapsed to gui_vnode.collapse_subtree(raw_node, {x: 9, y: 9, w: 0, h: 0})
+    expect collapsed.rect is {x: 9, y: 9, w: 0, h: 0} to be yes
+    expect collapsed.text is "" to be yes
+    expect collapsed.props is {disabled: no} to be yes
+    expect collapsed.style is {fg: 4, bg: 0} to be yes
+    expect raw_node.rect.w to be 5
+    expect raw_node.text is "hi\u001b\n" to be yes
+end
+
+test "hardening: exported diff and reconciliation helpers sanitize raw patches"
+    import gui_vnode
+    set raw_old to {kind: "text", key: nothing, tag: "text", text: "old", props: {}, style: {}, children: [], rect: nothing}
+    set raw_new to {
+        kind: "element", key: "r\u001b", tag: "box", text: "new\u001b",
+        props: {disabled: yes, leak: {x: 1}}, style: {fg: 2, bg: -3, nested: {z: 2}},
+        children: [], rect: {x: 1, y: 1, w: 4, h: 1}
+    }
+    set patches to gui_vnode.diff_nodes_budget(raw_old, raw_new, [0], [], 0)
+    expect length(patches) to be 1
+    expect patches[0].op to be "replace"
+    expect patches[0].path is [0] to be yes
+    expect patches[0].node.key is nothing to be yes
+    expect patches[0].node.text is "new " to be yes
+    expect patches[0].node.props is {disabled: yes} to be yes
+    expect patches[0].node.style is {fg: 2, bg: 0} to be yes
+    set streams to [gui_vnode.wasm_stream(patches), gui_vnode.tui_patch_stream(patches), gui_vnode.fb_patch_stream(patches)]
+    for each stream in streams
+        expect text.contains(to_text(stream), "leak") to be no
+        expect text.contains(to_text(stream), "\u001b") to be no
+    end
+end
+
+test "utf8: emoji variation selectors and keycaps occupy two display cells"
+    import gui_vnode
+    expect gui_vnode.grapheme_width("❤️") to be 2
+    expect gui_vnode.grapheme_width("1️⃣") to be 2
+    expect gui_vnode.grapheme_width("a") to be 1
+    expect gui_vnode.grapheme_width("e\u0301") to be 1
+    expect gui_vnode.clipped_text("❤️ab", 2) is "❤️" to be yes
+    expect gui_vnode.clipped_text("❤️ab", 3) is "❤️a" to be yes
+    expect gui_vnode.clipped_text("1️⃣x", 2) is "1️⃣" to be yes
+    expect gui_vnode.overlay_text("世界", 1, "❤️", 2) is " ❤️ " to be yes
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("❤️ab"),
+        gui_vnode.text_node("1️⃣x")
+    ])
+    expect gui_vnode.render_tui(tree, 3, 2) is "❤️a\n1️⃣x" to be yes
+end
+
+test "hardening: public node-key, token, and collapse helpers sanitize and de-alias"
+    import gui_vnode
+    set caller_props to {disabled: no, secret: {token: "leak"}}
+    set caller_style to {fg: 4, bg: -2, nested: {x: 1}}
+    set raw to {
+        kind: "element", key: "k\u001b", tag: "box\u001b", text: "hi\u001b\n",
+        props: caller_props, style: caller_style,
+        children: [gui_vnode.text_node("child")], rect: {x: 1, y: 2, w: 3, h: 1}
+    }
+    set stripped to gui_vnode.copy_without_key(raw)
+    expect stripped.key is nothing to be yes
+    expect stripped.props is {disabled: no} to be yes
+    expect stripped.style is {fg: 4, bg: 0} to be yes
+    expect stripped.text is "hi  " to be yes
+    expect text.contains(to_text(stripped), "leak") to be no
+    set caller_props.disabled to yes
+    set caller_style.fg to 99
+    expect stripped.props.disabled to be no
+    expect stripped.style.fg to be 4
+    expect gui_vnode.child_key_or_nothing({key: 1e308}) is nothing to be yes
+    expect gui_vnode.child_key_or_nothing({key: -0.0}) to be 0
+    expect gui_vnode.token_signature({keyed: yes, key: 1e308}) is "k:z:" to be yes
+    expect gui_vnode.tokens_for([{key: 1.5}, {key: "ok"}, 42]) is [
+        {keyed: no, key: nothing, ord: 0},
+        {keyed: yes, key: "ok", ord: -1},
+        {keyed: no, key: nothing, ord: 1}
+    ] to be yes
+    set collapsed to gui_vnode.collapse_subtree(raw, {x: "bad", y: 1e308, w: -5, h: 1e308})
+    expect collapsed.rect is {x: 0, y: 1000000, w: 0, h: 4096} to be yes
+    expect text.contains(to_text(collapsed), "leak") to be no
+    expect collapsed.text is "" to be yes
+end
+
+test "hardening: oversized child lists are truncated before traversal"
+    import gui_vnode
+    set kids to []
+    repeat 5000 times
+        set kids to push(kids, gui_vnode.text_node("x"))
+    end
+    set tree to gui_vnode.box("root", {}, kids)
+    expect length(gui_vnode.normalize_tree(tree).children) to be 1024
+    expect length(gui_vnode.tokens_for(kids)) to be 1024
+    expect length(gui_vnode.tree_errors(tree)) is less than or equal to 4 to be yes
+    expect gui_vnode.list_move_at([1, 2, 3, 4], 1, 3) is [1, 3, 4, 2] to be yes
+    expect gui_vnode.list_move_at([1, 2, 3, 4], 3, 0) is [4, 1, 2, 3] to be yes
+    expect gui_vnode.list_move_at([1, 2, 3], 1, 1) is [1, 2, 3] to be yes
+    expect gui_vnode.list_move_at([1, 2, 3], 9, 0) is [1, 2, 3] to be yes
+    expect gui_vnode.list_move_at("bad", 1, 0) is [] to be yes
+end
+
+test "hardening: exported budget helpers clamp budgets and child fan-out"
+    import gui_vnode
+    set kids to []
+    repeat 1100 times
+        set kids to push(kids, gui_vnode.text_node("x"))
+    end
+    set wide to gui_vnode.box("root", {}, kids)
+    set collapsed to gui_vnode.collapse_node_rec(wide, {x: 0, y: 0, w: 0, h: 0}, 0, 1e308)
+    expect length(collapsed.node.children) is 1024 to be yes
+    set norm to gui_vnode.normalize_node_budget(wide, "bad", 1e308)
+    expect length(norm.node.children) is 1024 to be yes
+    set laid to gui_vnode.layout_node_budget(wide, {x: 0, y: 0, w: 8, h: 4}, 0)
+    expect length(laid.children) is 1024 to be yes
+    set cyc to {kind: "element", key: "cyc", tag: "box", text: "loop", props: {}, style: {}, children: [], rect: {x: 0, y: 0, w: 4, h: 1}}
+    set node_list to [cyc]
+    set cyc.children to node_list
+    set cmds to gui_vnode.collect_render_commands_budget("wasm", cyc, [], 4, 1, [], 0)
+    expect length(cmds) is less than or equal to 64 to be yes
+    expect length(cmds) is greater than 0 to be yes
+    set rows to gui_vnode.paint_tui_node_budget(cyc, ["    "], 4, 1, 0)
+    expect length(rows) to be 1
+    expect rows[0] is "    " to be yes
+end
+
+test "hardening: strip_key sanitizes raw records without aliasing callers"
+    import gui_vnode
+    set caller_props to {disabled: no, secret: {token: "leak"}}
+    set caller_style to {fg: 4, bg: -3, nested: {deep: 1}}
+    set caller_children to [gui_vnode.text_node("kid")]
+    set raw to {
+        kind: "element", key: "k\u001b", tag: "box\u001b", text: "hi\u001b\n",
+        props: caller_props, style: caller_style, children: caller_children,
+        rect: {x: 1, y: 2, w: 3, h: 1}
+    }
+    set stripped to gui_vnode.strip_key(raw)
+    expect stripped.key is nothing to be yes
+    expect stripped.text is "hi  " to be yes
+    expect stripped.props is {disabled: no} to be yes
+    expect stripped.style is {fg: 4, bg: 0} to be yes
+    expect length(stripped.children) to be 1
+    expect text.contains(to_text(stripped), "leak") to be no
+    set caller_props.disabled to yes
+    set caller_style.fg to 99
+    set caller_children to push(caller_children, gui_vnode.text_node("late"))
+    expect stripped.props.disabled to be no
+    expect stripped.style.fg to be 4
+    expect length(stripped.children) to be 1
+    expect gui_vnode.strip_key(42).kind is "text" to be yes
+    set hidden_raw to {
+        kind: "element", key: "h", tag: "box", text: "hidden",
+        props: {hidden: yes}, style: {}, children: [gui_vnode.text_node("secret")],
+        rect: {x: 1, y: 1, w: 5, h: 1}
+    }
+    set hidden_strip to gui_vnode.strip_key(hidden_raw)
+    expect hidden_strip.rect.w is 0 to be yes
+    expect hidden_strip.text is "" to be yes
+    expect hidden_strip.children[0].text is "" to be yes
+end
+
+test "utf8: symbol emoji glyphs without variation selector take two cells"
+    import gui_vnode
+    expect gui_vnode.grapheme_width("⌚") to be 2
+    expect gui_vnode.grapheme_width("✅") to be 2
+    expect gui_vnode.grapheme_width("⭐") to be 2
+    expect gui_vnode.clipped_text("⌚⌚", 2) is "⌚" to be yes
+    expect gui_vnode.clipped_text("✅a", 2) is "✅" to be yes
+    expect gui_vnode.clipped_text("⭐ab", 3) is "⭐a" to be yes
+    expect gui_vnode.overlay_text("abcd", 1, "⌚", 2) is "a⌚d" to be yes
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("✅ab")
+    ])
+    expect gui_vnode.render_tui(tree, 3, 1) is "✅a" to be yes
+end
+
+test "review: malformed patch path/index types and values are rejected safely"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_keyed("k", "ok", {})])
+    set snap to gui_vnode.normalize_tree(tree)
+    set bad to [
+        {op: "update", path: "bad", field: "text", value: "x"},
+        {op: "update", path: [nothing], field: "text", value: "x"},
+        {op: "update", path: [yes], field: "text", value: "x"},
+        {op: "update", path: [no], field: "text", value: "x"},
+        {op: "update", path: [{}], field: "text", value: "x"},
+        {op: "update", path: [[]], field: "text", value: "x"},
+        {op: "update", path: [1.2], field: "text", value: "x"},
+        {op: "update", path: [-1], field: "text", value: "x"},
+        {op: "remove", path: [], index: "0"},
+        {op: "remove", path: [], index: 1.5},
+        {op: "remove", path: [], index: nothing},
+        {op: "remove", path: [], index: yes},
+        {op: "insert", path: [], index: "0", node: gui_vnode.text_node("x")},
+        {op: "insert", path: [], index: -1, node: gui_vnode.text_node("x")},
+        {op: "insert", path: [], index: 1.1, node: gui_vnode.text_node("x")},
+        {op: "move", path: [], from_index: "0", to_index: 0},
+        {op: "move", path: [], from_index: 0, to_index: 1.5},
+        {op: "move", path: [], from_index: nothing, to_index: 0},
+        {op: "replace", path: [0, "x"], node: gui_vnode.text_node("x")}
+    ]
+    expect gui_vnode.apply_patches(tree, bad) is snap to be yes
+end
+
+test "review: numeric keys reject nil float overflow and unsafe values"
+    import gui_vnode
+    set inf to 1e308
+    set nilk to nothing
+    expect gui_vnode.clean_key(nilk) is nothing to be yes
+    expect gui_vnode.clean_key(inf) is nothing to be yes
+    expect gui_vnode.clean_key(-inf) is nothing to be yes
+    expect gui_vnode.clean_key(1.5) is nothing to be yes
+    expect gui_vnode.clean_key(-0.1) is nothing to be yes
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.text_keyed(nilk, "x", {}).key is nothing to be yes
+    expect gui_vnode.text_keyed(1.2, "x", {}).key is nothing to be yes
+    expect gui_vnode.text_keyed(9007199254740992, "x", {}).key is nothing to be yes
+    expect gui_vnode.text_keyed(42, "x", {}).key to be 42
+end
+
+test "review: invalid colors and huge style numbers are clamped"
+    import gui_vnode
+    set inf to 1e308
+    set t to gui_vnode.text_keyed("k", "x", {fg: -10, bg: 999999999, w: -1, h: 999999, gap: inf, padding: -1})
+    expect t.style.fg to be 0
+    expect t.style.bg to be 16777215
+    expect t.style.w to be 0
+    expect t.style.h to be 4096
+    expect t.style.gap to be 4096
+    expect t.style.padding to be 0
+    set cmds to gui_vnode.commands_for("tui", gui_vnode.box("r", {bg: -5}, [gui_vnode.text_keyed("t", "x", {fg: 999999999})]), 10, 2)
+    for each cmd in cmds
+        expect cmd.color is greater than or equal to 0 to be yes
+        expect cmd.color is less than or equal to 16777215 to be yes
+    end
+end
+
+test "review: props and style are sanitized and do not alias caller records"
+    import gui_vnode
+    set props to {disabled: yes, label: "ok", secret: {pw: "x"}, nested: [1, 2]}
+    set style to {fg: 1, bg: 2, direction: "row", nested: {bad: yes}}
+    set node to gui_vnode.element("box", "k", props, style, [])
+    set props.disabled to no
+    set props.label to "mutated"
+    set style.fg to 99
+    expect node.props.disabled to be yes
+    expect node.props.label to be "ok"
+    expect node.props.secret is nothing to be yes
+    expect node.style.fg to be 1
+    expect node.style.nested is nothing to be yes
+    set raw to {kind: "element", tag: "box", key: "r", props: props, style: style, children: [], rect: nothing}
+    set norm to gui_vnode.normalize_tree(raw)
+    set props.disabled to yes
+    set style.direction to "column"
+    expect norm.props.disabled to be no
+    expect norm.style.direction to be "row"
+    set patch to gui_vnode.patch_update([], "props", props)
+    set props.disabled to no
+    expect patch.value.disabled to be yes
+end
+
+test "review: outbound command/stream nodes do not leak unsanitized nested data"
+    import gui_vnode
+    set raw to {
+        kind: "element", key: "k", tag: "box", text: "hi",
+        props: {disabled: no, secret: {token: "leak"}}, style: {fg: 1, nested: {x: 1}},
+        children: [], rect: {x: 0, y: 0, w: 2, h: 1}
+    }
+    set cmds to gui_vnode.collect_render_commands("wasm", raw, [], 10, 2, [])
+    expect cmds[0].node.props is {disabled: no} to be yes
+    expect cmds[0].node.style is {fg: 1} to be yes
+    set stream to gui_vnode.to_command_stream([{op: "replace", path: [], node: raw, field: "", value: nothing}], "wasm")
+    expect stream[0].node.props is {disabled: no} to be yes
+    expect stream[0].node.style is {fg: 1} to be yes
+    expect text.contains(to_text(stream[0].node), "leak") to be no
+end
+
+test "review: hidden container with rects does not consume layout or render"
+    import gui_vnode
+    set hidden to gui_vnode.box("hidden", {visible: no, w: 10, h: 2}, [
+        gui_vnode.text_keyed("inner", "SECRET", {w: 10, h: 1})
+    ])
+    set hidden.rect to {x: 0, y: 0, w: 10, h: 2}
+    set inner to hidden.children[0]
+    set inner.rect to {x: 0, y: 0, w: 10, h: 1}
+    set hidden.children to [inner]
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        hidden,
+        gui_vnode.text_keyed("shown", "ok", {h: 1})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 3)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].rect.h to be 0
+    expect laid.children[0].children[0].rect.w to be 0
+    expect laid.children[1].rect.y to be 0
+    set frame to gui_vnode.render_tui(tree, 10, 3)
+    expect text.contains(frame, "SECRET") to be no
+    set cmds to gui_vnode.commands_for("tui", tree, 10, 3)
+    for each cmd in cmds
+        expect cmd.key is not "hidden" to be yes
+        expect cmd.key is not "inner" to be yes
+        expect text.contains(cmd.text, "SECRET") to be no
+    end
+end
+
+test "review: control chars and newlines are sanitized in text and rendering"
+    import gui_vnode
+    set node to gui_vnode.text_node("a\nb\tc\u001b[31m")
+    expect text.contains(node.text, "\n") to be no
+    expect text.contains(node.text, "\t") to be no
+    expect text.contains(node.text, "\u001b") to be no
+    set frame to gui_vnode.render_tui(gui_vnode.box("r", {}, [node]), 20, 1)
+    expect text.contains(frame, "\n") to be no
+    expect text.contains(frame, "\u001b") to be no
+    set cmds to gui_vnode.commands_for("tui", gui_vnode.box("r", {}, [node]), 20, 1)
+    expect text.contains(cmds[1].text, "\u001b") to be no
+end
+
+test "review: deep and cyclic-like trees are bounded without crash"
+    import gui_vnode
+    set deep to gui_vnode.text_node("leaf")
+    repeat 120 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set norm to gui_vnode.normalize_tree(deep)
+    expect norm.kind to be "element"
+    expect length(gui_vnode.diff(deep, deep)) to be 0
+    set laid to gui_vnode.layout(deep, 4, 2)
+    expect laid.rect.w to be 4
+    set cmds to gui_vnode.commands_for("wasm", deep, 4, 2)
+    expect length(cmds) is greater than 0 to be yes
+    set cyc to {kind: "element", key: "cyc", tag: "box", text: "loop", props: {}, style: {}, children: [], rect: {x: 0, y: 0, w: 4, h: 1}}
+    set cyc.children to [cyc]
+    set cyc_cmds to gui_vnode.collect_render_commands_budget("tui", cyc, [], 4, 1, [], 0)
+    expect length(cyc_cmds) is greater than or equal to 0 to be yes
+end
+
+test "hardening prompt: nan/inf/nil/empty inputs normalize safely"
+    import gui_vnode
+    set inf to 1e308
+    set ninf to -1e308
+    expect gui_vnode.clean_key(inf) is nothing to be yes
+    expect gui_vnode.clean_key(nothing) is nothing to be yes
+    expect gui_vnode.clean_key("") is nothing to be yes
+    expect gui_vnode.clean_text(nothing) is "" to be yes
+    expect gui_vnode.clean_text("") is "" to be yes
+    expect gui_vnode.clean_text(0) is "0" to be yes
+    set bad_node to {kind: "element", key: inf, tag: "", text: 0, props: nothing, style: nothing, children: nothing, rect: {x: 0, y: inf, w: ninf, h: 0}}
+    set n to gui_vnode.normalize_tree(bad_node)
+    expect n.key is nothing to be yes
+    expect n.tag is "box" to be yes
+    expect n.text is "0" to be yes
+    expect n.props is {} to be yes
+    expect n.style is {} to be yes
+    expect n.children is [] to be yes
+    expect n.rect is {x: 0, y: 1000000, w: 0, h: 0} to be yes
+    expect gui_vnode.is_valid_tree(nothing) to be no
+    expect gui_vnode.is_valid_tree([]) to be no
+    expect gui_vnode.diff(nothing, nothing) is [] to be yes
+    expect gui_vnode.apply_patches(nothing, nothing).kind is "text" to be yes
+end
+
+test "hardening prompt: zero-size/negative rects and overflow dims clamp"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {padding: 9999, gap: 9999, w: -1, h: -1}, [
+        gui_vnode.text_keyed("a", "hello", {w: -5, h: -5}),
+        gui_vnode.text_keyed("b", "world", {w: 999999, h: 999999})
+    ])
+    set laid to gui_vnode.layout(tree, -100, -100)
+    expect laid.rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[0].rect.h to be 0
+    expect laid.children[1].rect.w to be 0
+    set laid2 to gui_vnode.layout(tree, 0, 0)
+    expect laid2.rect.w to be 0
+    expect laid2.rect.h to be 0
+    set huge to gui_vnode.layout(tree, 999999, 999999)
+    expect huge.rect.w to be 4096
+    expect huge.rect.h to be 4096
+    for each child in huge.children
+        expect child.rect.x is greater than or equal to 0 to be yes
+        expect child.rect.y is greater than or equal to 0 to be yes
+        expect child.rect.w is greater than or equal to 0 to be yes
+        expect child.rect.h is greater than or equal to 0 to be yes
+        expect child.rect.x + child.rect.w is less than or equal to 4096 to be yes
+        expect child.rect.y + child.rect.h is less than or equal to 4096 to be yes
+    end
+end
+
+test "hardening prompt: utf8 byte-vs-grapheme indexing and wide glyph clipping"
+    import gui_vnode
+    set text_value to "Aé界🎉e\u0301"
+    set clipped2 to gui_vnode.clipped_text(text_value, 2)
+    expect clipped2 is "Aé" to be yes
+    set clipped3 to gui_vnode.clipped_text(text_value, 3)
+    expect clipped3 is "Aé" to be yes
+    set clipped4 to gui_vnode.clipped_text(text_value, 4)
+    expect clipped4 is "Aé界" to be yes
+    set clipped6 to gui_vnode.clipped_text(text_value, 6)
+    expect clipped6 is "Aé界🎉" to be yes
+    set clipped7 to gui_vnode.clipped_text(text_value, 7)
+    expect clipped7 is "Aé界🎉e\u0301" to be yes
+    expect gui_vnode.overlay_text("abcdef", 1, "界", 2) is "a界def" to be yes
+    expect gui_vnode.overlay_text("abcdef", 1, "🎉", 2) is "a🎉def" to be yes
+    set frame to gui_vnode.render_tui(gui_vnode.box("r", {}, [gui_vnode.text_node(text_value)]), 6, 1)
+    expect frame is "Aé界🎉" to be yes
+end
+
+test "hardening prompt: aliasing/mutation does not affect normalized or applied trees"
+    import gui_vnode
+    set props to {label: "x", nested: {v: 1}}
+    set style to {direction: "column", fg: 2}
+    set kids to [gui_vnode.text_keyed("k", "v", {fg: 1})]
+    set tree to gui_vnode.element("box", "root", props, style, kids)
+    set norm to gui_vnode.normalize_tree(tree)
+    set props.label to "mutated"
+    set style.direction to "row"
+    set style.fg to 99
+    expect norm.props.label is "x" to be yes
+    expect norm.style.direction is "column" to be yes
+    expect norm.style.fg to be 2
+    expect norm.props.nested is nothing to be yes
+    set source to gui_vnode.text_keyed("k", "original", {fg: 1})
+    set applied to gui_vnode.apply_patch(gui_vnode.box("root", {}, []), gui_vnode.patch_insert([], 0, "k", source))
+    expect applied.children[0].text is "original" to be yes
+    expect applied.children[0].key is "k" to be yes
+    set patch_list to [gui_vnode.patch_update([0], "text", "new")]
+    set out to gui_vnode.apply_patches(norm, patch_list)
+    expect out.children[0].text is "new" to be yes
+    expect norm.children[0].text is "v" to be yes
+end
+
+test "hardening prompt: unbounded/large loops bounded by limits and remain deterministic"
+    import gui_vnode
+    set kids to []
+    repeat 5000 times
+        set kids to push(kids, gui_vnode.text_node("x"))
+    end
+    set wide to gui_vnode.box("root", {}, kids)
+    set norm to gui_vnode.normalize_tree(wide)
+    expect length(norm.children) to be 1024
+    set patches to []
+    repeat 5000 times
+        set patches to push(patches, {op: "update", path: [], field: "text", value: "y"})
+    end
+    set applied to gui_vnode.apply_patches(gui_vnode.text_node("a"), patches)
+    expect applied.text is "y" to be yes
+    set stream to gui_vnode.to_command_stream(patches, "wasm")
+    expect length(stream) to be 4096
+    set deep to gui_vnode.text_node("leaf")
+    repeat 200 times
+        set deep to gui_vnode.box("n", {}, [deep])
+    end
+    set laid to gui_vnode.layout(deep, 5, 5)
+    expect laid.rect.w to be 5
+    expect length(gui_vnode.diff(deep, deep)) to be 0
+end
+
+test "hardening prompt: malformed/hostile patch and command inputs are safe"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("ok")])
+    set snap to gui_vnode.normalize_tree(tree)
+    set bad to [
+        nothing,
+        42,
+        "x",
+        [],
+        {op: nothing, path: []},
+        {op: "insert", path: [], index: 0, node: "not-a-record"},
+        {op: "replace", path: [], node: []},
+        {op: "update", path: [0], field: "text", value: {nested: 1}},
+        {op: "move", path: [], from_index: 0, to_index: 999999}
+    ]
+    expect gui_vnode.apply_patches(tree, bad) is snap to be yes
+    expect gui_vnode.commands_for("bogus", tree, 10, 2) is [] to be yes
+    expect length(gui_vnode.commands_for("tui", nothing, "x", 1e308)) is greater than or equal to 0 to be yes
+    expect gui_vnode.render_tui(nothing, -1, -1) is "" to be yes
+    expect gui_vnode.to_command_stream("bad", "wasm") is [] to be yes
+end
+
+test "hardening: overflow and non-number numeric fields sanitize across normalize/layout/diff"
+    import gui_vnode
+    set huge to 999999999999999999999999999999999999999
+    set nhuge to -999999999999999999999999999999999999999
+    set node to gui_vnode.element("box", "r", {tabindex: huge, value: nothing}, {w: nothing, h: huge, gap: nhuge, padding: "x", fg: huge, bg: nhuge}, [
+        gui_vnode.text_keyed(huge, "hi", {w: nhuge})
+    ])
+    set n to gui_vnode.normalize_tree(node)
+    expect n.props.tabindex to be 1000000
+    expect n.props.value is nothing to be yes
+    expect n.style.h to be 4096
+    expect n.style.fg to be 16777215
+    expect n.children[0].key is nothing to be yes
+    set laid to gui_vnode.layout(node, huge, nhuge)
+    expect laid.rect.w to be 4096
+    expect laid.rect.h to be 0
+    set cmds to gui_vnode.commands_for("tui", node, huge, 2)
+    expect length(cmds) is greater than 0 to be yes
+    expect cmds[0].w to be 4096
+    set patches to gui_vnode.diff(node, nothing)
+    expect gui_vnode.apply_patches(node, patches) is gui_vnode.normalize_tree(nothing) to be yes
+end
+
+test "hardening: empty and nil inputs across public API do not crash"
+    import gui_vnode
+    expect gui_vnode.normalize_tree(nothing).kind to be "text"
+    expect gui_vnode.normalize_tree("").kind to be "text"
+    expect gui_vnode.normalize_tree([]).kind to be "text"
+    expect gui_vnode.normalize_tree({}).kind to be "text"
+    expect length(gui_vnode.diff(nothing, nothing)) to be 0
+    expect length(gui_vnode.diff([], {})) is greater than or equal to 0 to be yes
+    expect gui_vnode.apply_patches(nothing, nothing).kind to be "text"
+    expect gui_vnode.apply_patches(nothing, [nothing, "bad", 1]).kind to be "text"
+    expect gui_vnode.layout(nothing, 0, 0).rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect gui_vnode.render_tui(nothing, 0, 0) is "" to be yes
+    expect gui_vnode.commands_for("tui", nothing, 10, 2)[0].op to be "clear"
+    expect gui_vnode.commands_for("wasm", {}, 5, 1)[0].target to be "wasm"
+    expect gui_vnode.tree_errors(nothing)[0] is "node at [] is not a record" to be yes
+    expect gui_vnode.is_valid_tree(nothing) to be no
+    expect gui_vnode.mount(nothing, nothing).patches is [] to be yes
+end
+
+test "hardening: mutation of input props/style does not affect normalized or applied results"
+    import gui_vnode
+    set props to {label: "A"}
+    set style to {fg: 1}
+    set node to gui_vnode.text_keyed("a", "A", style)
+    set node.props to props
+    set tree to gui_vnode.box("root", {}, [node])
+    set norm to gui_vnode.normalize_tree(tree)
+    set props.label to "MUT"
+    set style.fg to 9
+    expect norm.children[0].text to be "A"
+    expect norm.children[0].style.fg to be 1
+    set old to gui_vnode.box("root", {}, [gui_vnode.text_keyed("a", "A", {})])
+    set new to gui_vnode.box("root", {}, [gui_vnode.text_keyed("a", "B", {})])
+    set patches to gui_vnode.diff(old, new)
+    set patches_snapshot to gui_vnode.diff(old, new)
+    set applied to gui_vnode.apply_patches(old, patches)
+    expect patches is patches_snapshot to be yes
+    expect applied.children[0].text to be "B"
+    expect old.children[0].text to be "A"
+end
+
+test "hardening: negative/overflow rect and command dimensions clamp safely"
+    import gui_vnode
+    set node to gui_vnode.text_node("hello")
+    set node.rect to {x: -999999999, y: -999999999, w: -1, h: 999999999}
+    set laid to gui_vnode.layout(node, 5, 2)
+    expect laid.rect.w to be 5
+    expect laid.rect.h to be 2
+    set cmds to gui_vnode.commands_for("rbos-fb", node, -10, 999999999)
+    expect cmds[0].w to be 0
+    expect cmds[0].h to be 4096
+    expect gui_vnode.render_tui(gui_vnode.text_node("abc"), -1, 3) is "" to be yes
+    expect gui_vnode.render_tui(gui_vnode.text_node("abc"), 3, -1) is "" to be yes
+end
+
+test "hardening: UTF-8 byte indexing does not split graphemes in clipping and overlay"
+    import gui_vnode
+    set text to "aé界🎉b"
+    expect gui_vnode.clipped_text(text, 1) is "a" to be yes
+    expect gui_vnode.clipped_text(text, 2) is "aé" to be yes
+    expect gui_vnode.clipped_text(text, 4) is "aé界" to be yes
+    expect gui_vnode.clipped_text(text, 6) is "aé界🎉" to be yes
+    set over to gui_vnode.overlay_text("______", 1, "é界", 3)
+    expect text.contains(over, "é") to be yes
+    expect text.contains(over, "界") to be yes
+    expect length(over) is greater than 0 to be yes
+    set frame to gui_vnode.render_tui(gui_vnode.box("r", {}, [gui_vnode.text_node(text)]), 5, 1)
+    expect text.contains(frame, "é") to be yes
+    expect text.contains(frame, "界") to be yes
+    expect text.contains(frame, "🎉") to be no
+end
+
+test "hardening: budget layout and tag sanitization scrub raw caller records"
+    import gui_vnode
+    set caller_props to {disabled: no, secret: {token: "leak"}}
+    set caller_style to {fg: 2, nested: {x: 1}}
+    set raw to {
+        kind: "element", key: "k\u001b", tag: "box\u001b", text: "hi\n",
+        props: caller_props, style: caller_style,
+        children: [gui_vnode.text_node("kid")], rect: {x: 0, y: 0, w: 8, h: 2}
+    }
+    set laid to gui_vnode.layout_node_budget(raw, {x: 0, y: 0, w: 8, h: 2}, 0)
+    expect laid.props is {disabled: no} to be yes
+    expect laid.style is {fg: 2} to be yes
+    expect laid.key is nothing to be yes
+    expect laid.tag is "box" to be yes
+    expect laid.text is "hi " to be yes
+    set caller_props.disabled to yes
+    set caller_style.fg to 99
+    expect laid.props.disabled to be no
+    expect laid.style.fg to be 2
+    expect text.contains(to_text(laid), "leak") to be no
+    set dangerous to {kind: "element", key: "d", tag: "panel\u001b[31m", text: "", props: {}, style: {}, children: [], rect: nothing}
+    expect gui_vnode.normalize_tree(dangerous).tag is "box" to be yes
+end

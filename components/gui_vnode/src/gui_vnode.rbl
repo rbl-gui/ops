@@ -1,0 +1,2781 @@
+// gui_vnode - Virtual Widget Tree, Keyed Diffing & Minimal Patch Generation.
+//
+// The component is deliberately data-oriented: every tree, patch, rect, and
+// command is a plain Redblue record or list so it works identically on the
+// headless/TUI, rbos framebuffer, and WASM command-stream targets.
+
+module gui_vnode
+    constant MAX_DIM to 4096
+    constant MAX_COORD to 1000000
+    constant MAX_DEPTH to 64
+    constant MAX_NODES to 4096
+    constant MAX_CHILDREN to 1024
+    constant MAX_TEXT_LENGTH to 4096
+    constant MAX_KEY_LENGTH to 256
+    constant MAX_COLOR to 16777215
+    constant MAX_SAFE_INT to 9007199254740991
+    constant MAX_PATCHES to 4096
+    constant BUCKET_COUNT to 64
+
+    // ---------------------------------------------------------------------
+    // Numeric and value helpers
+    // ---------------------------------------------------------------------
+
+    to is_finite_number(value)
+        if not is_number(value) then
+            give back no
+        end
+        // NaN is not equal to itself; Infinity minus Infinity is NaN.
+        if not (value is value) then
+            give back no
+        end
+        give back (value - value) is 0
+    end
+
+    to sanitize_dim(value, maximum, whole)
+        if not is_finite_number(value) then
+            give back 0
+        end
+        set whole to math.floor(value)
+        if whole < 0 then
+            give back 0
+        end
+        if whole > maximum then
+            give back maximum
+        end
+        give back whole
+    end
+
+    to sanitize_coord(value, whole)
+        if not is_finite_number(value) then
+            give back 0
+        end
+        set whole to math.floor(value)
+        if whole > MAX_COORD then
+            give back MAX_COORD
+        end
+        if whole < -MAX_COORD then
+            give back -MAX_COORD
+        end
+        give back whole
+    end
+
+    to sanitize_positive(value)
+        if not is_finite_number(value) then
+            give back 0
+        end
+        give back math.floor(value)
+    end
+
+    to clamp_count(value, maximum, whole)
+        if not is_finite_number(value) then
+            give back 0
+        end
+        set whole to math.floor(value)
+        if whole < 0 then
+            give back 0
+        end
+        if whole > maximum then
+            give back maximum
+        end
+        give back whole
+    end
+
+    to is_safe_int_value(value)
+        if not is_finite_number(value) then
+            give back no
+        end
+        if not (value is math.floor(value)) then
+            give back no
+        end
+        if value < -MAX_SAFE_INT or value > MAX_SAFE_INT then
+            give back no
+        end
+        give back yes
+    end
+
+    to is_index_value(value)
+        if not is_safe_int_value(value) then
+            give back no
+        end
+        if value < 0 or value > MAX_NODES then
+            give back no
+        end
+        give back yes
+    end
+
+    to first_codepoint(chunk, data, b0, b1, b2)
+        if not is_text(chunk) then
+            give back 0
+        end
+        if length(chunk) is 0 then
+            give back 0
+        end
+        set data to bytes.from_text(chunk)
+        if not is_list(data) then
+            give back 0
+        end
+        if length(data) is 0 then
+            give back 0
+        end
+        set b0 to data[0]
+        if b0 < 128 then
+            give back b0
+        end
+        if b0 < 224 and length(data) >= 2 then
+            give back (b0 - 192) * 64 + (data[1] - 128)
+        end
+        if b0 < 240 and length(data) >= 3 then
+            give back (b0 - 224) * 4096 + (data[1] - 128) * 64 + (data[2] - 128)
+        end
+        if length(data) >= 4 then
+            set b1 to data[1] - 128
+            set b2 to data[2] - 128
+            give back (b0 - 240) * 262144 + b1 * 4096 + b2 * 64 + (data[3] - 128)
+        end
+        give back 0
+    end
+
+    to is_control_codepoint(cp)
+        if cp < 32 or (cp >= 127 and cp <= 159) then
+            give back yes
+        end
+        // Combining grapheme joiner, Arabic letter mark, Mongolian vowel
+        // separator, bidi overrides, isolates, format/tag characters, BOM,
+        // interlinear annotations, and explicit line/paragraph separators.
+        if cp is 847 or cp is 1564 or cp is 6158 then
+            give back yes
+        end
+        if (cp >= 8206 and cp <= 8207) or (cp >= 8232 and cp <= 8238) then
+            give back yes
+        end
+        if cp >= 8288 and cp <= 8303 then
+            give back yes
+        end
+        if cp is 65279 or (cp >= 65529 and cp <= 65531) then
+            give back yes
+        end
+        if cp >= 917505 and cp <= 917759 then
+            give back yes
+        end
+        give back no
+    end
+
+    to next_utf8_codepoint(data, index, b0, n)
+        set n to length(data)
+        if index >= n then
+            give back {cp: 0, next: n}
+        end
+        set b0 to data[index]
+        if b0 < 128 then
+            give back {cp: b0, next: index + 1}
+        end
+        if b0 < 224 and index + 1 < n then
+            give back {cp: (b0 - 192) * 64 + (data[index + 1] - 128), next: index + 2}
+        end
+        if b0 < 240 and index + 2 < n then
+            give back {cp: (b0 - 224) * 4096 + (data[index + 1] - 128) * 64 + (data[index + 2] - 128), next: index + 3}
+        end
+        if index + 3 < n then
+            give back {cp: (b0 - 240) * 262144 + (data[index + 1] - 128) * 4096 + (data[index + 2] - 128) * 64 + (data[index + 3] - 128), next: index + 4}
+        end
+        give back {cp: 0, next: n}
+    end
+
+    // Scans every codepoint in a grapheme cluster. Format joiners (ZWSP/ZWNJ/ZWJ)
+    // are neutralized unless they occur inside an emoji cluster, where ZWJ is
+    // required to render a single wide grapheme.
+    to chunk_has_control(chunk, data, index, first_cp, cp_result, cp, n)
+        if not is_text(chunk) then
+            give back no
+        end
+        if length(chunk) is 0 then
+            give back no
+        end
+        set data to bytes.from_text(chunk)
+        if not is_list(data) then
+            give back no
+        end
+        set n to length(data)
+        if n is 0 then
+            give back no
+        end
+        // Fast path for the overwhelmingly common single-byte ASCII case.
+        if n is 1 then
+            if data[0] < 32 or data[0] is 127 then
+                give back yes
+            end
+            give back no
+        end
+        set cp_result to next_utf8_codepoint(data, 0)
+        set first_cp to cp_result.cp
+        set index to 0
+        while index < n
+            set cp_result to next_utf8_codepoint(data, index)
+            set cp to cp_result.cp
+            if is_control_codepoint(cp) then
+                give back yes
+            end
+            if cp >= 8203 and cp <= 8207 and first_cp < 127744 then
+                give back yes
+            end
+            set index to cp_result.next
+        end
+        give back no
+    end
+
+    to is_zero_width_codepoint(cp)
+        if (cp >= 768 and cp <= 879) or (cp >= 1155 and cp <= 1161) or (cp >= 1425 and cp <= 1469) then
+            give back yes
+        end
+        if (cp >= 1552 and cp <= 1562) or (cp >= 1611 and cp <= 1631) or cp is 1648 then
+            give back yes
+        end
+        if (cp >= 1750 and cp <= 1768) or (cp >= 2260 and cp <= 2307) or (cp >= 2362 and cp <= 2364) then
+            give back yes
+        end
+        if (cp >= 2366 and cp <= 2381) or (cp >= 2385 and cp <= 2391) or (cp >= 2402 and cp <= 2403) then
+            give back yes
+        end
+        if (cp >= 2433 and cp <= 2435) or (cp >= 2492 and cp <= 2500) or (cp >= 2507 and cp <= 2509) then
+            give back yes
+        end
+        if (cp >= 8203 and cp <= 8207) or (cp >= 8234 and cp <= 8238) or (cp >= 8288 and cp <= 8303) then
+            give back yes
+        end
+        if (cp >= 65024 and cp <= 65039) or (cp >= 65040 and cp <= 65049) or (cp >= 65056 and cp <= 65071) then
+            give back yes
+        end
+        if cp >= 917760 and cp <= 917999 then
+            give back yes
+        end
+        give back no
+    end
+
+    to is_wide_codepoint(cp)
+        if cp >= 4352 and cp <= 4447 then
+            give back yes
+        end
+        if cp is 9001 or cp is 9002 then
+            give back yes
+        end
+        if (cp >= 8986 and cp <= 8987) or (cp >= 9193 and cp <= 9196) then
+            give back yes
+        end
+        if cp is 9200 or cp is 9203 or (cp >= 9725 and cp <= 9726) then
+            give back yes
+        end
+        if (cp >= 9748 and cp <= 9749) or (cp >= 9800 and cp <= 9811) then
+            give back yes
+        end
+        if cp is 9855 or cp is 9875 or cp is 9889 or (cp >= 9898 and cp <= 9899) then
+            give back yes
+        end
+        if (cp >= 9917 and cp <= 9918) or (cp >= 9924 and cp <= 9925) then
+            give back yes
+        end
+        if cp is 9934 or cp is 9940 or cp is 9962 or (cp >= 9970 and cp <= 9971) then
+            give back yes
+        end
+        if cp is 9973 or cp is 9978 or cp is 9981 or cp is 9989 then
+            give back yes
+        end
+        if (cp >= 9994 and cp <= 9995) or cp is 10024 or cp is 10060 or cp is 10062 then
+            give back yes
+        end
+        if (cp >= 10067 and cp <= 10069) or cp is 10071 or (cp >= 10133 and cp <= 10135) then
+            give back yes
+        end
+        if cp is 10160 or cp is 10175 or (cp >= 11035 and cp <= 11036) then
+            give back yes
+        end
+        if cp is 11088 or cp is 11093 then
+            give back yes
+        end
+        if cp >= 11904 and cp <= 42191 then
+            give back yes
+        end
+        if cp >= 44032 and cp <= 55203 then
+            give back yes
+        end
+        if cp >= 63744 and cp <= 64255 then
+            give back yes
+        end
+        if (cp >= 65040 and cp <= 65049) or (cp >= 65072 and cp <= 65099) or (cp >= 65280 and cp <= 65376) then
+            give back yes
+        end
+        if cp >= 65504 and cp <= 65510 then
+            give back yes
+        end
+        if (cp >= 127744 and cp <= 129791) or (cp >= 126976 and cp <= 127487) then
+            give back yes
+        end
+        if cp >= 131072 and cp <= 262141 then
+            give back yes
+        end
+        give back no
+    end
+
+    // A grapheme's display width depends on the whole cluster: variation
+    // selectors (U+FE0F) and combining keycaps (U+20E3) widen otherwise
+    // narrow emoji bases to two terminal cells.
+    to grapheme_display_width(chunk, cp, data, index, cp_result, code, has_vs16, has_keycap)
+        set cp to first_codepoint(chunk)
+        if is_control_codepoint(cp) then
+            give back 1
+        end
+        if is_text(chunk) and length(chunk) > 0 then
+            set data to bytes.from_text(chunk)
+            if is_list(data) then
+                set has_vs16 to no
+                set has_keycap to no
+                set index to 0
+                while index < length(data) and index < 64
+                    set cp_result to next_utf8_codepoint(data, index)
+                    set code to cp_result.cp
+                    if code is 65039 then
+                        set has_vs16 to yes
+                    end
+                    if code is 8419 then
+                        set has_keycap to yes
+                    end
+                    set index to cp_result.next
+                end
+                if has_keycap then
+                    give back 2
+                end
+                if has_vs16 then
+                    if (cp >= 169 and cp <= 174) or (cp >= 8596 and cp <= 8597) or (cp >= 9728 and cp <= 9984) or (cp >= 9996 and cp <= 10084) or (cp >= 10145 and cp <= 11035) or (cp >= 11088 and cp <= 12951) then
+                        give back 2
+                    end
+                end
+            end
+        end
+        if is_zero_width_codepoint(cp) then
+            give back 0
+        end
+        if is_wide_codepoint(cp) then
+            give back 2
+        end
+        give back 1
+    end
+
+    to grapheme_width(chunk)
+        give back grapheme_display_width(chunk)
+    end
+
+    to text_has_control(value, cp)
+        if not is_text(value) then
+            give back no
+        end
+        for each chunk in text.graphemes(value)
+            if chunk_has_control(chunk) then
+                give back yes
+            end
+        end
+        give back no
+    end
+
+    to sanitize_text_len(value, maximum, out, count, cp, stopped)
+        if value is nothing then
+            give back ""
+        end
+        if is_record(value) or is_list(value) then
+            give back ""
+        end
+        if not is_text(value) then
+            set value to to_text(value)
+        end
+        set out to ""
+        set count to 0
+        set stopped to no
+        for each chunk in text.graphemes(value)
+            if stopped is no then
+                if chunk_has_control(chunk) then
+                    if count < maximum then
+                        set out to out + " "
+                    end
+                else
+                    if count < maximum then
+                        set out to out + chunk
+                    end
+                end
+                set count to count + 1
+                if count >= maximum then
+                    set stopped to yes
+                end
+            end
+        end
+        give back out
+    end
+
+    to clean_text(value)
+        give back sanitize_text_len(value, MAX_TEXT_LENGTH)
+    end
+
+    to clean_tag(value, cleaned)
+        if not is_text(value) or text_has_control(value) then
+            give back "box"
+        end
+        set cleaned to sanitize_text_len(value, MAX_KEY_LENGTH)
+        if length(cleaned) is 0 then
+            give back "box"
+        end
+        give back cleaned
+    end
+
+    to clean_key(value)
+        if is_text(value) then
+            if length(value) is 0 or length(value) > MAX_KEY_LENGTH then
+                give back nothing
+            end
+            if text_has_control(value) then
+                give back nothing
+            end
+            give back value
+        end
+        if is_number(value) and is_safe_int_value(value) then
+            set value to math.floor(value)
+            if value is 0 then
+                give back 0
+            end
+            if value < 0 and value * -1 is 0 then
+                give back 0
+            end
+            give back value
+        end
+        give back nothing
+    end
+
+    to clamp_color(value, whole)
+        if not is_finite_number(value) then
+            give back 0
+        end
+        set whole to math.floor(value)
+        if whole < 0 then
+            give back 0
+        end
+        if whole > MAX_COLOR then
+            give back MAX_COLOR
+        end
+        give back whole
+    end
+
+    to sanitize_props(raw, out, tab)
+        set out to {}
+        if not is_record(raw) then
+            give back out
+        end
+        if raw.disabled is yes or raw.disabled is no then
+            set out.disabled to raw.disabled
+        end
+        if raw.checked is yes or raw.checked is no then
+            set out.checked to raw.checked
+        end
+        if raw.selected is yes or raw.selected is no then
+            set out.selected to raw.selected
+        end
+        if raw.focused is yes or raw.focused is no then
+            set out.focused to raw.focused
+        end
+        if raw.hovered is yes or raw.hovered is no then
+            set out.hovered to raw.hovered
+        end
+        if raw.pressed is yes or raw.pressed is no then
+            set out.pressed to raw.pressed
+        end
+        if raw.hidden is yes or raw.hidden is no then
+            set out.hidden to raw.hidden
+        end
+        if is_text(raw.label) then
+            set out.label to sanitize_text_len(raw.label, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.title) then
+            set out.title to sanitize_text_len(raw.title, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.href) then
+            set out.href to sanitize_text_len(raw.href, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.src) then
+            set out.src to sanitize_text_len(raw.src, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.alt) then
+            set out.alt to sanitize_text_len(raw.alt, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.role) then
+            set out.role to sanitize_text_len(raw.role, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.id) then
+            set out.id to sanitize_text_len(raw.id, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.name) then
+            set out.name to sanitize_text_len(raw.name, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.type) then
+            set out.type to sanitize_text_len(raw.type, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.action) then
+            set out.action to sanitize_text_len(raw.action, MAX_KEY_LENGTH)
+        end
+        if is_text(raw.value) then
+            set out.value to sanitize_text_len(raw.value, MAX_TEXT_LENGTH)
+        else if is_finite_number(raw.value) then
+            set out.value to sanitize_coord(raw.value)
+        end
+        if is_finite_number(raw.tabindex) then
+            set tab to math.floor(raw.tabindex)
+            if tab < -1000000 then
+                set tab to -1000000
+            end
+            if tab > 1000000 then
+                set tab to 1000000
+            end
+            set out.tabindex to tab
+        end
+        give back out
+    end
+
+    to sanitize_style(raw, out)
+        set out to {}
+        if not is_record(raw) then
+            give back out
+        end
+        if raw.direction is "row" or raw.direction is "column" then
+            set out.direction to raw.direction
+        end
+        if is_finite_number(raw.w) then
+            set out.w to sanitize_dim(raw.w, MAX_DIM)
+        end
+        if is_finite_number(raw.h) then
+            set out.h to sanitize_dim(raw.h, MAX_DIM)
+        end
+        if is_finite_number(raw.gap) then
+            set out.gap to sanitize_dim(raw.gap, MAX_DIM)
+        end
+        if is_finite_number(raw.padding) then
+            set out.padding to sanitize_dim(raw.padding, MAX_DIM)
+        end
+        if raw.visible is yes or raw.visible is no then
+            set out.visible to raw.visible
+        end
+        if is_finite_number(raw.fg) then
+            set out.fg to clamp_color(raw.fg)
+        end
+        if is_finite_number(raw.bg) then
+            set out.bg to clamp_color(raw.bg)
+        end
+        give back out
+    end
+
+    to clean_rect(raw)
+        if not is_record(raw) then
+            give back {x: 0, y: 0, w: 0, h: 0}
+        end
+        give back {
+            x: sanitize_coord(raw.x),
+            y: sanitize_coord(raw.y),
+            w: sanitize_dim(raw.w, MAX_DIM),
+            h: sanitize_dim(raw.h, MAX_DIM)
+        }
+    end
+
+    to default_node()
+        give back {
+            kind: "text",
+            key: nothing,
+            tag: "text",
+            text: "",
+            props: {},
+            style: {},
+            children: [],
+            rect: nothing
+        }
+    end
+
+    to can_emit_patch(patches)
+        if not is_list(patches) then
+            give back no
+        end
+        give back length(patches) < MAX_PATCHES
+    end
+
+    to child_key_or_nothing(child)
+        if is_record(child) then
+            give back clean_key(child.key)
+        end
+        give back nothing
+    end
+
+    // Native list.map passes keep list rebuilds linear without interpreted
+    // per-element push loops. Mappers are non-reentrant (they only update a
+    // module cursor and read module parameters), so callers must not nest them.
+    set replace_target to 0
+    set replace_value to nothing
+    set replace_cursor to 0
+    set insert_target to 0
+    set insert_value to nothing
+    set insert_cursor to 0
+    set insert_prev to nothing
+    set remove_items to []
+    set remove_index to 0
+    set remove_cursor to 0
+    set move_items to []
+    set move_from to 0
+    set move_to to 0
+    set move_cursor to 0
+
+    to list_replace_map(item)
+        set replace_cursor to replace_cursor + 1
+        if replace_cursor - 1 is replace_target then
+            give back replace_value
+        end
+        give back item
+    end
+
+    to list_insert_map(item)
+        set insert_cursor to insert_cursor + 1
+        set insert_pos to insert_cursor - 1
+        set result to item
+        if insert_pos is insert_target then
+            set result to insert_value
+        else if insert_pos > insert_target then
+            set result to insert_prev
+        end
+        set insert_prev to item
+        give back result
+    end
+
+    to list_remove_map(item)
+        set remove_cursor to remove_cursor + 1
+        if remove_cursor <= remove_index then
+            give back item
+        end
+        if remove_cursor >= length(remove_items) then
+            give back item
+        end
+        give back remove_items[remove_cursor]
+    end
+
+    to list_move_map(item, i)
+        set move_cursor to move_cursor + 1
+        set i to move_cursor - 1
+        if move_from < move_to then
+            if i < move_from then
+                give back item
+            end
+            if i < move_to then
+                give back move_items[i + 1]
+            end
+            if i is move_to then
+                give back move_items[move_from]
+            end
+            give back item
+        end
+        if i < move_to then
+            give back item
+        end
+        if i is move_to then
+            give back move_items[move_from]
+        end
+        if i <= move_from then
+            give back move_items[i - 1]
+        end
+        give back item
+    end
+
+    to list_move_at(items, from_index, to_index, n, target)
+        if not is_list(items) then
+            give back []
+        end
+        set n to length(items)
+        if not is_index_value(from_index) or from_index >= n then
+            give back items
+        end
+        if not is_index_value(to_index) then
+            give back items
+        end
+        set target to to_index
+        if target < 0 then
+            set target to 0
+        end
+        if target >= n then
+            set target to n - 1
+        end
+        if from_index is target then
+            give back items
+        end
+        set move_items to items
+        set move_from to from_index
+        set move_to to target
+        set move_cursor to 0
+        give back list.map(items, list_move_map)
+    end
+
+    to list_replace_at(items, index, value, n, out, cursor)
+        if not is_list(items) then
+            give back []
+        end
+        set n to length(items)
+        if not is_index_value(index) or index >= n then
+            give back items
+        end
+        set replace_target to index
+        set replace_value to value
+        set replace_cursor to 0
+        give back list.map(items, list_replace_map)
+    end
+
+    to list_insert_at(items, index, value, n, target, out, cursor)
+        if not is_list(items) then
+            give back [value]
+        end
+        set n to length(items)
+        set target to 0
+        if is_index_value(index) then
+            set target to index
+        end
+        if target < 0 then
+            set target to 0
+        end
+        if target > n then
+            set target to n
+        end
+        set insert_target to target
+        set insert_value to value
+        set insert_cursor to 0
+        set insert_prev to nothing
+        set out to list.map(items, list_insert_map)
+        if target < n then
+            set out to push(out, items[n - 1])
+        else
+            set out to push(out, value)
+        end
+        give back out
+    end
+
+    to list_remove_at(items, index, n, out, cursor)
+        if not is_list(items) then
+            give back []
+        end
+        set n to length(items)
+        if not is_index_value(index) or index >= n then
+            give back items
+        end
+        set remove_items to items
+        set remove_index to index
+        set remove_cursor to 0
+        set out to list.map(items, list_remove_map)
+        give back take(out, n - 1)
+    end
+
+    // Single-pass insert (from_index < 0) or move (from_index >= 0). For a
+    // move, to_index is the final index of value in the resulting list.
+    to list_splice_at(items, from_index, to_index, value, n, insert_before, out, cursor)
+        if not is_list(items) then
+            give back [value]
+        end
+        set n to length(items)
+        set insert_before to 0
+        if is_index_value(to_index) then
+            set insert_before to to_index
+        end
+        if from_index >= 0 and to_index >= from_index then
+            set insert_before to to_index + 1
+        end
+        if insert_before < 0 then
+            set insert_before to 0
+        end
+        if insert_before > n then
+            set insert_before to n
+        end
+        set out to items
+        if from_index >= 0 then
+            set out to list_remove_at(items, from_index)
+            if insert_before > from_index then
+                set insert_before to insert_before - 1
+            end
+        end
+        give back list_insert_at(out, insert_before, value)
+    end
+
+    to list_contains(items, candidate)
+        if not is_list(items) then
+            give back no
+        end
+        for each item in items
+            if item is candidate then
+                give back yes
+            end
+        end
+        give back no
+    end
+
+    to list_index_of(items, candidate, cursor)
+        if not is_list(items) then
+            give back -1
+        end
+        set cursor to 0
+        for each item in items
+            if item is candidate then
+                give back cursor
+            end
+            set cursor to cursor + 1
+        end
+        give back -1
+    end
+
+    to list_concat(left, right, out)
+        if not is_list(left) then
+            set left to []
+        end
+        if not is_list(right) then
+            set right to []
+        end
+        set out to []
+        for each item in left
+            set out to push(out, item)
+        end
+        for each item in right
+            set out to push(out, item)
+        end
+        give back out
+    end
+
+    to path_extend(path, index)
+        if not is_list(path) then
+            give back [index]
+        end
+        give back push(path, index)
+    end
+
+    to signature_for_key(key_value)
+        if is_text(key_value) then
+            give back "s:" + key_value
+        end
+        if is_number(key_value) then
+            if key_value is 0 then
+                give back "n:0"
+            end
+            give back "n:" + to_text(key_value)
+        end
+        give back "z:"
+    end
+
+    to token_signature(token)
+        if not is_record(token) then
+            give back "z:"
+        end
+        if token.keyed is yes then
+            give back "k:" + signature_for_key(clean_key(token.key))
+        end
+        give back "u:" + to_text(token.ord)
+    end
+
+    // Bounded FNV-style folding of the leading signature bytes avoids the
+    // cost of cryptographic hashing while distributing short key signatures
+    // evenly across the fixed bucket array.
+    to bucket_of(signature, data, digest)
+        if not is_text(signature) then
+            give back 0
+        end
+        set data to bytes.from_text(signature)
+        set digest to 0
+        for each byte_value in data
+            set digest to (digest * 31 + byte_value) mod BUCKET_COUNT
+        end
+        give back digest
+    end
+
+    to empty_buckets(out)
+        set out to []
+        for each i from 0 to BUCKET_COUNT - 1
+            set out to push(out, [])
+        end
+        give back out
+    end
+
+    to sig_set_has(buckets, signature, bucket, entries)
+        if not is_list(buckets) or not is_text(signature) then
+            give back no
+        end
+        set bucket to bucket_of(signature)
+        if bucket < 0 or bucket >= length(buckets) then
+            give back no
+        end
+        set entries to buckets[bucket]
+        if not is_list(entries) then
+            give back no
+        end
+        for each existing in entries
+            if existing is signature then
+                give back yes
+            end
+        end
+        give back no
+    end
+
+    to sig_set_add(buckets, signature, bucket, entries)
+        if not is_list(buckets) or not is_text(signature) then
+            give back buckets
+        end
+        set bucket to bucket_of(signature)
+        if bucket < 0 or bucket >= length(buckets) then
+            give back buckets
+        end
+        set entries to buckets[bucket]
+        if not is_list(entries) then
+            set entries to []
+        end
+        set entries to push(entries, signature)
+        give back list_replace_at(buckets, bucket, entries)
+    end
+
+    to build_token_index(tokens, index, signature, bucket, entries, limit)
+        set index to empty_buckets()
+        if not is_list(tokens) then
+            give back index
+        end
+        set limit to length(tokens)
+        if limit > MAX_CHILDREN then
+            set limit to MAX_CHILDREN
+        end
+        for each i from 0 to limit - 1
+            set signature to token_signature(tokens[i])
+            set bucket to bucket_of(signature)
+            set entries to push(index[bucket], {sig: signature, pos: i})
+            set index to list_replace_at(index, bucket, entries)
+        end
+        give back index
+    end
+
+    to lookup_token(index, token, signature, bucket, entries)
+        if not is_list(index) or not is_record(token) then
+            give back -1
+        end
+        set signature to token_signature(token)
+        set bucket to bucket_of(signature)
+        if bucket < 0 or bucket >= length(index) then
+            give back -1
+        end
+        set entries to index[bucket]
+        if not is_list(entries) then
+            give back -1
+        end
+        for each entry in entries
+            if entry.sig is signature then
+                give back entry.pos
+            end
+        end
+        give back -1
+    end
+
+    to strip_key_normalized(node)
+        if not is_record(node) then
+            give back default_node()
+        end
+        give back {
+            kind: node.kind,
+            key: nothing,
+            tag: node.tag,
+            text: node.text,
+            props: node.props,
+            style: node.style,
+            children: node.children,
+            rect: node.rect
+        }
+    end
+
+    to node_hidden(node)
+        if not is_record(node) then
+            give back no
+        end
+        if is_record(node.style) then
+            if node.style.visible is no then
+                give back yes
+            end
+        end
+        if is_record(node.props) then
+            if node.props.hidden is yes then
+                give back yes
+            end
+        end
+        give back no
+    end
+
+    to collapse_node_rec_inner(node, zero_rect, depth, budget, cursor, child_result)
+        if not is_record(node) then
+            give back {node: node, remaining: budget}
+        end
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        else
+            set depth to math.floor(depth)
+        end
+        if depth < 0 then
+            set depth to 0
+        end
+        if depth is 0 then
+            set zero_rect to clean_rect(zero_rect)
+        end
+        if budget is nothing then
+            set budget to MAX_NODES
+        end
+        if not is_finite_number(budget) then
+            set budget to MAX_NODES
+        else
+            set budget to math.floor(budget)
+        end
+        if budget > MAX_NODES then
+            set budget to MAX_NODES
+        end
+        set node.rect to zero_rect
+        set node.text to ""
+        if depth >= MAX_DEPTH or budget <= 0 then
+            set node.children to []
+            give back {node: node, remaining: budget}
+        end
+        set budget to budget - 1
+        if is_list(node.children) then
+            set cursor to []
+            for each child in take(node.children, MAX_CHILDREN)
+                if budget > 0 then
+                    set child_result to collapse_node_rec_inner(child, zero_rect, depth + 1, budget)
+                    set cursor to push(cursor, child_result.node)
+                    set budget to child_result.remaining
+                end
+            end
+            set node.children to cursor
+        end
+        give back {node: node, remaining: budget}
+    end
+
+    to collapse_node_rec(node, zero_rect, depth, budget)
+        set result to collapse_node_rec_inner(node, zero_rect, depth, budget)
+        give back result
+    end
+
+    // Recursively sanitize a node and its children under hard depth, node,
+    // child, text, and key limits. Non-records become an empty text node.
+    // Props/styles are rebuilt from whitelisted safe fields so caller records
+    // never alias normalized trees and untrusted nested data cannot leak out.
+    to normalize_node_budget_inner(raw, depth, budget, detected_kind, detected_tag, clean_props, clean_style, clean_rect_value, clean_children, seen_keys, key_sig, normalized_child, child_result, child_index, result_node)
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        else
+            set depth to math.floor(depth)
+        end
+        if depth < 0 then
+            set depth to 0
+        end
+        if budget is nothing then
+            set budget to MAX_NODES
+        end
+        if not is_finite_number(budget) then
+            set budget to MAX_NODES
+        else
+            set budget to math.floor(budget)
+        end
+        if budget > MAX_NODES then
+            set budget to MAX_NODES
+        end
+        if not is_record(raw) or depth > MAX_DEPTH or budget <= 0 then
+            give back {node: default_node(), remaining: budget}
+        end
+        set budget to budget - 1
+
+        set detected_kind to raw.kind
+        if detected_kind is not "element" and detected_kind is not "text" then
+            if is_text(raw.tag) then
+                if length(raw.tag) > 0 and not text_has_control(raw.tag) then
+                    set detected_kind to "element"
+                else
+                    set detected_kind to "text"
+                end
+            else
+                set detected_kind to "text"
+            end
+        end
+
+        set detected_tag to "text"
+        if detected_kind is "element" then
+            set detected_tag to clean_tag(raw.tag)
+        end
+
+        set clean_props to sanitize_props(raw.props)
+        set clean_style to sanitize_style(raw.style)
+
+        set clean_rect_value to nothing
+        if is_record(raw.rect) then
+            set clean_rect_value to clean_rect(raw.rect)
+        end
+
+        set clean_children to []
+        if detected_kind is "element" and is_list(raw.children) then
+            set seen_keys to empty_buckets()
+            set child_index to 0
+            for each child in take(raw.children, MAX_CHILDREN)
+                if budget > 0 and depth < MAX_DEPTH then
+                    set child_result to normalize_node_budget_inner(child, depth + 1, budget)
+                    set budget to child_result.remaining
+                    set normalized_child to child_result.node
+                    if normalized_child.key is not nothing then
+                        set key_sig to signature_for_key(normalized_child.key)
+                        if sig_set_has(seen_keys, key_sig) then
+                            set normalized_child to strip_key_normalized(normalized_child)
+                        else
+                            set seen_keys to sig_set_add(seen_keys, key_sig)
+                        end
+                    end
+                    set clean_children to push(clean_children, normalized_child)
+                end
+                set child_index to child_index + 1
+            end
+        end
+
+        set result_node to {
+            kind: detected_kind,
+            key: clean_key(raw.key),
+            tag: detected_tag,
+            text: clean_text(raw.text),
+            props: clean_props,
+            style: clean_style,
+            children: clean_children,
+            rect: clean_rect_value
+        }
+        if node_hidden(result_node) then
+            set result_node to collapse_node_rec(result_node, {x: 0, y: 0, w: 0, h: 0}, 0, MAX_NODES).node
+        end
+        give back {node: result_node, remaining: budget}
+    end
+
+    to normalize_node_budget(raw, depth, budget)
+        set result to normalize_node_budget_inner(raw, depth, budget)
+        give back result
+    end
+
+    to collapse_subtree(node, zero_rect, result)
+        // Normalize first via the budget entry point (which uses the
+        // non-recursive collapse_node_rec), so an exported call never mutates
+        // or aliases the caller's raw record and never leaks untrusted data.
+        set result to collapse_node_rec(normalize_node_budget(node, 0, MAX_NODES).node, clean_rect(zero_rect), 0, MAX_NODES)
+        give back result.node
+    end
+
+    to normalize_node(raw, result)
+        set result to normalize_node_budget(raw, 0, MAX_NODES)
+        give back result.node
+    end
+
+    // Public helper: normalize first so raw caller records can never alias
+    // props/style/children or smuggle untrusted nested fields outbound.
+    to strip_key(node)
+        if not is_record(node) then
+            give back default_node()
+        end
+        set node to normalize_node(node)
+        set node.key to nothing
+        give back node
+    end
+
+    to normalize_tree(raw)
+        give back normalize_node(raw)
+    end
+
+    to copy_without_key(node)
+        give back strip_key(node)
+    end
+
+    to with_key(node, key_value, copy)
+        if not is_record(node) then
+            give back default_node()
+        end
+        // Rebuild from whitelisted fields so callers cannot alias props/style
+        // or smuggle untrusted nested records through this exported helper.
+        set copy to normalize_node(node)
+        set copy.key to clean_key(key_value)
+        give back copy
+    end
+
+    // ---------------------------------------------------------------------
+    // Virtual node constructors
+    // ---------------------------------------------------------------------
+
+    to text_node(content, node)
+        set node to default_node()
+        set node.text to clean_text(content)
+        give back node
+    end
+
+    to text_keyed(key_value, content, style_value, node)
+        set node to text_node(content)
+        set node.key to clean_key(key_value)
+        set node.style to sanitize_style(style_value)
+        give back node
+    end
+
+    to text_styled(content, style_value)
+        give back text_keyed(nothing, content, style_value)
+    end
+
+    to element(tag_value, key_value, props_value, style_value, children_value, detected_tag, clean_props, clean_style, clean_children)
+        set detected_tag to "box"
+        if is_text(tag_value) then
+            if length(tag_value) > 0 then
+                set detected_tag to clean_tag(tag_value)
+            end
+        end
+        set clean_props to sanitize_props(props_value)
+        set clean_style to sanitize_style(style_value)
+        set clean_children to []
+        if is_list(children_value) then
+            for each child in children_value
+                set clean_children to push(clean_children, child)
+            end
+        end
+        give back {
+            kind: "element",
+            key: clean_key(key_value),
+            tag: detected_tag,
+            text: "",
+            props: clean_props,
+            style: clean_style,
+            children: clean_children,
+            rect: nothing
+        }
+    end
+
+    to box(key_value, style_value, children_value)
+        give back element("box", key_value, {}, style_value, children_value)
+    end
+
+    to panel(key_value, style_value, children_value)
+        give back element("panel", key_value, {}, style_value, children_value)
+    end
+
+    to row(key_value, gap, children_value)
+        give back element("row", key_value, {}, {direction: "row", gap: gap}, children_value)
+    end
+
+    to column(key_value, gap, children_value)
+        give back element("column", key_value, {}, {direction: "column", gap: gap}, children_value)
+    end
+
+    to button(key_value, label_text, props_value)
+        give back element("button", key_value, props_value, {}, [text_node(label_text)])
+    end
+
+    // ---------------------------------------------------------------------
+    // List helpers (Redblue lists are copy-on-write, not index-mutable)
+    // ---------------------------------------------------------------------
+
+    // ---------------------------------------------------------------------
+    // Patch constructors
+    // ---------------------------------------------------------------------
+
+    to valid_patch_path(path)
+        if not is_list(path) then
+            give back no
+        end
+        if length(path) > MAX_DEPTH then
+            give back no
+        end
+        for each item in path
+            if not is_index_value(item) then
+                give back no
+            end
+        end
+        give back yes
+    end
+
+    to sanitize_patch_value(field, value)
+        if field is "text" then
+            give back clean_text(value)
+        end
+        if field is "props" then
+            give back sanitize_props(value)
+        end
+        if field is "style" then
+            give back sanitize_style(value)
+        end
+        if field is "rect" then
+            if is_record(value) then
+                give back clean_rect(value)
+            end
+            give back nothing
+        end
+        if field is "key" then
+            give back clean_key(value)
+        end
+        if field is "tag" then
+            if is_text(value) then
+                give back clean_tag(value)
+            end
+            give back nothing
+        end
+        give back nothing
+    end
+
+    // Patch constructors are exported: every field is sanitized here so raw
+    // caller records, unsafe keys, or malformed paths cannot leak through a
+    // patch even before apply_patch or to_command_stream sees it.
+    to patch_record(op_name, path, key_value, index, from_index, to_index, node, field, value, safe_path, safe_node, safe_field, safe_index, safe_from, safe_to)
+        set safe_path to []
+        if valid_patch_path(path) then
+            set safe_path to path
+        end
+        set safe_node to nothing
+        if is_record(node) then
+            set safe_node to normalize_node(node)
+        end
+        set safe_field to ""
+        if is_text(field) then
+            set safe_field to sanitize_text_len(field, MAX_KEY_LENGTH)
+        end
+        set safe_index to -1
+        if is_index_value(index) then
+            set safe_index to index
+        end
+        set safe_from to -1
+        if is_index_value(from_index) then
+            set safe_from to from_index
+        end
+        set safe_to to -1
+        if is_index_value(to_index) then
+            set safe_to to to_index
+        end
+        give back {
+            op: sanitize_text_len(op_name, MAX_KEY_LENGTH),
+            path: safe_path,
+            key: clean_key(key_value),
+            index: safe_index,
+            from_index: safe_from,
+            to_index: safe_to,
+            node: safe_node,
+            field: safe_field,
+            value: sanitize_patch_value(safe_field, value)
+        }
+    end
+
+    to patch_update(path, field, value)
+        give back patch_record("update", path, nothing, -1, -1, -1, nothing, field, value)
+    end
+
+    to patch_replace(path, new_node)
+        give back patch_record("replace", path, nothing, -1, -1, -1, new_node, "", nothing)
+    end
+
+    to patch_remove(path, index, key_value)
+        give back patch_record("remove", path, key_value, index, index, -1, nothing, "", nothing)
+    end
+
+    to patch_insert(path, index, key_value, new_node)
+        give back patch_record("insert", path, key_value, index, -1, index, new_node, "", nothing)
+    end
+
+    to patch_move(path, from_index, to_index, key_value)
+        give back patch_record("move", path, key_value, to_index, from_index, to_index, nothing, "", nothing)
+    end
+
+    // ---------------------------------------------------------------------
+    // Keyed reconciliation
+    // ---------------------------------------------------------------------
+
+    to token_index(tokens, token, index)
+        if not is_list(tokens) or not is_record(token) then
+            give back -1
+        end
+        set index to build_token_index(tokens)
+        give back lookup_token(index, token)
+    end
+
+    // Patience-sort LIS over a sequence of distinct old positions.
+    // O(m log m) worst case; returns a boolean list marking one maximum LIS.
+    to lis_flags(sequence, m, tails, tail_pos, previous, chosen, flags, lo, hi, mid, pos, cursor, guard, next_cursor, k)
+        set flags to []
+        if not is_list(sequence) then
+            give back flags
+        end
+        set m to length(sequence)
+        if m > MAX_CHILDREN then
+            set sequence to take(sequence, MAX_CHILDREN)
+            set m to MAX_CHILDREN
+        end
+        set tails to []
+        set tail_pos to []
+        set previous to []
+        for each i from 0 to m - 1
+            set lo to 0
+            set hi to length(tails)
+            while lo < hi
+                set mid to math.floor((lo + hi) / 2)
+                if tails[mid] < sequence[i] then
+                    set lo to mid + 1
+                else
+                    set hi to mid
+                end
+            end
+            set pos to lo
+            if pos > 0 then
+                set previous to push(previous, tail_pos[pos - 1])
+            else
+                set previous to push(previous, -1)
+            end
+            if pos is length(tails) then
+                set tails to push(tails, sequence[i])
+                set tail_pos to push(tail_pos, i)
+            else
+                set tails to list_replace_at(tails, pos, sequence[i])
+                set tail_pos to list_replace_at(tail_pos, pos, i)
+            end
+        end
+        set flags to []
+        if length(tails) is 0 then
+            give back flags
+        end
+        set chosen to []
+        set cursor to tail_pos[length(tails) - 1]
+        set guard to 0
+        while cursor >= 0 and guard <= m
+            set chosen to push(chosen, cursor)
+            set next_cursor to previous[cursor]
+            if next_cursor < 0 then
+                set cursor to -2
+            else
+                set cursor to next_cursor
+            end
+            set guard to guard + 1
+        end
+        set flags to []
+        set k to length(chosen) - 1
+        set cursor to 0
+        for each i from 0 to m - 1
+            if k >= 0 and cursor is chosen[k] then
+                set flags to push(flags, yes)
+                set k to k - 1
+            else
+                set flags to push(flags, no)
+            end
+            set cursor to cursor + 1
+        end
+        give back flags
+    end
+
+    to append_changed(patches, path, field, old_value, new_value)
+        if not is_list(patches) or not valid_patch_path(path) then
+            if is_list(patches) then
+                give back patches
+            end
+            give back []
+        end
+        if not can_emit_patch(patches) then
+            give back patches
+        end
+        if not (old_value is new_value) then
+            give back push(patches, patch_update(path, field, new_value))
+        end
+        give back patches
+    end
+
+    to tokens_for(children, out, unkeyed_ordinal, child_key_value)
+        set out to []
+        set unkeyed_ordinal to 0
+        if not is_list(children) then
+            give back out
+        end
+        for each child in take(children, MAX_CHILDREN)
+            set child_key_value to nothing
+            if is_record(child) then
+                set child_key_value to clean_key(child.key)
+            end
+            if child_key_value is nothing then
+                set out to push(out, {keyed: no, key: nothing, ord: unkeyed_ordinal})
+                set unkeyed_ordinal to unkeyed_ordinal + 1
+            else
+                set out to push(out, {keyed: yes, key: child_key_value, ord: -1})
+            end
+        end
+        give back out
+    end
+
+    to reconcile_children(old_children, new_children, path, patches, depth, old_count, new_count, old_tokens, new_tokens, new_to_old, found, matched_old_positions, matched_new_positions, lis_on_sequence, new_lis, k, old_index, child_path, current_sigs, signature, position, target, anchor_index, has_anchor, old_index_map, new_sig_set)
+        if not is_list(patches) then
+            give back []
+        end
+        if not is_list(old_children) or not is_list(new_children) then
+            give back patches
+        end
+        if not valid_patch_path(path) then
+            give back patches
+        end
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        end
+        if depth > MAX_DEPTH then
+            give back patches
+        end
+        if not is_list(patches) then
+            give back []
+        end
+        if length(old_children) > MAX_CHILDREN then
+            set old_children to take(old_children, MAX_CHILDREN)
+        end
+        if length(new_children) > MAX_CHILDREN then
+            set new_children to take(new_children, MAX_CHILDREN)
+        end
+        set old_count to length(old_children)
+        set new_count to length(new_children)
+        if old_count is 0 and new_count is 0 then
+            give back patches
+        end
+
+        set old_tokens to tokens_for(old_children)
+        set new_tokens to tokens_for(new_children)
+        set old_index_map to build_token_index(old_tokens)
+        set new_sig_set to empty_buckets()
+        for each new_token_item in new_tokens
+            set new_sig_set to sig_set_add(new_sig_set, token_signature(new_token_item))
+        end
+
+        // Map each new child to its matched old index (-1 when newly created).
+        set new_to_old to []
+        for each j from 0 to new_count - 1
+            set found to lookup_token(old_index_map, new_tokens[j])
+            set new_to_old to push(new_to_old, found)
+        end
+
+        // LIS skeleton over matched survivors only.
+        set matched_old_positions to []
+        set matched_new_positions to []
+        for each j from 0 to new_count - 1
+            if new_to_old[j] >= 0 then
+                set matched_old_positions to push(matched_old_positions, new_to_old[j])
+                set matched_new_positions to push(matched_new_positions, j)
+            end
+        end
+        set lis_on_sequence to lis_flags(matched_old_positions)
+        set new_lis to []
+        for each j from 0 to new_count - 1
+            set new_lis to push(new_lis, no)
+        end
+        set k to 0
+        for each flag in lis_on_sequence
+            set new_lis to list_replace_at(new_lis, matched_new_positions[k], flag)
+            set k to k + 1
+        end
+
+        // Recursive updates first, addressed by old child indices. All
+        // structural operations for this parent are emitted afterwards so the
+        // old paths stay valid while updates are applied.
+        for each j from 0 to new_count - 1
+            set old_index to new_to_old[j]
+            if old_index >= 0 then
+                set child_path to path_extend(path, old_index)
+                set patches to diff_nodes_budget(old_children[old_index], new_children[j], child_path, patches, depth + 1)
+            end
+        end
+
+        // 1. Remove obsolete children, highest old index first.
+        for each i from old_count - 1 to 0 by -1
+            if not sig_set_has(new_sig_set, token_signature(old_tokens[i])) and can_emit_patch(patches) then
+                set patches to push(patches, patch_remove(path, i, child_key_or_nothing(old_children[i])))
+            end
+        end
+
+        // Simulated current signature list after removals. Tracking signatures
+        // and the anchor index directly avoids rebuilding a hash index on every
+        // structural patch and keeps worst-case reconciliation near-linear.
+        set current_sigs to []
+        for each old_token_item in old_tokens
+            set signature to token_signature(old_token_item)
+            if sig_set_has(new_sig_set, signature) then
+                set current_sigs to push(current_sigs, signature)
+            end
+        end
+
+        // 2. Reconcile right-to-left. Every new or moved child is placed
+        //    immediately before the next child in target order (or at the end
+        //    when none is to its right). LIS members stay put, so the move
+        //    count is the minimum n - LIS length.
+        set has_anchor to no
+        set anchor_index to -1
+        for each i from new_count - 1 to 0 by -1
+            set old_index to new_to_old[i]
+            set signature to token_signature(new_tokens[i])
+            if old_index >= 0 then
+                if new_lis[i] is yes then
+                    set anchor_index to list_index_of(current_sigs, signature)
+                    set has_anchor to anchor_index >= 0
+                else
+                    set position to list_index_of(current_sigs, signature)
+                    if position >= 0 then
+                        set target to length(current_sigs) - 1
+                        if has_anchor is yes then
+                            set target to anchor_index
+                            if anchor_index > position then
+                                set target to target - 1
+                            end
+                        end
+                        if position is not target and can_emit_patch(patches) then
+                            set patches to push(patches, patch_move(path, position, target, child_key_or_nothing(new_children[i])))
+                        end
+                        set current_sigs to list_move_at(current_sigs, position, target)
+                        set anchor_index to target
+                        set has_anchor to yes
+                    end
+                end
+            else
+                set target to length(current_sigs)
+                if has_anchor is yes then
+                    set target to anchor_index
+                end
+                if can_emit_patch(patches) then
+                    set patches to push(patches, patch_insert(path, target, child_key_or_nothing(new_children[i]), new_children[i]))
+                end
+                set current_sigs to list_insert_at(current_sigs, target, signature)
+                set anchor_index to target
+                set has_anchor to yes
+            end
+        end
+        give back patches
+    end
+
+    to diff_nodes_budget(old_node, new_node, path, patches, depth)
+        if not is_record(old_node) or not is_record(new_node) or not is_list(patches) then
+            if is_list(patches) then
+                give back patches
+            end
+            give back []
+        end
+        if not valid_patch_path(path) then
+            give back patches
+        end
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        end
+        if depth > MAX_DEPTH then
+            give back patches
+        end
+        if not can_emit_patch(patches) then
+            give back patches
+        end
+        set old_node to normalize_node(old_node)
+        set new_node to normalize_node(new_node)
+        if not can_emit_patch(patches) then
+            give back patches
+        end
+        if old_node.kind is not new_node.kind then
+            give back push(patches, patch_replace(path, new_node))
+        end
+        if old_node.tag is not new_node.tag then
+            give back push(patches, patch_replace(path, new_node))
+        end
+        if old_node.key is not new_node.key then
+            give back push(patches, patch_replace(path, new_node))
+        end
+
+        set patches to append_changed(patches, path, "text", old_node.text, new_node.text)
+        set patches to append_changed(patches, path, "props", old_node.props, new_node.props)
+        set patches to append_changed(patches, path, "style", old_node.style, new_node.style)
+        set patches to append_changed(patches, path, "rect", old_node.rect, new_node.rect)
+
+        if old_node.kind is "element" then
+            set patches to reconcile_children(old_node.children, new_node.children, path, patches, depth)
+        end
+        give back patches
+    end
+
+    to diff_nodes(old_node, new_node, path, patches, safe_path, safe_patches)
+        if valid_patch_path(path) then
+            set safe_path to path
+        else
+            set safe_path to []
+        end
+        if is_list(patches) then
+            set safe_patches to patches
+        else
+            set safe_patches to []
+        end
+        give back diff_nodes_budget(normalize_tree(old_node), normalize_tree(new_node), safe_path, safe_patches, 0)
+    end
+
+    to diff(old_tree, new_tree, old_node, new_node)
+        set old_node to normalize_tree(old_tree)
+        set new_node to normalize_tree(new_tree)
+        give back diff_nodes_budget(old_node, new_node, [], [], 0)
+    end
+
+    // ---------------------------------------------------------------------
+    // Patch application
+    // ---------------------------------------------------------------------
+
+    to get_at_path(node, path, index, children)
+        if not is_record(node) then
+            give back nothing
+        end
+        if not is_list(path) then
+            give back nothing
+        end
+        if length(path) > MAX_DEPTH then
+            give back nothing
+        end
+        if length(path) is 0 then
+            give back node
+        end
+        set index to path[0]
+        if not is_index_value(index) then
+            give back nothing
+        end
+        set children to node.children
+        if not is_list(children) then
+            give back nothing
+        end
+        if index >= length(children) then
+            give back nothing
+        end
+        give back get_at_path(children[index], skip(path, 1))
+    end
+
+    to replace_at_path(node, path, replacement, index, children, updated_child)
+        if not is_list(path) then
+            give back node
+        end
+        if length(path) > MAX_DEPTH then
+            give back node
+        end
+        if length(path) is 0 then
+            give back replacement
+        end
+        if not is_record(node) then
+            give back node
+        end
+        set index to path[0]
+        if not is_index_value(index) then
+            give back node
+        end
+        set children to node.children
+        if not is_list(children) then
+            give back node
+        end
+        if index >= length(children) then
+            give back node
+        end
+        set updated_child to replace_at_path(children[index], skip(path, 1), replacement)
+        set node.children to list_replace_at(children, index, updated_child)
+        give back node
+    end
+
+    to set_children_at_path(node, path, new_children, index, children, updated_child)
+        if not is_record(node) then
+            give back node
+        end
+        if not is_list(path) then
+            give back node
+        end
+        if length(path) > MAX_DEPTH then
+            give back node
+        end
+        if length(path) is 0 then
+            set node.children to new_children
+            give back node
+        end
+        set index to path[0]
+        if not is_index_value(index) then
+            give back node
+        end
+        set children to node.children
+        if not is_list(children) then
+            give back node
+        end
+        if index >= length(children) then
+            give back node
+        end
+        set updated_child to set_children_at_path(children[index], skip(path, 1), new_children)
+        set node.children to list_replace_at(children, index, updated_child)
+        give back node
+    end
+
+    to is_valid_update_value(field, value)
+        if field is "text" then
+            give back is_text(value) or is_number(value)
+        end
+        if field is "props" or field is "style" then
+            give back is_record(value)
+        end
+        if field is "rect" then
+            give back is_record(value) or value is nothing
+        end
+        if field is "key" then
+            give back is_text(value) or is_number(value) or value is nothing
+        end
+        if field is "tag" then
+            give back is_text(value)
+        end
+        give back no
+    end
+
+    to update_node_field(node, field, value)
+        if not is_record(node) then
+            give back node
+        end
+        if not is_valid_update_value(field, value) then
+            give back node
+        end
+        if field is "text" then
+            set node.text to clean_text(value)
+        else if field is "props" then
+            set node.props to sanitize_props(value)
+        else if field is "style" then
+            set node.style to sanitize_style(value)
+        else if field is "rect" then
+            if is_record(value) then
+                set node.rect to clean_rect(value)
+            else
+                set node.rect to nothing
+            end
+        else if field is "key" then
+            set node.key to clean_key(value)
+        else if field is "tag" then
+            if is_text(value) then
+                if length(value) > 0 then
+                    set node.tag to clean_tag(value)
+                end
+            end
+        end
+        give back node
+    end
+
+    to apply_patch_normalized(working, patch, op_name, path, target, updated, parent, children, changed, from_index, to_index, moved, without)
+        if not is_record(patch) then
+            give back working
+        end
+        set op_name to patch.op
+        if not is_text(op_name) then
+            give back working
+        end
+        set path to patch.path
+        if not valid_patch_path(path) then
+            give back working
+        end
+
+        if op_name is "update" then
+            if not is_text(patch.field) then
+                give back working
+            end
+            if not is_valid_update_value(patch.field, patch.value) then
+                give back working
+            end
+            set target to get_at_path(working, path)
+            if is_record(target) then
+                set updated to update_node_field(target, patch.field, patch.value)
+                give back replace_at_path(working, path, updated)
+            end
+            give back working
+        end
+
+        if op_name is "replace" then
+            if not is_record(patch.node) then
+                give back working
+            end
+            give back replace_at_path(working, path, normalize_node(patch.node))
+        end
+
+        if op_name is "remove" then
+            if not is_index_value(patch.index) then
+                give back working
+            end
+            set parent to get_at_path(working, path)
+            if not is_record(parent) then
+                give back working
+            end
+            if not is_list(parent.children) then
+                give back working
+            end
+            set children to parent.children
+            if patch.index >= length(children) then
+                give back working
+            end
+            set changed to list_remove_at(children, patch.index)
+            give back set_children_at_path(working, path, changed)
+        end
+
+        if op_name is "insert" then
+            if not is_index_value(patch.index) then
+                give back working
+            end
+            set parent to get_at_path(working, path)
+            if not is_record(parent) then
+                give back working
+            end
+            if not is_list(parent.children) then
+                give back working
+            end
+            if not is_record(patch.node) then
+                give back working
+            end
+            if length(parent.children) >= MAX_CHILDREN then
+                give back working
+            end
+            set changed to list_insert_at(parent.children, patch.index, normalize_node(patch.node))
+            give back set_children_at_path(working, path, changed)
+        end
+
+        if op_name is "move" then
+            set from_index to patch.from_index
+            set to_index to patch.to_index
+            if not is_index_value(from_index) or not is_index_value(to_index) then
+                give back working
+            end
+            set parent to get_at_path(working, path)
+            if not is_record(parent) then
+                give back working
+            end
+            if not is_list(parent.children) then
+                give back working
+            end
+            set children to parent.children
+            if from_index >= length(children) then
+                give back working
+            end
+            set changed to list_move_at(children, from_index, to_index)
+            give back set_children_at_path(working, path, changed)
+        end
+
+        give back working
+    end
+
+    to apply_patch(tree, patch)
+        set working to normalize_tree(tree)
+        set working to apply_patch_normalized(working, patch)
+        // Single patches must preserve the same invariants as batches:
+        // duplicate sibling keys are downgraded and newly hidden subtrees
+        // collapse to zero rects.
+        give back normalize_tree(working)
+    end
+
+    to apply_patches(tree, patches, current, applied_count)
+        set current to normalize_tree(tree)
+        if is_list(patches) then
+            set applied_count to 0
+            for each patch in patches
+                if applied_count < MAX_PATCHES then
+                    set current to apply_patch_normalized(current, patch)
+                    set applied_count to applied_count + 1
+                end
+            end
+        end
+        // Re-normalize once after the batch so adversarial patch sequences
+        // cannot exceed node/depth/child limits or leave caller records aliased.
+        give back normalize_tree(current)
+    end
+
+    // ---------------------------------------------------------------------
+    // Layout with defensive clamping
+    // ---------------------------------------------------------------------
+
+    to style_number(style, field)
+        if not is_record(style) then
+            give back 0
+        end
+        if field is "w" then
+            give back sanitize_dim(style.w, MAX_DIM)
+        end
+        if field is "h" then
+            give back sanitize_dim(style.h, MAX_DIM)
+        end
+        if field is "gap" then
+            give back sanitize_dim(style.gap, MAX_DIM)
+        end
+        if field is "padding" then
+            give back sanitize_dim(style.padding, MAX_DIM)
+        end
+        give back 0
+    end
+
+    to count_visible_children(children, count)
+        if not is_list(children) then
+            give back 0
+        end
+        set count to 0
+        for each child in children
+            if not node_hidden(child) then
+                set count to count + 1
+            end
+        end
+        give back count
+    end
+
+    to layout_node_budget_inner(node, rect, depth, safe_rect, style_value, padding, pad_x, pad_y, content_x, content_y, content_w, content_h, children, child_count, direction, gap, axis_size, max_gap, total_gap, available, annotated_children, offset, consumed, child_index, remaining_children, remaining_space, requested, child_size, child_rect, visible_count, visible_index, zero_rect)
+        if not is_record(node) then
+            give back node
+        end
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        else
+            set depth to math.floor(depth)
+        end
+        if depth < 0 then
+            set depth to 0
+        end
+        set safe_rect to clean_rect(rect)
+        set style_value to node.style
+        if node_hidden(node) then
+            set zero_rect to {x: safe_rect.x, y: safe_rect.y, w: 0, h: 0}
+            give back collapse_node_rec(node, zero_rect, 0, MAX_NODES).node
+        end
+        if depth >= MAX_DEPTH then
+            set node.rect to {x: 0, y: 0, w: 0, h: 0}
+            set node.children to []
+            give back node
+        end
+        set node.rect to safe_rect
+        if node.kind is not "element" then
+            give back node
+        end
+
+        set padding to style_number(style_value, "padding")
+        set pad_x to padding
+        if pad_x > math.floor(safe_rect.w / 2) then
+            set pad_x to math.floor(safe_rect.w / 2)
+        end
+        set pad_y to padding
+        if pad_y > math.floor(safe_rect.h / 2) then
+            set pad_y to math.floor(safe_rect.h / 2)
+        end
+
+        set content_x to safe_rect.x + pad_x
+        set content_y to safe_rect.y + pad_y
+        set content_w to safe_rect.w - pad_x * 2
+        set content_h to safe_rect.h - pad_y * 2
+        if content_w < 0 then
+            set content_w to 0
+        end
+        if content_h < 0 then
+            set content_h to 0
+        end
+
+        set children to node.children
+        if not is_list(children) then
+            set node.children to []
+            give back node
+        end
+        if length(children) > MAX_CHILDREN then
+            set children to take(children, MAX_CHILDREN)
+        end
+        set child_count to length(children)
+        if child_count is 0 then
+            give back node
+        end
+        set visible_count to count_visible_children(children)
+        if visible_count is 0 then
+            set zero_rect to {x: content_x, y: content_y, w: 0, h: 0}
+            set annotated_children to []
+            for each child in children
+                set annotated_children to push(annotated_children, collapse_node_rec(child, zero_rect, 0, MAX_NODES).node)
+            end
+            set node.children to annotated_children
+            give back node
+        end
+
+        set direction to "column"
+        if is_record(style_value) then
+            if style_value.direction is "row" then
+                set direction to "row"
+            end
+        end
+        set gap to style_number(style_value, "gap")
+        if visible_count > 1 then
+            set axis_size to content_h
+            if direction is "row" then
+                set axis_size to content_w
+            end
+            set max_gap to math.floor(axis_size / (visible_count - 1))
+            if gap > max_gap then
+                set gap to max_gap
+            end
+        end
+
+        set axis_size to content_h
+        if direction is "row" then
+            set axis_size to content_w
+        end
+        set total_gap to gap * (visible_count - 1)
+        if total_gap < 0 then
+            set total_gap to 0
+        end
+        set available to axis_size - total_gap
+        if available < 0 then
+            set available to 0
+        end
+
+        set annotated_children to []
+        set offset to 0
+        set consumed to 0
+        set child_index to 0
+        set visible_index to 0
+        set zero_rect to {x: content_x, y: content_y, w: 0, h: 0}
+        for each child in children
+            if node_hidden(child) then
+                set annotated_children to push(annotated_children, collapse_node_rec(child, zero_rect, 0, MAX_NODES).node)
+            else
+                set remaining_children to visible_count - visible_index
+                set remaining_space to available - consumed
+                if remaining_space < 0 then
+                    set remaining_space to 0
+                end
+                set requested to 0
+                if is_record(child.style) then
+                    if direction is "row" then
+                        set requested to style_number(child.style, "w")
+                    else
+                        set requested to style_number(child.style, "h")
+                    end
+                end
+                set child_size to 0
+                if requested > 0 then
+                    set child_size to requested
+                    if child_size > remaining_space then
+                        set child_size to remaining_space
+                    end
+                else
+                    if remaining_children > 0 then
+                        set child_size to math.floor(remaining_space / remaining_children)
+                    end
+                end
+                set child_rect to {x: content_x, y: content_y + offset, w: content_w, h: child_size}
+                if direction is "row" then
+                    set child_rect to {x: content_x + offset, y: content_y, w: child_size, h: content_h}
+                end
+                set annotated_children to push(annotated_children, layout_node_budget_inner(child, child_rect, depth + 1))
+                set consumed to consumed + child_size
+                set offset to offset + child_size + gap
+                set visible_index to visible_index + 1
+            end
+            set child_index to child_index + 1
+        end
+        set node.rect to safe_rect
+        set node.children to annotated_children
+        give back node
+    end
+
+    to layout_node_budget(node, rect, depth)
+        // Exported entry point: normalize first so raw caller records never
+        // alias props/style/children or leak unsanitized text/key fields.
+        set result to layout_node_budget_inner(normalize_tree(node), rect, depth)
+        give back result
+    end
+
+    to layout_node(node, rect, normalized)
+        set normalized to normalize_tree(node)
+        give back layout_node_budget_inner(normalized, rect, 0)
+    end
+
+    to layout(tree, width, height, normalized, viewport_w, viewport_h)
+        set normalized to normalize_tree(tree)
+        set viewport_w to sanitize_dim(width, MAX_DIM)
+        set viewport_h to sanitize_dim(height, MAX_DIM)
+        give back layout_node_budget(normalized, {x: 0, y: 0, w: viewport_w, h: viewport_h}, 0)
+    end
+
+    // ---------------------------------------------------------------------
+    // Validation
+    // ---------------------------------------------------------------------
+
+    to collect_errors_budget(raw, path, errors, seen, index, child_key, key_sig, depth, budget, child_result)
+        if not is_list(errors) then
+            set errors to []
+        end
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        end
+        if budget is nothing then
+            set budget to MAX_NODES
+        end
+        if not is_finite_number(budget) then
+            set budget to MAX_NODES
+        end
+        if budget <= 0 then
+            set errors to push(errors, "node limit exceeded at {to_text(path)}")
+            give back {errors: errors, remaining: 0}
+        end
+        if depth > MAX_DEPTH then
+            set errors to push(errors, "maximum depth exceeded at {to_text(path)}")
+            give back {errors: errors, remaining: budget}
+        end
+        set budget to budget - 1
+        if not is_record(raw) then
+            set errors to push(errors, "node at {to_text(path)} is not a record")
+            give back {errors: errors, remaining: budget}
+        end
+        if raw.kind is not nothing and raw.kind is not "element" and raw.kind is not "text" then
+            set errors to push(errors, "node at {to_text(path)} has unknown kind")
+        end
+        if raw.key is not nothing and clean_key(raw.key) is nothing then
+            set errors to push(errors, "invalid key at {to_text(path)}")
+        end
+        if raw.props is not nothing and not is_record(raw.props) then
+            set errors to push(errors, "props at {to_text(path)} must be a record")
+        end
+        if raw.style is not nothing and not is_record(raw.style) then
+            set errors to push(errors, "style at {to_text(path)} must be a record")
+        end
+        if raw.rect is not nothing and not is_record(raw.rect) then
+            set errors to push(errors, "rect at {to_text(path)} must be a record")
+        end
+        if raw.text is not nothing and not is_text(raw.text) then
+            set errors to push(errors, "text at {to_text(path)} must be text")
+        end
+        if is_text(raw.text) and text_has_control(raw.text) then
+            set errors to push(errors, "text at {to_text(path)} contains control characters")
+        end
+        if is_text(raw.tag) and text_has_control(raw.tag) then
+            set errors to push(errors, "tag at {to_text(path)} contains control characters")
+        end
+        if raw.kind is "text" then
+            if raw.children is not nothing and is_list(raw.children) then
+                if length(raw.children) > 0 then
+                    set errors to push(errors, "text node at {to_text(path)} cannot have children")
+                end
+            end
+        end
+        if is_list(raw.children) then
+            if length(raw.children) > MAX_CHILDREN then
+                set errors to push(errors, "too many children at {to_text(path)}")
+            end
+            set seen to empty_buckets()
+            set index to 0
+            for each child in take(raw.children, MAX_CHILDREN)
+                if is_record(child) then
+                    set child_key to clean_key(child.key)
+                    if child_key is not nothing then
+                        set key_sig to signature_for_key(child_key)
+                        if sig_set_has(seen, key_sig) then
+                            set errors to push(errors, "duplicate child key at {to_text(path)} index {index}")
+                        else
+                            set seen to sig_set_add(seen, key_sig)
+                        end
+                    end
+                end
+                if budget > 0 then
+                    set child_result to collect_errors_budget(child, path_extend(path, index), errors, nothing, 0, nothing, nothing, depth + 1, budget)
+                    set errors to child_result.errors
+                    set budget to child_result.remaining
+                end
+                set index to index + 1
+            end
+        else if raw.children is not nothing then
+            set errors to push(errors, "children at {to_text(path)} must be a list")
+        end
+        give back {errors: errors, remaining: budget}
+    end
+
+    to collect_errors(raw, path, errors)
+        set result to collect_errors_budget(raw, path, errors, nothing, 0, nothing, nothing, 0, MAX_NODES)
+        give back result.errors
+    end
+
+    to tree_errors(tree)
+        give back collect_errors(tree, [], [])
+    end
+
+    to is_valid_tree(tree)
+        give back length(tree_errors(tree)) is 0
+    end
+
+    // ---------------------------------------------------------------------
+    // Target command streams
+    // ---------------------------------------------------------------------
+
+    to clip_rect(rect, viewport_w, viewport_h, x0, y0, x1, y1)
+        set rect to clean_rect(rect)
+        set viewport_w to sanitize_dim(viewport_w, MAX_DIM)
+        set viewport_h to sanitize_dim(viewport_h, MAX_DIM)
+        set x0 to rect.x
+        set y0 to rect.y
+        if x0 < 0 then
+            set x0 to 0
+        end
+        if y0 < 0 then
+            set y0 to 0
+        end
+        if x0 > viewport_w then
+            set x0 to viewport_w
+        end
+        if y0 > viewport_h then
+            set y0 to viewport_h
+        end
+        set x1 to rect.x + rect.w
+        set y1 to rect.y + rect.h
+        if x1 > viewport_w then
+            set x1 to viewport_w
+        end
+        if y1 > viewport_h then
+            set y1 to viewport_h
+        end
+        if x1 < x0 then
+            set x1 to x0
+        end
+        if y1 < y0 then
+            set y1 to y0
+        end
+        give back {x: x0, y: y0, w: x1 - x0, h: y1 - y0}
+    end
+
+    to style_color(style, field)
+        if not is_record(style) then
+            give back 0
+        end
+        if field is "bg" then
+            give back clamp_color(style.bg)
+        else if field is "fg" then
+            give back clamp_color(style.fg)
+        end
+        give back 0
+    end
+
+    to text_cells(value, max_cells, out, used, stop, cp, cell_width)
+        set out to []
+        if not is_text(value) then
+            give back out
+        end
+        set max_cells to sanitize_dim(max_cells, MAX_DIM)
+        if max_cells <= 0 then
+            give back out
+        end
+        set used to 0
+        set stop to no
+        for each chunk in text.graphemes(value)
+            if stop is no and used < max_cells then
+                set cp to first_codepoint(chunk)
+                if chunk_has_control(chunk) then
+                    set out to push(out, " ")
+                    set used to used + 1
+                else if is_zero_width_codepoint(cp) then
+                    if length(out) > 0 and length(chunk) > 0 then
+                        set cell_width to length(out) - 1
+                        if out[cell_width] is "" and cell_width > 0 then
+                            set cell_width to cell_width - 1
+                        end
+                        if out[cell_width] is not "" then
+                            set out to list_replace_at(out, cell_width, out[cell_width] + chunk)
+                        end
+                    end
+                else
+                    set cell_width to grapheme_display_width(chunk)
+                    if used + cell_width <= max_cells then
+                        if cell_width is 2 then
+                            set out to push(out, chunk)
+                            set out to push(out, "")
+                        else
+                            set out to push(out, chunk)
+                        end
+                        set used to used + cell_width
+                    else
+                        set stop to yes
+                    end
+                end
+            end
+        end
+        give back out
+    end
+
+    to cells_text(cells)
+        if not is_list(cells) then
+            give back ""
+        end
+        give back text.join(cells, by "")
+    end
+
+    to clipped_text(content, max_width, width, cells)
+        if not is_text(content) then
+            give back ""
+        end
+        set width to sanitize_dim(max_width, MAX_DIM)
+        if width <= 0 then
+            give back ""
+        end
+        set cells to text_cells(content, width)
+        give back cells_text(cells)
+    end
+
+    to command_record(target, op_name, path, key_value, x, y, w, h, text_value, color, node, safe_path, safe_node)
+        set safe_path to []
+        if valid_patch_path(path) then
+            set safe_path to path
+        end
+        set safe_node to nothing
+        if is_record(node) then
+            set safe_node to normalize_node(node)
+        end
+        give back {
+            target: sanitize_text_len(target, MAX_KEY_LENGTH),
+            op: sanitize_text_len(op_name, MAX_KEY_LENGTH),
+            path: safe_path,
+            key: clean_key(key_value),
+            x: sanitize_coord(x),
+            y: sanitize_coord(y),
+            w: sanitize_dim(w, MAX_DIM),
+            h: sanitize_dim(h, MAX_DIM),
+            text: sanitize_text_len(text_value, MAX_TEXT_LENGTH),
+            color: clamp_color(color),
+            node: safe_node
+        }
+    end
+
+    to collect_render_commands_inner(target, node, path, viewport_w, viewport_h, commands, depth, budget, clipped, has_box, wasm_cmd, fb_cmd, draw_text_value, color_value, text_cmd, child_index, child_path, child_result)
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        else
+            set depth to math.floor(depth)
+        end
+        if depth < 0 then
+            set depth to 0
+        end
+        if budget is nothing then
+            set budget to MAX_NODES
+        end
+        if not is_finite_number(budget) then
+            set budget to MAX_NODES
+        else
+            set budget to math.floor(budget)
+        end
+        if budget > MAX_NODES then
+            set budget to MAX_NODES
+        end
+        if budget <= 0 or not is_record(node) or node_hidden(node) or depth > MAX_DEPTH then
+            give back {commands: commands, remaining: budget}
+        end
+        set budget to budget - 1
+        set clipped to clip_rect(node.rect, viewport_w, viewport_h)
+        set has_box to clipped.w > 0 and clipped.h > 0
+
+        if target is "wasm" then
+            set wasm_cmd to command_record("wasm", "create", path, node.key, clipped.x, clipped.y, clipped.w, clipped.h, clipped_text(node.text, clipped.w), style_color(node.style, "bg"), node)
+            set commands to push(commands, wasm_cmd)
+        end
+
+        if node.kind is "element" and has_box then
+            if target is "rbos-fb" then
+                set fb_cmd to command_record("rbos-fb", "fill_rect", path, node.key, clipped.x, clipped.y, clipped.w, clipped.h, "", style_color(node.style, "bg"), nothing)
+                set commands to push(commands, fb_cmd)
+            end
+        end
+
+        if has_box and (node.kind is "text" or node.tag is "text") then
+            set draw_text_value to clipped_text(node.text, clipped.w)
+            if length(draw_text_value) > 0 then
+                set color_value to style_color(node.style, "fg")
+                set text_cmd to command_record(target, "draw_text", path, node.key, clipped.x, clipped.y, clipped.w, 1, draw_text_value, color_value, nothing)
+                set commands to push(commands, text_cmd)
+            end
+        end
+
+        if node.kind is "element" and is_list(node.children) then
+            set child_index to 0
+            for each child in take(node.children, MAX_CHILDREN)
+                if budget > 0 then
+                    set child_path to path_extend(path, child_index)
+                    set child_result to collect_render_commands_inner(target, child, child_path, viewport_w, viewport_h, commands, depth + 1, budget)
+                    set commands to child_result.commands
+                    set budget to child_result.remaining
+                end
+                set child_index to child_index + 1
+            end
+        end
+        give back {commands: commands, remaining: budget}
+    end
+
+    to collect_render_commands_budget(target, node, path, viewport_w, viewport_h, commands, depth)
+        if target is not "tui" and target is not "rbos-fb" and target is not "wasm" then
+            give back []
+        end
+        if not is_list(commands) then
+            give back []
+        end
+        set result to collect_render_commands_inner(target, node, path, viewport_w, viewport_h, commands, depth, MAX_NODES)
+        give back result.commands
+    end
+
+    to collect_render_commands(target, node, path, viewport_w, viewport_h, commands, safe_path, safe_commands, safe_node)
+        if target is not "tui" and target is not "rbos-fb" and target is not "wasm" then
+            give back []
+        end
+        set viewport_w to sanitize_dim(viewport_w, MAX_DIM)
+        set viewport_h to sanitize_dim(viewport_h, MAX_DIM)
+        if valid_patch_path(path) then
+            set safe_path to path
+        else
+            set safe_path to []
+        end
+        if is_list(commands) then
+            set safe_commands to commands
+        else
+            set safe_commands to []
+        end
+        set safe_node to normalize_tree(node)
+        give back collect_render_commands_budget(target, safe_node, safe_path, viewport_w, viewport_h, safe_commands, 0)
+    end
+
+    to commands_for(target, tree, width, height, viewport_w, viewport_h, laid_out, clear_cmd, commands)
+        if target is not "tui" and target is not "rbos-fb" and target is not "wasm" then
+            give back []
+        end
+        set viewport_w to sanitize_dim(width, MAX_DIM)
+        set viewport_h to sanitize_dim(height, MAX_DIM)
+        set laid_out to layout(tree, viewport_w, viewport_h)
+        set clear_cmd to command_record(target, "clear", [], nothing, 0, 0, viewport_w, viewport_h, "", 0, nothing)
+        set commands to [clear_cmd]
+        give back collect_render_commands_budget(target, laid_out, [], viewport_w, viewport_h, commands, 0)
+    end
+
+    to safe_command_index(value)
+        if is_index_value(value) then
+            give back value
+        end
+        give back -1
+    end
+
+    to to_command_stream(patches, target, out, sequence, path, field, node_value, safe_target, emitted)
+        set out to []
+        if not is_list(patches) then
+            give back out
+        end
+        set emitted to 0
+        set safe_target to "unknown"
+        if target is "wasm" or target is "tui" or target is "rbos-fb" then
+            set safe_target to target
+        end
+        set sequence to 0
+        for each patch in patches
+            if emitted < MAX_PATCHES and is_record(patch) then
+                if is_text(patch.op) then
+                    set path to []
+                    if valid_patch_path(patch.path) then
+                        set path to patch.path
+                    end
+                    set field to ""
+                    if is_text(patch.field) then
+                        set field to sanitize_text_len(patch.field, MAX_KEY_LENGTH)
+                    end
+                    set node_value to nothing
+                    if is_record(patch.node) then
+                        set node_value to normalize_node(patch.node)
+                    end
+                    set out to push(out, {
+                        target: safe_target,
+                        seq: sequence,
+                        op: sanitize_text_len(patch.op, MAX_KEY_LENGTH),
+                        path: path,
+                        key: clean_key(patch.key),
+                        index: safe_command_index(patch.index),
+                        from_index: safe_command_index(patch.from_index),
+                        to_index: safe_command_index(patch.to_index),
+                        node: node_value,
+                        field: field,
+                        value: sanitize_patch_value(field, patch.value)
+                    })
+                    set sequence to sequence + 1
+                    set emitted to emitted + 1
+                end
+            end
+        end
+        give back out
+    end
+
+    to wasm_stream(patches)
+        give back to_command_stream(patches, "wasm")
+    end
+
+    to tui_patch_stream(patches)
+        give back to_command_stream(patches, "tui")
+    end
+
+    to fb_patch_stream(patches)
+        give back to_command_stream(patches, "rbos-fb")
+    end
+
+    // ---------------------------------------------------------------------
+    // TUI text frame rendering
+    // ---------------------------------------------------------------------
+
+    to spaces(count, limit, out)
+        set limit to sanitize_dim(count, MAX_DIM)
+        set out to ""
+        for each i from 1 to limit
+            set out to out + " "
+        end
+        give back out
+    end
+
+    to overlay_text(line, x, content, max_width, width, start, available, limit, line_cells, segment_cells, segment_width, next_pos, out)
+        set line_cells to text_cells(line, MAX_DIM)
+        set width to length(line_cells)
+        if width <= 0 then
+            give back line
+        end
+        set start to 0
+        if is_finite_number(x) then
+            set start to math.floor(x)
+        end
+        if start < 0 then
+            set start to 0
+        end
+        if start >= width then
+            give back line
+        end
+        set available to width - start
+        set limit to 0
+        if is_finite_number(max_width) then
+            set limit to math.floor(max_width)
+        end
+        if limit > available then
+            set limit to available
+        end
+        if limit <= 0 then
+            give back line
+        end
+        set segment_cells to text_cells(content, limit)
+        set segment_width to length(segment_cells)
+        if segment_width <= 0 then
+            give back line
+        end
+        set next_pos to start + segment_width
+        // Single-pass rebuild avoids quadratic list_replace_at copies on wide
+        // frames while clearing half-overwritten wide glyphs on both edges.
+        set out to []
+        for each i from 0 to width - 1
+            if i is start - 1 and line_cells[i] is not "" and grapheme_width(line_cells[i]) is 2 then
+                set out to push(out, " ")
+            else if i >= start and i < next_pos then
+                if i - start < segment_width then
+                    set out to push(out, segment_cells[i - start])
+                else
+                    set out to push(out, " ")
+                end
+            else if i is next_pos and line_cells[i] is "" then
+                set out to push(out, " ")
+            else
+                set out to push(out, line_cells[i])
+            end
+        end
+        give back cells_text(out)
+    end
+
+    to paint_tui_node_inner(node, rows, viewport_w, viewport_h, depth, budget, clipped, y, row, segment, updated, child_result)
+        if depth is nothing then
+            set depth to 0
+        end
+        if not is_finite_number(depth) then
+            set depth to 0
+        else
+            set depth to math.floor(depth)
+        end
+        if depth < 0 then
+            set depth to 0
+        end
+        if budget is nothing then
+            set budget to MAX_NODES
+        end
+        if not is_finite_number(budget) then
+            set budget to MAX_NODES
+        else
+            set budget to math.floor(budget)
+        end
+        if budget > MAX_NODES then
+            set budget to MAX_NODES
+        end
+        if budget <= 0 or not is_record(node) or node_hidden(node) or depth > MAX_DEPTH then
+            give back {rows: rows, remaining: budget}
+        end
+        set budget to budget - 1
+        set clipped to clip_rect(node.rect, viewport_w, viewport_h)
+        if clipped.w > 0 and clipped.h > 0 and (node.kind is "text" or node.tag is "text") then
+            set y to clipped.y
+            if y >= 0 and y < length(rows) then
+                set row to rows[y]
+                set segment to clipped_text(node.text, clipped.w)
+                if length(segment) > 0 then
+                    set updated to overlay_text(row, clipped.x, segment, clipped.w)
+                    set rows to list_replace_at(rows, y, updated)
+                end
+            end
+        end
+        if node.kind is "element" and is_list(node.children) then
+            for each child in take(node.children, MAX_CHILDREN)
+                if budget > 0 then
+                    set child_result to paint_tui_node_inner(child, rows, viewport_w, viewport_h, depth + 1, budget)
+                    set rows to child_result.rows
+                    set budget to child_result.remaining
+                end
+            end
+        end
+        give back {rows: rows, remaining: budget}
+    end
+
+    to paint_tui_node_budget(node, rows, viewport_w, viewport_h, depth)
+        if not is_list(rows) then
+            give back rows
+        end
+        set result to paint_tui_node_inner(node, rows, viewport_w, viewport_h, depth, MAX_NODES)
+        give back result.rows
+    end
+
+    to paint_tui_node(node, rows, viewport_w, viewport_h)
+        if not is_list(rows) then
+            give back rows
+        end
+        give back paint_tui_node_budget(node, rows, viewport_w, viewport_h, 0)
+    end
+
+    to render_tui(tree, width, height, viewport_w, viewport_h, laid_out, rows)
+        set viewport_w to sanitize_dim(width, MAX_DIM)
+        set viewport_h to sanitize_dim(height, MAX_DIM)
+        if viewport_w is 0 or viewport_h is 0 then
+            give back ""
+        end
+        set laid_out to layout(tree, viewport_w, viewport_h)
+        set rows to []
+        repeat viewport_h times
+            set rows to push(rows, spaces(viewport_w))
+        end
+        set rows to paint_tui_node(laid_out, rows, viewport_w, viewport_h)
+        give back text.join(rows, by "\n")
+    end
+
+    // ---------------------------------------------------------------------
+    // Integration convenience: mount + patch stream + target render
+    // ---------------------------------------------------------------------
+
+    to mount(old_tree, new_tree, patches)
+        set patches to diff(old_tree, new_tree)
+        give back {
+            tree: apply_patches(old_tree, patches),
+            patches: patches,
+            tui: to_command_stream(patches, "tui"),
+            fb: to_command_stream(patches, "rbos-fb"),
+            wasm: to_command_stream(patches, "wasm")
+        }
+    end
+
+    export all
+end
