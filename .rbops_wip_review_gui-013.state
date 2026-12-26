@@ -1,0 +1,61 @@
+ROUND=1
+timestamp=2026-12-24T13:15:52.372Z level=INFO run=8378399c message=event event.id=evt_2a83198b3001p7Pfj80YjD9Fhd event.created=1798118152371 event.type=provider.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={}
+timestamp=2026-12-24T13:15:52.385Z level=INFO run=8378399c message=event event.id=evt_2a83198c1001OJL9VJyYkTCew0 event.created=1798118152385 event.type=model.updated event.location.directory=/home/runner/work/ops/ops/target-repo event.location.workspaceID=undefined event.data={} http.span=1494 role=server
+timestamp=2026-12-24T13:15:52.398Z level=INFO run=8378399c message="watcher started" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file backend=node ignores=0 http.span=1507 role=server
+[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGlob "**/*gui_tui_backend*" [90m2 matches[0m
+[0m✱ [0mGrep "gui-013|gui_tui_backend" [90m16 matches[0m
+[0m✱ [0mGlob "**/src/**" [90m4 matches[0m
+[0m✱ [0mGlob "**/tests/**" [90m4 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_tui_backend/src/gui_tui_backend.rbl [90m[limit=2000][0m
+[0m→ [0mRead components/gui_tui_backend/tests/gui_tui_backend_test.rbl [90m[limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+## Findings
+
+- **[BLOCKER] Terminal control-character escape injection** — `sanitize_line` only removes ESC, NUL, BEL, BS, DEL and replaces CR/LF/TAB; all other C0 controls and C1 controls (notably U+009B CSI, U+009D OSC) pass through (`src/gui_tui_backend.rbl:379-389`). `sanitize_glyph` accepts the first such grapheme unchecked (`src/gui_tui_backend.rbl:392-399`), and `render_patch` concatenates `rp_cell.ch` directly into terminal output (`src/gui_tui_backend.rbl:1099`). A cell sequence containing U+009B, `"2"`, `"J"` can emit a real CSI clear-screen sequence. Fix: allowlist printable graphemes or reject all Unicode control/format categories after ANSI processing; apply the same rule to WASM/rbos `print` text (`src/gui_tui_backend.rbl:1470-1490`).
+
+- **[BLOCKER] Grapheme count is used as terminal display width** — `text_width` returns grapheme count (`src/gui_tui_backend.rbl:412-414`), and `draw_text`, slicing, truncation, box titles and panels all allocate exactly one cell per grapheme (`src/gui_tui_backend.rbl:416-443`, `:845-881`, `:1224-1241`, `:1402-1412`). CJK/fullwidth/emoji glyphs occupy two terminal columns, combining/variation/ZWJ clusters do not fit this model, so output overflows, wraps, and corrupts cursor-addressed patches. Tests hard-code the flawed model for `中`/`é` (`tests/gui_tui_backend_test.rbl:77-82`, `:207-232`, `:288-307`, `:581-583`). Fix: implement width-aware cells with continuation cells and wcwidth/emoji rules, and update those tests.
+
+- **[MAJOR] ANSI stripper is incomplete and can swallow visible text** — CSI final-byte allowlist omits common finals such as `h`, `l`, `r`, `n`, `t`, and non-CSI sequences/OSC/DCS/8-bit CSI are not parsed (`src/gui_tui_backend.rbl:329-340`, `:342-373`). State 1 drops the byte after ESC even when it is not `[` (`src/gui_tui_backend.rbl:358-363`). Example: `\x1b[?25lhello` is consumed/corrupted because `l`, `h`, `e`, `o` are not recognized finals. Tests only cover SGR/CUP/2J (`tests/gui_tui_backend_test.rbl:134-139`). Fix: parse full ECMA-48 CSI/OSC/DCS/ST/Fe sequences or strip against the full structural grammar, with regression tests.
+
+- **[MAJOR] Unbounded-input quadratic/doS paths and unused glyph cap** — `strip_ansi` builds output by repeated string concatenation per grapheme (`src/gui_tui_backend.rbl:342-372`), and `sanitize_line`/text APIs accept arbitrarily large strings without length caps (`src/gui_tui_backend.rbl:379-389`, `:412-414`, `:845-856`). `draw_panel` sanitizes every element of an unbounded `content` list before truncating rows to `dp_avail_h` (`src/gui_tui_backend.rbl:1362-1367`, `:1396-1399`). `max_glyph_value` is exported but never enforced, so `sanitize_glyph` can return an arbitrarily large first grapheme cluster such as a combining-mark bomb (`src/gui_tui_backend.rbl:90-92`, `:392-399`). `normalize_lower` makes 26 full copies of an untrusted color string (`src/gui_tui_backend.rbl:146-174`). `render_target` also concatenates run text in a loop (`src/gui_tui_backend.rbl:1469-1489`). Fix: cap text/list/glyph inputs at entry, use O(n) list/string builders, enforce `max_glyph_value`, and add adversarial large-input tests (`tests/gui_tui_backend_test.rbl:576-591` currently only stresses bounded buffer sizes).
+
+- **[MAJOR] `render_target` never clears stale framebuffer/WASM pixels on shape shrink** — `render_target` computes `rtg_stats.full` but ignores it; it emits only diff runs clipped to the new buffer (`src/gui_tui_backend.rbl:1435-1497`, especially `:1437-1441`). Unlike `render_patch`, which emits `\x1b[2J` when `full` is true (`src/gui_tui_backend.rbl:1082-1084`), rbos-fb/WASM receives no clear command, so content from a larger previous frame remains visible outside the new bounds. Add an explicit clear/full-frame command when dimensions change and test shrinking in `tests/gui_tui_backend_test.rbl:463-553` (missing).
+
+- **[MAJOR] Panel text erases panel fill background** — `draw_panel` derives `dp_tbg` only from `text_bg` with no fallback to `fill_bg`/`bg` (`src/gui_tui_backend.rbl:1385`, `:1389`), and `draw_text` unconditionally overwrites the cell background with `dt_st.bg` (`src/gui_tui_backend.rbl:874`). A panel using `fill_bg` without `text_bg` gets transparent/default-background holes behind every text cell. Tests check fill-cell and text-fg style but not text-cell background (`tests/gui_tui_backend_test.rbl:290-300`). Fix fallback/merge background semantics and add assertions.
+
+- **[MAJOR] Tests are not adversarial enough and encode broken width behavior** — Security tests omit C1/OSC/malformed CSI, non-printable controls, huge strings/lists, long grapheme clusters, shape-shrink framebuffer clearing, and `max_glyph_value` enforcement (`tests/gui_tui_backend_test.rbl:71-73`, `:90-93`, `:134-139`, `:463-553`, `:576-591`; `max_glyph_value` only asserted as a constant at `:6`). Width tests assert one cell per wide glyph (`tests/gui_tui_backend_test.rbl:77-82`, `:210-213`, `:290-291`, `:581-583`), masking the core TUI corruption bug. Update tests alongside the fixes above.
+
+No file-path/path-traversal or crypto surfaces exist in this target.
+
+NEEDS_MORE_SLICES: Harden the TUI backend with control/C1-safe glyph filtering, complete ECMA-48 stripping, width-aware wide/combining cell model, bounded O(n) text processing, and correct framebuffer clear-on-resize commands with adversarial tests.
+timestamp=2026-12-24T13:17:20.662Z level=INFO run=8378399c message="Sent HTTP response" http.span=89615 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T13:17:20.673Z level=INFO run=8378399c message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T13:17:20.673Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=89782 role=server
+timestamp=2026-12-24T13:17:20.678Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T13:17:20.678Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T13:17:20.678Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T13:17:20.678Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T13:17:20.681Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:17:20.682Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:17:20.682Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:17:20.682Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:17:20.682Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:17:20.683Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:17:20.683Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:17:20.683Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:17:20.683Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T13:17:20.683Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:17:20.684Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/etc type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/ type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home/runner type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.696Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=89805 role=server
+timestamp=2026-12-24T13:17:20.698Z level=INFO run=8378399c message="watcher stopped" path=/home/runner/.opencode type=directory http.span=89807 role=server

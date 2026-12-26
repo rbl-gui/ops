@@ -1,0 +1,2077 @@
+import text
+
+module gui_tui_backend
+  export max_dimension_value
+  export max_cells_value
+  export max_coord_value
+  export max_glyph_value
+  export max_text_value
+  export max_padding_value
+  export is_finite_number
+  export clamp_whole
+  export sanitize_flag
+  export sanitize_color
+  export is_color
+  export color_or
+  export sanitize_rect
+  export make_rect
+  export rect_is_empty
+  export rect_contains
+  export safe_text
+  export sanitize_line
+  export sanitize_glyph
+  export spaces
+  export text_width
+  export truncate_text
+  export slice_graphemes
+  export blank_cell
+  export make_cell
+  export make_cell_styled
+  export sanitize_cell
+  export cell_equal
+  export sgr_for
+  export sgr_reset
+  export cursor_to
+  export strip_ansi
+  export ansi_visible_width
+  export empty_buffer
+  export new_buffer
+  export new_buffer_filled
+  export sanitize_buffer
+  export buffer_is_empty
+  export cell_at
+  export set_cell
+  export fill_rect
+  export fill_rect_with
+  export draw_text
+  export clear_buffer
+  export clear_buffer_with
+  export resize_buffer
+  export render_rows
+  export render_tui
+  export diff_cells
+  export diff_runs
+  export diff_stats
+  export render_patch
+  export render_ansi
+  export render_full_ansi
+  export new_terminal
+  export present
+  export terminal_present
+  export sanitize_box_style
+  export box_chars
+  export draw_box
+  export draw_box_with
+  export draw_panel
+  export normalize_align
+  export sanitize_layout
+  export render_target
+  export render_rbos_fb
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+  export wasm_command_stream
+
+  // ---------------------------------------------------------------------------
+  // Constants and numeric / geometry sanitization
+  // ---------------------------------------------------------------------------
+
+  to max_dimension_value()
+    give 4096
+  end
+
+  to max_cells_value()
+    give 250000
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_glyph_value()
+    give 16
+  end
+
+  to max_text_value()
+    give 4096
+  end
+
+  to max_padding_value()
+    give 64
+  end
+
+  to is_finite_number(ifn_v)
+    if not (is_number(ifn_v)) then
+      give no
+    end
+    if ifn_v != ifn_v then
+      give no
+    end
+    if ifn_v < 0 - 1e308 then
+      give no
+    end
+    if ifn_v > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to clamp_whole(cw_v, cw_fallback, cw_least, cw_most)
+    if not (is_finite_number(cw_v)) then
+      give cw_fallback
+    end
+    if cw_v < cw_least then
+      give cw_least
+    end
+    if cw_v > cw_most then
+      give cw_most
+    end
+    give floor(cw_v)
+  end
+
+  to sanitize_flag(sf_v)
+    if sf_v == yes then
+      give yes
+    end
+    give no
+  end
+
+  to clamp_coord(cc_v, cc_fallback)
+    give clamp_whole(cc_v, cc_fallback, 0 - max_coord_value(), max_coord_value())
+  end
+
+  to sanitize_dimension(sd_v)
+    give clamp_whole(sd_v, 0, 0, max_dimension_value())
+  end
+
+  // ---------------------------------------------------------------------------
+  // Color normalization (#rgb / #rrggbb, named ANSI palette handled separately)
+  // ---------------------------------------------------------------------------
+
+  to cap_text(ct_v)
+    if not (is_text(ct_v)) then
+      give ""
+    end
+    let ct_s = ct_v
+    let ct_max = max_text_value()
+    // Hard codepoint cap before any grapheme/regex work on hostile input. A
+    // single grapheme cluster (combining-mark bomb) can otherwise hold an
+    // unbounded number of codepoints while passing the grapheme cap below.
+    if length of ct_s > ct_max then
+      set ct_s to text.slice(ct_s, 0, ct_max)
+    end
+    if text.grapheme_count(ct_s) > ct_max then
+      let ct_gs = text.graphemes(ct_s)
+      let ct_out = []
+      let ct_i = 0
+      while ct_i < ct_max and ct_i < length of ct_gs
+        set ct_out to push(ct_out, ct_gs[ct_i])
+        set ct_i to ct_i + 1
+      end
+      give join(ct_out, "")
+    end
+    give ct_s
+  end
+
+  to normalize_lower(nl_value)
+    if not (is_text(nl_value)) then
+      give ""
+    end
+    let nl_s = cap_text(nl_value)
+    if nl_s == "" then
+      give ""
+    end
+    // Only lowercase when ASCII letters are present; avoids needless copy.
+    if regex_is_match(nl_s, "[A-Z]") then
+      give lowercase(nl_s)
+    end
+    give nl_s
+  end
+
+  to hex_chars()
+    give text.graphemes("0123456789abcdef")
+  end
+
+  to is_hex_body(ihb_s)
+    if text.grapheme_count(ihb_s) == 0 then
+      give no
+    end
+    let ihb_rest = ihb_s
+    let ihb_allowed = text.graphemes("0123456789abcdef")
+    let ihb_i = 0
+    while ihb_i < length of ihb_allowed
+      set ihb_rest to text.replace(ihb_rest, ihb_allowed[ihb_i], "")
+      set ihb_i to ihb_i + 1
+    end
+    give text.grapheme_count(ihb_rest) == 0
+  end
+
+  to sanitize_color(sc_v)
+    if sc_v is nothing then
+      give ""
+    end
+    if not (is_text(sc_v)) then
+      give ""
+    end
+    let sc_low = normalize_lower(text.trim(cap_text(sc_v)))
+    if sc_low == "" or sc_low == "transparent" or sc_low == "none" then
+      give ""
+    end
+    let sc_gs = text.graphemes(sc_low)
+    let sc_n = length of sc_gs
+    if sc_n == 4 then
+      if sc_gs[0] != "#" then
+        give ""
+      end
+      let sc_body = sc_gs[1] + sc_gs[2] + sc_gs[3]
+      if not (is_hex_body(sc_body)) then
+        give ""
+      end
+      give "#" + sc_gs[1] + sc_gs[1] + sc_gs[2] + sc_gs[2] + sc_gs[3] + sc_gs[3]
+    end
+    if sc_n == 7 then
+      if sc_gs[0] != "#" then
+        give ""
+      end
+      let sc_body7 = sc_gs[1] + sc_gs[2] + sc_gs[3] + sc_gs[4] + sc_gs[5] + sc_gs[6]
+      if not (is_hex_body(sc_body7)) then
+        give ""
+      end
+      give sc_low
+    end
+    give ""
+  end
+
+  to is_color(ic_v)
+    give sanitize_color(ic_v) != ""
+  end
+
+  to color_or(co_v, co_fallback)
+    let co_c = sanitize_color(co_v)
+    if co_c == "" then
+      give sanitize_color(co_fallback)
+    end
+    give co_c
+  end
+
+  // ---------------------------------------------------------------------------
+  // Rectangle helpers (half-open, clipped coordinates)
+  // ---------------------------------------------------------------------------
+
+  to sanitize_rect(sr_v)
+    let sr_rx = 0
+    let sr_ry = 0
+    let sr_rw = 0
+    let sr_rh = 0
+    if is_list(sr_v) then
+      let sr_n = length of sr_v
+      if sr_n >= 2 then
+        set sr_rx to sr_v[0]
+        set sr_ry to sr_v[1]
+      end
+      if sr_n >= 4 then
+        set sr_rw to sr_v[2]
+        set sr_rh to sr_v[3]
+      end
+    else
+      if is_record(sr_v) then
+        set sr_rx to sr_v.x
+        set sr_ry to sr_v.y
+        set sr_rw to sr_v.width
+        set sr_rh to sr_v.height
+      end
+    end
+    give {x: clamp_coord(sr_rx, 0), y: clamp_coord(sr_ry, 0), width: clamp_whole(sr_rw, 0, 0, max_coord_value()), height: clamp_whole(sr_rh, 0, 0, max_coord_value())}
+  end
+
+  to make_rect(mr_x, mr_y, mr_w, mr_h)
+    give sanitize_rect({x: mr_x, y: mr_y, width: mr_w, height: mr_h})
+  end
+
+  to rect_is_empty(rie_rect)
+    let rie_r = sanitize_rect(rie_rect)
+    if rie_r.width <= 0 or rie_r.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  to rect_contains(rc_rect, rc_x, rc_y)
+    if not (is_finite_number(rc_x)) or not (is_finite_number(rc_y)) then
+      give no
+    end
+    let rc_r = sanitize_rect(rc_rect)
+    if rc_r.width <= 0 or rc_r.height <= 0 then
+      give no
+    end
+    if rc_x < rc_r.x or rc_y < rc_r.y then
+      give no
+    end
+    if rc_x >= rc_r.x + rc_r.width or rc_y >= rc_r.y + rc_r.height then
+      give no
+    end
+    give yes
+  end
+
+  // ---------------------------------------------------------------------------
+  // UTF-8 / grapheme safe text helpers (never byte slicing)
+  // ---------------------------------------------------------------------------
+
+  to safe_text(st_v)
+    if st_v is nothing then
+      give ""
+    end
+    if is_text(st_v) then
+      give cap_text(st_v)
+    end
+    if is_number(st_v) then
+      give cap_text(to_text(st_v))
+    end
+    if is_list(st_v) then
+      let st_n = length of st_v
+      if st_n > max_text_value() then
+        set st_n to max_text_value()
+      end
+      let st_head = []
+      let st_i = 0
+      let st_budget = max_text_value()
+      while st_i < st_n and st_budget > 0
+        let st_item = st_v[st_i]
+        if is_text(st_item) then
+          let st_cap = cap_text(st_item)
+          set st_head to push(st_head, st_cap)
+          set st_budget to st_budget - text.grapheme_count(st_cap) - 4
+        else
+          set st_head to push(st_head, st_item)
+          set st_budget to st_budget - 8
+        end
+        set st_i to st_i + 1
+      end
+      give cap_text(to_text(st_head))
+    end
+    if is_record(st_v) then
+      give cap_text(to_text(st_v))
+    end
+    let st_kind = type_of(st_v)
+    if st_kind == "yes/no" then
+      give cap_text(to_text(st_v))
+    end
+    give ""
+  end
+
+  to is_csi_param(icp_ch)
+    give text.contains("0123456789:;<=>?", icp_ch)
+  end
+
+  to is_csi_intermediate(ici_ch)
+    give regex_is_match(ici_ch, "^[ -/]$")
+  end
+
+  to is_csi_final(icf_ch)
+    give regex_is_match(icf_ch, "^[@-~]$")
+  end
+
+  to is_esc_intermediate(iei_ch)
+    give regex_is_match(iei_ch, "^[ -/]$")
+  end
+
+  to is_esc_final(ief_ch)
+    give regex_is_match(ief_ch, "^[0-~]$")
+  end
+
+  to is_c1_control(icc_ch)
+    give regex_is_match(icc_ch, "^[\u0080-\u009f]$")
+  end
+
+  to is_unsafe_control(iuc_ch)
+    // C0 controls except TAB/LF/CR (preserved for sanitize_line), plus DEL and C1
+    give regex_is_match(iuc_ch, "^[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]$")
+  end
+
+  to strip_ansi(sa_v)
+    let sa_s = safe_text(sa_v)
+    let sa_gs = text.graphemes(sa_s)
+    let sa_n = length of sa_gs
+    let sa_out = []
+    let sa_state = 0
+    let sa_i = 0
+    let sa_limit = max_text_value()
+    while sa_i < sa_n and length of sa_out < sa_limit
+      let sa_g = sa_gs[sa_i]
+      if sa_state == 0 then
+        if sa_g == "\u001b" then
+          set sa_state to 1
+        else
+          if sa_g == "\u009b" then
+            set sa_state to 2
+          else
+            if sa_g == "\u009d" or sa_g == "\u0090" or sa_g == "\u0098" or sa_g == "\u009e" or sa_g == "\u009f" then
+              set sa_state to 3
+            else
+              if is_unsafe_control(sa_g) == no then
+                set sa_out to push(sa_out, sa_g)
+              end
+            end
+          end
+        end
+      else
+        if sa_state == 1 then
+          if sa_g == "[" or sa_g == "\u009b" then
+            set sa_state to 2
+          else
+            if sa_g == "]" or sa_g == "P" or sa_g == "X" or sa_g == "^" or sa_g == "_" or sa_g == "\u009d" or sa_g == "\u0090" or sa_g == "\u0098" or sa_g == "\u009e" or sa_g == "\u009f" then
+              set sa_state to 3
+            else
+              if sa_g == "\u001b" then
+                set sa_state to 1
+              else
+                if is_c1_control(sa_g) == yes then
+                  set sa_state to 0
+                else
+                  if is_esc_intermediate(sa_g) == yes then
+                    set sa_state to 5
+                  else
+                    if is_esc_final(sa_g) == yes then
+                      set sa_state to 0
+                    else
+                      set sa_state to 0
+                      if is_unsafe_control(sa_g) == no then
+                        set sa_out to push(sa_out, sa_g)
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        else
+          if sa_state == 2 then
+            if is_csi_param(sa_g) == yes or is_csi_intermediate(sa_g) == yes then
+              set sa_state to 2
+            else
+              if is_csi_final(sa_g) == yes then
+                set sa_state to 0
+              else
+                if sa_g == "\u001b" then
+                  set sa_state to 1
+                else
+                  if sa_g == "\u009b" then
+                    set sa_state to 2
+                  else
+                    if sa_g == "\u009d" or sa_g == "\u0090" or sa_g == "\u0098" or sa_g == "\u009e" or sa_g == "\u009f" then
+                      // C1 string introducers abort a malformed CSI and start a control string
+                      set sa_state to 3
+                    else
+                      set sa_state to 0
+                      if is_unsafe_control(sa_g) == no then
+                        set sa_out to push(sa_out, sa_g)
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          else
+            if sa_state == 3 then
+              if sa_g == "\u0007" or sa_g == "\u009c" then
+                set sa_state to 0
+              else
+                if sa_g == "\u001b" then
+                  set sa_state to 4
+                else
+                  if sa_g == "\u0018" or sa_g == "\u001a" then
+                    // ECMA-48 CAN/SUB cancel an in-flight control string
+                    set sa_state to 0
+                  end
+                end
+              end
+            else
+              if sa_state == 4 then
+                if sa_g == "\\" or sa_g == "\u009c" then
+                  set sa_state to 0
+                else
+                  if sa_g == "\u0018" or sa_g == "\u001a" then
+                    // CAN/SUB cancel an in-flight control string after ESC too
+                    set sa_state to 0
+                  else
+                    if sa_g == "\u001b" then
+                      set sa_state to 4
+                    else
+                      set sa_state to 3
+                    end
+                  end
+                end
+              else
+                if sa_state == 5 then
+                  if is_esc_intermediate(sa_g) == yes then
+                    set sa_state to 5
+                  else
+                    if sa_g == "\u009b" then
+                      // C1 CSI aborts an in-flight ESC sequence and starts a new CSI
+                      set sa_state to 2
+                    else
+                      if sa_g == "\u009d" or sa_g == "\u0090" or sa_g == "\u0098" or sa_g == "\u009e" or sa_g == "\u009f" then
+                        set sa_state to 3
+                      else
+                        if is_esc_final(sa_g) == yes then
+                          set sa_state to 0
+                        else
+                          if sa_g == "\u001b" then
+                            set sa_state to 1
+                          else
+                            set sa_state to 0
+                            if is_unsafe_control(sa_g) == no then
+                              set sa_out to push(sa_out, sa_g)
+                            end
+                          end
+                        end
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      set sa_i to sa_i + 1
+    end
+    give join(sa_out, "")
+  end
+
+  to sanitize_line(sl_v)
+    let sl_s = strip_ansi(safe_text(sl_v))
+    set sl_s to text.replace(sl_s, "\r", " ")
+    set sl_s to text.replace(sl_s, "\n", " ")
+    set sl_s to text.replace(sl_s, "\t", " ")
+    set sl_s to regex_replace(sl_s, "[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u115f-\u1160\u17b4-\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb]", "")
+    give cap_text(sl_s)
+  end
+
+  to is_zero_width_glyph(izw_g)
+    if izw_g == "" then
+      give yes
+    end
+    give regex_is_match(izw_g, "^[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe00-\ufe0f\ufe20-\ufe2f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u115f-\u1160\u17b4-\u17b5\u180e\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufeff\uffa0\ufff0-\ufffb]+$")
+  end
+
+  to is_wide_glyph(iwg_g)
+    if regex_is_match(iwg_g, "^[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7ff\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6\u231a-\u231b\u23e9-\u23ec\u23f0\u23f3\u25fd-\u25fe\u2614-\u2615\u2648-\u2653\u267f\u2693\u26a1\u26aa-\u26ab\u26bd-\u26be\u26c4-\u26c5\u26ce\u26d4\u26ea\u26f2-\u26f3\u26f5\u26fa\u26fd\u2705\u270a-\u270b\u2728\u274c\u274e\u2753-\u2755\u2757\u2795-\u2797\u27b0\u27bf\u2b1b-\u2b1c\u2b50\u2b55]") then
+      give yes
+    end
+    if regex_is_match(iwg_g, "^[🀀-🫿]") then
+      give yes
+    end
+    if regex_is_match(iwg_g, "^[𠀀-𯿽]") then
+      give yes
+    end
+    give regex_is_match(iwg_g, "^[𰀀-𿿽]")
+  end
+
+  to glyph_width(gw_g)
+    if not (is_text(gw_g)) then
+      give 0
+    end
+    if gw_g == " " then
+      give 1
+    end
+    // Bound regex work on hostile grapheme clusters (e.g. combining-mark bombs).
+    let gw_probe = gw_g
+    if length of gw_probe > max_glyph_value() then
+      let gw_probe_s = text.slice(gw_probe, 0, max_glyph_value())
+      let gw_gs = text.graphemes(gw_probe_s)
+      if length of gw_gs == 0 then
+        give 0
+      end
+      set gw_probe to gw_gs[0]
+    end
+    if is_zero_width_glyph(gw_probe) == yes then
+      give 0
+    end
+    if is_wide_glyph(gw_probe) == yes then
+      give 2
+    end
+    give 1
+  end
+
+  to sanitize_glyph(sg_v)
+    if is_text(sg_v) then
+      if sg_v == " " then
+        give " "
+      end
+      if length of sg_v == 1 then
+        if text.contains("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.,:;!?-_+=*/()[]{}<>@#$%^&|~`'\"", sg_v) then
+          give sg_v
+        end
+      end
+    end
+    let sg_raw = sg_v
+    let sg_truncated = no
+    if is_text(sg_raw) then
+      if length of sg_raw > max_glyph_value() then
+        // Cap hostile combining-mark bombs before grapheme/regex work.
+        set sg_raw to text.slice(sg_raw, 0, max_glyph_value())
+        set sg_truncated to yes
+      end
+    end
+    let sg_s = sanitize_line(sg_raw)
+    let sg_gs = text.graphemes(sg_s)
+    if length of sg_gs == 0 then
+      give " "
+    end
+    let sg_g = sg_gs[0]
+    if sg_truncated == yes or length of sg_g > max_glyph_value() then
+      // Hostile oversized cluster: keep bounded base scalar.
+      set sg_g to text.slice(sg_g, 0, 1)
+    end
+    if length of sg_g > max_glyph_value() then
+      give " "
+    end
+    if glyph_width(sg_g) == 0 then
+      give " "
+    end
+    give sg_g
+  end
+
+  to spaces(sp_count)
+    let sp_n = clamp_whole(sp_count, 0, 0, max_dimension_value())
+    let sp_out = []
+    let sp_i = 0
+    while sp_i < sp_n
+      set sp_out to push(sp_out, " ")
+      set sp_i to sp_i + 1
+    end
+    give join(sp_out, "")
+  end
+
+  to text_width(tw_v)
+    let tw_gs = text.graphemes(sanitize_line(tw_v))
+    let tw_w = 0
+    let tw_i = 0
+    while tw_i < length of tw_gs
+      set tw_w to tw_w + glyph_width(tw_gs[tw_i])
+      set tw_i to tw_i + 1
+    end
+    give tw_w
+  end
+
+  to ansi_visible_width(avw_v)
+    give text_width(strip_ansi(avw_v))
+  end
+
+  to slice_graphemes(sg_src, sg_start, sg_count)
+    let sg_w = clamp_whole(sg_count, 0, 0, max_dimension_value())
+    if sg_w == 0 then
+      give ""
+    end
+    let sg_gs = text.graphemes(sanitize_line(sg_src))
+    let sg_n = length of sg_gs
+    let sg_from = clamp_whole(sg_start, 0, 0, max_dimension_value())
+    let sg_col = 0
+    let sg_used = 0
+    let sg_out = []
+    let sg_i = 0
+    let sg_stop = no
+    while sg_i < sg_n and sg_used < sg_w and sg_stop == no
+      let sg_g = sg_gs[sg_i]
+      let sg_gw = glyph_width(sg_g)
+      let sg_next = sg_col + sg_gw
+      if sg_gw > 0 and sg_next > sg_from then
+        if sg_col >= sg_from then
+          if sg_used + sg_gw <= sg_w then
+            set sg_out to push(sg_out, sg_g)
+            set sg_used to sg_used + sg_gw
+          else
+            set sg_stop to yes
+          end
+        end
+      end
+      set sg_col to sg_next
+      set sg_i to sg_i + 1
+    end
+    give join(sg_out, "")
+  end
+
+  to truncate_text(tt_v, tt_width)
+    let tt_w = clamp_whole(tt_width, 0, 0, max_dimension_value())
+    if tt_w == 0 then
+      give ""
+    end
+    give slice_graphemes(tt_v, 0, tt_w)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Cell model and SGR / ANSI helpers
+  // ---------------------------------------------------------------------------
+
+  to sanitize_cell_color(scc_v)
+    let scc_hex = sanitize_color(scc_v)
+    if scc_hex != "" then
+      give scc_hex
+    end
+    if not (is_text(scc_v)) then
+      give ""
+    end
+    let scc_n = normalize_lower(text.trim(cap_text(scc_v)))
+    let scc_probe = "," + scc_n + ","
+    let scc_rest = scc_probe
+    let scc_allowed = text.graphemes("abcdefghijklmnopqrstuvwxyz-,")
+    let scc_i = 0
+    while scc_i < length of scc_allowed
+      set scc_rest to text.replace(scc_rest, scc_allowed[scc_i], "")
+      set scc_i to scc_i + 1
+    end
+    if scc_n == "" or text.grapheme_count(scc_rest) > 0 then
+      give ""
+    end
+    if scc_n == "black" or scc_n == "red" or scc_n == "green" or scc_n == "yellow" or scc_n == "blue" or scc_n == "magenta" or scc_n == "cyan" or scc_n == "white" or scc_n == "bright-black" or scc_n == "gray" or scc_n == "grey" or scc_n == "bright-red" or scc_n == "bright-green" or scc_n == "bright-yellow" or scc_n == "bright-blue" or scc_n == "bright-magenta" or scc_n == "bright-cyan" or scc_n == "bright-white" then
+      give scc_n
+    end
+    give ""
+  end
+
+  to blank_cell()
+    give {ch: " ", fg: "", bg: "", bold: no, dim: no, underline: no, reverse: no}
+  end
+
+  to continuation_cell(cc_src)
+    give {ch: "", fg: cc_src.fg, bg: cc_src.bg, bold: cc_src.bold, dim: cc_src.dim, underline: cc_src.underline, reverse: cc_src.reverse}
+  end
+
+  to make_cell_styled(mcs_ch, mcs_fg, mcs_bg, mcs_bold, mcs_dim, mcs_underline, mcs_reverse)
+    give {ch: sanitize_glyph(mcs_ch), fg: sanitize_cell_color(mcs_fg), bg: sanitize_cell_color(mcs_bg), bold: sanitize_flag(mcs_bold), dim: sanitize_flag(mcs_dim), underline: sanitize_flag(mcs_underline), reverse: sanitize_flag(mcs_reverse)}
+  end
+
+  to make_cell(mc_ch, mc_fg, mc_bg)
+    give make_cell_styled(mc_ch, mc_fg, mc_bg, no, no, no, no)
+  end
+
+  to sanitize_cell(scell_v)
+    if is_record(scell_v) then
+      let sc_ch = " "
+      if is_text(scell_v.ch) and scell_v.ch == "" then
+        set sc_ch to ""
+      else
+        set sc_ch to sanitize_glyph(scell_v.ch)
+      end
+      let sc_fg = sanitize_cell_color(scell_v.fg)
+      let sc_bg = sanitize_cell_color(scell_v.bg)
+      give {ch: sc_ch, fg: sc_fg, bg: sc_bg, bold: sanitize_flag(scell_v.bold), dim: sanitize_flag(scell_v.dim), underline: sanitize_flag(scell_v.underline), reverse: sanitize_flag(scell_v.reverse)}
+    end
+    if scell_v is nothing then
+      give blank_cell()
+    end
+    if is_text(scell_v) then
+      give make_cell(scell_v, "", "")
+    end
+    give blank_cell()
+  end
+
+  to raw_cells_equal(re_a, re_b)
+    if re_a.ch != re_b.ch then
+      give no
+    end
+    if re_a.fg != re_b.fg then
+      give no
+    end
+    if re_a.bg != re_b.bg then
+      give no
+    end
+    if re_a.bold != re_b.bold then
+      give no
+    end
+    if re_a.dim != re_b.dim then
+      give no
+    end
+    if re_a.underline != re_b.underline then
+      give no
+    end
+    if re_a.reverse != re_b.reverse then
+      give no
+    end
+    give yes
+  end
+
+  to raw_styles_equal(re_a, re_b)
+    if re_a.fg != re_b.fg then
+      give no
+    end
+    if re_a.bg != re_b.bg then
+      give no
+    end
+    if re_a.bold != re_b.bold then
+      give no
+    end
+    if re_a.dim != re_b.dim then
+      give no
+    end
+    if re_a.underline != re_b.underline then
+      give no
+    end
+    if re_a.reverse != re_b.reverse then
+      give no
+    end
+    give yes
+  end
+
+  to cell_equal(ce_a, ce_b)
+    give raw_cells_equal(sanitize_cell(ce_a), sanitize_cell(ce_b))
+  end
+
+  to hex_digit_value(hdv_ch)
+    let hdv_digits = hex_chars()
+    let hdv_i = 0
+    while hdv_i < length of hdv_digits
+      if hdv_digits[hdv_i] == hdv_ch then
+        give hdv_i
+      end
+      set hdv_i to hdv_i + 1
+    end
+    give 0
+  end
+
+  to palette_index(pi_v)
+    if not (is_text(pi_v)) then
+      give 0 - 1
+    end
+    let pi_n = normalize_lower(text.trim(cap_text(pi_v)))
+    if pi_n == "black" then
+      give 0
+    end
+    if pi_n == "red" then
+      give 1
+    end
+    if pi_n == "green" then
+      give 2
+    end
+    if pi_n == "yellow" then
+      give 3
+    end
+    if pi_n == "blue" then
+      give 4
+    end
+    if pi_n == "magenta" then
+      give 5
+    end
+    if pi_n == "cyan" then
+      give 6
+    end
+    if pi_n == "white" then
+      give 7
+    end
+    if pi_n == "bright-black" or pi_n == "gray" or pi_n == "grey" then
+      give 8
+    end
+    if pi_n == "bright-red" then
+      give 9
+    end
+    if pi_n == "bright-green" then
+      give 10
+    end
+    if pi_n == "bright-yellow" then
+      give 11
+    end
+    if pi_n == "bright-blue" then
+      give 12
+    end
+    if pi_n == "bright-magenta" then
+      give 13
+    end
+    if pi_n == "bright-cyan" then
+      give 14
+    end
+    if pi_n == "bright-white" then
+      give 15
+    end
+    give 0 - 1
+  end
+
+  to ansi_color_code(acc_v, acc_bg)
+    let acc_c = sanitize_color(acc_v)
+    if acc_c != "" then
+      let acc_gs = text.graphemes(acc_c)
+      let acc_r = hex_digit_value(acc_gs[1]) * 16 + hex_digit_value(acc_gs[2])
+      let acc_g = hex_digit_value(acc_gs[3]) * 16 + hex_digit_value(acc_gs[4])
+      let acc_b = hex_digit_value(acc_gs[5]) * 16 + hex_digit_value(acc_gs[6])
+      if acc_bg == yes then
+        give "48;2;" + to_text(acc_r) + ";" + to_text(acc_g) + ";" + to_text(acc_b)
+      end
+      give "38;2;" + to_text(acc_r) + ";" + to_text(acc_g) + ";" + to_text(acc_b)
+    end
+    let acc_p = palette_index(acc_v)
+    if acc_p < 0 then
+      give ""
+    end
+    if acc_bg == yes then
+      if acc_p < 8 then
+        give to_text(40 + acc_p)
+      end
+      give to_text(100 + acc_p - 8)
+    end
+    if acc_p < 8 then
+      give to_text(30 + acc_p)
+    end
+    give to_text(90 + acc_p - 8)
+  end
+
+  to sgr_for(sgr_cell)
+    let sgr_c = sanitize_cell(sgr_cell)
+    let sgr_parts = ["0"]
+    if sgr_c.bold == yes then
+      set sgr_parts to push(sgr_parts, "1")
+    end
+    if sgr_c.dim == yes then
+      set sgr_parts to push(sgr_parts, "2")
+    end
+    if sgr_c.underline == yes then
+      set sgr_parts to push(sgr_parts, "4")
+    end
+    if sgr_c.reverse == yes then
+      set sgr_parts to push(sgr_parts, "7")
+    end
+    let sgr_fg = ansi_color_code(sgr_c.fg, no)
+    if sgr_fg != "" then
+      set sgr_parts to push(sgr_parts, sgr_fg)
+    end
+    let sgr_bg = ansi_color_code(sgr_c.bg, yes)
+    if sgr_bg != "" then
+      set sgr_parts to push(sgr_parts, sgr_bg)
+    end
+    give "\u001b[" + join(sgr_parts, ";") + "m"
+  end
+
+  to sgr_reset()
+    give "\u001b[0m"
+  end
+
+  to cursor_to(ct_x, ct_y)
+    let ct_cx = clamp_whole(ct_x, 0, 0, max_coord_value())
+    let ct_cy = clamp_whole(ct_y, 0, 0, max_coord_value())
+    give "\u001b[" + to_text(ct_cy + 1) + ";" + to_text(ct_cx + 1) + "H"
+  end
+
+  // ---------------------------------------------------------------------------
+  // Cell buffer construction, sanitization, and immutable edits
+  // ---------------------------------------------------------------------------
+
+  to empty_buffer()
+    give {width: 0, height: 0, cells: []}
+  end
+
+  to normalize_wide_cells(nwc_cells, nwc_width)
+    let nwc_w = clamp_whole(nwc_width, 0, 0, max_dimension_value())
+    let nwc_n = length of nwc_cells
+    if nwc_w <= 0 then
+      give nwc_cells
+    end
+    let nwc_out = []
+    let nwc_row = 0
+    let nwc_rows = floor(nwc_n / nwc_w)
+    while nwc_row < nwc_rows
+      let nwc_x = 0
+      while nwc_x < nwc_w
+        let nwc_i = nwc_row * nwc_w + nwc_x
+        let nwc_cur = sanitize_cell(nwc_cells[nwc_i])
+        if nwc_cur.ch == "" then
+          let nwc_ok = no
+          if nwc_x > 0 then
+            let nwc_prev = nwc_out[nwc_i - 1]
+            if nwc_prev.ch != "" and glyph_width(nwc_prev.ch) == 2 then
+              set nwc_ok to yes
+              set nwc_cur to continuation_cell(nwc_prev)
+            end
+          end
+          if nwc_ok == no then
+            set nwc_cur to blank_cell()
+          end
+          set nwc_out to push(nwc_out, nwc_cur)
+        else
+          let nwc_gw = glyph_width(nwc_cur.ch)
+          if nwc_gw == 2 then
+            if nwc_x == nwc_w - 1 then
+              set nwc_out to push(nwc_out, blank_cell())
+            else
+              set nwc_out to push(nwc_out, nwc_cur)
+              set nwc_out to push(nwc_out, continuation_cell(nwc_cur))
+              set nwc_x to nwc_x + 1
+            end
+          else
+            if nwc_gw != 1 then
+              set nwc_out to push(nwc_out, make_cell_styled(" ", nwc_cur.fg, nwc_cur.bg, nwc_cur.bold, nwc_cur.dim, nwc_cur.underline, nwc_cur.reverse))
+            else
+              set nwc_out to push(nwc_out, nwc_cur)
+            end
+          end
+        end
+        set nwc_x to nwc_x + 1
+      end
+      set nwc_row to nwc_row + 1
+    end
+    // copy any trailing partial row as sanitized
+    let nwc_tail = nwc_rows * nwc_w
+    while nwc_tail < nwc_n
+      set nwc_out to push(nwc_out, sanitize_cell(nwc_cells[nwc_tail]))
+      set nwc_tail to nwc_tail + 1
+    end
+    give nwc_out
+  end
+
+  to make_cells_from_list(mcl_list, mcl_count, mcl_width)
+    let mcl_raw = mcl_list
+    if not (is_list(mcl_raw)) then
+      set mcl_raw to []
+    end
+    let mcl_n = clamp_whole(mcl_count, 0, 0, max_cells_value())
+    let mcl_w = clamp_whole(mcl_width, 0, 0, max_dimension_value())
+    let mcl_len = length of mcl_raw
+    let mcl_out = []
+    let mcl_i = 0
+    while mcl_i < mcl_n
+      if mcl_i < mcl_len then
+        set mcl_out to push(mcl_out, sanitize_cell(mcl_raw[mcl_i]))
+      else
+        set mcl_out to push(mcl_out, blank_cell())
+      end
+      set mcl_i to mcl_i + 1
+    end
+    give normalize_wide_cells(mcl_out, mcl_w)
+  end
+
+  to new_buffer(nb_w, nb_h)
+    let nb_width = sanitize_dimension(nb_w)
+    let nb_height = sanitize_dimension(nb_h)
+    if nb_width * nb_height > max_cells_value() then
+      give empty_buffer()
+    end
+    let nb_cells = make_cells_from_list([], nb_width * nb_height, nb_width)
+    give {width: nb_width, height: nb_height, cells: nb_cells}
+  end
+
+  to new_buffer_filled(nbf_w, nbf_h, nbf_cell)
+    let nbf_width = sanitize_dimension(nbf_w)
+    let nbf_height = sanitize_dimension(nbf_h)
+    if nbf_width * nbf_height > max_cells_value() then
+      give empty_buffer()
+    end
+    let nbf_c = sanitize_cell(nbf_cell)
+    // A wide fill glyph can't tile safely cell-by-cell; fall back to space.
+    if nbf_c.ch != "" and glyph_width(nbf_c.ch) != 1 then
+      set nbf_c to make_cell_styled(" ", nbf_c.fg, nbf_c.bg, nbf_c.bold, nbf_c.dim, nbf_c.underline, nbf_c.reverse)
+    end
+    let nbf_cells = []
+    let nbf_i = 0
+    let nbf_total = nbf_width * nbf_height
+    while nbf_i < nbf_total
+      set nbf_cells to push(nbf_cells, nbf_c)
+      set nbf_i to nbf_i + 1
+    end
+    give {width: nbf_width, height: nbf_height, cells: nbf_cells}
+  end
+
+  to sanitize_buffer(sb_v)
+    if not (is_record(sb_v)) then
+      give empty_buffer()
+    end
+    let sb_w = sanitize_dimension(sb_v.width)
+    let sb_h = sanitize_dimension(sb_v.height)
+    if sb_w * sb_h > max_cells_value() then
+      give empty_buffer()
+    end
+    let sb_cells = make_cells_from_list(sb_v.cells, sb_w * sb_h, sb_w)
+    give {width: sb_w, height: sb_h, cells: sb_cells}
+  end
+
+  to buffer_is_empty(bie_v)
+    let bie_b = sanitize_buffer(bie_v)
+    if bie_b.width <= 0 or bie_b.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  to cell_at(ca_v, ca_x, ca_y)
+    let ca_b = sanitize_buffer(ca_v)
+    if not (is_finite_number(ca_x)) or not (is_finite_number(ca_y)) then
+      give blank_cell()
+    end
+    let ca_ix = floor(ca_x)
+    let ca_iy = floor(ca_y)
+    if ca_ix < 0 or ca_iy < 0 or ca_ix >= ca_b.width or ca_iy >= ca_b.height then
+      give blank_cell()
+    end
+    give ca_b.cells[ca_iy * ca_b.width + ca_ix]
+  end
+
+  to set_cell(sc_v, sc_x, sc_y, sc_cell)
+    let sc_b = sanitize_buffer(sc_v)
+    if not (is_finite_number(sc_x)) or not (is_finite_number(sc_y)) then
+      give sc_b
+    end
+    let sc_ix = floor(sc_x)
+    let sc_iy = floor(sc_y)
+    if sc_ix < 0 or sc_iy < 0 or sc_ix >= sc_b.width or sc_iy >= sc_b.height then
+      give sc_b
+    end
+    let sc_c = sanitize_cell(sc_cell)
+    let sc_target = sc_iy * sc_b.width + sc_ix
+    let sc_out = []
+    let sc_i = 0
+    let sc_n = length of sc_b.cells
+    while sc_i < sc_n
+      if sc_i == sc_target then
+        set sc_out to push(sc_out, sc_c)
+      else
+        set sc_out to push(sc_out, sc_b.cells[sc_i])
+      end
+      set sc_i to sc_i + 1
+    end
+    // normalize wide/continuation integrity for the affected row
+    let sc_w = sc_b.width
+    let sc_row_start = sc_iy * sc_w
+    let sc_fixed = []
+    let sc_j = 0
+    while sc_j < sc_n
+      set sc_fixed to push(sc_fixed, sc_out[sc_j])
+      set sc_j to sc_j + 1
+    end
+    // repair orphan continuation and split wide glyphs at edges in affected row only
+    let sc_rx = 0
+    while sc_rx < sc_w
+      let sc_idx = sc_row_start + sc_rx
+      let sc_cur = sc_fixed[sc_idx]
+      if sc_cur.ch == "" then
+        let sc_ok = no
+        if sc_rx > 0 then
+          let sc_prev = sc_fixed[sc_idx - 1]
+          if sc_prev.ch != "" and glyph_width(sc_prev.ch) == 2 then
+            set sc_ok to yes
+          end
+        end
+        if sc_ok == no then
+          // rebuild fixed list with blank at sc_idx
+          let sc_tmp = []
+          let sc_t = 0
+          while sc_t < sc_n
+            if sc_t == sc_idx then
+              set sc_tmp to push(sc_tmp, blank_cell())
+            else
+              set sc_tmp to push(sc_tmp, sc_fixed[sc_t])
+            end
+            set sc_t to sc_t + 1
+          end
+          set sc_fixed to sc_tmp
+        end
+      else
+        let sc_gw = glyph_width(sc_cur.ch)
+        if sc_gw == 2 then
+          if sc_rx == sc_w - 1 then
+            let sc_tmp2 = []
+            let sc_t2 = 0
+            while sc_t2 < sc_n
+              if sc_t2 == sc_idx then
+                set sc_tmp2 to push(sc_tmp2, blank_cell())
+              else
+                set sc_tmp2 to push(sc_tmp2, sc_fixed[sc_t2])
+              end
+              set sc_t2 to sc_t2 + 1
+            end
+            set sc_fixed to sc_tmp2
+          else
+            if sc_rx + 1 < sc_w then
+              let sc_tmp3 = []
+              let sc_t3 = 0
+              while sc_t3 < sc_n
+                if sc_t3 == sc_idx + 1 then
+                  set sc_tmp3 to push(sc_tmp3, continuation_cell(sc_fixed[sc_idx]))
+                else
+                  set sc_tmp3 to push(sc_tmp3, sc_fixed[sc_t3])
+                end
+                set sc_t3 to sc_t3 + 1
+              end
+              set sc_fixed to sc_tmp3
+            end
+          end
+        end
+      end
+      set sc_rx to sc_rx + 1
+    end
+    give {width: sc_b.width, height: sc_b.height, cells: sc_fixed}
+  end
+
+  to fill_rect(fr_v, fr_rect, fr_cell)
+    let fr_b = sanitize_buffer(fr_v)
+    let fr_r = sanitize_rect(fr_rect)
+    if fr_r.width <= 0 or fr_r.height <= 0 then
+      give fr_b
+    end
+    if fr_b.width <= 0 or fr_b.height <= 0 then
+      give fr_b
+    end
+    let fr_c = sanitize_cell(fr_cell)
+    let fr_x0 = fr_r.x
+    let fr_y0 = fr_r.y
+    let fr_x1 = fr_r.x + fr_r.width
+    let fr_y1 = fr_r.y + fr_r.height
+    let fr_out = []
+    let fr_py = 0
+    while fr_py < fr_b.height
+      let fr_px = 0
+      while fr_px < fr_b.width
+        let fr_cur = fr_b.cells[fr_py * fr_b.width + fr_px]
+        if fr_px >= fr_x0 and fr_px < fr_x1 and fr_py >= fr_y0 and fr_py < fr_y1 then
+          set fr_out to push(fr_out, fr_c)
+        else
+          set fr_out to push(fr_out, fr_cur)
+        end
+        set fr_px to fr_px + 1
+      end
+      set fr_py to fr_py + 1
+    end
+    give {width: fr_b.width, height: fr_b.height, cells: fr_out}
+  end
+
+  to fill_rect_with(frw_v, frw_rect, frw_ch, frw_fg, frw_bg)
+    give fill_rect(frw_v, frw_rect, make_cell(frw_ch, frw_fg, frw_bg))
+  end
+
+  to sanitize_text_style(sts_v)
+    if is_text(sts_v) then
+      give make_cell(" ", sts_v, "")
+    end
+    if not (is_record(sts_v)) then
+      give blank_cell()
+    end
+    give make_cell_styled(" ", sts_v.fg, sts_v.bg, sts_v.bold, sts_v.dim, sts_v.underline, sts_v.reverse)
+  end
+
+  to draw_text(dt_v, dt_x, dt_y, dt_label, dt_style)
+    let dt_b = sanitize_buffer(dt_v)
+    if not (is_finite_number(dt_x)) or not (is_finite_number(dt_y)) then
+      give dt_b
+    end
+    let dt_sx = floor(dt_x)
+    let dt_sy = floor(dt_y)
+    if dt_sy < 0 or dt_sy >= dt_b.height then
+      give dt_b
+    end
+    if dt_b.width <= 0 or dt_b.height <= 0 then
+      give dt_b
+    end
+    let dt_text = sanitize_line(dt_label)
+    let dt_gs = text.graphemes(dt_text)
+    if length of dt_gs == 0 then
+      give dt_b
+    end
+    let dt_placed = []
+    let dt_col = 0
+    let dt_gi = 0
+    let dt_limit = dt_b.width
+    if dt_sx < 0 then
+      set dt_limit to dt_b.width - dt_sx
+    end
+    if dt_limit < 0 then
+      set dt_limit to 0
+    end
+    while dt_gi < length of dt_gs and dt_col < dt_limit
+      let dt_g = sanitize_glyph(dt_gs[dt_gi])
+      let dt_gw = glyph_width(dt_g)
+      if dt_gw < 1 then
+        set dt_gw to 1
+      end
+      set dt_placed to push(dt_placed, {col: dt_col, ch: dt_g, width: dt_gw})
+      set dt_col to dt_col + dt_gw
+      set dt_gi to dt_gi + 1
+    end
+    if dt_col == 0 then
+      give dt_b
+    end
+    if dt_sx >= dt_b.width or dt_sx + dt_col <= 0 then
+      give dt_b
+    end
+    let dt_st = sanitize_text_style(dt_style)
+    let dt_plan = []
+    let dt_pp = 0
+    let dt_px = 0
+    let dt_plen = length of dt_placed
+    while dt_px < dt_b.width
+      let dt_adv = yes
+      while dt_pp < dt_plen and dt_adv == yes
+        if dt_sx + dt_placed[dt_pp].col + dt_placed[dt_pp].width <= dt_px then
+          set dt_pp to dt_pp + 1
+        else
+          set dt_adv to no
+        end
+      end
+      let dt_pk = "none"
+      let dt_pch = ""
+      if dt_pp < dt_plen then
+        let dt_pg = dt_placed[dt_pp]
+        let dt_ax = dt_sx + dt_pg.col
+        if dt_ax < 0 and dt_ax + dt_pg.width > dt_px then
+          // Clip trailing half of a wide glyph that started before the buffer edge
+          set dt_pk to "cont"
+        else
+          if dt_ax >= 0 and dt_ax + dt_pg.width <= dt_b.width then
+            if dt_px == dt_ax then
+              set dt_pk to "glyph"
+              set dt_pch to dt_pg.ch
+            else
+              if dt_pg.width == 2 and dt_px == dt_ax + 1 then
+                set dt_pk to "cont"
+              end
+            end
+          end
+        end
+      end
+      set dt_plan to push(dt_plan, {kind: dt_pk, ch: dt_pch})
+      set dt_px to dt_px + 1
+    end
+    let dt_out = []
+    let dt_py = 0
+    while dt_py < dt_b.height
+      if dt_py != dt_sy then
+        let dt_cx = 0
+        while dt_cx < dt_b.width
+          set dt_out to push(dt_out, dt_b.cells[dt_py * dt_b.width + dt_cx])
+          set dt_cx to dt_cx + 1
+        end
+      else
+        let dt_tx = 0
+        while dt_tx < dt_b.width
+          let dt_cur = dt_b.cells[dt_py * dt_b.width + dt_tx]
+          let dt_pl = dt_plan[dt_tx]
+          if dt_pl.kind == "glyph" then
+            let dt_bg = dt_st.bg
+            if dt_bg == "" then
+              set dt_bg to dt_cur.bg
+            end
+            set dt_cur to {ch: dt_pl.ch, fg: dt_st.fg, bg: dt_bg, bold: dt_st.bold, dim: dt_st.dim, underline: dt_st.underline, reverse: dt_st.reverse}
+          else
+            if dt_pl.kind == "cont" then
+              if dt_tx > 0 and length of dt_out > 0 then
+                let dt_last_idx = (length of dt_out) - 1
+                set dt_cur to continuation_cell(dt_out[dt_last_idx])
+              else
+                set dt_cur to blank_cell()
+              end
+            else
+              if dt_cur.ch != "" and glyph_width(dt_cur.ch) == 2 then
+                if dt_tx + 1 >= dt_b.width or dt_plan[dt_tx + 1].kind != "none" then
+                  set dt_cur to blank_cell()
+                end
+              else
+                if dt_cur.ch == "" then
+                  if dt_tx == 0 or dt_plan[dt_tx - 1].kind != "none" then
+                    set dt_cur to blank_cell()
+                  else
+                    let dt_prev = dt_b.cells[dt_py * dt_b.width + dt_tx - 1]
+                    if dt_prev.ch == "" or glyph_width(dt_prev.ch) != 2 then
+                      set dt_cur to blank_cell()
+                    end
+                  end
+                end
+              end
+            end
+          end
+          set dt_out to push(dt_out, dt_cur)
+          set dt_tx to dt_tx + 1
+        end
+      end
+      set dt_py to dt_py + 1
+    end
+    give {width: dt_b.width, height: dt_b.height, cells: dt_out}
+  end
+
+  to clear_buffer(cb_v)
+    give fill_rect(cb_v, make_rect(0, 0, max_coord_value(), max_coord_value()), blank_cell())
+  end
+
+  to clear_buffer_with(cbw_v, cbw_cell)
+    give fill_rect(cbw_v, make_rect(0, 0, max_coord_value(), max_coord_value()), cbw_cell)
+  end
+
+  to resize_buffer(rb_v, rb_w, rb_h)
+    let rb_b = sanitize_buffer(rb_v)
+    let rb_nw = sanitize_dimension(rb_w)
+    let rb_nh = sanitize_dimension(rb_h)
+    if rb_nw * rb_nh > max_cells_value() then
+      give empty_buffer()
+    end
+    let rb_out = []
+    let rb_y = 0
+    while rb_y < rb_nh
+      let rb_x = 0
+      while rb_x < rb_nw
+        if rb_y < rb_b.height and rb_x < rb_b.width then
+          set rb_out to push(rb_out, rb_b.cells[rb_y * rb_b.width + rb_x])
+        else
+          set rb_out to push(rb_out, blank_cell())
+        end
+        set rb_x to rb_x + 1
+      end
+      set rb_y to rb_y + 1
+    end
+    give {width: rb_nw, height: rb_nh, cells: rb_out}
+  end
+
+  to render_rows(rr_v)
+    let rr_b = sanitize_buffer(rr_v)
+    let rr_out = []
+    let rr_y = 0
+    while rr_y < rr_b.height
+      let rr_chars = []
+      let rr_x = 0
+      while rr_x < rr_b.width
+        let rr_c = rr_b.cells[rr_y * rr_b.width + rr_x]
+        set rr_chars to push(rr_chars, rr_c.ch)
+        set rr_x to rr_x + 1
+      end
+      set rr_out to push(rr_out, join(rr_chars, ""))
+      set rr_y to rr_y + 1
+    end
+    give rr_out
+  end
+
+  to render_tui(rt_v)
+    let rt_rows = render_rows(rt_v)
+    if length of rt_rows == 0 then
+      give ""
+    end
+    give join(rt_rows, "\n")
+  end
+
+  // ---------------------------------------------------------------------------
+  // Cell-buffer diffing and ANSI patch rendering
+  // ---------------------------------------------------------------------------
+
+  to same_shape(ss_prev, ss_next)
+    let ss_p = sanitize_buffer(ss_prev)
+    let ss_n = sanitize_buffer(ss_next)
+    if not (is_record(ss_prev)) then
+      give no
+    end
+    if ss_p.width == ss_n.width and ss_p.height == ss_n.height then
+      give yes
+    end
+    give no
+  end
+
+  to diff_cells(dc_prev, dc_next)
+    let dc_p = sanitize_buffer(dc_prev)
+    let dc_n = sanitize_buffer(dc_next)
+    let dc_shape = same_shape(dc_prev, dc_n)
+    let dc_out = []
+    let dc_y = 0
+    while dc_y < dc_n.height
+      let dc_x = 0
+      while dc_x < dc_n.width
+        let dc_old = blank_cell()
+        if dc_y < dc_p.height and dc_x < dc_p.width then
+          set dc_old to dc_p.cells[dc_y * dc_p.width + dc_x]
+        end
+        let dc_new = dc_n.cells[dc_y * dc_n.width + dc_x]
+        let dc_changed = no
+        if dc_shape == no then
+          set dc_changed to yes
+        else
+          if raw_cells_equal(dc_old, dc_new) == no then
+            set dc_changed to yes
+          end
+        end
+        if dc_changed == yes then
+          set dc_out to push(dc_out, {x: dc_x, y: dc_y, old: dc_old, new: dc_new})
+        end
+        set dc_x to dc_x + 1
+      end
+      set dc_y to dc_y + 1
+    end
+    give dc_out
+  end
+
+  to diff_runs(dr_prev, dr_next)
+    let dr_p = sanitize_buffer(dr_prev)
+    let dr_n = sanitize_buffer(dr_next)
+    let dr_shape = same_shape(dr_prev, dr_n)
+    let dr_runs = []
+    let dr_y = 0
+    while dr_y < dr_n.height
+      let dr_x = 0
+      while dr_x < dr_n.width
+        let dr_new = dr_n.cells[dr_y * dr_n.width + dr_x]
+        let dr_old = blank_cell()
+        if dr_y < dr_p.height and dr_x < dr_p.width then
+          set dr_old to dr_p.cells[dr_y * dr_p.width + dr_x]
+        end
+        let dr_changed = no
+        if dr_shape == no then
+          set dr_changed to yes
+        else
+          if raw_cells_equal(dr_old, dr_new) == no then
+            set dr_changed to yes
+          end
+        end
+        if dr_changed == yes then
+          let dr_start = dr_x
+          let dr_cells = []
+          let dr_olds = []
+          let dr_go = yes
+          while dr_go == yes and dr_x < dr_n.width
+            let dr_cnew = dr_n.cells[dr_y * dr_n.width + dr_x]
+            let dr_cold = blank_cell()
+            if dr_y < dr_p.height and dr_x < dr_p.width then
+              set dr_cold to dr_p.cells[dr_y * dr_p.width + dr_x]
+            end
+            let dr_cchanged = no
+            if dr_shape == no then
+              set dr_cchanged to yes
+            else
+              if raw_cells_equal(dr_cold, dr_cnew) == no then
+                set dr_cchanged to yes
+              end
+            end
+            if dr_cchanged == yes then
+              set dr_cells to push(dr_cells, dr_cnew)
+              set dr_olds to push(dr_olds, dr_cold)
+              set dr_x to dr_x + 1
+            else
+              set dr_go to no
+            end
+          end
+          set dr_runs to push(dr_runs, {y: dr_y, x: dr_start, width: length of dr_cells, cells: dr_cells, old: dr_olds})
+        else
+          set dr_x to dr_x + 1
+        end
+      end
+      set dr_y to dr_y + 1
+    end
+    give dr_runs
+  end
+
+  to diff_stats(ds_prev, ds_next)
+    let ds_n = sanitize_buffer(ds_next)
+    let ds_full = no
+    if same_shape(ds_prev, ds_n) == no then
+      set ds_full to yes
+    end
+    let ds_runs = diff_runs(ds_prev, ds_n)
+    let ds_changed = 0
+    let ds_rows_changed = 0
+    let ds_last_row = 0 - 1
+    let ds_i = 0
+    while ds_i < length of ds_runs
+      let ds_r = ds_runs[ds_i]
+      set ds_changed to ds_changed + ds_r.width
+      if ds_r.y != ds_last_row then
+        set ds_rows_changed to ds_rows_changed + 1
+        set ds_last_row to ds_r.y
+      end
+      set ds_i to ds_i + 1
+    end
+    let ds_total = ds_n.width * ds_n.height
+    let ds_equal = no
+    if ds_changed == 0 and ds_full == no then
+      set ds_equal to yes
+    end
+    give {total: ds_total, changed: ds_changed, unchanged: ds_total - ds_changed, rows_changed: ds_rows_changed, columns: ds_n.width, rows: ds_n.height, full: ds_full, equal: ds_equal}
+  end
+
+  to render_patch(rp_prev, rp_next)
+    let rp_n = sanitize_buffer(rp_next)
+    let rp_runs = diff_runs(rp_prev, rp_n)
+    let rp_stats = diff_stats(rp_prev, rp_n)
+    let rp_parts = []
+    if rp_stats.full == yes then
+      set rp_parts to push(rp_parts, "\u001b[2J")
+    end
+    let rp_last_sgr = ""
+    let rp_cursor = {x: 0, y: 0}
+    let rp_ri = 0
+    while rp_ri < length of rp_runs
+      let rp_run = rp_runs[rp_ri]
+      set rp_parts to push(rp_parts, cursor_to(rp_run.x, rp_run.y))
+      let rp_ci = 0
+      while rp_ci < length of rp_run.cells
+        let rp_cell = rp_run.cells[rp_ci]
+        let rp_sgr = sgr_for(rp_cell)
+        if rp_sgr != rp_last_sgr then
+          set rp_parts to push(rp_parts, rp_sgr)
+          set rp_last_sgr to rp_sgr
+        end
+        if rp_cell.ch != "" then
+          set rp_parts to push(rp_parts, rp_cell.ch)
+        end
+        set rp_ci to rp_ci + 1
+      end
+      set rp_cursor to {x: rp_run.x + rp_run.width, y: rp_run.y}
+      set rp_ri to rp_ri + 1
+    end
+    if length of rp_parts > 0 then
+      set rp_parts to push(rp_parts, sgr_reset())
+    end
+    give {ansi: join(rp_parts, ""), stats: rp_stats, full: rp_stats.full, equal: rp_stats.equal, changed: rp_stats.changed, unchanged: rp_stats.unchanged, total: rp_stats.total, columns: rp_n.width, rows: rp_n.height, runs: rp_runs, cursor: rp_cursor}
+  end
+
+  to render_ansi(ra_prev, ra_next)
+    give render_patch(ra_prev, ra_next).ansi
+  end
+
+  to render_full_ansi(rfa_next)
+    give render_patch(nothing, rfa_next).ansi
+  end
+
+  // ---------------------------------------------------------------------------
+  // Stateful terminal presentation
+  // ---------------------------------------------------------------------------
+
+  to new_terminal(nt_w, nt_h)
+    let nt_b = new_buffer(nt_w, nt_h)
+    give {width: nt_b.width, height: nt_b.height, current: nt_b, frame: 0, cursor: {x: 0, y: 0}, last_ansi: "", changed: 0, total: 0, full: no}
+  end
+
+  to present(pre_state, pre_next)
+    let pre_st = pre_state
+    if not (is_record(pre_st)) then
+      set pre_st to {}
+    end
+    let pre_prev = pre_st.current
+    let pre_frame = clamp_whole(pre_st.frame, 0, 0, max_coord_value())
+    if not (is_record(pre_prev)) or pre_frame == 0 then
+      set pre_prev to nothing
+    end
+    let pre_buf = sanitize_buffer(pre_next)
+    let pre_patch = render_patch(pre_prev, pre_buf)
+    set pre_frame to pre_frame + 1
+    give {width: pre_buf.width, height: pre_buf.height, current: pre_buf, frame: pre_frame, cursor: pre_patch.cursor, last_ansi: pre_patch.ansi, changed: pre_patch.changed, total: pre_patch.total, full: pre_patch.full}
+  end
+
+  to terminal_present(tp_state, tp_next)
+    give present(tp_state, tp_next)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Box-drawing charset and compositor
+  // ---------------------------------------------------------------------------
+
+  to sanitize_box_style(sbs_v)
+    let sbs_s = ""
+    if is_text(sbs_v) then
+      set sbs_s to normalize_lower(text.trim(cap_text(sbs_v)))
+    end
+    if sbs_s == "light" or sbs_s == "heavy" or sbs_s == "double" or sbs_s == "rounded" or sbs_s == "ascii" or sbs_s == "none" then
+      give sbs_s
+    end
+    give "light"
+  end
+
+  to box_chars(bc_style)
+    let bc_s = sanitize_box_style(bc_style)
+    if bc_s == "heavy" then
+      give {tl: "┏", tr: "┓", bl: "┗", br: "┛", h: "━", v: "┃", cross: "╋", t_down: "┳", t_up: "┻", t_right: "┣", t_left: "┫"}
+    end
+    if bc_s == "double" then
+      give {tl: "╔", tr: "╗", bl: "╚", br: "╝", h: "═", v: "║", cross: "╬", t_down: "╦", t_up: "╩", t_right: "╠", t_left: "╣"}
+    end
+    if bc_s == "rounded" then
+      give {tl: "╭", tr: "╮", bl: "╰", br: "╯", h: "─", v: "│", cross: "┼", t_down: "┬", t_up: "┴", t_right: "├", t_left: "┤"}
+    end
+    if bc_s == "ascii" then
+      give {tl: "+", tr: "+", bl: "+", br: "+", h: "-", v: "|", cross: "+", t_down: "+", t_up: "+", t_right: "+", t_left: "+"}
+    end
+    if bc_s == "none" then
+      give {tl: " ", tr: " ", bl: " ", br: " ", h: " ", v: " ", cross: " ", t_down: " ", t_up: " ", t_right: " ", t_left: " "}
+    end
+    give {tl: "┌", tr: "┐", bl: "└", br: "┘", h: "─", v: "│", cross: "┼", t_down: "┬", t_up: "┴", t_right: "├", t_left: "┤"}
+  end
+
+  to normalize_align(na_v)
+    let na_s = ""
+    if is_text(na_v) then
+      set na_s to normalize_lower(text.trim(cap_text(na_v)))
+    end
+    if na_s == "center" or na_s == "right" or na_s == "left" then
+      give na_s
+    end
+    give "left"
+  end
+
+  to draw_box(db_v, db_rect, db_style, db_options)
+    let db_b = sanitize_buffer(db_v)
+    let db_r = sanitize_rect(db_rect)
+    if db_r.width <= 0 or db_r.height <= 0 then
+      give db_b
+    end
+    let db_chars = box_chars(db_style)
+    let db_opts = db_options
+    if not (is_record(db_opts)) then
+      set db_opts to {}
+    end
+    let db_fg = sanitize_cell_color(db_opts.border_fg)
+    if db_fg == "" then
+      set db_fg to sanitize_cell_color(db_opts.fg)
+    end
+    let db_bg = sanitize_cell_color(db_opts.bg)
+    let db_bold = sanitize_flag(db_opts.bold)
+    let db_dim = sanitize_flag(db_opts.dim)
+    let db_underline = sanitize_flag(db_opts.underline)
+    let db_reverse = sanitize_flag(db_opts.reverse)
+    let db_fill_on = sanitize_flag(db_opts.fill)
+    let db_fill_ch = sanitize_glyph(db_opts.fill_ch)
+    if glyph_width(db_fill_ch) != 1 then
+      set db_fill_ch to " "
+    end
+    let db_fill_fg = sanitize_cell_color(db_opts.fill_fg)
+    if db_fill_fg == "" then
+      set db_fill_fg to sanitize_cell_color(db_opts.fg)
+    end
+    let db_fill_bg = sanitize_cell_color(db_opts.fill_bg)
+    if db_fill_bg == "" then
+      set db_fill_bg to sanitize_cell_color(db_opts.bg)
+    end
+    let db_title = sanitize_line(db_opts.title)
+    let db_max_title = db_r.width - 2
+    if db_max_title < 0 then
+      set db_max_title to 0
+    end
+    let db_title_fg = sanitize_cell_color(db_opts.title_fg)
+    if db_title_fg == "" then
+      set db_title_fg to db_fg
+    end
+    let db_title_bg = sanitize_cell_color(db_opts.title_bg)
+    if db_title_bg == "" then
+      set db_title_bg to db_bg
+    end
+    let db_title_clip = truncate_text(db_title, db_max_title)
+    let db_tgs = text.graphemes(db_title_clip)
+    let db_title_cells = []
+    let db_tgi = 0
+    while db_tgi < length of db_tgs
+      let db_tg = sanitize_glyph(db_tgs[db_tgi])
+      let db_tgw = glyph_width(db_tg)
+      if db_tgw < 1 then
+        set db_tgw to 1
+      end
+      if (length of db_title_cells) + db_tgw <= db_max_title then
+        let db_tcell = {ch: db_tg, fg: db_title_fg, bg: db_title_bg, bold: db_bold, dim: db_dim, underline: db_underline, reverse: db_reverse}
+        set db_title_cells to push(db_title_cells, db_tcell)
+        if db_tgw == 2 then
+          set db_title_cells to push(db_title_cells, continuation_cell(db_tcell))
+        end
+      end
+      set db_tgi to db_tgi + 1
+    end
+    let db_tlen = length of db_title_cells
+    let db_align = normalize_align(db_opts.align)
+    let db_tstart = 1
+    if db_align == "center" then
+      set db_tstart to 1 + floor((db_max_title - db_tlen) / 2)
+    end
+    if db_align == "right" then
+      set db_tstart to 1 + db_max_title - db_tlen
+    end
+    if db_tstart < 1 then
+      set db_tstart to 1
+    end
+    let db_fill_cell = {ch: db_fill_ch, fg: db_fill_fg, bg: db_fill_bg, bold: no, dim: no, underline: no, reverse: no}
+    let db_x0 = db_r.x
+    let db_y0 = db_r.y
+    let db_x1 = db_r.x + db_r.width
+    let db_y1 = db_r.y + db_r.height
+    let db_out = []
+    let db_py = 0
+    while db_py < db_b.height
+      let db_px = 0
+      while db_px < db_b.width
+        let db_cell = db_b.cells[db_py * db_b.width + db_px]
+        if db_px >= db_x0 and db_px < db_x1 and db_py >= db_y0 and db_py < db_y1 then
+          let db_lx = db_px - db_x0
+          let db_ly = db_py - db_y0
+          let db_border = no
+          let db_glyph = " "
+          if db_r.width == 1 and db_r.height == 1 then
+            set db_border to yes
+            set db_glyph to db_chars.cross
+          else
+            if db_r.width == 1 then
+              set db_border to yes
+              set db_glyph to db_chars.v
+            else
+              if db_r.height == 1 then
+                set db_border to yes
+                set db_glyph to db_chars.h
+              else
+                if db_ly == 0 then
+                  set db_border to yes
+                  set db_glyph to db_chars.h
+                  if db_lx == 0 then
+                    set db_glyph to db_chars.tl
+                  end
+                  if db_lx == db_r.width - 1 then
+                    set db_glyph to db_chars.tr
+                  end
+                else
+                  if db_ly == db_r.height - 1 then
+                    set db_border to yes
+                    set db_glyph to db_chars.h
+                    if db_lx == 0 then
+                      set db_glyph to db_chars.bl
+                    end
+                    if db_lx == db_r.width - 1 then
+                      set db_glyph to db_chars.br
+                    end
+                  else
+                    if db_lx == 0 or db_lx == db_r.width - 1 then
+                      set db_border to yes
+                      set db_glyph to db_chars.v
+                    else
+                      if db_fill_on == yes then
+                        set db_cell to db_fill_cell
+                      end
+                    end
+                  end
+                end
+              end
+            end
+          end
+          if db_border == yes then
+            let db_use_title = no
+            if db_ly == 0 and db_r.width >= 2 and db_r.height >= 2 then
+              if db_lx >= db_tstart and db_lx < db_tstart + db_tlen then
+                set db_use_title to yes
+              end
+            end
+            if db_use_title == yes then
+              let db_ti = db_lx - db_tstart
+              set db_cell to db_title_cells[db_ti]
+            else
+              set db_cell to {ch: db_glyph, fg: db_fg, bg: db_bg, bold: db_bold, dim: db_dim, underline: db_underline, reverse: db_reverse}
+            end
+          end
+        end
+        set db_out to push(db_out, db_cell)
+        set db_px to db_px + 1
+      end
+      set db_py to db_py + 1
+    end
+    give {width: db_b.width, height: db_b.height, cells: db_out}
+  end
+
+  to draw_box_with(dbw_v, dbw_rect, dbw_style, dbw_options)
+    give draw_box(dbw_v, dbw_rect, dbw_style, dbw_options)
+  end
+
+  to draw_panel(dp_v, dp_rect, dp_options)
+    let dp_opts = dp_options
+    if not (is_record(dp_opts)) then
+      set dp_opts to {}
+    end
+    let dp_style = sanitize_box_style(dp_opts.style)
+    let dp_box_opts = {fg: dp_opts.fg, bg: dp_opts.bg, border_fg: dp_opts.border_fg, bold: dp_opts.bold, dim: dp_opts.dim, underline: dp_opts.underline, reverse: dp_opts.reverse, fill: yes, fill_ch: dp_opts.fill_ch, fill_fg: dp_opts.fill_fg, fill_bg: dp_opts.fill_bg, title: dp_opts.title, title_fg: dp_opts.title_fg, title_bg: dp_opts.title_bg, align: dp_opts.align}
+    let dp_b = draw_box(dp_v, dp_rect, dp_style, dp_box_opts)
+    let dp_r = sanitize_rect(dp_rect)
+    if dp_r.width <= 0 or dp_r.height <= 0 then
+      give dp_b
+    end
+    let dp_pad = clamp_whole(dp_opts.padding, 1, 0, max_padding_value())
+    let dp_avail_w = dp_r.width - 2 - dp_pad * 2
+    let dp_avail_h = dp_r.height - 2 - dp_pad * 2
+    if dp_avail_w > max_dimension_value() then
+      set dp_avail_w to max_dimension_value()
+    end
+    if dp_avail_h > max_dimension_value() then
+      set dp_avail_h to max_dimension_value()
+    end
+    if dp_avail_w > dp_b.width then
+      set dp_avail_w to dp_b.width
+    end
+    if dp_avail_h > dp_b.height then
+      set dp_avail_h to dp_b.height
+    end
+    if dp_avail_w <= 0 or dp_avail_h <= 0 then
+      give dp_b
+    end
+    let dp_src = dp_opts.content
+    let dp_lines = []
+    if is_list(dp_src) then
+      // only sanitize the visible window; ignore oversized tail to avoid DoS
+      let dp_count_src = length of dp_src
+      if dp_count_src > dp_avail_h then
+        set dp_count_src to dp_avail_h
+      end
+      let dp_li = 0
+      while dp_li < dp_count_src
+        set dp_lines to push(dp_lines, truncate_text(sanitize_line(dp_src[dp_li]), dp_avail_w))
+        set dp_li to dp_li + 1
+      end
+    else
+      if dp_src is nothing then
+        set dp_lines to []
+      else
+        let dp_text = truncate_text(sanitize_line(dp_src), dp_avail_w)
+        if text.grapheme_count(dp_text) > 0 then
+          set dp_lines to push(dp_lines, dp_text)
+        end
+      end
+    end
+    if length of dp_lines == 0 then
+      give dp_b
+    end
+    let dp_tfg = sanitize_cell_color(dp_opts.text_fg)
+    if dp_tfg == "" then
+      set dp_tfg to sanitize_cell_color(dp_opts.fg)
+    end
+    let dp_tbg = sanitize_cell_color(dp_opts.text_bg)
+    if dp_tbg == "" then
+      set dp_tbg to sanitize_cell_color(dp_opts.fill_bg)
+    end
+    if dp_tbg == "" then
+      set dp_tbg to sanitize_cell_color(dp_opts.bg)
+    end
+    let dp_tbold = sanitize_flag(dp_opts.text_bold)
+    let dp_tdim = sanitize_flag(dp_opts.text_dim)
+    let dp_tunderline = sanitize_flag(dp_opts.text_underline)
+    let dp_treverse = sanitize_flag(dp_opts.text_reverse)
+    let dp_tstyle = {fg: dp_tfg, bg: dp_tbg, bold: dp_tbold, dim: dp_tdim, underline: dp_tunderline, reverse: dp_treverse}
+    let dp_calign = dp_opts.content_align
+    if not (is_text(dp_calign)) then
+      set dp_calign to normalize_align(dp_opts.align)
+    else
+      set dp_calign to normalize_align(dp_calign)
+    end
+    let dp_count = length of dp_lines
+    if dp_count > dp_avail_h then
+      set dp_count to dp_avail_h
+    end
+    let dp_i = 0
+    while dp_i < dp_count
+      let dp_line = dp_lines[dp_i]
+      let dp_len = text_width(dp_line)
+      let dp_lx = dp_r.x + 1 + dp_pad
+      if dp_calign == "center" then
+        set dp_lx to dp_lx + floor((dp_avail_w - dp_len) / 2)
+      end
+      if dp_calign == "right" then
+        set dp_lx to dp_lx + dp_avail_w - dp_len
+      end
+      let dp_ly = dp_r.y + 1 + dp_pad + dp_i
+      set dp_b to draw_text(dp_b, dp_lx, dp_ly, dp_line, dp_tstyle)
+      set dp_i to dp_i + 1
+    end
+    give dp_b
+  end
+
+  // ---------------------------------------------------------------------------
+  // rbos framebuffer and WASM command-stream targets
+  // ---------------------------------------------------------------------------
+
+  to sanitize_layout(sl2_layout, sl2_buffer)
+    let sl2_b = sanitize_buffer(sl2_buffer)
+    let sl2_src = sl2_layout
+    if not (is_record(sl2_src)) then
+      set sl2_src to {}
+    end
+    let sl2_x = clamp_coord(sl2_src.x, 0)
+    let sl2_y = clamp_coord(sl2_src.y, 0)
+    let sl2_w = clamp_whole(sl2_src.width, sl2_b.width, 0, max_dimension_value())
+    let sl2_h = clamp_whole(sl2_src.height, sl2_b.height, 0, max_dimension_value())
+    give {x: sl2_x, y: sl2_y, width: sl2_w, height: sl2_h, bg: sanitize_color(sl2_src.bg), fg: sanitize_color(sl2_src.fg)}
+  end
+
+  to render_target(rtg_target, rtg_prev, rtg_next, rtg_layout)
+    let rtg_n = sanitize_buffer(rtg_next)
+    let rtg_p = sanitize_buffer(rtg_prev)
+    let rtg_runs = diff_runs(rtg_prev, rtg_n)
+    let rtg_stats = diff_stats(rtg_prev, rtg_n)
+    let rtg_lay = sanitize_layout(rtg_layout, rtg_n)
+    let rtg_cmds = []
+    let rtg_clear_w = rtg_lay.width
+    let rtg_clear_h = rtg_lay.height
+    if rtg_p.width > rtg_clear_w then
+      set rtg_clear_w to rtg_p.width
+    end
+    if rtg_p.height > rtg_clear_h then
+      set rtg_clear_h to rtg_p.height
+    end
+    if rtg_stats.full == yes and rtg_clear_w > 0 and rtg_clear_h > 0 and (rtg_p.width > 0 or rtg_p.height > 0 or rtg_n.width > 0 or rtg_n.height > 0) then
+      set rtg_cmds to push(rtg_cmds, {op: "clear", x: rtg_lay.x, y: rtg_lay.y, width: rtg_clear_w, height: rtg_clear_h})
+    end
+    if rtg_lay.width > 0 and rtg_lay.height > 0 and rtg_n.width > 0 and rtg_n.height > 0 then
+      set rtg_cmds to push(rtg_cmds, {op: "push_clip", x: rtg_lay.x, y: rtg_lay.y, width: rtg_lay.width, height: rtg_lay.height})
+      if rtg_lay.bg != "" then
+        set rtg_cmds to push(rtg_cmds, {op: "fill_rect", x: rtg_lay.x, y: rtg_lay.y, width: rtg_lay.width, height: rtg_lay.height, color: rtg_lay.bg})
+      end
+      let rtg_vcols = rtg_lay.width
+      if rtg_n.width < rtg_vcols then
+        set rtg_vcols to rtg_n.width
+      end
+      let rtg_vrows = rtg_lay.height
+      if rtg_n.height < rtg_vrows then
+        set rtg_vrows to rtg_n.height
+      end
+      let rtg_ri = 0
+      while rtg_ri < length of rtg_runs
+        let rtg_run = rtg_runs[rtg_ri]
+        if rtg_run.y < rtg_vrows then
+          let rtg_c0 = rtg_run.x
+          let rtg_c1 = rtg_run.x + rtg_run.width
+          if rtg_c0 < 0 then
+            set rtg_c0 to 0
+          end
+          if rtg_c1 > rtg_vcols then
+            set rtg_c1 to rtg_vcols
+          end
+          if rtg_c1 > rtg_c0 then
+            let rtg_off = rtg_c0 - rtg_run.x
+            let rtg_len = rtg_c1 - rtg_c0
+            let rtg_cur = rtg_run.cells[rtg_off]
+            let rtg_seg_chars = [rtg_cur.ch]
+            let rtg_seg_x = rtg_lay.x + rtg_c0
+            let rtg_seg_len = 1
+            let rtg_ci = 1
+            while rtg_ci < rtg_len
+              let rtg_cell = rtg_run.cells[rtg_off + rtg_ci]
+              if raw_styles_equal(rtg_cell, rtg_cur) == no then
+                let rtg_txt = join(rtg_seg_chars, "")
+                set rtg_cmds to push(rtg_cmds, {op: "move_to", x: rtg_seg_x, y: rtg_lay.y + rtg_run.y})
+                set rtg_cmds to push(rtg_cmds, {op: "print", x: rtg_seg_x, y: rtg_lay.y + rtg_run.y, text: rtg_txt, width: rtg_seg_len, fg: rtg_cur.fg, bg: rtg_cur.bg, bold: rtg_cur.bold, dim: rtg_cur.dim, underline: rtg_cur.underline, reverse: rtg_cur.reverse})
+                set rtg_cur to rtg_cell
+                set rtg_seg_x to rtg_lay.x + rtg_c0 + rtg_ci
+                set rtg_seg_chars to [rtg_cell.ch]
+                set rtg_seg_len to 1
+              else
+                set rtg_seg_chars to push(rtg_seg_chars, rtg_cell.ch)
+                set rtg_seg_len to rtg_seg_len + 1
+              end
+              set rtg_ci to rtg_ci + 1
+            end
+            let rtg_txt_final = join(rtg_seg_chars, "")
+            set rtg_cmds to push(rtg_cmds, {op: "move_to", x: rtg_seg_x, y: rtg_lay.y + rtg_run.y})
+            set rtg_cmds to push(rtg_cmds, {op: "print", x: rtg_seg_x, y: rtg_lay.y + rtg_run.y, text: rtg_txt_final, width: rtg_seg_len, fg: rtg_cur.fg, bg: rtg_cur.bg, bold: rtg_cur.bold, dim: rtg_cur.dim, underline: rtg_cur.underline, reverse: rtg_cur.reverse})
+          end
+        end
+        set rtg_ri to rtg_ri + 1
+      end
+      set rtg_cmds to push(rtg_cmds, {op: "pop_clip"})
+    end
+    give {target: rtg_target, x: rtg_lay.x, y: rtg_lay.y, width: rtg_lay.width, height: rtg_lay.height, columns: rtg_n.width, rows: rtg_n.height, commands: rtg_cmds, stats: rtg_stats, full: rtg_stats.full, changed: rtg_stats.changed, cells: rtg_n.cells}
+  end
+
+  to render_rbos_fb(rrf_prev, rrf_next, rrf_layout)
+    give render_target("rbos-fb", rrf_prev, rrf_next, rrf_layout)
+  end
+
+  to fb_frame(fbf_prev, fbf_next, fbf_layout)
+    give render_rbos_fb(fbf_prev, fbf_next, fbf_layout)
+  end
+
+  to render_wasm(rw_prev, rw_next, rw_layout)
+    give render_target("wasm", rw_prev, rw_next, rw_layout)
+  end
+
+  to wasm_frame(wf_prev, wf_next, wf_layout)
+    give render_wasm(wf_prev, wf_next, wf_layout)
+  end
+
+  to wasm_command_stream(wcs_prev, wcs_next, wcs_layout)
+    give render_wasm(wcs_prev, wcs_next, wcs_layout).commands
+  end
+end
