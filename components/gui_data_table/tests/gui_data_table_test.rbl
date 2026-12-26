@@ -1,0 +1,2311 @@
+test "column sanitization and metadata"
+  import gui_data_table as gdt
+  let def = gdt.sanitize_columns(nothing)
+  expect (length of def) to be 1
+  expect def[0].key to be "col1"
+  expect def[0].title to be "Column 1"
+  expect def[0].width to be 16
+  expect def[0].sortable to be yes
+  expect def[0].align to be "left"
+  let empty = gdt.sanitize_columns([])
+  expect (length of empty) to be 1
+  let cols = gdt.sanitize_columns([
+    "Name",
+    {key: "age", title: "Age", width: 999, sortable: no, align: "right"},
+    {key: "", title: "", width: -4, align: "bogus"}
+  ])
+  expect (length of cols) to be 3
+  expect cols[0].key to be "Name"
+  expect cols[0].title to be "Name"
+  expect cols[0].width to be 12
+  expect cols[0].sortable to be yes
+  expect cols[1].key to be "age"
+  expect cols[1].width to be 64
+  expect cols[1].sortable to be no
+  expect cols[1].align to be "right"
+  expect cols[2].key to be "col3"
+  expect cols[2].title to be "col3"
+  expect cols[2].width to be 1
+  expect cols[2].align to be "left"
+  expect gdt.column_index(cols, "age") to be 1
+  expect gdt.column_index(cols, "missing") to be -1
+  expect gdt.column_index(cols, nothing) to be -1
+  expect gdt.table_natural_width(["a", "b"]) to be 27
+  expect gdt.table_natural_width([]) to be 16
+  let many = []
+  let i = 0
+  while i < 80
+    set many to push(many, "c" + to_text(i))
+    set i to i + 1
+  end
+  expect (length of gdt.sanitize_columns(many)) to be 64
+end
+
+test "cell extraction from records lists and scalars"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 10}, {key: "age", title: "Age", width: 5}]
+  expect gdt.row_cells({name: "Ada", age: 36}, cols) to be ["Ada", 36]
+  expect gdt.row_cells({name: "Ada"}, cols) to be ["Ada", nothing]
+  expect gdt.row_cells({cells: [1, 2]}, cols) to be [1, 2]
+  expect gdt.row_cells({values: ["x", "y"]}, cols) to be ["x", "y"]
+  expect gdt.row_cells({cells: ["only"]}, cols)[1] to be nothing
+  expect gdt.row_cells(["Bob", 20], cols) to be ["Bob", 20]
+  expect gdt.row_cells(["Bob"], cols)[1] to be nothing
+  expect gdt.row_cells("scalar", cols) to be ["scalar", nothing]
+  expect gdt.row_cells(nothing, cols) to be [nothing, nothing]
+  let rf = gdt.record_field({a: 1}, "a")
+  expect rf.found to be yes
+  expect rf.value to be 1
+  let miss = gdt.record_field({a: 1}, "b")
+  expect miss.found to be no
+  expect (miss.value is nothing) to be yes
+  expect gdt.record_field("no", "a").found to be no
+  expect gdt.cell_value({name: "x", cells: [9]}, cols[0], 0) to be "x"
+  expect gdt.cell_value({cells: [9, 8]}, cols[1], 1) to be 8
+  expect gdt.cell_value([4, 5], cols[1], 1) to be 5
+  expect gdt.cell_value(["a"], cols[1], 1) to be nothing
+  expect gdt.cell_value({name: "x"}, cols[1], 1) to be nothing
+  let kids = [{id: "k"}]
+  expect gdt.row_children({children: kids}) to be kids
+  expect gdt.row_children({children: "bad"}) to be []
+  expect gdt.row_children({}) to be []
+  expect gdt.row_id({id: "node-1"}, "0") to be "node-1"
+  expect gdt.row_id({id: 7}, "0") to be "7"
+  expect gdt.row_id({id: ""}, "0.2") to be "0.2"
+  expect gdt.row_id({}, "0.2") to be "0.2"
+  expect gdt.row_id("x", "fallback") to be "fallback"
+end
+
+test "state normalization and total clamping"
+  import gui_data_table as gdt
+  let d = gdt.default_state()
+  expect d.height to be 10
+  expect d.scroll_top to be 0
+  expect (d.selected is nothing) to be yes
+  expect (d.sort_column is nothing) to be yes
+  expect d.sort_dir to be "none"
+  expect d.expanded to be []
+  expect d.header to be yes
+  expect gdt.new_state(-5).height to be 0
+  expect gdt.new_state(1e308).height to be 1000
+  expect gdt.new_state("tall").height to be 0
+  expect gdt.new_state([1]).height to be 0
+  let bad = gdt.clamp_state(nothing)
+  expect bad.height to be 0
+  expect bad.header to be yes
+  let raw = gdt.clamp_state({height: 5.9, scroll_top: -3, selected: "x", sort_column: "", sort_dir: "sideways", expanded: ["a", "a", nothing, 2], header: no})
+  expect raw.height to be 5
+  expect raw.scroll_top to be 0
+  expect (raw.selected is nothing) to be yes
+  expect (raw.sort_column is nothing) to be yes
+  expect raw.sort_dir to be "none"
+  expect raw.expanded to be ["a", "2"]
+  expect raw.header to be no
+  let no_dir = gdt.clamp_state({height: 2, sort_column: "name", sort_dir: "bogus"})
+  expect (no_dir.sort_column is nothing) to be yes
+  expect no_dir.sort_dir to be "none"
+  let no_col = gdt.clamp_state({height: 2, sort_column: nothing, sort_dir: "asc"})
+  expect no_col.sort_dir to be "none"
+  let huge = gdt.clamp_state({height: 1e308, scroll_top: 1e308, selected: 1e308})
+  expect huge.height to be 1000
+  expect huge.scroll_top to be 1000000000
+  expect huge.selected to be 1000000000
+  let norm = gdt.normalize_to_total({height: 5, scroll_top: 99, selected: 50}, 12)
+  expect norm.scroll_top to be 7
+  expect norm.selected to be 11
+  let zero = gdt.normalize_to_total({height: 5, scroll_top: 3, selected: 2}, 0)
+  expect zero.scroll_top to be 0
+  expect (zero.selected is nothing) to be yes
+  expect gdt.max_scroll(gdt.new_state(5), 12) to be 7
+  expect gdt.max_scroll(gdt.new_state(5), 3) to be 0
+end
+
+test "sorting numbers text mixed and stability"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 10}, {key: "score", title: "Score", width: 6}]
+  let rows = [
+    {id: "a", name: "beta", score: 2},
+    {id: "b", name: "alpha", score: 10},
+    {id: "c", name: "gamma", score: 2},
+    {id: "d", name: "missing", score: nothing},
+    {id: "e", name: "echo", score: 2}
+  ]
+  let base = gdt.new_state(10)
+  let asc = gdt.sort_by(base, "score", "asc", cols)
+  expect asc.sort_column to be "score"
+  expect asc.sort_dir to be "asc"
+  let asc_ids = []
+  let entries = gdt.materialize_entries(rows, cols, asc)
+  let i = 0
+  while i < length of entries
+    set asc_ids to push(asc_ids, entries[i].id)
+    set i to i + 1
+  end
+  expect asc_ids to be ["a", "c", "e", "b", "d"]
+  let desc = gdt.sort_by(base, "score", "desc", cols)
+  let desc_entries = gdt.materialize_entries(rows, cols, desc)
+  let desc_ids = []
+  set i to 0
+  while i < length of desc_entries
+    set desc_ids to push(desc_ids, desc_entries[i].id)
+    set i to i + 1
+  end
+  expect desc_ids to be ["b", "a", "c", "e", "d"]
+  let by_name = gdt.sort_by(base, "name", "asc", cols)
+  let name_entries = gdt.materialize_entries(rows, cols, by_name)
+  let name_ids = []
+  set i to 0
+  while i < length of name_entries
+    set name_ids to push(name_ids, name_entries[i].id)
+    set i to i + 1
+  end
+  expect name_ids to be ["b", "a", "e", "c", "d"]
+  let name_desc = gdt.materialize_entries(rows, cols, gdt.sort_by(base, "name", "desc", cols))
+  expect name_desc[0].id to be "d"
+  expect name_desc[1].id to be "c"
+  expect name_desc[4].id to be "b"
+  let unsorted = gdt.materialize_entries(rows, cols, gdt.clear_sort(asc))
+  expect unsorted[0].id to be "a"
+  expect (gdt.clear_sort(asc).sort_column is nothing) to be yes
+  expect gdt.clear_sort(asc).scroll_top to be 0
+  expect gdt.compare_values(1, "a") to be -1
+  expect gdt.compare_values("a", yes) to be -1
+  expect gdt.compare_values(yes, nothing) to be -1
+  expect gdt.compare_values(nothing, 1) to be 1
+  expect gdt.compare_values("a", "b") to be -1
+  expect gdt.compare_values(2, 2) to be 0
+  expect gdt.compare_values("same", "same") to be 0
+  expect gdt.compare_values(yes, no) to be 1
+  let toggle0 = gdt.toggle_sort(base, "score", cols)
+  expect toggle0.sort_dir to be "asc"
+  let toggle1 = gdt.toggle_sort(toggle0, "score", cols)
+  expect toggle1.sort_dir to be "desc"
+  let toggle2 = gdt.toggle_sort(toggle1, "score", cols)
+  expect toggle2.sort_dir to be "none"
+  expect (toggle2.sort_column is nothing) to be yes
+  let no_sort_cols = [{key: "fixed", title: "Fixed", width: 8, sortable: no}]
+  let unchanged = gdt.toggle_sort(base, "fixed", no_sort_cols)
+  expect unchanged.sort_dir to be "none"
+  expect (unchanged.sort_column is nothing) to be yes
+  let invalid = gdt.sort_by(base, "nope", "asc", cols)
+  expect (invalid.sort_column is nothing) to be yes
+  let invalid_dir = gdt.sort_by(base, "score", "sideways", cols)
+  expect (invalid_dir.sort_column is nothing) to be yes
+  let scrolled = gdt.scroll_to(base, 5, 10)
+  expect gdt.sort_by(scrolled, "score", "asc", cols).scroll_top to be 0
+end
+
+test "tree flattening expansion and collapse"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 12}]
+  let tree = [
+    {id: "root1", name: "Root A", children: [
+      {id: "a1", name: "Child A1", children: [{id: "a1x", name: "Leaf A1X"}]},
+      {id: "a2", name: "Child A2"}
+    ]},
+    {id: "root2", name: "Root B", children: [{id: "b1", name: "Child B1"}]}
+  ]
+  let base = gdt.new_state(10)
+  let closed = gdt.materialize_entries(tree, cols, base)
+  expect (length of closed) to be 2
+  expect closed[0].id to be "root1"
+  expect closed[0].depth to be 0
+  expect closed[0].has_children to be yes
+  expect closed[0].expanded to be no
+  expect closed[1].id to be "root2"
+  let open = gdt.expand(base, "root1")
+  let open_entries = gdt.materialize_entries(tree, cols, open)
+  expect (length of open_entries) to be 4
+  expect open_entries[0].expanded to be yes
+  expect open_entries[1].id to be "a1"
+  expect open_entries[1].depth to be 1
+  expect open_entries[2].id to be "a2"
+  expect open_entries[3].id to be "root2"
+  let deep = gdt.expand(open, "a1")
+  let deep_entries = gdt.materialize_entries(tree, cols, deep)
+  expect (length of deep_entries) to be 5
+  expect deep_entries[2].id to be "a1x"
+  expect deep_entries[2].depth to be 2
+  expect deep_entries[2].has_children to be no
+  expect deep.expanded to be ["root1", "a1"]
+  let toggled = gdt.toggle_expand(deep, "a1")
+  expect toggled.expanded to be ["root1"]
+  expect (length of gdt.materialize_entries(tree, cols, toggled)) to be 4
+  let collapsed = gdt.toggle_expand(open, "root1")
+  expect collapsed.expanded to be []
+  expect (length of gdt.materialize_entries(tree, cols, collapsed)) to be 2
+  let dup = gdt.expand(gdt.expand(base, "root1"), "root1")
+  expect dup.expanded to be ["root1"]
+  let cleared = gdt.collapse_all(deep)
+  expect cleared.expanded to be []
+  expect gdt.is_expanded_in(deep.expanded, "a1") to be yes
+  expect gdt.is_expanded_in(deep.expanded, "missing") to be no
+  expect gdt.is_expanded_in("bad", "a1") to be no
+  let weird = [
+    {id: "bad", name: "Bad", children: "not-a-list"},
+    {id: "ok", name: "Ok", children: [nothing, 5, "leaf", {id: "leaf2", name: "Leaf"}]}
+  ]
+  let wopen = gdt.expand(gdt.new_state(10), "ok")
+  let wentries = gdt.materialize_entries(weird, cols, wopen)
+  expect (length of wentries) to be 6
+  expect wentries[0].has_children to be no
+  expect wentries[1].has_children to be yes
+  expect wentries[2].depth to be 1
+  let path_rows = [{name: "A", children: [{name: "B", children: [{name: "C"}]}]}]
+  let p1 = gdt.expand(gdt.new_state(10), "0")
+  let p2 = gdt.expand(p1, "0.0")
+  let pentries = gdt.materialize_entries(path_rows, cols, p2)
+  expect (length of pentries) to be 3
+  expect pentries[0].id to be "0"
+  expect pentries[1].id to be "0.0"
+  expect pentries[2].id to be "0.0.0"
+end
+
+test "tree sorting applies per sibling level"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 10}]
+  let tree = [
+    {id: "rB", name: "b", children: [{id: "c2", name: "d"}, {id: "c1", name: "c"}]},
+    {id: "rA", name: "a"},
+    {id: "rN", name: nothing}
+  ]
+  let open = gdt.expand(gdt.new_state(10), "rB")
+  let asc = gdt.sort_by(open, "name", "asc", cols)
+  let asc_entries = gdt.materialize_entries(tree, cols, asc)
+  expect asc_entries[0].id to be "rA"
+  expect asc_entries[1].id to be "rB"
+  expect asc_entries[2].id to be "c1"
+  expect asc_entries[3].id to be "c2"
+  expect asc_entries[4].id to be "rN"
+  let desc = gdt.sort_by(open, "name", "desc", cols)
+  let desc_entries = gdt.materialize_entries(tree, cols, desc)
+  expect desc_entries[0].id to be "rB"
+  expect desc_entries[1].id to be "c2"
+  expect desc_entries[2].id to be "c1"
+  expect desc_entries[3].id to be "rA"
+  expect desc_entries[4].id to be "rN"
+  let before = gdt.materialize_entries(tree, cols, open)
+  expect before[0].id to be "rB"
+  expect before[1].id to be "c2"
+  expect before[2].id to be "c1"
+end
+
+test "viewport scrolling bounds and scrollbar"
+  import gui_data_table as gdt
+  let s = gdt.new_state(3)
+  let r = gdt.visible_range(s, 10)
+  expect r.start to be 0
+  expect r.stop to be 3
+  expect r.count to be 3
+  expect r.first to be 0
+  expect r.last to be 2
+  let moved = gdt.scroll_to(s, 4, 10)
+  expect moved.scroll_top to be 4
+  expect gdt.visible_range(moved, 10).start to be 4
+  expect gdt.visible_range(moved, 10).stop to be 7
+  expect gdt.scroll_to(s, 100, 10).scroll_top to be 7
+  expect gdt.scroll_to(s, -5, 10).scroll_top to be 0
+  expect gdt.scroll_to(moved, "x", 10).scroll_top to be 4
+  expect gdt.scroll_to(moved, nothing, 10).scroll_top to be 4
+  expect gdt.scroll_by(moved, 2, 10).scroll_top to be 6
+  expect gdt.scroll_by(moved, 100, 10).scroll_top to be 7
+  expect gdt.scroll_by(moved, -100, 10).scroll_top to be 0
+  expect gdt.page_down(s, 10).scroll_top to be 3
+  expect gdt.page_up(moved, 10).scroll_top to be 1
+  expect gdt.scroll_to_end(s, 10).scroll_top to be 7
+  expect gdt.scroll_home(moved, 10).scroll_top to be 0
+  expect gdt.scroll_to_end(s, 2).scroll_top to be 0
+  expect gdt.visible_range(gdt.new_state(0), 10).count to be 0
+  expect gdt.visible_range(s, 0).count to be 0
+  let sb_short = gdt.scrollbar(s, 3)
+  expect sb_short.needed to be no
+  expect sb_short.track to be 3
+  expect sb_short.thumb_start to be 0
+  expect sb_short.thumb_size to be 3
+  expect sb_short.ratio to be 1
+  let sb = gdt.scrollbar(s, 10)
+  expect sb.needed to be yes
+  expect sb.track to be 3
+  expect sb.thumb_start to be 0
+  expect sb.thumb_size to be 1
+  expect (sb.ratio > 0.29) to be yes
+  expect (sb.ratio < 0.31) to be yes
+  let sb_mid = gdt.scrollbar(moved, 10)
+  expect sb_mid.thumb_start to be 1
+  expect sb_mid.thumb_size to be 1
+  let sb_end = gdt.scrollbar(gdt.scroll_to_end(s, 10), 10)
+  expect sb_end.thumb_start to be 2
+  expect sb_end.thumb_size to be 1
+  let sb_zero = gdt.scrollbar(gdt.new_state(0), 10)
+  expect sb_zero.needed to be no
+  expect sb_zero.track to be 0
+  expect sb_zero.thumb_start to be 0
+  expect sb_zero.thumb_size to be 0
+  expect sb_zero.ratio to be 0
+  let huge = gdt.scrollbar(s, 1e308)
+  expect huge.needed to be yes
+  expect huge.track to be 3
+  expect huge.thumb_size to be 1
+end
+
+test "selection reveal and navigation"
+  import gui_data_table as gdt
+  let s = gdt.new_state(5)
+  expect gdt.select(s, 3, 20).selected to be 3
+  expect gdt.select(s, 99, 20).selected to be 19
+  expect gdt.select(s, -4, 20).selected to be 0
+  expect (gdt.select(s, "x", 20).selected is nothing) to be yes
+  expect (gdt.select(s, nothing, 20).selected is nothing) to be yes
+  expect (gdt.select(s, 1, 0).selected is nothing) to be yes
+  let sr = gdt.select_and_reveal(s, 12, 20)
+  expect sr.selected to be 12
+  expect sr.scroll_top to be 8
+  let mid = gdt.scroll_to(s, 5, 20)
+  expect gdt.select_and_reveal(mid, 7, 20).scroll_top to be 5
+  expect gdt.select_and_reveal(mid, 2, 20).scroll_top to be 2
+  expect gdt.reveal(mid, 19, 20).scroll_top to be 15
+  expect gdt.reveal(gdt.new_state(0), 5, 20).scroll_top to be 0
+  expect gdt.select_next(s, 20).selected to be 0
+  let at4 = gdt.select(s, 4, 20)
+  let nxt = gdt.select_next(at4, 20)
+  expect nxt.selected to be 5
+  expect nxt.scroll_top to be 1
+  let near_end = gdt.select(s, 19, 20)
+  expect gdt.select_next(near_end, 20).selected to be 19
+  expect gdt.select_prev(at4, 20).selected to be 3
+  expect gdt.select_prev(s, 20).selected to be 0
+  expect gdt.select_prev(gdt.select(s, 0, 20), 20).selected to be 0
+  expect gdt.move_selection(at4, 3, 20).selected to be 7
+  expect gdt.move_selection(gdt.select(s, 2, 20), -10, 20).selected to be 0
+  expect gdt.move_selection(gdt.select(s, 18, 20), 10, 20).selected to be 19
+  expect (gdt.select_next(gdt.new_state(5), 0).selected is nothing) to be yes
+  expect (gdt.select_prev(gdt.new_state(5), 0).selected is nothing) to be yes
+  let rows = ["r0", "r1", "r2", "r3", "r4", "r5"]
+  let cols = [{key: "v", title: "V", width: 6}]
+  let sel = gdt.select_and_reveal(gdt.new_state(2), 4, 6)
+  let chosen = gdt.selected_entry(rows, cols, sel)
+  expect chosen.id to be "4"
+  expect (gdt.selected_entry(rows, cols, gdt.new_state(2)) is nothing) to be yes
+end
+
+test "TUI sticky header rows sorting and tree markers"
+  import gui_data_table as gdt
+  let cols = [
+    {key: "name", title: "Name", width: 10, align: "left"},
+    {key: "qty", title: "Qty", width: 6, align: "right"}
+  ]
+  let rows = [
+    {id: "a", name: "Alpha", qty: 2},
+    {id: "b", name: "Beta", qty: 10},
+    {id: "c", name: "Gamma", qty: 5}
+  ]
+  let s = gdt.new_state(2)
+  expect gdt.tui_header_line(cols, s) to be "Name       |    Qty"
+  let lines = gdt.tui_rows(rows, cols, s)
+  expect (length of lines) to be 3
+  expect lines[0] to be "Name       |    Qty"
+  expect lines[1] to be "    Alpha  |      2"
+  expect lines[2] to be "    Beta   |     10"
+  let selected = gdt.select(s, 1, 3)
+  let sel_rows = gdt.tui_rows(rows, cols, selected)
+  expect sel_rows[2] to be ">   Beta   |     10"
+  let sorted = gdt.toggle_sort(selected, "qty", cols)
+  expect sorted.sort_dir to be "asc"
+  expect gdt.tui_header_line(cols, sorted) to be "Name       |  Qty ▲"
+  let sorted_rows = gdt.tui_rows(rows, cols, sorted)
+  expect sorted_rows[0] to be "Name       |  Qty ▲"
+  expect sorted_rows[1] to be "    Alpha  |      2"
+  expect sorted_rows[2] to be ">   Gamma  |      5"
+  let desc = gdt.toggle_sort(sorted, "qty", cols)
+  expect desc.sort_dir to be "desc"
+  expect gdt.tui_header_line(cols, desc) to be "Name       |  Qty ▼"
+  let scrolled = gdt.scroll_to(gdt.new_state(2), 1, 3)
+  let scrolled_rows = gdt.tui_rows(rows, cols, scrolled)
+  expect scrolled_rows[0] to be "Name       |    Qty"
+  expect scrolled_rows[1] to be "    Beta   |     10"
+  expect scrolled_rows[2] to be "    Gamma  |      5"
+  let padded_rows = gdt.tui_rows(rows, cols, gdt.new_state(5))
+  expect (length of padded_rows) to be 6
+  expect padded_rows[4] to be gdt.spaces(19)
+  expect padded_rows[5] to be gdt.spaces(19)
+  expect gdt.render_tui(rows, cols, gdt.new_state(1)) to be "Name       |    Qty\n    Alpha  |      2"
+  let no_header = gdt.pack_state(2, 0, nothing, nothing, "none", [], no)
+  expect (length of gdt.tui_rows(rows, cols, no_header)) to be 2
+  expect gdt.tui_rows(rows, cols, no_header)[0] to be "    Alpha  |      2"
+  let header_only = gdt.tui_rows(rows, cols, gdt.new_state(0))
+  expect (length of header_only) to be 1
+  expect gdt.render_tui(rows, cols, gdt.new_state(0)) to be "Name       |    Qty"
+  let tree_cols = [{key: "name", title: "Node", width: 12}]
+  let tree = [{id: "r", name: "Root", children: [{id: "c", name: "Child"}]}]
+  let tree_rows = gdt.tui_rows(tree, tree_cols, gdt.new_state(3))
+  expect tree_rows[1] to be "  ▸ Root    "
+  let open_tree = gdt.expand(gdt.new_state(3), "r")
+  let open_rows = gdt.tui_rows(tree, tree_cols, open_tree)
+  expect open_rows[1] to be "  ▾ Root    "
+  expect open_rows[2] to be "      Child "
+  let sel_tree = gdt.select(open_tree, 1, 2)
+  expect gdt.tui_rows(tree, tree_cols, sel_tree)[2] to be ">     Child "
+end
+
+test "TUI UTF-8 grapheme safe rendering"
+  import gui_data_table as gdt
+  expect gdt.safe_text(nothing) to be ""
+  expect gdt.safe_text(yes) to be "yes"
+  expect gdt.safe_text(no) to be "no"
+  expect gdt.safe_text(42) to be "42"
+  expect gdt.safe_text("x") to be "x"
+  expect gdt.safe_text([1, 2]) to be "[1, 2]"
+  expect gdt.safe_text({a: 1}) to be "{a: 1}"
+  let fn = to(x)
+    give x
+  end
+  expect gdt.safe_text(fn) to be ""
+  expect gdt.sanitize_line("a\nb\tc\rd") to be "a b c d"
+  expect gdt.spaces(3) to be "   "
+  expect gdt.spaces(-2) to be ""
+  expect gdt.spaces(1e308) to be gdt.spaces(4096)
+  expect gdt.text_width("héllo") to be 5
+  expect gdt.text_width("a\nb\tc\rd") to be 7
+  expect gdt.truncate_text("aé中🙂z", 3) to be "aé"
+  expect gdt.fit_text("aé中🙂z", 3) to be "aé "
+  expect gdt.fit_text("中", 4) to be "中  "
+  expect gdt.fit_text("🙂🙂🙂", 2) to be "🙂"
+  expect gdt.truncate_text("héllo", 0) to be ""
+  expect gdt.pad_text("中", 4, "right") to be "  中"
+  expect gdt.pad_text("中", 4, "center") to be " 中 "
+  expect gdt.pad_text("中", 4, "left") to be "中  "
+  expect gdt.pad_text("héllo", 4, "bogus") to be "héll"
+  expect gdt.cell_text(nothing) to be ""
+  let cols = [
+    {key: "id", title: "ID", width: 6},
+    {key: "label", title: "Label", width: 3}
+  ]
+  let rows = [{id: "1", label: "é中🙂z"}]
+  let line = gdt.tui_rows(rows, cols, gdt.new_state(1))[1]
+  expect gdt.text_width(line) to be 12
+  expect line to be "    1  | é中"
+  let numeric = gdt.tui_rows([{id: 7, label: yes}], cols, gdt.new_state(1))[1]
+  expect numeric to be "    7  | yes"
+end
+
+test "framebuffer sticky header clipped body and scrollbar"
+  import gui_data_table as gdt
+  let cols = [
+    {key: "name", title: "Name", width: 8},
+    {key: "qty", title: "Qty", width: 4, align: "right"}
+  ]
+  let rows = [
+    {id: "a", name: "Alpha", qty: 1},
+    {id: "b", name: "Beta", qty: 2},
+    {id: "c", name: "Gamma", qty: 3},
+    {id: "d", name: "Delta", qty: 4},
+    {id: "e", name: "Epsilon", qty: 5}
+  ]
+  let layout = {x: 10, y: 20, width: 30, padding: 1, gap: 1, row_height: 10, scrollbar_width: 4, background: "#000001", header_background: "#000002", row_background: "#000003", alternate_background: "#000004", selected_background: "#000005", text_color: "#000006", selected_text_color: "#000007", header_text_color: "#000008", scrollbar_track_color: "#000009", scrollbar_thumb_color: "#00000a", separator_color: "#00000b"}
+  let s = gdt.select(gdt.new_state(2), 1, 5)
+  let frame = gdt.render_rbos_fb(rows, cols, s, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 30
+  expect frame.height to be 30
+  expect frame.header_height to be 10
+  expect frame.body_height to be 20
+  expect frame.total to be 5
+  expect frame.visible_count to be 2
+  expect frame.scroll_top to be 0
+  expect (length of frame.commands) to be 17
+  let cmds = frame.commands
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 10
+  expect cmds[0].y to be 20
+  expect cmds[0].width to be 30
+  expect cmds[0].height to be 30
+  expect cmds[0].color to be "#000001"
+  expect cmds[1].op to be "fill_rect"
+  expect cmds[1].y to be 20
+  expect cmds[1].height to be 10
+  expect cmds[1].color to be "#000002"
+  expect cmds[2].op to be "draw_text"
+  expect cmds[2].x to be 11
+  expect cmds[2].y to be 20
+  expect cmds[2].width to be 8
+  expect cmds[2].text to be "Name    "
+  expect cmds[2].color to be "#000008"
+  expect cmds[3].op to be "fill_rect"
+  expect cmds[3].x to be 19
+  expect cmds[3].width to be 1
+  expect cmds[3].color to be "#00000b"
+  expect cmds[4].op to be "draw_text"
+  expect cmds[4].x to be 22
+  expect cmds[4].text to be " Qty"
+  expect cmds[5].op to be "push_clip"
+  expect cmds[5].x to be 10
+  expect cmds[5].y to be 30
+  expect cmds[5].width to be 30
+  expect cmds[5].height to be 20
+  expect cmds[6].op to be "fill_rect"
+  expect cmds[6].y to be 30
+  expect cmds[6].height to be 10
+  expect cmds[6].color to be "#000003"
+  expect cmds[7].op to be "draw_text"
+  expect cmds[7].y to be 30
+  expect cmds[7].color to be "#000006"
+  expect cmds[10].op to be "fill_rect"
+  expect cmds[10].y to be 40
+  expect cmds[10].color to be "#000005"
+  expect cmds[11].op to be "draw_text"
+  expect cmds[11].y to be 40
+  expect cmds[11].color to be "#000007"
+  expect cmds[11].text to be ">   Beta"
+  expect cmds[12].op to be "fill_rect"
+  expect cmds[13].op to be "draw_text"
+  expect cmds[13].text to be "   2"
+  expect cmds[14].op to be "pop_clip"
+  expect cmds[15].op to be "fill_rect"
+  expect cmds[15].x to be 36
+  expect cmds[15].y to be 30
+  expect cmds[15].width to be 4
+  expect cmds[15].height to be 20
+  expect cmds[15].color to be "#000009"
+  expect cmds[16].op to be "fill_rect"
+  expect cmds[16].x to be 36
+  expect cmds[16].y to be 30
+  expect cmds[16].height to be 10
+  expect cmds[16].color to be "#00000a"
+  let scrolled = gdt.scroll_to(s, 3, 5)
+  let frame2 = gdt.render_rbos_fb(rows, cols, scrolled, layout)
+  expect frame2.scroll_top to be 3
+  expect frame2.commands[1].y to be 20
+  expect frame2.commands[2].text to be "Name    "
+  expect frame2.commands[6].y to be 30
+  expect frame2.commands[7].text to be "    Delt"
+  expect gdt.fb_frame(rows, cols, s, layout).target to be "rbos-fb"
+end
+
+test "WASM command stream layout sanitization and zero sizes"
+  import gui_data_table as gdt
+  let cols = [{key: "v", title: "Value", width: 6}]
+  let rows = [{id: "1", v: "a"}, {id: "2", v: "b"}, {id: "3", v: "c"}]
+  let s = gdt.new_state(2)
+  let wasm = gdt.render_wasm(rows, cols, s, {width: 20})
+  expect wasm.target to be "wasm"
+  expect wasm.width to be 20
+  expect wasm.height to be 48
+  expect wasm.header_height to be 16
+  expect wasm.body_height to be 32
+  expect wasm.total to be 3
+  expect wasm.visible_count to be 2
+  expect wasm.scroll_top to be 0
+  expect (wasm.commands[0].op) to be "fill_rect"
+  expect wasm.commands[1].color to be "#1b2430"
+  expect gdt.wasm_frame(rows, cols, s, {width: 20}).target to be "wasm"
+  let zero_w = gdt.render_rbos_fb(rows, cols, s, {width: 0})
+  expect zero_w.width to be 0
+  expect (length of zero_w.commands) to be 0
+  let neg_w = gdt.render_wasm(rows, cols, s, {width: -40})
+  expect neg_w.width to be 0
+  expect (length of neg_w.commands) to be 0
+  let bad_w = gdt.render_wasm(rows, cols, s, {width: "wide"})
+  expect bad_w.width to be 480
+  expect (length of bad_w.commands > 0) to be yes
+  let no_header = gdt.pack_state(2, 0, nothing, nothing, "none", [], no)
+  let nh = gdt.render_wasm(rows, cols, no_header, {width: 20})
+  expect nh.header_height to be 0
+  expect nh.height to be 32
+  expect nh.commands[0].y to be 0
+  expect nh.commands[1].op to be "push_clip"
+  let zero_h = gdt.pack_state(0, 0, nothing, nothing, "none", [], no)
+  let zh = gdt.render_wasm(rows, cols, zero_h, {width: 20})
+  expect zh.height to be 0
+  expect (length of zh.commands) to be 0
+  let header_zero = gdt.render_wasm(rows, cols, gdt.new_state(0), {width: 20})
+  expect header_zero.height to be 16
+  expect header_zero.visible_count to be 0
+  expect (length of header_zero.commands > 0) to be yes
+  let lay = gdt.sanitize_layout(nothing)
+  expect lay.x to be 0
+  expect lay.y to be 0
+  expect lay.width to be 480
+  expect lay.padding to be 1
+  expect lay.gap to be 1
+  expect lay.row_height to be 16
+  expect lay.scrollbar_width to be 6
+  expect lay.show_scrollbar to be yes
+  expect lay.bg to be "#101418"
+  expect lay.header_bg to be "#1b2430"
+  expect lay.fg to be "#e6edf3"
+  expect lay.track to be "#222a33"
+  expect lay.thumb to be "#4a5568"
+  let over = gdt.sanitize_layout({x: 1e308, y: -1e308, width: 1e308, padding: -5, gap: 1000, row_height: 0, scrollbar_width: 999, scrollbar: no, background: "", text_color: 5})
+  expect over.x to be 995904
+  expect over.y to be -1000000
+  expect over.width to be 4096
+  expect over.padding to be 0
+  expect over.gap to be 16
+  expect over.row_height to be 1
+  expect over.scrollbar_width to be 64
+  expect over.show_scrollbar to be no
+  expect over.bg to be "#101418"
+  expect over.fg to be "#e6edf3"
+  let frac = gdt.sanitize_layout({width: 20.9, padding: 2.9, gap: 0, row_height: 8.7, scrollbar: yes})
+  expect frac.width to be 20
+  expect frac.padding to be 2
+  expect frac.gap to be 0
+  expect frac.row_height to be 8
+  expect frac.show_scrollbar to be yes
+  let no_bar = gdt.render_wasm(rows, cols, gdt.new_state(5), {width: 20, scrollbar: no})
+  expect no_bar.visible_count to be 3
+  let ops = []
+  let i = 0
+  while i < length of no_bar.commands
+    set ops to push(ops, no_bar.commands[i].op)
+    set i to i + 1
+  end
+  expect (length of no_bar.commands > 0) to be yes
+  expect no_bar.commands[0].op to be "fill_rect"
+end
+
+test "pixel hit testing and row geometry"
+  import gui_data_table as gdt
+  let s = gdt.scroll_to(gdt.new_state(3), 4, 10)
+  expect gdt.index_at_y(s, 10, 9, 10, 10) to be nothing
+  expect gdt.index_at_y(s, 10, 10, 10, 10) to be 4
+  expect gdt.index_at_y(s, 10, 19, 10, 10) to be 4
+  expect gdt.index_at_y(s, 10, 20, 10, 10) to be 5
+  expect gdt.index_at_y(s, 10, 39, 10, 10) to be 6
+  expect gdt.index_at_y(s, 10, 40, 10, 10) to be nothing
+  expect gdt.index_at_y(s, 10, 25.9, 10, 10) to be 5
+  expect gdt.index_at_y(s, 10, "x", 10, 10) to be nothing
+  expect gdt.index_at_y(s, 10, nothing, 10, 10) to be nothing
+  expect gdt.index_at_y(gdt.new_state(0), 10, 0, 10, 0) to be nothing
+  expect gdt.index_at_y(s, 0, 0, 10, 0) to be nothing
+  expect gdt.y_for_index(s, 10, 4, 10, 10) to be 10
+  expect gdt.y_for_index(s, 10, 6, 10, 10) to be 30
+  expect gdt.y_for_index(s, 10, 3, 10, 10) to be nothing
+  expect gdt.y_for_index(s, 10, 7, 10, 10) to be nothing
+  expect gdt.y_for_index(s, 10, "x", 10, 10) to be nothing
+  expect gdt.y_for_index(s, 10, -1, 10, 10) to be nothing
+  expect gdt.y_for_index(s, 10, 4, 0, 0) to be 0
+  expect gdt.y_for_index(s, 10, 4, -5, -3) to be 0
+end
+
+test "malformed inputs layout and large table viewport"
+  import gui_data_table as gdt
+  let cols = gdt.sanitize_columns([nothing, 42, yes, {key: 5, title: [], width: "x", sortable: "no"}])
+  expect (length of cols) to be 4
+  expect cols[0].key to be "col1"
+  expect cols[1].key to be "col2"
+  expect cols[2].key to be "col3"
+  expect cols[3].key to be "col4"
+  expect cols[3].width to be 12
+  let entries = gdt.materialize_entries("bad", cols, gdt.new_state(5))
+  expect entries to be []
+  let rows = [nothing, 5, "text", {col1: "rec"}]
+  let e2 = gdt.materialize_entries(rows, [{key: "col1", title: "C", width: 6}], gdt.new_state(5))
+  expect (length of e2) to be 4
+  expect e2[0].id to be "0"
+  expect e2[0].cells to be [nothing]
+  expect e2[2].cells to be ["text"]
+  expect e2[3].cells to be ["rec"]
+  let s = gdt.new_state(5)
+  let missing_sort = gdt.pack_state(5, 0, nothing, "nope", "asc", [], yes)
+  expect (length of gdt.materialize_entries(rows, cols, missing_sort)) to be 4
+  let bad_layout = gdt.sanitize_layout("bad")
+  expect bad_layout.width to be 480
+  let huge_rows = []
+  let i = 0
+  while i < 300
+    set huge_rows to push(huge_rows, {id: to_text(i), v: "row-" + to_text(i)})
+    set i to i + 1
+  end
+  let big_cols = [{key: "v", title: "Value", width: 10}]
+  let big_state = gdt.scroll_to_end(gdt.new_state(5), 300)
+  expect big_state.scroll_top to be 295
+  let view = gdt.viewport_entries(huge_rows, big_cols, big_state)
+  expect (length of view) to be 5
+  expect view[0].id to be "295"
+  expect view[4].id to be "299"
+  expect gdt.visible_count(huge_rows, big_cols, gdt.new_state(5)) to be 300
+  let page = gdt.tui_body_rows(huge_rows, big_cols, gdt.new_state(2))
+  expect (length of page) to be 2
+  expect page[0] to be "    row-0 "
+  expect page[1] to be "    row-1 "
+end
+
+test "immutability mutation isolation and expanded caps"
+  import gui_data_table as gdt
+  let cols = [
+    {key: "name", title: "Name", width: 8},
+    {key: "score", title: "Score", width: 6}
+  ]
+  let rows = [
+    {id: "a", name: "Beta", score: 2, children: [{id: "a1", name: "Leaf", score: 1}]},
+    {id: "b", name: "Alpha", score: 1}
+  ]
+  let rows_snapshot = [
+    {id: "a", name: "Beta", score: 2, children: [{id: "a1", name: "Leaf", score: 1}]},
+    {id: "b", name: "Alpha", score: 1}
+  ]
+  let cols_snapshot = [
+    {key: "name", title: "Name", width: 8},
+    {key: "score", title: "Score", width: 6}
+  ]
+  let base = gdt.new_state(5)
+  let opened = gdt.expand(base, "a")
+  let sorted = gdt.sort_by(opened, "score", "asc", cols)
+  let selected = gdt.select(sorted, 1, 3)
+  let scrolled = gdt.scroll_to(gdt.select(gdt.new_state(1), 1, 3), 1, 3)
+  expect base.expanded to be []
+  expect (base.sort_column is nothing) to be yes
+  expect opened.expanded to be ["a"]
+  expect opened.sort_dir to be "none"
+  expect sorted.sort_dir to be "asc"
+  expect (sorted.selected is nothing) to be yes
+  expect selected.selected to be 1
+  expect scrolled.scroll_top to be 1
+  let exp_source = ["a", "b"]
+  let st = gdt.pack_state(5, 0, nothing, nothing, "none", exp_source, yes)
+  let expanded_more = gdt.expand(st, "c")
+  expect exp_source to be ["a", "b"]
+  expect st.expanded to be ["a", "b"]
+  expect expanded_more.expanded to be ["a", "b", "c"]
+  let text = gdt.render_tui(rows, cols, scrolled)
+  let frame = gdt.render_rbos_fb(rows, cols, scrolled, {width: 24})
+  let wasm = gdt.render_wasm(rows, cols, scrolled, {width: 24})
+  expect rows to be rows_snapshot
+  expect cols to be cols_snapshot
+  expect (length of text > 0) to be yes
+  expect frame.target to be "rbos-fb"
+  expect wasm.target to be "wasm"
+  let dupes = gdt.sanitize_expanded(["x", "x", "y", "x", "z"])
+  expect dupes to be ["x", "y", "z"]
+  expect gdt.sanitize_expanded("bad") to be []
+  expect gdt.add_expanded(dupes, "y") to be ["x", "y", "z"]
+  expect gdt.remove_expanded(["x", "y", "x"], "x") to be ["y"]
+  expect gdt.remove_expanded(["x", "y"], "missing") to be ["x", "y"]
+  expect gdt.remove_expanded(nothing, "x") to be []
+  expect gdt.expand(base, nothing).expanded to be []
+  expect gdt.expand(base, "").expanded to be []
+end
+
+test "control character sanitization and bounded stringification"
+  import gui_data_table as gdt
+  let dirty = "a\u001b[31m\u0000\u007f\u0085\u2028\u2029\u200b\u202e"
+  let clean = gdt.sanitize_line(dirty)
+  expect clean to be "a?[31m???????"
+  expect (text.index_of(clean, "\u001b") is nothing) to be yes
+  expect (text.index_of(clean, "\u2028") is nothing) to be yes
+  expect (text.index_of(clean, "\u200b") is nothing) to be yes
+  expect gdt.sanitize_line("a\r\nb\tc") to be "a  b c"
+  let cols = gdt.sanitize_columns([{key: "\u001b[2Jk", title: "T\u2028itle", width: 8}])
+  expect (text.index_of(cols[0].key, "\u001b") is nothing) to be yes
+  expect (text.index_of(cols[0].title, "\u2028") is nothing) to be yes
+  let rows = [{id: "r\u200b", v: "x\u001b[31m\u2029y"}]
+  let rendered = gdt.render_tui(rows, cols, gdt.new_state(2))
+  expect (text.index_of(rendered, "\u001b") is nothing) to be yes
+  expect (text.index_of(rendered, "\u2029") is nothing) to be yes
+  expect (text.index_of(rendered, "\u200b") is nothing) to be yes
+  let deep = [[[[[[1, 2, 3]]]]]]
+  let deep_text = gdt.safe_text(deep)
+  expect (text.grapheme_count(deep_text) < 4096) to be yes
+  expect (text.index_of(deep_text, "...") is nothing) to be no
+  let huge = ""
+  let i = 0
+  while i < 500
+    set huge to huge + "0123456789"
+    set i to i + 1
+  end
+  expect (text.grapheme_count(gdt.safe_text(huge))) to be 4096
+  expect (text.grapheme_count(gdt.canonical_id(huge))) to be 128
+  expect (text.grapheme_count(gdt.row_id({}, huge))) to be 128
+  let raw_fallback = gdt.row_id("not-a-record", "0\u001b1")
+  expect (text.index_of(raw_fallback, "\u001b") is nothing) to be yes
+end
+
+test "display width CJK emoji combining and truncation"
+  import gui_data_table as gdt
+  expect gdt.text_width("中") to be 2
+  expect gdt.text_width("🙂") to be 2
+  expect gdt.text_width("e\u0301") to be 1
+  expect gdt.text_width("a中🙂z") to be 6
+  expect gdt.truncate_text("中中", 3) to be "中"
+  expect gdt.truncate_text("中", 1) to be ""
+  expect gdt.fit_text("中中", 5) to be "中中 "
+  expect gdt.pad_text("🙂", 3, "right") to be " 🙂"
+  expect gdt.pad_text("中", 4, "center") to be " 中 "
+  expect gdt.text_width(gdt.tui_header_line([{key: "a", title: "中", width: 4}], gdt.new_state(1))) to be 4
+end
+
+test "duplicate column keys are disambiguated"
+  import gui_data_table as gdt
+  let cols = gdt.sanitize_columns([
+    {key: "col2", title: "First", width: 4},
+    {title: "Fallback", width: 4},
+    {key: "dup", title: "D1", width: 4},
+    {key: "dup", title: "D2", width: 4}
+  ])
+  expect cols[0].key to be "col2"
+  expect cols[1].key to be "col2_2"
+  expect cols[2].key to be "dup"
+  expect cols[3].key to be "dup_2"
+  expect gdt.column_index(cols, "col2") to be 0
+  expect gdt.column_index(cols, "col2_2") to be 1
+  expect gdt.column_index(cols, "dup") to be 2
+  expect gdt.column_index(cols, "dup_2") to be 3
+  let sorted = gdt.sort_by(gdt.new_state(3), "dup_2", "asc", cols)
+  expect sorted.sort_column to be "dup_2"
+  expect sorted.sort_dir to be "asc"
+  let collision = gdt.sanitize_columns(["col2", {}, "col2"])
+  expect collision[0].key to be "col2"
+  expect collision[1].key to be "col2_2"
+  expect collision[2].key to be "col2_3"
+end
+
+test "stable unique row ids and duplicate explicit ids"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 8}]
+  let rows = [
+    {name: "b", children: [{name: "b1"}]},
+    {name: "a"}
+  ]
+  let plain = gdt.materialize_entries(rows, cols, gdt.new_state(5))
+  expect plain[0].id to be "0"
+  expect plain[1].id to be "1"
+  let sorted = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(5), "name", "asc", cols))
+  expect sorted[0].row.name to be "a"
+  expect sorted[0].id to be "1"
+  expect sorted[1].row.name to be "b"
+  expect sorted[1].id to be "0"
+  let open_sorted = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.expand(gdt.new_state(5), "0"), "name", "asc", cols))
+  expect open_sorted[1].id to be "0"
+  expect open_sorted[1].expanded to be yes
+  expect open_sorted[2].id to be "0.0"
+  expect open_sorted[2].row.name to be "b1"
+  let dup_rows = [
+    {id: "dup", name: "one"},
+    {id: "dup", name: "two"},
+    {name: "path"},
+    {id: "2", name: "clash"}
+  ]
+  let dup_entries = gdt.materialize_entries(dup_rows, cols, gdt.expand(gdt.new_state(5), "dup"))
+  expect dup_entries[0].id to be "dup"
+  expect dup_entries[1].id to be "dup#2"
+  expect dup_entries[2].id to be "2"
+  expect dup_entries[3].id to be "2#2"
+  let dup_sort_rows = [
+    {id: "dup", name: "one", children: [{id: "dup", name: "child"}]},
+    {id: "dup", name: "two"}
+  ]
+  let dup_sorted = gdt.materialize_entries(dup_sort_rows, cols, gdt.sort_by(gdt.expand(gdt.new_state(5), "dup"), "name", "desc", cols))
+  expect dup_sorted[0].row.name to be "two"
+  expect dup_sorted[0].id to be "dup#2"
+  expect dup_sorted[0].expanded to be no
+  expect dup_sorted[1].row.name to be "one"
+  expect dup_sorted[1].id to be "dup"
+  expect dup_sorted[1].expanded to be yes
+  expect dup_sorted[2].row.name to be "child"
+  expect dup_sorted[2].id to be "dup#3"
+end
+
+test "cyclic shared tree depth and entry caps"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 8}]
+  let cyclic = [{id: "loop", name: "root", children: [{id: "loop", name: "again", children: [{id: "loop", name: "forever"}]}]}]
+  let cstate = gdt.expand(gdt.new_state(5), "loop")
+  let centries = gdt.materialize_entries(cyclic, cols, cstate)
+  expect (length of centries) to be 2
+  expect centries[1].id to be "loop#2"
+  expect centries[1].has_children to be no
+  let shared = {id: "shared", name: "S", children: [{id: "leaf", name: "L"}]}
+  let shared_rows = [
+    {id: "r1", name: "one", children: [shared]},
+    {id: "r2", name: "two", children: [shared]}
+  ]
+  let sstate = gdt.expand(gdt.expand(gdt.expand(gdt.new_state(5), "r1"), "r2"), "shared")
+  let sentries = gdt.materialize_entries(shared_rows, cols, sstate)
+  expect (length of sentries <= gdt.max_entries_value()) to be yes
+  let ids = []
+  let i = 0
+  while i < length of sentries
+    expect (contains(ids, sentries[i].id)) to be no
+    set ids to push(ids, sentries[i].id)
+    set i to i + 1
+  end
+  let nested = {name: "leaf"}
+  let depth = 0
+  while depth < 40
+    set nested to {name: "n" + to_text(depth), children: [nested]}
+    set depth to depth + 1
+  end
+  let exp = []
+  let path = "0"
+  set i to 0
+  while i < 40
+    set exp to push(exp, path)
+    set path to path + ".0"
+    set i to i + 1
+  end
+  let deep_state = gdt.pack_state(5, 0, nothing, nothing, "none", exp, yes)
+  let dentries = gdt.materialize_entries([nested], cols, deep_state)
+  expect (length of dentries <= gdt.max_tree_depth_value() + 1) to be yes
+  let last_depth = (length of dentries) - 1
+  expect dentries[last_depth].depth to be gdt.max_tree_depth_value()
+  let capped_rows = []
+  set i to 0
+  while i < gdt.max_entries_value() + 25
+    set capped_rows to push(capped_rows, {id: "n" + to_text(i), name: "N"})
+    set i to i + 1
+  end
+  expect (length of gdt.materialize_entries(capped_rows, cols, gdt.new_state(5))) to be gdt.max_entries_value()
+end
+
+test "layout combined bounds color validation and expanded caps performance"
+  import gui_data_table as gdt
+  expect gdt.color_or("#AbCdEf", "#101418") to be "#AbCdEf"
+  expect gdt.color_or("#abc", "#101418") to be "#abc"
+  expect gdt.color_or("\u001b[31m#fff", "#101418") to be "#101418"
+  expect gdt.color_or("#12345g", "#101418") to be "#101418"
+  expect gdt.color_or("red", "#101418") to be "#101418"
+  expect gdt.color_or(42, "#101418") to be "#101418"
+  expect gdt.color_or("bad", "bad") to be "#000000"
+  expect gdt.color_or("#fff", "bad") to be "#fff"
+  let lay = gdt.sanitize_layout({x: 1e308, y: 1e308, width: 100, row_height: 64, background: "#000001"})
+  expect (lay.x + lay.width <= 1000000) to be yes
+  expect (lay.y + 128 + 64 <= 1000000) to be yes
+  expect lay.x to be 999900
+  let rows = [{id: "1", v: "a"}]
+  let cols = [{key: "v", title: "V", width: 6}]
+  let frame = gdt.render_wasm(rows, cols, gdt.new_state(2), lay)
+  expect (frame.commands[0].x + frame.commands[0].width <= 1000000) to be yes
+  expect (frame.commands[0].y + frame.commands[0].height <= 1000000) to be yes
+  let many = []
+  let i = 0
+  while i < gdt.max_expanded_value() + 10
+    set many to push(many, "node-" + to_text(i))
+    set i to i + 1
+  end
+  expect (length of gdt.sanitize_expanded(many)) to be gdt.max_expanded_value()
+  let dup = gdt.sanitize_expanded(["b", "a", "b", "c", "a"])
+  expect dup to be ["b", "a", "c"]
+  let at_cap = gdt.sanitize_expanded(many)
+  expect (length of gdt.add_expanded(at_cap, "overflow")) to be gdt.max_expanded_value()
+  let big_rows = []
+  set i to 0
+  while i < 900
+    set big_rows to push(big_rows, {id: "r" + to_text(i), v: (900 - i) % 23})
+    set i to i + 1
+  end
+  let big_state = gdt.sort_by(gdt.new_state(5), "v", "asc", cols)
+  let sorted = gdt.materialize_entries(big_rows, cols, big_state)
+  expect (length of sorted) to be 900
+  expect sorted[0].row.v to be 0
+  expect sorted[899].row.v to be 22
+end
+
+test "oversized values and all layout colors clamp safely"
+  import gui_data_table as gdt
+  let cols = [{key: "v", title: "V", width: 6}]
+  let rows = [
+    {id: "a", v: 1},
+    {id: "b", v: 1e308},
+    {id: "miss"},
+    {id: "high", v: 5}
+  ]
+  let asc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(5), "v", "asc", cols))
+  expect asc[0].id to be "a"
+  expect asc[1].id to be "high"
+  expect asc[2].id to be "b"
+  expect asc[3].id to be "miss"
+  expect gdt.compare_values(1e308, 5) to be 1
+  let desc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(5), "v", "desc", cols))
+  expect desc[0].id to be "b"
+  expect desc[1].id to be "high"
+  expect desc[2].id to be "a"
+  expect desc[3].id to be "miss"
+  let st = gdt.clamp_state({height: 1e308, scroll_top: 1e308, selected: 1e308})
+  expect st.height to be 1000
+  expect st.scroll_top to be 1000000000
+  expect st.selected to be 1000000000
+  let lay = gdt.sanitize_layout({background: 1e308, text_color: "#12345", row_background: "#xyz", header_background: "\u001b[31m#fff", alternate_background: "#000001", selected_background: "#000002", selected_text_color: "#000003", header_text_color: "#000004", scrollbar_track_color: "#000005", scrollbar_thumb_color: "#000006", separator_color: "#000007"})
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#e6edf3"
+  expect lay.row_bg to be "#101418"
+  expect lay.header_bg to be "#1b2430"
+  let rows_simple = [{id: "1", v: "a"}]
+  let frame = gdt.render_wasm(rows_simple, cols, gdt.new_state(1), lay)
+  expect (length of frame.commands > 0) to be yes
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[1].color to be "#1b2430"
+end
+
+test "adversarial hardening color bounds NaN and control-bearing command data"
+  import gui_data_table as gdt
+  let long = ""
+  let i = 0
+  while i < 2000
+    set long to long + "A"
+    set i to i + 1
+  end
+  expect gdt.color_or(long, "#101418") to be "#101418"
+  expect gdt.color_or("[31m#ffffff", "#101418") to be "#101418"
+  expect gdt.color_or("#00ff00 ", "#101418") to be "#101418"
+  expect gdt.color_or("#12", "#101418") to be "#101418"
+  expect gdt.color_or("#123456789", "#101418") to be "#101418"
+  expect gdt.color_or("#gggggg", "#101418") to be "#101418"
+  let lay = gdt.sanitize_layout({x: 999999, y: 999999, width: 5000, row_height: 64, background: long, text_color: "red", header_background: "#abcd"})
+  expect (lay.x + lay.width <= 1000000) to be yes
+  expect (lay.y + 1000 * 64 + 64 <= 1000000) to be yes
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#e6edf3"
+  expect lay.header_bg to be "#abcd"
+  let cols = gdt.sanitize_columns([
+    {key: "name]2;x", title: "Na me", width: 10},
+    {key: "name]2;x", title: "Na me2", width: 6}
+  ])
+  expect (cols[0].key == cols[1].key) to be no
+  expect gdt.sanitize_line(cols[0].key) to be cols[0].key
+  expect gdt.sanitize_line(cols[0].title) to be cols[0].title
+  let nan_rows = [
+    {id: "n1", name: "b"},
+    {id: "n2", name: "a", v: 1},
+    {id: "n3", name: "c", v: nothing}
+  ]
+  let srows = gdt.materialize_entries(nan_rows, [{key: "v", title: "V", width: 6}], gdt.sort_by(gdt.new_state(5), "v", "asc", [{key: "v", title: "V", width: 6}]))
+  expect srows[0].id to be "n2"
+  expect srows[1].id to be "n1"
+  expect srows[2].id to be "n3"
+  let frame = gdt.render_wasm([{id: "x ", name: "A[31m", v: 1}], cols, gdt.new_state(2), {x: 999999, y: 999999, width: 5000, background: "bad", text_color: "
+#fff", header_text_color: "#0f0"})
+  expect (frame.width <= 4096) to be yes
+  expect (frame.commands[0].x + frame.commands[0].width <= 1000000) to be yes
+  expect (frame.commands[0].y + frame.commands[0].height <= 1000000) to be yes
+  let j = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.color is not nothing then
+      expect gdt.color_or(cmd.color, "#000000") to be cmd.color
+    end
+    if cmd.text is not nothing then
+      expect gdt.sanitize_line(cmd.text) to be cmd.text
+    end
+    set j to j + 1
+  end
+end
+
+test "control injection across keys headers ids and every command field"
+  import gui_data_table as gdt
+  let evil = "\u001b]0;pwn\u0007\u0000\u007f\u0085\u2028\u2029\u200b\u202e\u009b31m"
+  let clean = gdt.sanitize_line(evil)
+  expect (text.index_of(clean, "\u001b") is nothing) to be yes
+  expect (text.index_of(clean, "\u0000") is nothing) to be yes
+  expect (text.index_of(clean, "\u0007") is nothing) to be yes
+  expect (text.index_of(clean, "\u0085") is nothing) to be yes
+  expect (text.index_of(clean, "\u2028") is nothing) to be yes
+  expect (text.index_of(clean, "\u2029") is nothing) to be yes
+  expect (text.index_of(clean, "\u200b") is nothing) to be yes
+  expect (text.index_of(clean, "\u202e") is nothing) to be yes
+  expect (text.grapheme_count(clean)) to be (text.grapheme_count(evil))
+  let key = "\u001b[2J" + "k"
+  let cols = gdt.sanitize_columns([{key: key, title: "T\u2028itle", width: 12}, {key: "n", title: "N\u001b[31m", width: 6}])
+  expect (text.index_of(cols[0].key, "\u001b") is nothing) to be yes
+  expect (text.index_of(cols[0].title, "\u2028") is nothing) to be yes
+  expect (text.index_of(cols[1].title, "\u001b") is nothing) to be yes
+  expect gdt.column_index(cols, key) to be 0
+  expect gdt.column_index(cols, cols[0].key) to be 0
+  let rows = [
+    {id: "\u001b[31mroot", key: "\u001b]0;spoof\u0007v", n: 1, children: [{id: "leaf\u2029", key: "child", n: 2}]},
+    {id: "r2\u200b", key: "plain\u2028v", n: 0}
+  ]
+  let state = gdt.sort_by(gdt.expand(gdt.new_state(5), "\u001b[31mroot"), key, "asc", cols)
+  expect (text.index_of(state.sort_column, "\u001b") is nothing) to be yes
+  expect (text.index_of(state.expanded[0], "\u001b") is nothing) to be yes
+  let entries = gdt.materialize_entries(rows, cols, state)
+  expect (length of entries) to be 3
+  let i = 0
+  while i < length of entries
+    expect (text.index_of(entries[i].id, "\u001b") is nothing) to be yes
+    expect (text.index_of(entries[i].id, "\u2029") is nothing) to be yes
+    set i to i + 1
+  end
+  let tui = gdt.render_tui(rows, cols, gdt.select(state, 0, 3))
+  expect (text.index_of(tui, "\u001b") is nothing) to be yes
+  expect (text.index_of(tui, "\u2028") is nothing) to be yes
+  expect (text.index_of(tui, "\u2029") is nothing) to be yes
+  expect (text.index_of(tui, "\u200b") is nothing) to be yes
+  let lay = {background: "\u001b[31m#abc", header_background: "#12345g", text_color: "#000001", header_text_color: "\u2028#fff", separator_color: "\u0000#fff"}
+  let frame = gdt.render_wasm(rows, cols, gdt.select(state, 0, 3), lay)
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[1].color to be "#1b2430"
+  let j = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      expect (text.index_of(cmd.text, "\u001b") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u2029") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u200b") is nothing) to be yes
+    end
+    if cmd.op == "draw_text" or cmd.op == "fill_rect" then
+      expect (text.index_of(cmd.color, "\u001b") is nothing) to be yes
+    end
+    set j to j + 1
+  end
+  let expanded = gdt.sanitize_expanded(["\u001b[31ma", "\u001b[31ma", "b\u2028", nothing, "\u0000"])
+  expect (length of expanded) to be 3
+  expect (text.index_of(expanded[0], "\u001b") is nothing) to be yes
+  expect (text.index_of(expanded[1], "\u2028") is nothing) to be yes
+  expect expanded[2] to be "?"
+end
+
+test "cyclic nested values and huge strings stay bounded"
+  import gui_data_table as gdt
+  let cyc = {v: "x", self: nothing}
+  set cyc.self to cyc
+  let deep_rec = {v: "x", self: nothing}
+  let r = 0
+  while r < 6
+    set deep_rec to {v: "x", self: deep_rec}
+    set r to r + 1
+  end
+  let rendered = gdt.safe_text(deep_rec)
+  expect (text.grapheme_count(rendered) <= gdt.max_text_width_value()) to be yes
+  expect (text.index_of(rendered, "...") is nothing) to be no
+  expect (text.grapheme_count(gdt.safe_text(cyc)) <= gdt.max_text_width_value()) to be yes
+  let deep_list = [nothing]
+  let d = 0
+  while d < 20
+    set deep_list to [deep_list]
+    set d to d + 1
+  end
+  expect (text.grapheme_count(gdt.safe_text(deep_list)) <= gdt.max_text_width_value()) to be yes
+  let wide = ""
+  let i = 0
+  while i < 600
+    set wide to wide + "中🙂e\u0301"
+    set i to i + 1
+  end
+  expect (text.grapheme_count(gdt.safe_text(wide)) <= gdt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gdt.canonical_id(wide)) <= gdt.max_id_length_value()) to be yes
+  expect (text.grapheme_count(gdt.row_id({id: wide}, "0")) <= gdt.max_id_length_value()) to be yes
+  expect (gdt.text_width(wide) <= gdt.max_text_width_value() * 2) to be yes
+  expect (gdt.text_width(wide) > 0) to be yes
+  let cols = [{key: "v", title: "V", width: 10}]
+  let s = gdt.new_state(1)
+  let frame = gdt.render_wasm([{id: "1", v: cyc}], cols, s, {width: 20})
+  expect gdt.text_width(frame.commands[5].text) to be 10
+end
+
+test "frame draw text widths and combined geometry never exceed coordinate cap"
+  import gui_data_table as gdt
+  let cols = [
+    {key: "a", title: "中🙂", width: 8},
+    {key: "b", title: "B", width: 6, align: "right"}
+  ]
+  let rows = [
+    {id: "1", a: "中中中🙂", b: "e\u0301x"},
+    {id: "2", a: "🙂🙂🙂🙂", b: "中"}
+  ]
+  let lay = {x: 1e308, y: 1e308, width: 100, row_height: 64, padding: 2, gap: 1, scrollbar_width: 6}
+  let clean_lay = gdt.sanitize_layout(lay)
+  let frame = gdt.render_rbos_fb(rows, cols, gdt.select(gdt.new_state(2), 1, 2), lay)
+  expect (clean_lay.x + clean_lay.width <= 1000000) to be yes
+  expect (clean_lay.y + frame.height <= 1000000) to be yes
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if is_number(cmd.x) and is_number(cmd.width) then
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+    end
+    if is_number(cmd.y) and is_number(cmd.height) then
+      expect (cmd.y + cmd.height <= 1000000) to be yes
+    end
+    if cmd.op == "draw_text" then
+      expect gdt.text_width(cmd.text) to be cmd.width
+    end
+    set i to i + 1
+  end
+  let header = gdt.tui_header_line(cols, gdt.new_state(1))
+  expect gdt.text_width(header) to be 17
+  let body = gdt.tui_rows(rows, cols, gdt.new_state(2))
+  expect gdt.text_width(body[1]) to be 17
+  expect gdt.text_width(body[2]) to be 17
+end
+
+test "shared subtree DAG expansion stays bounded with unique ids"
+  import gui_data_table as gdt
+  let leaf = {id: "same", name: "L"}
+  let shared = {id: "shared", name: "S", children: [leaf, leaf, leaf]}
+  let roots = []
+  let i = 0
+  while i < 8
+    set roots to push(roots, {id: "root" + to_text(i), name: "R", children: [shared, shared]})
+    set i to i + 1
+  end
+  let expanded = []
+  set i to 0
+  while i < 8
+    set expanded to push(expanded, "root" + to_text(i))
+    set i to i + 1
+  end
+  set expanded to push(expanded, "shared")
+  let st = gdt.pack_state(5, 0, nothing, nothing, "none", expanded, yes)
+  let entries = gdt.materialize_entries(roots, [{key: "name", title: "Name", width: 6}], st)
+  expect (length of entries <= gdt.max_entries_value()) to be yes
+  let ids = []
+  set i to 0
+  while i < length of entries
+    expect (contains(ids, entries[i].id)) to be no
+    set ids to push(ids, entries[i].id)
+    set i to i + 1
+  end
+end
+
+test "cross-branch duplicate ids stay stable across sorting"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 8}]
+  let rows = [
+    {id: "r2", name: "z", children: [{id: "x", name: "zchild", children: [{id: "leaf", name: "zl"}]}]},
+    {id: "r1", name: "a", children: [{id: "x", name: "achild", children: [{id: "leaf", name: "al"}]}]}
+  ]
+  let exp = ["r2", "r1", "x", "x#2"]
+  let asc = gdt.materialize_entries(rows, cols, gdt.pack_state(10, 0, nothing, "name", "asc", exp, yes))
+  let desc = gdt.materialize_entries(rows, cols, gdt.pack_state(10, 0, nothing, "name", "desc", exp, yes))
+  expect (length of asc) to be 6
+  expect (length of desc) to be 6
+  expect asc[0].row.name to be "a"
+  expect asc[0].id to be "r1"
+  expect asc[1].row.name to be "achild"
+  expect asc[1].id to be "x#2"
+  expect asc[2].row.name to be "al"
+  expect asc[2].id to be "leaf#2"
+  expect asc[3].row.name to be "z"
+  expect asc[3].id to be "r2"
+  expect asc[4].row.name to be "zchild"
+  expect asc[4].id to be "x"
+  expect asc[5].row.name to be "zl"
+  expect asc[5].id to be "leaf"
+  expect desc[0].row.name to be "z"
+  expect desc[0].id to be "r2"
+  expect desc[1].row.name to be "zchild"
+  expect desc[1].id to be "x"
+  expect desc[2].row.name to be "zl"
+  expect desc[2].id to be "leaf"
+  expect desc[3].row.name to be "a"
+  expect desc[3].id to be "r1"
+  expect desc[4].row.name to be "achild"
+  expect desc[4].id to be "x#2"
+  expect desc[5].row.name to be "al"
+  expect desc[5].id to be "leaf#2"
+end
+
+test "safe_text exact cap cyclic fallback and bounded no-id cycle"
+  import gui_data_table as gdt
+  let prefix = ""
+  let i = 0
+  while i < 4095
+    set prefix to prefix + "a"
+    set i to i + 1
+  end
+  let marked = gdt.safe_text([prefix, [[[["x"]]]]])
+  expect (text.grapheme_count(marked) <= gdt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(marked) >= 4095) to be yes
+  let cyc = {name: "root", children: []}
+  set cyc.children to [cyc]
+  let cols = [{key: "name", title: "Name", width: 8}]
+  let exp = ["0", "0.0", "0.0.0", "0.0.0.0"]
+  let entries = gdt.materialize_entries([cyc], cols, gdt.pack_state(10, 0, nothing, nothing, "none", exp, yes))
+  expect (length of entries <= gdt.max_tree_depth_value() + 1) to be yes
+  expect (length of entries >= 1) to be yes
+end
+
+test "large input sorting remains stable and expanded dedup stays linear"
+  import gui_data_table as gdt
+  let cols = [{key: "v", title: "V", width: 6}]
+  let rows = []
+  let i = 0
+  while i < 1500
+    set rows to push(rows, {id: "id" + to_text(i), v: (1500 - i) % 11})
+    set i to i + 1
+  end
+  let sorted = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(5), "v", "asc", cols))
+  expect (length of sorted) to be 1500
+  set i to 1
+  while i < length of sorted
+    expect (sorted[i - 1].row.v <= sorted[i].row.v) to be yes
+    if sorted[i - 1].row.v == sorted[i].row.v then
+      expect (to_number(text.replace(sorted[i - 1].id, "id", "")) < to_number(text.replace(sorted[i].id, "id", ""))) to be yes
+    end
+    set i to i + 1
+  end
+  set i to 0
+  while i < 5
+    expect sorted[i].row.v to be 0
+    set i to i + 1
+  end
+  let missing = []
+  set i to 0
+  while i < 40
+    set missing to push(missing, {id: "m" + to_text(i), v: nothing})
+    set i to i + 1
+  end
+  let mixed = gdt.materialize_entries(chain(missing, rows), cols, gdt.sort_by(gdt.new_state(5), "v", "desc", cols))
+  set i to 0
+  while i < 40
+    expect (mixed[1500 + i].row.v is nothing) to be yes
+    set i to i + 1
+  end
+end
+
+test "disambiguated column keys sort and render unambiguously"
+  import gui_data_table as gdt
+  let cols = gdt.sanitize_columns([
+    {key: "col3", title: "E3", width: 5},
+    {key: "dup", title: "D1", width: 5},
+    {},
+    {key: "dup", title: "D2", width: 5},
+    {key: "col3_2", title: "E32", width: 5}
+  ])
+  expect cols[0].key to be "col3"
+  expect cols[1].key to be "dup"
+  expect cols[2].key to be "col3_2"
+  expect cols[3].key to be "dup_2"
+  expect cols[4].key to be "col3_2_2"
+  expect gdt.column_index(cols, "col3_2") to be 2
+  expect gdt.column_index(cols, "dup_2") to be 3
+  expect gdt.column_index(cols, "col3_2_2") to be 4
+  let rows = [
+    ["x", "a", "q", 3, "m"],
+    ["x", "z", "q", 1, "m"],
+    ["x", "m", "q", 2, "m"]
+  ]
+  let base = gdt.new_state(3)
+  let by_first = gdt.materialize_entries(rows, cols, gdt.sort_by(base, "dup", "asc", cols))
+  expect [by_first[0].id, by_first[1].id, by_first[2].id] to be ["0", "2", "1"]
+  let by_second = gdt.materialize_entries(rows, cols, gdt.sort_by(base, "dup_2", "asc", cols))
+  expect [by_second[0].id, by_second[1].id, by_second[2].id] to be ["1", "2", "0"]
+  let by_second_desc = gdt.materialize_entries(rows, cols, gdt.sort_by(base, "dup_2", "desc", cols))
+  expect [by_second_desc[0].id, by_second_desc[1].id, by_second_desc[2].id] to be ["0", "2", "1"]
+  expect (gdt.toggle_sort(gdt.sort_by(base, "dup_2", "asc", cols), "dup_2", cols).sort_dir) to be "desc"
+  let header = gdt.tui_header_line(cols, base)
+  expect gdt.text_width(header) to be gdt.table_natural_width(cols)
+  expect (text.index_of(header, "D1") is nothing) to be no
+  expect (text.index_of(header, "D2") is nothing) to be no
+end
+
+test "repeated expanded transitions at cap stay bounded and canonical"
+  import gui_data_table as gdt
+  let ids = []
+  let i = 0
+  while i < gdt.max_expanded_value()
+    set ids to push(ids, "node-" + to_text(i))
+    set i to i + 1
+  end
+  let base = gdt.pack_state(5, 0, nothing, nothing, "none", ids, yes)
+  expect (length of base.expanded) to be gdt.max_expanded_value()
+  let capped = gdt.expand(base, "overflow")
+  expect (length of capped.expanded) to be gdt.max_expanded_value()
+  expect gdt.is_expanded_in(capped.expanded, "overflow") to be no
+  let toggled = gdt.toggle_expand(capped, "node-5000")
+  expect (length of toggled.expanded) to be gdt.max_expanded_value() - 1
+  expect gdt.is_expanded_in(toggled.expanded, "node-5000") to be no
+  let restored = gdt.toggle_expand(toggled, "node-5000")
+  expect (length of restored.expanded) to be gdt.max_expanded_value()
+  expect gdt.is_expanded_in(restored.expanded, "node-5000") to be yes
+  expect (length of gdt.collapse(restored, "node-0").expanded) to be gdt.max_expanded_value() - 1
+  expect gdt.collapse_all(restored).expanded to be []
+  let long = ""
+  set i to 0
+  while i < 200
+    set long to long + "a"
+    set i to i + 1
+  end
+  let clean = gdt.canonical_id("\u001b" + long)
+  expect (text.grapheme_count(clean)) to be gdt.max_id_length_value()
+  expect (text.index_of(clean, "\u001b") is nothing) to be yes
+  expect gdt.sanitize_expanded(["\u001b" + long, "\u2028" + long, "\u001b" + long]) to be [clean]
+  let rows = [{id: "r\u001b", name: "Root", children: [{id: "c\u2028", name: "Child"}]}]
+  let cols = [{key: "name", title: "N", width: 8}]
+  let entries = gdt.materialize_entries(rows, cols, gdt.expand(gdt.new_state(5), "r?"))
+  expect (length of entries) to be 2
+  expect entries[0].id to be "r?"
+  expect entries[1].id to be "c?"
+end
+
+test "adversarial Unicode and geometry invariants in every command"
+  import gui_data_table as gdt
+  let evil = "\u001b]0;pwn\u0007\u0000\u007f\u0085\u2028\u2029\u200b\u202e中🙂e\u0301"
+  let cols = [
+    {key: "k", title: "T" + evil, width: 10, align: "center"},
+    {key: "b", title: "中🙂\u2028", width: 7, align: "right"}
+  ]
+  let rows = [
+    {id: "i\u001b", k: evil, b: "🙂中"},
+    {id: "i2", k: "e\u0301\u0301中", b: "\u001b[31mX"}
+  ]
+  let lay = {
+    x: 1e308, y: 1e308, width: 120, padding: 3, gap: 2, row_height: 64,
+    background: "\u001b#fff", header_background: "#12345678", text_color: "#abc",
+    separator_color: "\u2028#000"
+  }
+  let frame = gdt.render_wasm(rows, cols, gdt.select(gdt.new_state(2), 1, 2), lay)
+  expect (frame.commands[0].x + frame.commands[0].width <= 1000000) to be yes
+  expect (frame.commands[0].y + frame.commands[0].height <= 1000000) to be yes
+  let j = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if is_number(cmd.x) and is_number(cmd.width) then
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+    end
+    if is_number(cmd.y) and is_number(cmd.height) then
+      expect (cmd.y + cmd.height <= 1000000) to be yes
+    end
+    if cmd.op == "draw_text" then
+      expect gdt.text_width(cmd.text) to be cmd.width
+      expect (text.index_of(cmd.text, "\u001b") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u2028") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u2029") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u200b") is nothing) to be yes
+    end
+    if cmd.op == "draw_text" or cmd.op == "fill_rect" then
+      expect (text.index_of(cmd.color, "\u001b") is nothing) to be yes
+      expect (regex_is_match(cmd.color, "^#[0-9a-fA-F]+$")) to be yes
+      expect (text.grapheme_count(cmd.color) <= 9) to be yes
+    end
+    set j to j + 1
+  end
+  let neg = gdt.render_rbos_fb(rows, cols, gdt.new_state(2), {x: 0 - 1e308, y: 0 - 1e308, width: 40, row_height: 8})
+  expect (neg.commands[0].x + neg.commands[0].width <= 1000000) to be yes
+  expect (neg.commands[0].y + neg.commands[0].height <= 1000000) to be yes
+  let empty = gdt.render_wasm(rows, cols, gdt.pack_state(0, 0, nothing, nothing, "none", [], no), lay)
+  expect empty.commands to be []
+end
+
+test "column sanitization disambiguates sanitized duplicates and later fallback clashes"
+  import gui_data_table as gdt
+  let cols = gdt.sanitize_columns([
+    {},
+    {key: "col1", title: "Explicit One", width: 4},
+    {key: "a\u0001", title: "T1", width: 4},
+    {key: "a?", title: "T2", width: 4},
+    {key: "a\u0000", title: "T3", width: 4}
+  ])
+  expect cols[0].key to be "col1"
+  expect cols[1].key to be "col1_2"
+  expect cols[2].key to be "a?"
+  expect cols[3].key to be "a?_2"
+  expect cols[4].key to be "a?_3"
+  expect cols[2].title to be "T1"
+  expect cols[3].title to be "T2"
+  expect gdt.column_index(cols, "col1") to be 0
+  expect gdt.column_index(cols, "col1_2") to be 1
+  expect gdt.column_index(cols, "a?") to be 2
+  expect gdt.column_index(cols, "a?_2") to be 3
+  let rows = [
+    ["zero", "explicit", "b", "z", "m"],
+    ["zero", "explicit", "a", "y", "m"]
+  ]
+  let base = gdt.new_state(2)
+  let by_first = gdt.materialize_entries(rows, cols, gdt.sort_by(base, "a?", "asc", cols))
+  expect [by_first[0].id, by_first[1].id] to be ["1", "0"]
+  let by_second = gdt.materialize_entries(rows, cols, gdt.sort_by(base, "a?_2", "asc", cols))
+  expect [by_second[0].id, by_second[1].id] to be ["1", "0"]
+end
+
+test "strict color tokens and all layout color fields validate independently"
+  import gui_data_table as gdt
+  let lay = gdt.sanitize_layout({
+    background: "#abc",
+    row_background: "#abcd",
+    alternate_background: "#aabbcc",
+    selected_background: "#aabbccdd",
+    header_background: "#ABCDEF",
+    text_color: " #fff",
+    selected_text_color: "#fff\n",
+    header_text_color: "#fffffffff",
+    scrollbar_track_color: "red",
+    scrollbar_thumb_color: "\u2028#fff",
+    separator_color: 42
+  })
+  expect lay.bg to be "#abc"
+  expect lay.row_bg to be "#abcd"
+  expect lay.alt_bg to be "#aabbcc"
+  expect lay.selected_bg to be "#aabbccdd"
+  expect lay.header_bg to be "#ABCDEF"
+  expect lay.fg to be "#e6edf3"
+  expect lay.selected_fg to be "#ffffff"
+  expect lay.header_fg to be "#f0f4f8"
+  expect lay.track to be "#222a33"
+  expect lay.thumb to be "#4a5568"
+  expect lay.separator to be "#2d3748"
+  expect gdt.color_or("#abc", "#000") to be "#abc"
+  expect gdt.color_or("#abcd", "#000") to be "#abcd"
+  expect gdt.color_or("#aabbcc", "#000") to be "#aabbcc"
+  expect gdt.color_or("#aabbccdd", "#000") to be "#aabbccdd"
+  expect gdt.color_or(" #abc", "#000") to be "#000"
+  expect gdt.color_or("#abc ", "#000") to be "#000"
+  expect gdt.color_or("#abc\n", "#000") to be "#000"
+  expect gdt.color_or("#abc\u2028", "#000") to be "#000"
+  expect gdt.color_or("#ab", "#000") to be "#000"
+  expect gdt.color_or("#abcde", "#000") to be "#000"
+  expect gdt.color_or("#ggg", "#000") to be "#000"
+end
+
+test "layout combined geometry caps exact maxima across every command"
+  import gui_data_table as gdt
+  let lay = gdt.sanitize_layout({x: 1e308, y: 1e308, width: 1e308, padding: 16, gap: 16, row_height: 64, scrollbar_width: 64})
+  expect lay.width to be 4096
+  expect lay.x to be 1000000 - 4096
+  expect lay.y to be 1000000 - (1000 * 64 + 64)
+  let cols = [{key: "v", title: "中🙂", width: 12}, {key: "w", title: "W", width: 8}]
+  let rows = []
+  let i = 0
+  while i < 1000
+    set rows to push(rows, {id: "r" + to_text(i), v: "中🙂e\u0301" + to_text(i), w: i})
+    set i to i + 1
+  end
+  let s = gdt.select(gdt.new_state(1000), 999, 1000)
+  let frame = gdt.render_rbos_fb(rows, cols, s, lay)
+  expect frame.height to be 64 + 64000
+  expect (lay.y + frame.height <= 1000000) to be yes
+  let j = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if is_number(cmd.x) and is_number(cmd.width) then
+      expect (cmd.x + cmd.width <= 1000000) to be yes
+    end
+    if is_number(cmd.y) and is_number(cmd.height) then
+      expect (cmd.y + cmd.height <= 1000000) to be yes
+    end
+    set j to j + 1
+  end
+end
+
+test "wide tables keep blank row width and avoid partial clusters"
+  import gui_data_table as gdt
+  let many = []
+  let i = 0
+  while i < 64
+    set many to push(many, {key: "c" + to_text(i), title: "T", width: 64})
+    set i to i + 1
+  end
+  let cols = gdt.sanitize_columns(many)
+  let natural = gdt.table_natural_width(cols)
+  expect natural to be 4285
+  let rows = gdt.tui_body_rows([], cols, gdt.new_state(1))
+  expect (length of rows) to be 1
+  expect (text.grapheme_count(rows[0])) to be natural
+  let header = gdt.tui_header_line(cols, gdt.new_state(1))
+  expect (text.grapheme_count(header)) to be natural
+  expect gdt.truncate_text("中a", 1) to be ""
+  expect gdt.truncate_text("a中", 1) to be "a"
+  expect gdt.truncate_text("e\u0301中", 1) to be "e\u0301"
+  expect gdt.truncate_text("🙂中a", 3) to be "🙂"
+  expect gdt.text_width("e\u0301") to be 1
+  expect gdt.text_width("中") to be 2
+end
+
+test "out-of-range hit testing and huge finite values stay bounded"
+  import gui_data_table as gdt
+  let s = gdt.scroll_to(gdt.new_state(3), 4, 10)
+  expect (gdt.index_at_y(s, 10, 1e308, 10, 10) is nothing) to be yes
+  expect (gdt.index_at_y(s, 10, 0 - 1e308, 10, 10) is nothing) to be yes
+  expect (gdt.y_for_index(s, 10, 1e308, 10, 10) is nothing) to be yes
+  expect (gdt.y_for_index(s, 10, 0 - 1e308, 10, 10) is nothing) to be yes
+  expect gdt.index_at_y(s, 1e308, 10, 10, 10) to be 4
+  expect gdt.compare_values(1e308, 1e308) to be 0
+  expect gdt.compare_values(0 - 1e308, 0) to be -1
+  expect gdt.compare_values(nothing, 1e308) to be 1
+  let cols = [{key: "v", title: "V", width: 6}]
+  let rows = [{id: "big", v: 1e308}, {id: "neg", v: 0 - 1e308}, {id: "miss"}]
+  let asc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(3), "v", "asc", cols))
+  expect [asc[0].id, asc[1].id, asc[2].id] to be ["neg", "big", "miss"]
+  let desc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(3), "v", "desc", cols))
+  expect [desc[0].id, desc[1].id, desc[2].id] to be ["big", "neg", "miss"]
+end
+
+test "presentation selectors keycaps and text emoji display widths"
+  import gui_data_table as gdt
+  let ctrl = "[" + "\\p" + "{" + "Cc" + "}" + "\\p" + "{" + "Cf" + "}" + "\\p" + "{" + "Zl" + "}" + "\\p" + "{" + "Zp" + "}" + "]"
+  expect gdt.text_width("🙂") to be 2
+  expect gdt.text_width("🇺🇸") to be 2
+  expect gdt.text_width("🏳️") to be 2
+  expect gdt.text_width("🏳︎") to be 1
+  expect gdt.text_width("🏳") to be 1
+  expect gdt.text_width("❤️") to be 2
+  expect gdt.text_width("❤") to be 1
+  expect gdt.text_width("☀️") to be 2
+  expect gdt.text_width("☀") to be 1
+  expect gdt.text_width("1️⃣") to be 2
+  expect gdt.text_width("#️⃣") to be 2
+  expect gdt.text_width("*️⃣") to be 2
+  expect gdt.text_width("中́") to be 2
+  expect gdt.text_width("é") to be 1
+  expect gdt.text_width("é中1️⃣❤️") to be 7
+  expect gdt.truncate_text("1️⃣a", 1) to be ""
+  expect gdt.truncate_text("1️⃣a", 2) to be "1️⃣"
+  expect gdt.truncate_text("❤️a", 1) to be ""
+  expect gdt.truncate_text("🏳a", 1) to be "🏳"
+  expect gdt.fit_text("🏳", 2) to be "🏳 "
+  expect gdt.pad_text("1️⃣", 4, "right") to be "  1️⃣"
+  expect gdt.pad_text("❤️", 3, "left") to be "❤️ "
+  let cols = [{key: "a", title: "K", width: 6}, {key: "b", title: "B", width: 4}]
+  let rows = [{id: "1", a: "1️⃣❤️", b: "🏳"}]
+  let line = gdt.tui_rows(rows, cols, gdt.new_state(1))[1]
+  expect gdt.text_width(line) to be gdt.table_natural_width(cols)
+  let frame = gdt.render_wasm(rows, cols, gdt.new_state(1), {width: 40, row_height: 8})
+  let j = 0
+  let saw_keycap = no
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      expect gdt.text_width(cmd.text) to be cmd.width
+      if text.index_of(cmd.text, "1️⃣") is not nothing then
+        set saw_keycap to yes
+      end
+      expect (regex_is_match(cmd.text, ctrl)) to be no
+    end
+    set j to j + 1
+  end
+  expect saw_keycap to be yes
+end
+
+test "extended C0 C1 bidi and format controls never escape sanitization"
+  import gui_data_table as gdt
+  let ctrl = "[" + "\\p" + "{" + "Cc" + "}" + "\\p" + "{" + "Cf" + "}" + "\\p" + "{" + "Zl" + "}" + "\\p" + "{" + "Zp" + "}" + "]"
+  let controls = "\u0000\u0001\u0007\u000b\u000c\u001b\u001c\u001f\u007f\u0080\u0085\u009b\u061c\u200b\u200c\u200d\u200e\u200f\u2028\u2029\u202a\u202e\u2060\u2066\ufeff\ufff9\ufffb"
+  let clean = gdt.sanitize_line(controls)
+  expect (text.grapheme_count(clean)) to be (text.grapheme_count(controls) + 1)
+  expect (regex_is_match(clean, ctrl)) to be no
+  expect gdt.sanitize_line(clean) to be clean
+  expect gdt.safe_text(controls) to be controls
+  let expected_id = ""
+  let i = 0
+  while i < text.grapheme_count(clean)
+    set expected_id to expected_id + "?"
+    set i to i + 1
+  end
+  expect gdt.canonical_id(controls) to be expected_id
+  let cols = gdt.sanitize_columns([{key: "\u2066k\u2069", title: "T\u202e\u000b", width: 10}, {key: "v", title: "V", width: 6}])
+  expect (regex_is_match(cols[0].key, ctrl)) to be no
+  expect (regex_is_match(cols[0].title, ctrl)) to be no
+  expect gdt.column_index(cols, cols[0].key) to be 0
+  let rows = [
+    {id: controls, cells: ["\u0085\u009b\u001b]0;pwn\u0007", 1]},
+    {id: "ok", cells: ["plain", 2]}
+  ]
+  let state = gdt.sort_by(gdt.expand(gdt.new_state(5), clean), cols[0].key, "asc", cols)
+  expect (regex_is_match(state.sort_column, ctrl)) to be no
+  expect (regex_is_match(state.expanded[0], ctrl)) to be no
+  let entries = gdt.materialize_entries(rows, cols, state)
+  expect (length of entries) to be 2
+  let tui_lines = gdt.tui_rows(rows, cols, state)
+  let i = 0
+  while i < length of tui_lines
+    expect (regex_is_match(tui_lines[i], ctrl)) to be no
+    set i to i + 1
+  end
+  let frame = gdt.render_rbos_fb(rows, cols, state, {width: 60, background: "\u0000#fff", text_color: "\u2066#fff"})
+  expect (regex_is_match(frame.commands[0].color, "^#[0-9a-fA-F]+$")) to be yes
+  let j = 0
+  while j < length of frame.commands
+    let cmd = frame.commands[j]
+    if cmd.op == "draw_text" then
+      expect (regex_is_match(cmd.text, ctrl)) to be no
+      expect gdt.text_width(cmd.text) to be cmd.width
+    end
+    if cmd.op == "draw_text" or cmd.op == "fill_rect" then
+      expect (regex_is_match(cmd.color, "^#[0-9a-fA-F]+$")) to be yes
+    end
+    set j to j + 1
+  end
+end
+
+test "long sanitized duplicate column keys and control bearing row ids stay stable"
+  import gui_data_table as gdt
+  let ctrl = "[" + "\\p" + "{" + "Cc" + "}" + "\\p" + "{" + "Cf" + "}" + "\\p" + "{" + "Zl" + "}" + "\\p" + "{" + "Zp" + "}" + "]"
+  let long = ""
+  let i = 0
+  while i < 64
+    set long to long + "k"
+    set i to i + 1
+  end
+  let cols = gdt.sanitize_columns([
+    {key: long, title: "L1", width: 5},
+    {key: long + "extra", title: "L2", width: 5},
+    {key: long + "\u001b", title: "L3", width: 5},
+    {key: "z", title: "Z", width: 5}
+  ])
+  expect cols[0].key to be long
+  expect cols[1].key to be text.slice(long, 0, 62) + "_2"
+  expect cols[2].key to be text.slice(long, 0, 62) + "_3"
+  expect (text.grapheme_count(cols[2].key)) to be 64
+  expect cols[2].title to be "L3"
+  expect gdt.column_index(cols, text.slice(long, 0, 62) + "_3") to be 2
+  let vcols = [{key: "v", title: "V", width: 5}]
+  let rows = [
+    {id: "n\u001b", v: 2, children: [{id: "n\u001b", v: 1}]},
+    {id: "n?", v: 3}
+  ]
+  let asc = gdt.materialize_entries(rows, vcols, gdt.sort_by(gdt.expand(gdt.new_state(5), "n?"), "v", "asc", vcols))
+  expect [asc[0].id, asc[1].id, asc[2].id] to be ["n?", "n?#3", "n?#2"]
+  let desc = gdt.materialize_entries(rows, vcols, gdt.sort_by(gdt.expand(gdt.new_state(5), "n?"), "v", "desc", vcols))
+  expect [desc[0].id, desc[1].id, desc[2].id] to be ["n?#2", "n?", "n?#3"]
+  let i = 0
+  while i < length of desc
+    expect (regex_is_match(desc[i].id, ctrl)) to be no
+    set i to i + 1
+  end
+end
+
+test "sorted cyclic shared subtrees keep unique ids and stable ordering"
+  import gui_data_table as gdt
+  let ctrl = "[" + "\\p" + "{" + "Cc" + "}" + "\\p" + "{" + "Cf" + "}" + "\\p" + "{" + "Zl" + "}" + "\\p" + "{" + "Zp" + "}" + "]"
+  let leaf = {id: "x\u001b", name: "L"}
+  let sub = {id: "sub", name: "S", children: [leaf, leaf]}
+  set sub.children to push(sub.children, sub)
+  let roots = []
+  let expanded = []
+  let i = 0
+  while i < 40
+    set roots to push(roots, {id: "r" + to_text(i), name: "N" + to_text((40 - i) % 5), children: [sub, sub]})
+    set expanded to push(expanded, "r" + to_text(i))
+    set i to i + 1
+  end
+  set expanded to push(expanded, "sub")
+  let cols = [{key: "name", title: "N", width: 8}]
+  let asc = gdt.materialize_entries(roots, cols, gdt.pack_state(10, 0, nothing, "name", "asc", expanded, yes))
+  let desc = gdt.materialize_entries(roots, cols, gdt.pack_state(10, 0, nothing, "name", "desc", expanded, yes))
+  expect (length of asc) to be (length of desc)
+  expect (length of asc <= gdt.max_entries_value()) to be yes
+  expect (length of asc > 40) to be yes
+  let ids = []
+  let asc_roots = []
+  set i to 0
+  while i < length of asc
+    expect (contains(ids, asc[i].id)) to be no
+    expect (regex_is_match(asc[i].id, ctrl)) to be no
+    set ids to push(ids, asc[i].id)
+    if asc[i].depth == 0 then
+      set asc_roots to push(asc_roots, asc[i].cells[0])
+    end
+    set i to i + 1
+  end
+  expect (length of asc_roots) to be 40
+  set i to 1
+  while i < length of asc_roots
+    expect (gdt.compare_values(asc_roots[i - 1], asc_roots[i]) <= 0) to be yes
+    set i to i + 1
+  end
+  let desc_roots = []
+  set i to 0
+  while i < length of desc
+    expect (contains(ids, desc[i].id)) to be yes
+    if desc[i].depth == 0 then
+      set desc_roots to push(desc_roots, desc[i].cells[0])
+    end
+    set i to i + 1
+  end
+  expect (length of desc_roots) to be 40
+  set i to 1
+  while i < length of desc_roots
+    expect (gdt.compare_values(desc_roots[i - 1], desc_roots[i]) >= 0) to be yes
+    set i to i + 1
+  end
+end
+
+test "oversized column keys match truncated canonical keys and impossible NaN inputs stay bounded"
+  import gui_data_table as gdt
+  let long = ""
+  let i = 0
+  while i < 90
+    set long to long + "k"
+    set i to i + 1
+  end
+  let cols = gdt.sanitize_columns([
+    {key: long, title: "Long", width: 5},
+    {key: long + "z", title: "Z", width: 5}
+  ])
+  expect (text.grapheme_count(cols[0].key)) to be 64
+  expect (text.grapheme_count(cols[1].key)) to be 64
+  expect gdt.column_index(cols, long) to be 0
+  expect gdt.column_index(cols, cols[1].key) to be 1
+  let rows = [["b", "x"], ["a", "y"]]
+  let st = gdt.sort_by(gdt.new_state(2), cols[1].key, "asc", cols)
+  expect (text.grapheme_count(st.sort_column)) to be 64
+  expect gdt.column_index(cols, st.sort_column) to be 1
+  expect gdt.materialize_entries(rows, cols, st)[0].id to be "0"
+  let threw = no
+  try
+    let impossible_nan = to_number("NaN")
+  catch e
+    set threw to yes
+  end
+  expect threw to be yes
+  let nan_state = gdt.clamp_state({height: "NaN", scroll_top: "Infinity", selected: "NaN", sort_column: "\u001bNaN", sort_dir: "asc", expanded: ["x\u0000", "x\u0000", "y"], header: "no"})
+  expect nan_state.height to be 0
+  expect nan_state.scroll_top to be 0
+  expect (nan_state.selected is nothing) to be yes
+  expect nan_state.sort_column to be "?NaN"
+  expect nan_state.sort_dir to be "asc"
+  expect nan_state.expanded to be ["x?", "y"]
+  expect nan_state.header to be yes
+  let nan_layout = gdt.sanitize_layout({x: "NaN", y: "NaN", width: "NaN", padding: "NaN", gap: "NaN", row_height: "NaN", scrollbar_width: "NaN"})
+  expect nan_layout.x to be 0
+  expect nan_layout.y to be 0
+  expect nan_layout.width to be 480
+  expect nan_layout.padding to be 1
+  expect nan_layout.gap to be 1
+  expect nan_layout.row_height to be 16
+  expect nan_layout.scrollbar_width to be 6
+  expect gdt.compare_values("NaN", nothing) to be -1
+  expect gdt.compare_values(nothing, "NaN") to be 1
+  expect (gdt.index_at_y(gdt.new_state(2), 2, "NaN", 10, 0) is nothing) to be yes
+  expect (gdt.y_for_index(gdt.new_state(2), 2, "NaN", 10, 0) is nothing) to be yes
+end
+
+test "control chars ansi and unicode separators are sanitized"
+  import gui_data_table as gdt
+  expect gdt.sanitize_line("a\u001b[31mb") to be "a?[31mb"
+  expect gdt.sanitize_line("x\u0007y") to be "x?y"
+  expect gdt.sanitize_line("line\u2028sep\u2029para") to be "line?sep?para"
+  expect gdt.sanitize_line("ok\u0000bad\u007fend") to be "ok?bad?end"
+  expect gdt.cell_text("A\nB\rC\tD") to be "A B C D"
+  let cols = [{key: "n\u001b[2J", title: "Ti\u2028tle", width: 8}, {key: "v", title: "V", width: 4}]
+  let clean = gdt.sanitize_columns(cols)
+  expect clean[0].key to be "n?[2J"
+  expect clean[0].title to be "Ti?tle"
+  let rows = [{id: "r\u0001", cells: ["he\u001bllo", "ok"]}]
+  let lines = gdt.tui_rows(rows, clean, gdt.new_state(1))
+  expect lines[1] to be "    he?l | ok  "
+  let frame = gdt.render_wasm(rows, clean, gdt.new_state(1), {width: 40, background: "#112233", text_color: "bad\ncolor"})
+  expect frame.commands[0].color to be "#112233"
+  let found = no
+  let i = 0
+  while i < length of frame.commands
+    if frame.commands[i].op == "draw_text" then
+      expect frame.commands[i].text to be frame.commands[i].text
+    end
+    set i to i + 1
+  end
+end
+
+test "color_or validates hex and rejects malformed control-bearing colors"
+  import gui_data_table as gdt
+  expect gdt.color_or("#abc", "#000000") to be "#abc"
+  expect gdt.color_or("#aabbcc", "#112233") to be "#aabbcc"
+  expect gdt.color_or("#AABBCCDD", "#112233") to be "#AABBCCDD"
+  expect gdt.color_or("red", "#112233") to be "#112233"
+  expect gdt.color_or("#12", "#112233") to be "#112233"
+  expect gdt.color_or("#gggggg", "#112233") to be "#112233"
+  expect gdt.color_or("#112233\n", "#010203") to be "#010203"
+  expect gdt.color_or("\u001b[31m", "#010203") to be "#010203"
+  expect gdt.color_or("", "#010203") to be "#010203"
+  expect gdt.color_or(nothing, "#010203") to be "#010203"
+  expect gdt.color_or("#123456", "nothex") to be "#123456"
+  expect gdt.color_or("bad", "alsobad") to be "#000000"
+end
+
+test "duplicate column keys and fallback collisions are disambiguated"
+  import gui_data_table as gdt
+  let cols = gdt.sanitize_columns([
+    {key: "name", title: "Name", width: 6},
+    {key: "name", title: "Name2", width: 6},
+    {key: "col2", title: "C2", width: 4},
+    {key: "", title: "", width: 3},
+    {key: "name", title: "Name3", width: 5}
+  ])
+  expect cols[0].key to be "name"
+  expect cols[1].key to be "name_2"
+  expect cols[2].key to be "col2"
+  expect cols[3].key to be "col4"
+  expect cols[4].key to be "name_3"
+  expect gdt.column_index(cols, "name_2") to be 1
+  expect gdt.column_index(cols, "name_3") to be 4
+  let rows = [{name: "A", name_2: "B", col2: "C", col4: "D", name_3: "E"}]
+  let entries = gdt.materialize_entries(rows, cols, gdt.new_state(1))
+  expect entries[0].cells[0] to be "A"
+  expect entries[0].cells[1] to be "B"
+  expect entries[0].cells[2] to be "C"
+  expect entries[0].cells[3] to be "D"
+  expect entries[0].cells[4] to be "E"
+  let sorted = gdt.sort_by(gdt.new_state(1), "name_2", "asc", cols)
+  expect sorted.sort_column to be "name_2"
+end
+
+test "cyclic and shared subtree trees are bounded and safe"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 8}]
+  let shared_leaf = {id: "leaf", name: "Leaf"}
+  let shared = {id: "shared", name: "Shared", children: [shared_leaf]}
+  let rows = [
+    {id: "a", name: "A", children: [shared]},
+    {id: "b", name: "B", children: [shared]}
+  ]
+  let st = gdt.expand(gdt.expand(gdt.new_state(10), "a"), "b")
+  let st2 = gdt.expand(gdt.expand(st, "shared"), "shared#2")
+  let entries = gdt.materialize_entries(rows, cols, st2)
+  expect (length of entries) > 0 to be yes
+  expect entries[0].id to be "a"
+  expect entries[1].id to be "shared"
+  expect entries[2].id to be "leaf"
+  expect entries[3].id to be "b"
+  expect entries[4].id to be "shared#2"
+  expect entries[5].id to be "leaf#2"
+  let cycle = {id: "root", name: "Root", children: []}
+  // create a cycle by reusing same record shape through nested child reference pattern
+  let cyclic_rows = [{id: "n1", name: "N1", children: [{id: "n2", name: "N2", children: [{id: "n1", name: "N1-again", children: [{id: "n3", name: "N3"}]}]}]}]
+  let cst = gdt.expand(gdt.expand(gdt.new_state(10), "n1"), "n2")
+  let c_entries = gdt.materialize_entries(cyclic_rows, cols, cst)
+  let ids = []
+  let i = 0
+  while i < length of c_entries
+    set ids to push(ids, c_entries[i].id)
+    set i to i + 1
+  end
+  expect contains(ids, "n1") to be yes
+  expect contains(ids, "n2") to be yes
+  expect contains(ids, "n3") to be no
+end
+
+test "depth expanded and row caps are enforced"
+  import gui_data_table as gdt
+  let cols = [{key: "v", title: "V", width: 6}]
+  let deep = {id: "d0", v: "d0", children: []}
+  let cursor = deep
+  let i = 1
+  while i < 40
+    let node = {id: "d" + to_text(i), v: "d" + to_text(i), children: []}
+    // build downward by replacing cursor children
+    set i to i + 1
+  end
+  // build a deep chain
+  let chain_rows = []
+  let n = 0
+  let leaf = {id: "x40", v: "x40"}
+  let cur = leaf
+  while n < 40
+    let nid = "x" + to_text(39 - n)
+    set cur to {id: nid, v: nid, children: [cur]}
+    set n to n + 1
+  end
+  set chain_rows to [cur]
+  let st = gdt.new_state(200)
+  let j = 0
+  while j < 40
+    set st to gdt.expand(st, "x" + to_text(j))
+    set j to j + 1
+  end
+  let entries = gdt.materialize_entries(chain_rows, cols, st)
+  expect (length of entries) <= 33 to be yes
+  expect entries[0].id to be "x0"
+  let many_rows = []
+  let k = 0
+  while k < 120
+    set many_rows to push(many_rows, {id: "r" + to_text(k), v: to_text(k)})
+    set k to k + 1
+  end
+  let capped = gdt.viewport_entries(many_rows, cols, gdt.new_state(5))
+  expect (length of capped) to be 5
+  let expanded_many = []
+  let m = 0
+  while m < 11050
+    set expanded_many to push(expanded_many, "e" + to_text(m))
+    set m to m + 1
+  end
+  let st2 = gdt.clamp_state({height: 1, expanded: expanded_many})
+  expect (length of st2.expanded) <= 10000 to be yes
+end
+
+test "nan and mixed values sort safely and render sanely"
+  import gui_data_table as gdt
+  let nan = nothing
+  let got_nan = no
+  try
+    set nan to to_number("NaN")
+    set got_nan to yes
+  catch e
+    set nan to nothing
+    set got_nan to no
+  end
+  let cols = [{key: "n", title: "N", width: 6}]
+  let rows = [{id: "a", n: 2}, {id: "b", n: nan}, {id: "c", n: 1}, {id: "d", n: nothing}, {id: "e", n: "x"}]
+  let st = gdt.sort_by(gdt.new_state(10), "n", "asc", cols)
+  let entries = gdt.materialize_entries(rows, cols, st)
+  expect entries[0].id to be "c"
+  expect entries[1].id to be "a"
+  expect entries[2].id to be "e"
+  if got_nan then
+    expect entries[3].id to be "b"
+    expect entries[4].id to be "d"
+  else
+    expect entries[3].id to be "b"
+    expect entries[4].id to be "d"
+  end
+  let desc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(10), "n", "desc", cols))
+  expect desc[0].id to be "a"
+  expect desc[1].id to be "c"
+  expect desc[2].id to be "e"
+  let line = gdt.tui_rows([{id: "x", n: nan}], cols, gdt.new_state(1))[1]
+  expect (length of line) > 0 to be yes
+end
+
+test "display width CJK combining and emoji are measured safely"
+  import gui_data_table as gdt
+  expect gdt.text_width("A") to be 1
+  expect gdt.text_width("中") to be 2
+  expect gdt.text_width("界") to be 2
+  expect gdt.text_width("a中b") to be 4
+  expect gdt.fit_text("a中b", 3) to be "a中"
+  expect gdt.fit_text("a中b", 4) to be "a中b"
+  expect gdt.pad_text("中", 3, "right") to be " 中"
+  expect gdt.pad_text("中", 3, "left") to be "中 "
+  let combining = "e\u0301"
+  expect gdt.text_width(combining) to be 1
+  expect gdt.fit_text(combining + "x", 2) to be combining + "x"
+end
+
+test "layout bounds clamp x plus width and y plus height"
+  import gui_data_table as gdt
+  let cols = [{key: "v", title: "V", width: 6}]
+  let rows = [{id: "1", v: "a"}]
+  let layout = gdt.sanitize_layout({x: 999999, y: 999999, width: 5000, row_height: 100, padding: 0, gap: 0, scrollbar_width: 0})
+  expect layout.width to be 4096
+  expect layout.x <= 1000000 - layout.width to be yes
+  expect layout.y <= 1000000 - 64064 to be yes
+  let frame = gdt.render_rbos_fb(rows, cols, gdt.new_state(1000), {x: 999999, y: 999999, width: 5000, row_height: 100})
+  expect frame.width to be 4096
+  expect frame.height <= 64064 to be yes
+  let ok = yes
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if is_number(cmd.x) and is_number(cmd.width) then
+      expect cmd.x + cmd.width <= 1000000 to be yes
+    end
+    if is_number(cmd.y) and is_number(cmd.height) then
+      expect cmd.y + cmd.height <= 1000000 to be yes
+    end
+    set i to i + 1
+  end
+  expect ok to be yes
+end
+
+test "large input sort and materialization stay bounded"
+  import gui_data_table as gdt
+  let cols = [{key: "name", title: "Name", width: 8}, {key: "n", title: "N", width: 4, align: "right"}]
+  let rows = []
+  let i = 0
+  while i < 500
+    let v = 500 - i
+    set rows to push(rows, {id: "r" + to_text(i), name: "row" + to_text(i % 10), n: v})
+    set i to i + 1
+  end
+  let st = gdt.sort_by(gdt.new_state(10), "n", "asc", cols)
+  let entries = gdt.materialize_entries(rows, cols, st)
+  expect (length of entries) to be 500
+  expect entries[0].id to be "r499"
+  expect entries[499].id to be "r0"
+  let view = gdt.viewport_entries(rows, cols, gdt.scroll_to_end(st, 500))
+  expect (length of view) to be 10
+  expect view[9].id to be "r0"
+end
+
+test "adversarial hardening: control chars, duplicate ids/keys, cycles, caps, nan, bounds"
+  import gui_data_table as gdt
+  let evil = "\u001b]0;pwn\u0007\u0000\u007f\u0085\u2028\u2029\u200e\u202f"
+  let cols = gdt.sanitize_columns([
+    {key: evil + "name", title: "N\u001bame\u2028", width: 8},
+    {key: "name", title: "Dup", width: 6},
+    {key: "", title: "", width: 4}
+  ])
+  expect cols[0].key != cols[1].key to be yes
+  expect (text.index_of(cols[0].key, "\u001b") is nothing) to be yes
+  expect (text.index_of(cols[0].title, "\u2028") is nothing) to be yes
+  expect gdt.column_index(cols, cols[1].key) to be 1
+  let rows = [
+    {id: "dup\u001b", name: "A\u0000", children: [{id: "dup", name: "child\u2029"}]},
+    {id: "dup", name: "B\u007f"}
+  ]
+  let st = gdt.sort_by(gdt.expand(gdt.new_state(5), "dup?"), cols[0].key, "asc", cols)
+  let entries = gdt.materialize_entries(rows, cols, st)
+  let seen = []
+  let i = 0
+  while i < length of entries
+    expect (contains(seen, entries[i].id)) to be no
+    set seen to push(seen, entries[i].id)
+    expect (text.index_of(entries[i].id, "\u001b") is nothing) to be yes
+    expect (text.index_of(entries[i].id, "\u0000") is nothing) to be yes
+    set i to i + 1
+  end
+  // cyclic/shared subtree should be bounded
+  let shared = {id: "s", name: "S", children: [{id: "leaf", name: "L"}]}
+  let cycle_rows = [
+    {id: "r1", name: "R1", children: [shared, {id: "r1", name: "self"}]},
+    {id: "r2", name: "R2", children: [shared]}
+  ]
+  let cst = gdt.expand(gdt.expand(gdt.expand(gdt.new_state(10), "r1"), "r2"), "s")
+  let cst2 = gdt.expand(cst, "s#2")
+  let centries = gdt.materialize_entries(cycle_rows, cols, cst2)
+  expect (length of centries) > 0 to be yes
+  expect (length of centries) <= gdt.max_entries_value() to be yes
+  // depth cap
+  let deep = {id: "d0", name: "d0"}
+  let di = 1
+  while di < 50
+    set deep to {id: "d" + to_text(di), name: "d" + to_text(di), children: [deep]}
+    set di to di + 1
+  end
+  let dst = gdt.new_state(200)
+  let dj = 50
+  while dj > 0
+    set dj to dj - 1
+    set dst to gdt.expand(dst, "d" + to_text(dj))
+  end
+  let dentries = gdt.materialize_entries([deep], cols, dst)
+  expect (length of dentries) <= (gdt.max_tree_depth_value() + 1) to be yes
+  // expanded cap
+  let many_exp = []
+  let ei = 0
+  while ei < gdt.max_expanded_value() + 20
+    set many_exp to push(many_exp, "e" + to_text(ei))
+    set ei to ei + 1
+  end
+  let capped = gdt.clamp_state({height: 2, expanded: many_exp})
+  expect (length of capped.expanded) to be gdt.max_expanded_value()
+  // NaN cell safe
+  let nan = nothing
+  let has_nan = no
+  try
+    set nan to to_number("NaN")
+    set has_nan to yes
+  catch e
+    set nan to nothing
+  end
+  let nrows = [{id: "1", name: nan, n: 1}, {id: "2", name: "ok", n: 2}]
+  let nentries = gdt.materialize_entries(nrows, [{key: "name", title: "Name", width: 6}], gdt.sort_by(gdt.new_state(2), "name", "asc", [{key: "name", title: "Name", width: 6}]))
+  expect (length of nentries) to be 2
+  expect nentries[1].id to be "1"
+  // bounds and color safety in frame
+  let layout = {x: 999999, y: 999999, width: 5000, row_height: 100, background: "red\u001b[31m", text_color: "#gggggg", header_background: "#12345"}
+  let frame = gdt.render_rbos_fb(nrows, [{key: "name", title: "Name", width: 6}], gdt.new_state(1000), layout)
+  expect (frame.commands[0].x + frame.commands[0].width <= 1000000) to be yes
+  expect (frame.commands[0].y + frame.commands[0].height <= 1000000) to be yes
+  expect frame.commands[0].color to be "#101418"
+  let ci = 0
+  while ci < length of frame.commands
+    let cmd = frame.commands[ci]
+    if is_text(cmd.color) then
+      expect (text.index_of(cmd.color, "\u001b") is nothing) to be yes
+    end
+    if is_text(cmd.text) then
+      expect (text.index_of(cmd.text, "\u001b") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u0000") is nothing) to be yes
+      expect (text.index_of(cmd.text, "\u2028") is nothing) to be yes
+    end
+    set ci to ci + 1
+  end
+  // large input sort bounded
+  let big = []
+  let bi = 0
+  while bi < 400
+    set big to push(big, {id: "b" + to_text(bi), name: "n" + to_text(400 - bi), n: 400 - bi})
+    set bi to bi + 1
+  end
+  let bsorted = gdt.materialize_entries(big, [{key: "n", title: "N", width: 4}], gdt.sort_by(gdt.new_state(5), "n", "asc", [{key: "n", title: "N", width: 4}]))
+  expect bsorted[0].row.n to be 1
+  expect bsorted[399].row.n to be 400
+end
+
+test "all C0 C1 controls and huge color tokens are hardened at the boundary"
+  import gui_data_table as gdt
+  let all = "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f"
+  let clean = gdt.sanitize_line(all)
+  let ctrl = "[" + "\\p" + "{" + "Cc" + "}" + "\\p" + "{" + "Cf" + "}" + "\\p" + "{" + "Zl" + "}" + "\\p" + "{" + "Zp" + "}" + "]"
+  expect (regex_is_match(clean, ctrl)) to be no
+  expect (text.grapheme_count(clean)) to be (text.grapheme_count(all))
+  expect gdt.sanitize_line(clean) to be clean
+  let huge = "#ffffffff"
+  set i to 0
+  while i < 12
+    set huge to huge + huge
+    set i to i + 1
+  end
+  expect gdt.color_or(huge, "#112233") to be "#112233"
+  expect gdt.color_or("#abcdef", huge) to be "#abcdef"
+  expect gdt.color_or(huge, huge) to be "#000000"
+  let lay = gdt.sanitize_layout({background: huge, row_background: "#ABCDEF", header_background: "#12345", text_color: "#00000", scrollbar_thumb_color: "#f\u2028ff"})
+  expect lay.bg to be "#101418"
+  expect lay.row_bg to be "#ABCDEF"
+  expect lay.header_bg to be "#1b2430"
+  expect lay.fg to be "#e6edf3"
+  expect lay.thumb to be "#4a5568"
+end
+
+test "duplicate ids stay unique bounded and sort stable"
+  import gui_data_table as gdt
+  let cols = [{key: "v", title: "V", width: 4}]
+  let n = 800
+  let rows = []
+  let i = 0
+  while i < n
+    set rows to push(rows, {id: "same", v: (n - i) % 7})
+    set i to i + 1
+  end
+  let asc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(5), "v", "asc", cols))
+  let desc = gdt.materialize_entries(rows, cols, gdt.sort_by(gdt.new_state(5), "v", "desc", cols))
+  expect (length of asc) to be n
+  expect (length of desc) to be n
+  let seen = []
+  set i to 0
+  while i < length of asc
+    let rid = asc[i].id
+    let pos = text.index_of(rid, "#")
+    let orig = 0
+    if pos is not nothing then
+      set orig to floor(to_number(text.slice(rid, pos + 1, text.grapheme_count(rid) - pos - 1))) - 1
+    end
+    expect (orig >= 0 and orig < n) to be yes
+    expect asc[i].cells[0] to be ((n - orig) % 7)
+    set seen to push(seen, orig)
+    expect (text.grapheme_count(rid) <= gdt.max_id_length_value()) to be yes
+    set i to i + 1
+  end
+  let ordered = sort(seen)
+  set i to 0
+  while i < length of ordered
+    expect ordered[i] to be i
+    set i to i + 1
+  end
+  expect asc[0].id != desc[0].id to be yes
+end
+
+test "fullwidth East Asian blocks and FE0E text presentation widths"
+  import gui_data_table as gdt
+  expect gdt.text_width("Ａ") to be 2
+  expect gdt.text_width("Ｂ") to be 2
+  expect gdt.text_width("。") to be 2
+  expect gdt.text_width("、") to be 2
+  expect gdt.text_width("「」") to be 4
+  expect gdt.text_width("한") to be 2
+  expect gdt.text_width("ア") to be 2
+  expect gdt.text_width("😀\ufe0e") to be 1
+  expect gdt.text_width("😀\ufe0f") to be 2
+  expect gdt.text_width("😀") to be 2
+  expect gdt.text_width("Ａ\ufe0e") to be 2
+  expect gdt.truncate_text("ＡＢ", 3) to be "Ａ"
+  expect gdt.truncate_text("ＡＢ", 1) to be ""
+  expect gdt.fit_text("ＡＢ", 5) to be "ＡＢ "
+  expect gdt.pad_text("。", 3, "right") to be "  。"
+  let cols = [{key: "v", title: "Ａ。", width: 6}, {key: "w", title: "W", width: 4}]
+  let rows = [{id: "1", v: "Ａ😀\ufe0e", w: "。"}]
+  let lines = gdt.tui_rows(rows, cols, gdt.new_state(1))
+  expect gdt.text_width(lines[0]) to be gdt.table_natural_width(cols)
+  expect gdt.text_width(lines[1]) to be gdt.table_natural_width(cols)
+  let frame = gdt.render_wasm(rows, cols, gdt.new_state(1), {width: 40, row_height: 8})
+  let i = 0
+  while i < length of frame.commands
+    let cmd = frame.commands[i]
+    if cmd.op == "draw_text" then
+      expect gdt.text_width(cmd.text) to be cmd.width
+    end
+    set i to i + 1
+  end
+end

@@ -1,0 +1,61 @@
+ROUND=1
+
+**[BLOCKER] TUI terminal/control-character injection**
+`components/gui_data_table/src/gui_data_table.rbl:177-183` only replaces `\r`, `\n`, and `\t`. All other C0/C1 controls, ESC (`\x1b`), NUL, Unicode line separators (`U+2028/U+2029`, NEL), and bidi/zero-width characters survive into cell text, headers, and sort/column keys (`:253-255`, `:840-860`, `:1400-1458`). Rendering untrusted row/header data can inject terminal escapes/OSC sequences, corrupt the terminal, or spoof table content. Tests only cover `\r\n\t` (`components/gui_data_table/tests/gui_data_table_test.rbl:463`).
+
+**[BLOCKER] Unbounded tree expansion / cyclic and DAG DoS**
+`components/gui_data_table/src/gui_data_table.rbl:735-783` caps only depth (`:739`, `:772`), not total entries or visited nodes, and `materialize_entries` (`:1313-1331`) has no output cap. A cyclic or shared-subtree graph whose expanded IDs match can expand exponentially up to depth 32; huge row lists are copied/sorted without any limit. `max_total_value` (`:84-86`) is only a state-clamp constant and never bounds materialization.
+
+**[BLOCKER] Quadratic sorting and O(n²) expanded-state dedup DoS**
+`components/gui_data_table/src/gui_data_table.rbl:694-729` implements insertion sort with a full list rebuild per row; `compare_rows` calls `sanitize_columns` on every comparison (`:676-683`, `:714`), making sort `O(rows² * columns)` with allocation per comparison. Expanded-state sanitization is also quadratic: `sanitize_expanded` calls `is_expanded_in` for each item (`:934-953`, `:538-554`), as do `remove_expanded` (`:556-575`) and `add_expanded` (`:1233-1246`). With the 10,000 entry cap (`:96-98`) and repeated `clamp_state` calls, one state transition/render can trigger ~10⁸ comparisons. No test exercises the expanded cap or larger inputs.
+
+**[MAJOR] Fallback row IDs are unstable across sorting and collide with explicit IDs**
+`components/gui_data_table/src/gui_data_table.rbl:742-762` derives fallback IDs from the row index in the **sorted** list (`item_index` after `sort_rows_for_column`), contradicting the README stability claim (`components/gui_data_table/README.md:37-39`). Changing sort order reassigns fallback IDs, so expanded state suddenly applies to a different row. Explicit IDs are also unbounded/collision-prone (`:476-487`, `:489-498`): duplicate IDs expand multiple rows, and explicit `"0.0"` collides with fallback path IDs. Tests only test unsorted fallback IDs (`components/gui_data_table/tests/gui_data_table_test.rbl:254-261`).
+
+**[MAJOR] Grapheme count is wrongly treated as terminal/display width**
+`components/gui_data_table/src/gui_data_table.rbl:196-251` measures and pads using `text.grapheme_count`, not wcwidth/cell width. CJK/emoji/combining sequences occupy multiple columns, so table columns misalign and TUI lines overflow their declared widths; framebuffer `draw_text` width metadata is also wrong (`:897-932`). Tests explicitly codify the incorrect assumption (`components/gui_data_table/tests/gui_data_table_test.rbl:469-475`, `:483-486`).
+
+**[MAJOR] Unbounded stringification, ID storage, and unvalidated color tokens**
+- `safe_text` calls `to_text` on arbitrary lists/records with no size/nesting cap (`components/gui_data_table/src/gui_data_table.rbl:154-175`), so nested/cyclic values can cause huge allocations.
+- `truncate_text`/`cell_text` sanitize the full input before applying width limits (`:200-210`, `:253-255`), so huge cell strings are fully processed on every render.
+- `row_id`/`canonical_id` and expanded IDs have no length cap (`:476-498`, `:934-953`), allowing 10,000 huge IDs to blow memory.
+- `color_or` accepts any non-empty text after only CR/LF/TAB replacement, with no hex/token validation or length cap (`:257-265`), and all layout color fields flow directly into command-stream colors (`:883-894`); this permits malformed/control-bearing command data.
+- `clamp_whole`/layout bounds clamp `x` and `width` independently (`:872-874`), so `x + width` and `y + height` can exceed `max_coord_value` in emitted frame commands (`:1483`, `:1511`).
+
+**[MAJOR] Duplicate column keys are neither rejected nor disambiguated**
+`components/gui_data_table/src/gui_data_table.rbl:287-333` preserves duplicate keys and can generate a fallback key (`colN`) that collides with an existing user key; `column_index`/`find_sortable_column` silently return the first match (`:355-369`, `:577-591`). Sorting, cell extraction, and rendering then disagree or silently target the wrong column. No test covers duplicate keys or fallback-key collision (`components/gui_data_table/tests/gui_data_table_test.rbl:1-42`).
+
+**[MAJOR] Tests miss/freeze security and hardening failures**
+Tests omit ANSI/control characters, Unicode line separators, display-width/CJK behavior, duplicate keys, cyclic/shared-subtree trees, depth/expanded/row caps, NaN cells (despite README claim at `components/gui_data_table/README.md:60-63`), and large-input performance. Two tests actually assert the grapheme-as-width bug (`components/gui_data_table/tests/gui_data_table_test.rbl:469-475`, `:483-486`), while `
+
+NEEDS_MORE_SLICES: Harden gui_data_table with control-character escaping, display-width measurement, unique/stable row and column identities, bounded/cycle-safe tree materialization, and non-quadratic sorting/expanded-set handling, then add adversarial tests for each.
+
+VERDICT: NOT CLEAN
+timestamp=2026-12-24T12:15:02.637Z level=INFO run=6db5e084 message="Sent HTTP response" http.span=73979 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-24T12:15:02.648Z level=INFO run=6db5e084 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-24T12:15:02.648Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=74142 role=server
+timestamp=2026-12-24T12:15:02.653Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2026-12-24T12:15:02.653Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2026-12-24T12:15:02.653Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2026-12-24T12:15:02.653Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2026-12-24T12:15:02.656Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:15:02.656Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:15:02.656Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:15:02.656Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:15:02.657Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:15:02.657Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:15:02.657Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:15:02.657Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:15:02.657Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2026-12-24T12:15:02.658Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:15:02.658Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/etc type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/ type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.671Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=74165 role=server
+timestamp=2026-12-24T12:15:02.672Z level=INFO run=6db5e084 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=74166 role=server

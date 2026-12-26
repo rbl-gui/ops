@@ -1,0 +1,2373 @@
+import text
+import bytes
+import hash
+import hex
+
+module gui_data_table
+  export max_total_value
+  export max_height_value
+  export max_columns_value
+  export max_expanded_value
+  export max_tree_depth_value
+  export max_text_width_value
+  export max_entries_value
+  export max_id_length_value
+  export separator_text
+  export clamp_whole
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export pad_text
+  export cell_text
+  export color_or
+  export default_columns
+  export sanitize_columns
+  export column_index
+  export table_natural_width
+  export record_field
+  export cell_value
+  export row_cells
+  export row_children
+  export row_id
+  export canonical_id
+  export pack_state
+  export default_state
+  export new_state
+  export clamp_state
+  export normalize_to_total
+  export max_scroll
+  export visible_range
+  export scrollbar
+  export scroll_to
+  export scroll_by
+  export page_down
+  export page_up
+  export scroll_home
+  export scroll_to_end
+  export select
+  export reveal
+  export select_and_reveal
+  export select_next
+  export select_prev
+  export move_selection
+  export selected_entry
+  export is_expanded_in
+  export add_expanded
+  export remove_expanded
+  export expand
+  export collapse
+  export toggle_expand
+  export collapse_all
+  export toggle_sort
+  export sort_by
+  export clear_sort
+  export compare_values
+  export materialize_entries
+  export visible_count
+  export viewport_entries
+  export index_at_y
+  export y_for_index
+  export tree_prefix
+  export tui_header_line
+  export tui_body_rows
+  export tui_rows
+  export render_tui
+  export sanitize_layout
+  export build_frame
+  export render_rbos_fb
+  export render_wasm
+  export fb_frame
+  export wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and numeric helpers
+  // ---------------------------------------------------------------------------
+
+  to max_total_value()
+    give 1000000000
+  end
+
+  to max_height_value()
+    give 1000
+  end
+
+  to max_columns_value()
+    give 64
+  end
+
+  to max_expanded_value()
+    give 10000
+  end
+
+  to max_tree_depth_value()
+    give 32
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_entries_value()
+    give 10000
+  end
+
+  to max_id_length_value()
+    give 128
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_frame_width_value()
+    give 4096
+  end
+
+  to max_frame_height_value()
+    give max_height_value() * 64 + 64
+  end
+
+  to separator_text()
+    give " | "
+  end
+
+  to clamp_whole(gdtv9_value, gdtv9_fallback, gdtv9_least, gdtv9_most)
+    if not (is_number(gdtv9_value)) then
+      give gdtv9_fallback
+    end
+    if gdtv9_value != gdtv9_value then
+      give gdtv9_fallback
+    end
+    if gdtv9_value < gdtv9_least then
+      give gdtv9_least
+    end
+    if gdtv9_value > gdtv9_most then
+      give gdtv9_most
+    end
+    give floor(gdtv9_value)
+  end
+
+  to min_value(gdtv10_a, gdtv10_b)
+    if gdtv10_a < gdtv10_b then
+      give gdtv10_a
+    end
+    give gdtv10_b
+  end
+
+  to abs_whole(gdtv11_value)
+    if gdtv11_value < 0 then
+      give 0 - gdtv11_value
+    end
+    give gdtv11_value
+  end
+
+  // Chunked builder avoids repeated whole-list copies on large inputs.
+  to builder_new()
+    give {chunks: [], pending: [], count: 0}
+  end
+
+  to builder_add(gdtv11_builder, gdtv11_value)
+    let gdtv11_pending = push(gdtv11_builder.pending, gdtv11_value)
+    let gdtv11_chunks = gdtv11_builder.chunks
+    if length of gdtv11_pending >= 32 then
+      set gdtv11_chunks to push(gdtv11_chunks, gdtv11_pending)
+      set gdtv11_pending to []
+    end
+    give {chunks: gdtv11_chunks, pending: gdtv11_pending, count: gdtv11_builder.count + 1}
+  end
+
+  to builder_finish(gdtv11_builder)
+    let gdtv11_out = []
+    let gdtv11_i = 0
+    while gdtv11_i < length of gdtv11_builder.chunks
+      set gdtv11_out to chain(gdtv11_out, gdtv11_builder.chunks[gdtv11_i])
+      set gdtv11_i to gdtv11_i + 1
+    end
+    if length of gdtv11_builder.pending > 0 then
+      set gdtv11_out to chain(gdtv11_out, gdtv11_builder.pending)
+    end
+    give gdtv11_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Grapheme-safe text helpers and display width
+  // ---------------------------------------------------------------------------
+
+  to regex_prop(gdtv12_name)
+    give "\\p" + "{" + gdtv12_name + "}"
+  end
+
+  to control_pattern()
+    give "[" + regex_prop("Cc") + regex_prop("Cf") + regex_prop("Zl") + regex_prop("Zp") + "]"
+  end
+
+  to zero_width_pattern()
+    give "[" + regex_prop("Mn") + regex_prop("Me") + regex_prop("Cf") + "]"
+  end
+
+  to wide_script_pattern()
+    let gdtv12_pattern = regex_prop("Han") + "|" + regex_prop("Hiragana") + "|" + regex_prop("Katakana")
+    set gdtv12_pattern to gdtv12_pattern + "|" + regex_prop("Hangul")
+    // East Asian wide punctuation, kana/hangul compatibility, and fullwidth
+    // forms are not covered by script-only properties, so include their
+    // Unicode blocks explicitly.
+    set gdtv12_pattern to gdtv12_pattern + "|[\u2e80-\u303e\u3040-\u33ff\ua000-\ua4cf\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6b\uff00-\uff60\uffe0-\uffe6]"
+    give gdtv12_pattern
+  end
+
+  to emoji_presentation_pattern()
+    give regex_prop("Emoji_Presentation")
+  end
+
+  to wide_pattern()
+    give wide_script_pattern() + "|" + emoji_presentation_pattern()
+  end
+
+  to keycap_pattern()
+    give "^[0-9#*]\ufe0f?\u20e3$"
+  end
+
+  to cap_text(gdtv12_text, gdtv12_limit)
+    let gdtv12_value = gdtv12_text
+    if not (is_text(gdtv12_value)) then
+      set gdtv12_value to ""
+    end
+    if gdtv12_limit <= 0 then
+      give ""
+    end
+    let gdtv12_bytes = length of gdtv12_value
+    if gdtv12_bytes <= gdtv12_limit then
+      give gdtv12_value
+    end
+    if gdtv12_bytes > gdtv12_limit * 4 then
+      give text.slice(gdtv12_value, 0, gdtv12_limit)
+    end
+    if text.grapheme_count(gdtv12_value) > gdtv12_limit then
+      give join(take(text.graphemes(gdtv12_value), gdtv12_limit), "")
+    end
+    give gdtv12_value
+  end
+
+  to safe_text_primitive(gdtv12_value)
+    if is_text(gdtv12_value) then
+      give gdtv12_value
+    end
+    if is_number(gdtv12_value) or type_of(gdtv12_value) == "yes/no" then
+      give to_text(gdtv12_value)
+    end
+    give ""
+  end
+
+  to safe_text(gdtv12_value)
+    if is_text(gdtv12_value) then
+      give cap_text(gdtv12_value, max_text_width_value())
+    end
+    let gdtv12_out = ""
+    let gdtv12_rem = max_text_width_value()
+    let gdtv12_stack = [{kind: "value", value: gdtv12_value, depth: 0}]
+    while length of gdtv12_stack > 0 and gdtv12_rem > 0
+      let gdtv12_top = (length of gdtv12_stack) - 1
+      let gdtv12_task = gdtv12_stack[gdtv12_top]
+      set gdtv12_stack to take(gdtv12_stack, gdtv12_top)
+      if gdtv12_task.kind == "text" then
+        let gdtv12_piece = cap_text(gdtv12_task.text, gdtv12_rem)
+        set gdtv12_out to gdtv12_out + gdtv12_piece
+        set gdtv12_rem to gdtv12_rem - text.grapheme_count(gdtv12_piece)
+      else
+        let gdtv12_item = gdtv12_task.value
+        let gdtv12_depth = gdtv12_task.depth
+        if gdtv12_item is not nothing then
+          if is_text(gdtv12_item) or is_number(gdtv12_item) or type_of(gdtv12_item) == "yes/no" then
+            let gdtv12_piece = cap_text(safe_text_primitive(gdtv12_item), gdtv12_rem)
+            set gdtv12_out to gdtv12_out + gdtv12_piece
+            set gdtv12_rem to gdtv12_rem - text.grapheme_count(gdtv12_piece)
+          else
+            if is_list(gdtv12_item) or is_record(gdtv12_item) then
+              let gdtv12_is_list = is_list(gdtv12_item)
+              if gdtv12_depth >= 4 then
+                let gdtv12_marker = "[...]"
+                if not gdtv12_is_list then
+                  set gdtv12_marker to "{...}"
+                end
+                set gdtv12_marker to cap_text(gdtv12_marker, gdtv12_rem)
+                set gdtv12_out to gdtv12_out + gdtv12_marker
+                set gdtv12_rem to gdtv12_rem - text.grapheme_count(gdtv12_marker)
+                if gdtv12_rem < 0 then
+                  set gdtv12_rem to 0
+                end
+              else
+                let gdtv12_open = "["
+                let gdtv12_close = "]"
+                if not gdtv12_is_list then
+                  set gdtv12_open to "{"
+                  set gdtv12_close to "}"
+                end
+                set gdtv12_out to gdtv12_out + gdtv12_open
+                set gdtv12_rem to gdtv12_rem - 1
+                set gdtv12_stack to push(gdtv12_stack, {kind: "text", text: gdtv12_close, depth: gdtv12_depth})
+                if gdtv12_is_list then
+                  let gdtv12_n = length of gdtv12_item
+                  if gdtv12_n > 16 then
+                    set gdtv12_n to 16
+                  end
+                  let gdtv12_i = gdtv12_n - 1
+                  while gdtv12_i >= 0
+                    set gdtv12_stack to push(gdtv12_stack, {kind: "value", value: gdtv12_item[gdtv12_i], depth: gdtv12_depth + 1})
+                    if gdtv12_i > 0 then
+                      set gdtv12_stack to push(gdtv12_stack, {kind: "text", text: ", ", depth: gdtv12_depth})
+                    end
+                    set gdtv12_i to gdtv12_i - 1
+                  end
+                else
+                  let gdtv12_names = keys(gdtv12_item)
+                  let gdtv12_values = values(gdtv12_item)
+                  let gdtv12_n = length of gdtv12_names
+                  if gdtv12_n > 16 then
+                    set gdtv12_n to 16
+                  end
+                  let gdtv12_i = gdtv12_n - 1
+                  while gdtv12_i >= 0
+                    set gdtv12_stack to push(gdtv12_stack, {kind: "value", value: gdtv12_values[gdtv12_i], depth: gdtv12_depth + 1})
+                    set gdtv12_stack to push(gdtv12_stack, {kind: "text", text: ": ", depth: gdtv12_depth})
+                    set gdtv12_stack to push(gdtv12_stack, {kind: "text", text: cap_text(gdtv12_names[gdtv12_i], 64), depth: gdtv12_depth})
+                    if gdtv12_i > 0 then
+                      set gdtv12_stack to push(gdtv12_stack, {kind: "text", text: ", ", depth: gdtv12_depth})
+                    end
+                    set gdtv12_i to gdtv12_i - 1
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+    give gdtv12_out
+  end
+
+  to sanitize_line(gdtv13_value)
+    let gdtv13_out = safe_text(gdtv13_value)
+    if regex_is_match(gdtv13_out, "^[ -~]*$") then
+      give gdtv13_out
+    end
+    set gdtv13_out to text.replace(gdtv13_out, "\r", " ")
+    set gdtv13_out to text.replace(gdtv13_out, "\n", " ")
+    set gdtv13_out to text.replace(gdtv13_out, "\t", " ")
+    let gdtv13_bytes = bytes.from_text(gdtv13_out)
+    let gdtv13_has_control = no
+    let gdtv13_i = 0
+    while gdtv13_i < length of gdtv13_bytes and not gdtv13_has_control
+      let gdtv13_byte = gdtv13_bytes[gdtv13_i]
+      if gdtv13_byte < 32 or gdtv13_byte == 127 then
+        set gdtv13_has_control to yes
+      end
+      set gdtv13_i to gdtv13_i + 1
+    end
+    let gdtv13_byte_len = length of gdtv13_bytes
+    let gdtv13_char_len = text.grapheme_count(gdtv13_out)
+    if gdtv13_has_control or gdtv13_byte_len != gdtv13_char_len then
+      set gdtv13_out to regex_replace(gdtv13_out, control_pattern(), "?")
+    end
+    give gdtv13_out
+  end
+
+  to spaces(gdtv14_count)
+    let gdtv14_n = clamp_whole(gdtv14_count, 0, 0, max_text_width_value())
+    let gdtv14_out = ""
+    let gdtv14_i = 0
+    while gdtv14_i < gdtv14_n
+      set gdtv14_out to gdtv14_out + " "
+      set gdtv14_i to gdtv14_i + 1
+    end
+    give gdtv14_out
+  end
+
+  to grapheme_width(gdtv15_cluster)
+    if not (is_text(gdtv15_cluster)) then
+      give 0
+    end
+    if text.grapheme_count(gdtv15_cluster) == 0 then
+      give 0
+    end
+    let gdtv15_residue = regex_replace(gdtv15_cluster, zero_width_pattern(), "")
+    if text.grapheme_count(gdtv15_residue) == 0 then
+      give 0
+    end
+    if regex_is_match(gdtv15_cluster, keycap_pattern()) then
+      give 2
+    end
+    if regex_is_match(gdtv15_residue, wide_script_pattern()) then
+      give 2
+    end
+    let gdtv15_text_selector = text.index_of(gdtv15_cluster, "\ufe0e") is not nothing
+    if regex_is_match(gdtv15_residue, emoji_presentation_pattern()) then
+      if gdtv15_text_selector then
+        give 1
+      end
+      give 2
+    end
+    if gdtv15_text_selector then
+      give 1
+    end
+    // Extended_Pictographic characters are only double-width when an emoji
+    // presentation selector (U+FE0F) or Emoji_Presentation property applies.
+    if regex_is_match(gdtv15_residue, regex_prop("Extended_Pictographic")) and text.index_of(gdtv15_cluster, "\ufe0f") is not nothing then
+      give 2
+    end
+    give 1
+  end
+
+  to text_width(gdtv15_value)
+    let gdtv15_clean = sanitize_line(gdtv15_value)
+    if regex_is_match(gdtv15_clean, "^[ -~]*$") then
+      give text.grapheme_count(gdtv15_clean)
+    end
+    let gdtv15_clusters = text.graphemes(gdtv15_clean)
+    let gdtv15_total = 0
+    let gdtv15_i = 0
+    while gdtv15_i < length of gdtv15_clusters
+      set gdtv15_total to gdtv15_total + grapheme_width(gdtv15_clusters[gdtv15_i])
+      set gdtv15_i to gdtv15_i + 1
+    end
+    give gdtv15_total
+  end
+
+  to truncate_text(gdtv16_value, gdtv16_width)
+    let gdtv16_w = clamp_whole(gdtv16_width, 0, 0, max_text_width_value())
+    if gdtv16_w == 0 then
+      give ""
+    end
+    let gdtv16_raw = safe_text(gdtv16_value)
+    let gdtv16_raw_limit = gdtv16_w * 16 + 32
+    if gdtv16_raw_limit > max_text_width_value() then
+      set gdtv16_raw_limit to max_text_width_value()
+    end
+    if text.grapheme_count(gdtv16_raw) > gdtv16_raw_limit then
+      set gdtv16_raw to join(take(text.graphemes(gdtv16_raw), gdtv16_raw_limit), "")
+    end
+    let gdtv16_clean = sanitize_line(gdtv16_raw)
+    let gdtv16_clusters = text.graphemes(gdtv16_clean)
+    let gdtv16_out = ""
+    let gdtv16_used = 0
+    let gdtv16_i = 0
+    while gdtv16_i < length of gdtv16_clusters
+      let gdtv16_cw = grapheme_width(gdtv16_clusters[gdtv16_i])
+      if gdtv16_used + gdtv16_cw > gdtv16_w then
+        give gdtv16_out
+      end
+      set gdtv16_out to gdtv16_out + gdtv16_clusters[gdtv16_i]
+      set gdtv16_used to gdtv16_used + gdtv16_cw
+      set gdtv16_i to gdtv16_i + 1
+    end
+    give gdtv16_out
+  end
+
+  to fit_text(gdtv17_value, gdtv17_width)
+    let gdtv17_w = clamp_whole(gdtv17_width, 0, 0, max_text_width_value())
+    if gdtv17_w == 0 then
+      give ""
+    end
+    let gdtv17_body = truncate_text(gdtv17_value, gdtv17_w)
+    let gdtv17_used = text_width(gdtv17_body)
+    if gdtv17_used < gdtv17_w then
+      give gdtv17_body + spaces(gdtv17_w - gdtv17_used)
+    end
+    give gdtv17_body
+  end
+
+  to pad_text(gdtv18_value, gdtv18_width, gdtv18_align)
+    let gdtv18_w = clamp_whole(gdtv18_width, 0, 0, max_text_width_value())
+    if gdtv18_w == 0 then
+      give ""
+    end
+    let gdtv18_body = truncate_text(gdtv18_value, gdtv18_w)
+    let gdtv18_used = text_width(gdtv18_body)
+    let gdtv18_pad = gdtv18_w - gdtv18_used
+    if gdtv18_pad <= 0 then
+      give gdtv18_body
+    end
+    let gdtv18_direction = "left"
+    if is_text(gdtv18_align) then
+      if gdtv18_align == "right" or gdtv18_align == "center" then
+        set gdtv18_direction to gdtv18_align
+      end
+    end
+    if gdtv18_direction == "right" then
+      give spaces(gdtv18_pad) + gdtv18_body
+    end
+    if gdtv18_direction == "center" then
+      let gdtv18_left = floor(gdtv18_pad / 2)
+      give spaces(gdtv18_left) + gdtv18_body + spaces(gdtv18_pad - gdtv18_left)
+    end
+    give gdtv18_body + spaces(gdtv18_pad)
+  end
+
+  to cell_text(gdtv19_value)
+    give sanitize_line(gdtv19_value)
+  end
+
+  to is_hex_color(gdtv20_value)
+    if not (is_text(gdtv20_value)) then
+      give no
+    end
+    // Reject oversized/non-token strings before any grapheme scan so huge
+    // attacker-controlled color fields stay O(1) to validate.
+    let gdtv20_bytes = length of gdtv20_value
+    if gdtv20_bytes < 4 or gdtv20_bytes > 9 then
+      give no
+    end
+    if not (starts_with(gdtv20_value, "#")) then
+      give no
+    end
+    let gdtv20_n = text.grapheme_count(gdtv20_value)
+    if gdtv20_n != 4 and gdtv20_n != 5 and gdtv20_n != 7 and gdtv20_n != 9 then
+      give no
+    end
+    if not (regex_is_match(gdtv20_value, "^#[0-9a-fA-F]+$")) then
+      give no
+    end
+    give yes
+  end
+
+  to color_or(gdtv20_value, gdtv20_fallback)
+    let gdtv20_safe_fallback = "#000000"
+    if is_hex_color(gdtv20_fallback) then
+      set gdtv20_safe_fallback to gdtv20_fallback
+    end
+    if is_text(gdtv20_value) then
+      let gdtv20_raw = gdtv20_value
+      let gdtv20_bytes = length of gdtv20_raw
+      if gdtv20_bytes < 4 or gdtv20_bytes > 9 then
+        give gdtv20_safe_fallback
+      end
+      let gdtv20_clean = sanitize_line(gdtv20_raw)
+      if is_hex_color(gdtv20_clean) then
+        give gdtv20_clean
+      end
+    end
+    give gdtv20_safe_fallback
+  end
+
+  // ---------------------------------------------------------------------------
+  // Column normalization
+  // ---------------------------------------------------------------------------
+
+  to default_columns()
+    give [{key: "col1", title: "Column 1", width: 16, sortable: yes, align: "left"}]
+  end
+
+  to normalize_align(gdtv22_value)
+    if is_text(gdtv22_value) then
+      if gdtv22_value == "right" then
+        give "right"
+      end
+      if gdtv22_value == "center" then
+        give "center"
+      end
+    end
+    give "left"
+  end
+
+  to sanitize_one_column(gdtv23_item, gdtv23_index)
+    let gdtv23_fallback_key = "col" + to_text(gdtv23_index + 1)
+    let gdtv23_key = gdtv23_fallback_key
+    let gdtv23_title = "Column " + to_text(gdtv23_index + 1)
+    let gdtv23_width = 12
+    let gdtv23_sortable = yes
+    let gdtv23_align = "left"
+    if is_text(gdtv23_item) then
+      let gdtv23_clean = sanitize_line(gdtv23_item)
+      if text.grapheme_count(gdtv23_clean) > 0 then
+        set gdtv23_key to gdtv23_clean
+        set gdtv23_title to gdtv23_clean
+      end
+    end
+    if is_record(gdtv23_item) then
+      let gdtv23_raw_key = gdtv23_item.key
+      if is_text(gdtv23_raw_key) then
+        let gdtv23_clean_key = sanitize_line(gdtv23_raw_key)
+        if text.grapheme_count(gdtv23_clean_key) > 0 then
+          set gdtv23_key to gdtv23_clean_key
+        end
+      end
+      let gdtv23_raw_title = gdtv23_item.title
+      if is_text(gdtv23_raw_title) then
+        let gdtv23_clean_title = sanitize_line(gdtv23_raw_title)
+        if text.grapheme_count(gdtv23_clean_title) > 0 then
+          set gdtv23_title to gdtv23_clean_title
+        else
+          set gdtv23_title to gdtv23_key
+        end
+      else
+        set gdtv23_title to gdtv23_key
+      end
+      set gdtv23_width to clamp_whole(gdtv23_item.width, 12, 1, 64)
+      if gdtv23_item.sortable == no then
+        set gdtv23_sortable to no
+      end
+      set gdtv23_align to normalize_align(gdtv23_item.align)
+    end
+    if text.grapheme_count(gdtv23_key) > 64 then
+      set gdtv23_key to join(take(text.graphemes(gdtv23_key), 64), "")
+    end
+    if text.grapheme_count(gdtv23_title) > 64 then
+      set gdtv23_title to join(take(text.graphemes(gdtv23_title), 64), "")
+    end
+    give {key: gdtv23_key, title: gdtv23_title, width: gdtv23_width, sortable: gdtv23_sortable, align: gdtv23_align}
+  end
+
+  to column_keys(gdtv24_cols)
+    let gdtv24_names = []
+    let gdtv24_i = 0
+    while gdtv24_i < length of gdtv24_cols
+      set gdtv24_names to push(gdtv24_names, gdtv24_cols[gdtv24_i].key)
+      set gdtv24_i to gdtv24_i + 1
+    end
+    give gdtv24_names
+  end
+
+  to unique_column_key(gdtv24_base, gdtv24_cols)
+    let gdtv24_used = column_keys(gdtv24_cols)
+    let gdtv24_base = cap_text(gdtv24_base, 64)
+    if text.grapheme_count(gdtv24_base) == 0 then
+      set gdtv24_base to "col"
+    end
+    if not (contains(gdtv24_used, gdtv24_base)) then
+      give gdtv24_base
+    end
+    let gdtv24_suffix = 2
+    while gdtv24_suffix <= max_columns_value() + 1024
+      let gdtv24_tail = "_" + to_text(gdtv24_suffix)
+      let gdtv24_room = 64 - text.grapheme_count(gdtv24_tail)
+      if gdtv24_room < 1 then
+        set gdtv24_room to 1
+      end
+      let gdtv24_stem = cap_text(gdtv24_base, gdtv24_room)
+      let gdtv24_candidate = gdtv24_stem + gdtv24_tail
+      if not (contains(gdtv24_used, gdtv24_candidate)) then
+        give gdtv24_candidate
+      end
+      set gdtv24_suffix to gdtv24_suffix + 1
+    end
+    give "col" + to_text(length of gdtv24_cols + 1)
+  end
+
+  to sanitize_columns(gdtv24_columns)
+    let gdtv24_out = []
+    if not (is_list(gdtv24_columns)) then
+      give default_columns()
+    end
+    let gdtv24_n = length of gdtv24_columns
+    if gdtv24_n > max_columns_value() then
+      set gdtv24_n to max_columns_value()
+    end
+    let gdtv24_i = 0
+    while gdtv24_i < gdtv24_n
+      let gdtv24_col = sanitize_one_column(gdtv24_columns[gdtv24_i], gdtv24_i)
+      set gdtv24_col.key to unique_column_key(gdtv24_col.key, gdtv24_out)
+      set gdtv24_out to push(gdtv24_out, gdtv24_col)
+      set gdtv24_i to gdtv24_i + 1
+    end
+    if length of gdtv24_out == 0 then
+      give default_columns()
+    end
+    give gdtv24_out
+  end
+
+  to column_index(gdtv25_columns, gdtv25_key)
+    let gdtv25_cols = sanitize_columns(gdtv25_columns)
+    let gdtv25_target = cap_text(sanitize_line(gdtv25_key), 64)
+    if text.grapheme_count(gdtv25_target) == 0 then
+      give 0 - 1
+    end
+    let gdtv25_i = 0
+    while gdtv25_i < length of gdtv25_cols
+      if gdtv25_cols[gdtv25_i].key == gdtv25_target then
+        give gdtv25_i
+      end
+      set gdtv25_i to gdtv25_i + 1
+    end
+    give 0 - 1
+  end
+
+  to table_natural_width(gdtv26_columns)
+    let gdtv26_cols = sanitize_columns(gdtv26_columns)
+    let gdtv26_total = 0
+    let gdtv26_i = 0
+    while gdtv26_i < length of gdtv26_cols
+      set gdtv26_total to gdtv26_total + gdtv26_cols[gdtv26_i].width
+      if gdtv26_i > 0 then
+        set gdtv26_total to gdtv26_total + 3
+      end
+      set gdtv26_i to gdtv26_i + 1
+    end
+    give gdtv26_total
+  end
+
+  // ---------------------------------------------------------------------------
+  // Row cell and tree extraction
+  // ---------------------------------------------------------------------------
+
+  to record_field(gdtv27_row, gdtv27_key)
+    if not (is_record(gdtv27_row)) then
+      give {found: no, value: nothing}
+    end
+    if not (is_text(gdtv27_key)) then
+      give {found: no, value: nothing}
+    end
+    let gdtv27_names = keys(gdtv27_row)
+    let gdtv27_values_list = values(gdtv27_row)
+    let gdtv27_i = 0
+    while gdtv27_i < length of gdtv27_names
+      if gdtv27_names[gdtv27_i] == gdtv27_key then
+        if gdtv27_i < length of gdtv27_values_list then
+          give {found: yes, value: gdtv27_values_list[gdtv27_i]}
+        end
+        give {found: no, value: nothing}
+      end
+      set gdtv27_i to gdtv27_i + 1
+    end
+    give {found: no, value: nothing}
+  end
+
+  to list_item_or_nothing(gdtv28_items, gdtv28_index)
+    if not (is_list(gdtv28_items)) then
+      give nothing
+    end
+    if not (is_number(gdtv28_index)) then
+      give nothing
+    end
+    if gdtv28_index != gdtv28_index then
+      give nothing
+    end
+    let gdtv28_idx = floor(gdtv28_index)
+    if gdtv28_idx < 0 or gdtv28_idx >= length of gdtv28_items then
+      give nothing
+    end
+    give gdtv28_items[gdtv28_idx]
+  end
+
+  to cell_value(gdtv29_row, gdtv29_column, gdtv29_col_index)
+    if is_record(gdtv29_column) then
+      if is_record(gdtv29_row) then
+        let gdtv29_direct = record_field(gdtv29_row, gdtv29_column.key)
+        if gdtv29_direct.found then
+          give gdtv29_direct.value
+        end
+        let gdtv29_cells_field = record_field(gdtv29_row, "cells")
+        if gdtv29_cells_field.found and is_list(gdtv29_cells_field.value) then
+          give list_item_or_nothing(gdtv29_cells_field.value, gdtv29_col_index)
+        end
+        let gdtv29_values_field = record_field(gdtv29_row, "values")
+        if gdtv29_values_field.found and is_list(gdtv29_values_field.value) then
+          give list_item_or_nothing(gdtv29_values_field.value, gdtv29_col_index)
+        end
+        give nothing
+      end
+      if is_list(gdtv29_row) then
+        give list_item_or_nothing(gdtv29_row, gdtv29_col_index)
+      end
+    end
+    if gdtv29_col_index == 0 then
+      give gdtv29_row
+    end
+    give nothing
+  end
+
+  to cells_from_columns(gdtv97_row, gdtv97_cols)
+    let gdtv97_out = []
+    let gdtv97_i = 0
+    while gdtv97_i < length of gdtv97_cols
+      set gdtv97_out to push(gdtv97_out, cell_value(gdtv97_row, gdtv97_cols[gdtv97_i], gdtv97_i))
+      set gdtv97_i to gdtv97_i + 1
+    end
+    give gdtv97_out
+  end
+
+  to row_cells(gdtv30_row, gdtv30_columns)
+    give cells_from_columns(gdtv30_row, sanitize_columns(gdtv30_columns))
+  end
+
+  to row_children(gdtv31_row)
+    if is_record(gdtv31_row) then
+      let gdtv31_field = record_field(gdtv31_row, "children")
+      if gdtv31_field.found and is_list(gdtv31_field.value) then
+        give gdtv31_field.value
+      end
+    end
+    give []
+  end
+
+  to row_id(gdtv32_row, gdtv32_fallback_path)
+    if is_record(gdtv32_row) then
+      let gdtv32_field = record_field(gdtv32_row, "id")
+      if gdtv32_field.found and gdtv32_field.value is not nothing then
+        let gdtv32_clean = cap_text(sanitize_line(gdtv32_field.value), max_id_length_value())
+        if text.grapheme_count(gdtv32_clean) > 0 then
+          give gdtv32_clean
+        end
+      end
+    end
+    give cap_text(sanitize_line(gdtv32_fallback_path), max_id_length_value())
+  end
+
+  to canonical_id(gdtv33_value)
+    if gdtv33_value is nothing then
+      give ""
+    end
+    let gdtv33_clean = cap_text(sanitize_line(gdtv33_value), max_id_length_value())
+    if text.grapheme_count(gdtv33_clean) > 0 then
+      give gdtv33_clean
+    end
+    give ""
+  end
+
+  // ---------------------------------------------------------------------------
+  // State normalization and immutable transitions
+  // ---------------------------------------------------------------------------
+
+  to normalize_sort_dir(gdtv34_value)
+    if is_text(gdtv34_value) then
+      if gdtv34_value == "asc" then
+        give "asc"
+      end
+      if gdtv34_value == "desc" then
+        give "desc"
+      end
+    end
+    give "none"
+  end
+
+  to normalize_sort_column(gdtv35_value)
+    if is_text(gdtv35_value) then
+      let gdtv35_clean = cap_text(sanitize_line(gdtv35_value), 64)
+      if text.grapheme_count(gdtv35_clean) > 0 then
+        give gdtv35_clean
+      end
+    end
+    give nothing
+  end
+
+  to pack_state(gdtv36_height, gdtv36_scroll_top, gdtv36_selected, gdtv36_sort_column, gdtv36_sort_dir, gdtv36_expanded, gdtv36_header)
+    give {height: gdtv36_height, scroll_top: gdtv36_scroll_top, selected: gdtv36_selected, sort_column: gdtv36_sort_column, sort_dir: gdtv36_sort_dir, expanded: gdtv36_expanded, header: gdtv36_header}
+  end
+
+  to default_state()
+    give pack_state(10, 0, nothing, nothing, "none", [], yes)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Expansion and sorting state
+  // ---------------------------------------------------------------------------
+
+  to pad_index_text(gdtv54_idx)
+    let gdtv54_text = "000000000" + to_text(gdtv54_idx)
+    give text.slice(gdtv54_text, text.grapheme_count(gdtv54_text) - 10, 10)
+  end
+
+  to sanitize_expanded(gdtv54_value)
+    if not (is_list(gdtv54_value)) then
+      give []
+    end
+    let gdtv54_n = length of gdtv54_value
+    if gdtv54_n > max_expanded_value() then
+      set gdtv54_n to max_expanded_value()
+    end
+    let gdtv54_entries = builder_new()
+    let gdtv54_i = 0
+    while gdtv54_i < gdtv54_n
+      let gdtv54_clean = canonical_id(gdtv54_value[gdtv54_i])
+      if text.grapheme_count(gdtv54_clean) > 0 then
+        let gdtv54_key = gdtv54_clean + "\u0001" + pad_index_text(gdtv54_i)
+        set gdtv54_entries to builder_add(gdtv54_entries, gdtv54_key)
+      end
+      set gdtv54_i to gdtv54_i + 1
+    end
+    if gdtv54_entries.count == 0 then
+      give []
+    end
+    let gdtv54_sorted = sort(builder_finish(gdtv54_entries))
+    let gdtv54_kept_idx = builder_new()
+    let gdtv54_prev = nothing
+    set gdtv54_i to 0
+    while gdtv54_i < length of gdtv54_sorted
+      let gdtv54_entry = gdtv54_sorted[gdtv54_i]
+      let gdtv54_sep = text.index_of(gdtv54_entry, "\u0001")
+      let gdtv54_id = text.slice(gdtv54_entry, 0, gdtv54_sep)
+      if gdtv54_id != gdtv54_prev then
+        let gdtv54_idx_text = text.slice(gdtv54_entry, gdtv54_sep + 1, 10)
+        let gdtv54_idx = floor(to_number(gdtv54_idx_text))
+        set gdtv54_kept_idx to builder_add(gdtv54_kept_idx, gdtv54_idx)
+        set gdtv54_prev to gdtv54_id
+      end
+      set gdtv54_i to gdtv54_i + 1
+    end
+    let gdtv54_ordered = sort(builder_finish(gdtv54_kept_idx))
+    let gdtv54_out = builder_new()
+    set gdtv54_i to 0
+    while gdtv54_i < length of gdtv54_ordered
+      let gdtv54_orig_idx = gdtv54_ordered[gdtv54_i]
+      let gdtv54_orig = gdtv54_value[gdtv54_orig_idx]
+      set gdtv54_out to builder_add(gdtv54_out, canonical_id(gdtv54_orig))
+      set gdtv54_i to gdtv54_i + 1
+    end
+    give builder_finish(gdtv54_out)
+  end
+
+  to is_expanded_in(gdtv38_expanded, gdtv38_id)
+    if not (is_list(gdtv38_expanded)) then
+      give no
+    end
+    let gdtv38_target = canonical_id(gdtv38_id)
+    if text.grapheme_count(gdtv38_target) == 0 then
+      give no
+    end
+    if contains(gdtv38_expanded, gdtv38_target) then
+      give yes
+    end
+    give no
+  end
+
+  // Fast paths for already-canonical, deduplicated expanded lists: repeated
+  // state transitions avoid re-sanitizing the entire set on every call.
+  to remove_expanded_clean(gdtv39_expanded, gdtv39_target)
+    let gdtv39_out = builder_new()
+    let gdtv39_i = 0
+    while gdtv39_i < length of gdtv39_expanded
+      let gdtv39_item = gdtv39_expanded[gdtv39_i]
+      if is_text(gdtv39_item) and text.grapheme_count(gdtv39_item) > 0 and gdtv39_item != gdtv39_target then
+        set gdtv39_out to builder_add(gdtv39_out, gdtv39_item)
+      end
+      set gdtv39_i to gdtv39_i + 1
+    end
+    give builder_finish(gdtv39_out)
+  end
+
+  to remove_expanded(gdtv39_expanded, gdtv39_id)
+    if not (is_list(gdtv39_expanded)) then
+      give []
+    end
+    let gdtv39_target = canonical_id(gdtv39_id)
+    give remove_expanded_clean(sanitize_expanded(gdtv39_expanded), gdtv39_target)
+  end
+
+  to find_sortable_column(gdtv40_columns, gdtv40_key)
+    let gdtv40_cols = sanitize_columns(gdtv40_columns)
+    let gdtv40_target = normalize_sort_column(gdtv40_key)
+    if gdtv40_target is nothing then
+      give 0 - 1
+    end
+    let gdtv40_i = 0
+    while gdtv40_i < length of gdtv40_cols
+      if gdtv40_cols[gdtv40_i].key == gdtv40_target and gdtv40_cols[gdtv40_i].sortable == yes then
+        give gdtv40_i
+      end
+      set gdtv40_i to gdtv40_i + 1
+    end
+    give 0 - 1
+  end
+
+  // ---------------------------------------------------------------------------
+  // Stable comparison and sorting
+  // ---------------------------------------------------------------------------
+
+  to value_rank(gdtv41_value)
+    if gdtv41_value is nothing then
+      give 3
+    end
+    if is_number(gdtv41_value) then
+      if gdtv41_value != gdtv41_value then
+        give 3
+      end
+      give 0
+    end
+    if is_text(gdtv41_value) then
+      give 1
+    end
+    give 2
+  end
+
+  to compare_text(gdtv42_a, gdtv42_b)
+    if gdtv42_a == gdtv42_b then
+      give 0
+    end
+    let gdtv42_pair = sort([gdtv42_a, gdtv42_b])
+    if gdtv42_pair[0] == gdtv42_a then
+      give 0 - 1
+    end
+    give 1
+  end
+
+  to compare_ranked(gdtv43_a, gdtv43_b, gdtv43_rank)
+    if gdtv43_rank == 0 then
+      if gdtv43_a != gdtv43_a or gdtv43_b != gdtv43_b then
+        if gdtv43_a != gdtv43_a and gdtv43_b != gdtv43_b then
+          give 0
+        end
+        if gdtv43_a != gdtv43_a then
+          give 1
+        end
+        give 0 - 1
+      end
+      if gdtv43_a < gdtv43_b then
+        give 0 - 1
+      end
+      if gdtv43_a > gdtv43_b then
+        give 1
+      end
+      give 0
+    end
+    if gdtv43_rank == 1 then
+      give compare_text(gdtv43_a, gdtv43_b)
+    end
+    if gdtv43_rank == 2 then
+      if is_number(gdtv43_a) and is_number(gdtv43_b) then
+        if gdtv43_a < gdtv43_b then
+          give 0 - 1
+        end
+        if gdtv43_a > gdtv43_b then
+          give 1
+        end
+        give 0
+      end
+      if type_of(gdtv43_a) == "yes/no" and type_of(gdtv43_b) == "yes/no" then
+        if gdtv43_a == gdtv43_b then
+          give 0
+        end
+        if gdtv43_a == no then
+          give 0 - 1
+        end
+        give 1
+      end
+      give compare_text(sanitize_line(gdtv43_a), sanitize_line(gdtv43_b))
+    end
+    give 0
+  end
+
+  to compare_values(gdtv44_a, gdtv44_b)
+    let gdtv44_ra = value_rank(gdtv44_a)
+    let gdtv44_rb = value_rank(gdtv44_b)
+    if gdtv44_ra < gdtv44_rb then
+      give 0 - 1
+    end
+    if gdtv44_ra > gdtv44_rb then
+      give 1
+    end
+    if gdtv44_ra == 3 then
+      give 0
+    end
+    give compare_ranked(gdtv44_a, gdtv44_b, gdtv44_ra)
+  end
+
+  to compare_rows_with_cols(gdtv45_left, gdtv45_right, gdtv45_col_idx, gdtv45_desc, gdtv45_cols)
+    if gdtv45_col_idx < 0 or gdtv45_col_idx >= length of gdtv45_cols then
+      give 0
+    end
+    let gdtv45_a = cell_value(gdtv45_left, gdtv45_cols[gdtv45_col_idx], gdtv45_col_idx)
+    let gdtv45_b = cell_value(gdtv45_right, gdtv45_cols[gdtv45_col_idx], gdtv45_col_idx)
+    let gdtv45_result = compare_values(gdtv45_a, gdtv45_b)
+    if gdtv45_desc == yes and gdtv45_result != 0 then
+      let gdtv45_ra = value_rank(gdtv45_a)
+      let gdtv45_rb = value_rank(gdtv45_b)
+      if gdtv45_ra == gdtv45_rb and gdtv45_ra != 3 then
+        set gdtv45_result to 0 - gdtv45_result
+      end
+    end
+    give gdtv45_result
+  end
+
+  to compare_rows(gdtv45_left, gdtv45_right, gdtv45_col_idx, gdtv45_desc, gdtv45_columns)
+    let gdtv45_cols = sanitize_columns(gdtv45_columns)
+    give compare_rows_with_cols(gdtv45_left, gdtv45_right, gdtv45_col_idx, gdtv45_desc, gdtv45_cols)
+  end
+
+  to compare_sort_items(gdtv45_left, gdtv45_right, gdtv45_col_idx, gdtv45_desc, gdtv45_cols)
+    give compare_rows_with_cols(gdtv45_left.row, gdtv45_right.row, gdtv45_col_idx, gdtv45_desc, gdtv45_cols)
+  end
+
+  to merge_sort_items(gdtv46_left, gdtv46_right, gdtv46_col_idx, gdtv46_desc, gdtv46_cols)
+    let gdtv46_out = builder_new()
+    let gdtv46_i = 0
+    let gdtv46_j = 0
+    let gdtv46_ln = length of gdtv46_left
+    let gdtv46_rn = length of gdtv46_right
+    while gdtv46_i < gdtv46_ln and gdtv46_j < gdtv46_rn
+      if compare_sort_items(gdtv46_left[gdtv46_i], gdtv46_right[gdtv46_j], gdtv46_col_idx, gdtv46_desc, gdtv46_cols) <= 0 then
+        set gdtv46_out to builder_add(gdtv46_out, gdtv46_left[gdtv46_i])
+        set gdtv46_i to gdtv46_i + 1
+      else
+        set gdtv46_out to builder_add(gdtv46_out, gdtv46_right[gdtv46_j])
+        set gdtv46_j to gdtv46_j + 1
+      end
+    end
+    while gdtv46_i < gdtv46_ln
+      set gdtv46_out to builder_add(gdtv46_out, gdtv46_left[gdtv46_i])
+      set gdtv46_i to gdtv46_i + 1
+    end
+    while gdtv46_j < gdtv46_rn
+      set gdtv46_out to builder_add(gdtv46_out, gdtv46_right[gdtv46_j])
+      set gdtv46_j to gdtv46_j + 1
+    end
+    give builder_finish(gdtv46_out)
+  end
+
+  to sort_items_for_column(gdtv46_items, gdtv46_col_idx, gdtv46_desc, gdtv46_columns)
+    if not (is_list(gdtv46_items)) then
+      give []
+    end
+    let gdtv46_n = length of gdtv46_items
+    if gdtv46_n <= 1 or gdtv46_col_idx < 0 then
+      give gdtv46_items
+    end
+    let gdtv46_cols = sanitize_columns(gdtv46_columns)
+    if gdtv46_col_idx >= length of gdtv46_cols then
+      give gdtv46_items
+    end
+    let gdtv46_current = gdtv46_items
+    let gdtv46_width = 1
+    while gdtv46_width < gdtv46_n
+      let gdtv46_out = builder_new()
+      let gdtv46_start = 0
+      while gdtv46_start < gdtv46_n
+        let gdtv46_mid = gdtv46_start + gdtv46_width
+        if gdtv46_mid > gdtv46_n then
+          set gdtv46_mid to gdtv46_n
+        end
+        let gdtv46_stop = gdtv46_mid + gdtv46_width
+        if gdtv46_stop > gdtv46_n then
+          set gdtv46_stop to gdtv46_n
+        end
+        let gdtv46_i = gdtv46_start
+        let gdtv46_j = gdtv46_mid
+        while gdtv46_i < gdtv46_mid and gdtv46_j < gdtv46_stop
+          if compare_sort_items(gdtv46_current[gdtv46_i], gdtv46_current[gdtv46_j], gdtv46_col_idx, gdtv46_desc, gdtv46_cols) <= 0 then
+            set gdtv46_out to builder_add(gdtv46_out, gdtv46_current[gdtv46_i])
+            set gdtv46_i to gdtv46_i + 1
+          else
+            set gdtv46_out to builder_add(gdtv46_out, gdtv46_current[gdtv46_j])
+            set gdtv46_j to gdtv46_j + 1
+          end
+        end
+        while gdtv46_i < gdtv46_mid
+          set gdtv46_out to builder_add(gdtv46_out, gdtv46_current[gdtv46_i])
+          set gdtv46_i to gdtv46_i + 1
+        end
+        while gdtv46_j < gdtv46_stop
+          set gdtv46_out to builder_add(gdtv46_out, gdtv46_current[gdtv46_j])
+          set gdtv46_j to gdtv46_j + 1
+        end
+        set gdtv46_start to gdtv46_stop
+      end
+      set gdtv46_current to builder_finish(gdtv46_out)
+      set gdtv46_width to gdtv46_width * 2
+    end
+    give gdtv46_current
+  end
+
+  to sort_rows_for_column(gdtv46_rows, gdtv46_col_idx, gdtv46_desc, gdtv46_columns)
+    if not (is_list(gdtv46_rows)) then
+      give []
+    end
+    if gdtv46_col_idx < 0 or length of gdtv46_rows <= 1 then
+      give gdtv46_rows
+    end
+    let gdtv46_items = builder_new()
+    let gdtv46_i = 0
+    while gdtv46_i < length of gdtv46_rows
+      set gdtv46_items to builder_add(gdtv46_items, {row: gdtv46_rows[gdtv46_i], idx: gdtv46_i})
+      set gdtv46_i to gdtv46_i + 1
+    end
+    let gdtv46_sorted = sort_items_for_column(builder_finish(gdtv46_items), gdtv46_col_idx, gdtv46_desc, gdtv46_columns)
+    let gdtv46_out = builder_new()
+    set gdtv46_i to 0
+    while gdtv46_i < length of gdtv46_sorted
+      set gdtv46_out to builder_add(gdtv46_out, gdtv46_sorted[gdtv46_i].row)
+      set gdtv46_i to gdtv46_i + 1
+    end
+    give builder_finish(gdtv46_out)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Flattening the expandable treegrid
+  // ---------------------------------------------------------------------------
+
+  to prepare_rows(gdtv98_rows, gdtv98_prefix, gdtv98_limit, gdtv98_used)
+    let gdtv98_items = builder_new()
+    if not (is_list(gdtv98_rows)) then
+      give {items: [], used: gdtv98_used}
+    end
+    let gdtv98_n = length of gdtv98_rows
+    if gdtv98_n > gdtv98_limit then
+      set gdtv98_n to gdtv98_limit
+    end
+    let gdtv98_i = 0
+    while gdtv98_i < gdtv98_n
+      let gdtv98_path = to_text(gdtv98_i)
+      if text.grapheme_count(gdtv98_prefix) > 0 then
+        set gdtv98_path to gdtv98_prefix + "." + to_text(gdtv98_i)
+      end
+      let gdtv98_base_id = row_id(gdtv98_rows[gdtv98_i], gdtv98_path)
+      let gdtv98_unique = unique_row_id(gdtv98_base_id, gdtv98_used)
+      set gdtv98_used to gdtv98_unique.used
+      set gdtv98_items to builder_add(gdtv98_items, {row: gdtv98_rows[gdtv98_i], path: gdtv98_path, id: gdtv98_unique.id, base_id: gdtv98_base_id})
+      set gdtv98_i to gdtv98_i + 1
+    end
+    give {items: builder_finish(gdtv98_items), used: gdtv98_used}
+  end
+
+  to used_buckets_new()
+    let gdtv96_buckets = []
+    let gdtv96_i = 0
+    while gdtv96_i < 256
+      set gdtv96_buckets to push(gdtv96_buckets, [])
+      set gdtv96_i to gdtv96_i + 1
+    end
+    give gdtv96_buckets
+  end
+
+  to id_bucket(gdtv96_id)
+    let gdtv96_digest = hex.decode(hash.sha256(gdtv96_id))
+    if length of gdtv96_digest == 0 then
+      give 0
+    end
+    give gdtv96_digest[0]
+  end
+
+  to used_new()
+    give {ids: used_buckets_new(), next: used_buckets_new()}
+  end
+
+  to bucket_add(gdtv96_buckets, gdtv96_index, gdtv96_value)
+    let gdtv96_updated = push(gdtv96_buckets[gdtv96_index], gdtv96_value)
+    give chain(take(gdtv96_buckets, gdtv96_index), [gdtv96_updated], skip(gdtv96_buckets, gdtv96_index + 1))
+  end
+
+  to used_contains(gdtv96_used, gdtv96_id)
+    let gdtv96_index = id_bucket(gdtv96_id)
+    give contains(gdtv96_used.ids[gdtv96_index], gdtv96_id)
+  end
+
+  to used_add(gdtv96_used, gdtv96_id, gdtv96_index)
+    give {ids: bucket_add(gdtv96_used.ids, gdtv96_index, gdtv96_id), next: gdtv96_used.next}
+  end
+
+  to next_lookup(gdtv96_next, gdtv96_key)
+    let gdtv96_index = id_bucket(gdtv96_key)
+    let gdtv96_bucket = gdtv96_next[gdtv96_index]
+    let gdtv96_i = 0
+    while gdtv96_i < length of gdtv96_bucket
+      if gdtv96_bucket[gdtv96_i].key == gdtv96_key then
+        give gdtv96_bucket[gdtv96_i].next
+      end
+      set gdtv96_i to gdtv96_i + 1
+    end
+    give 2
+  end
+
+  to next_store(gdtv96_next, gdtv96_key, gdtv96_value)
+    let gdtv96_index = id_bucket(gdtv96_key)
+    let gdtv96_bucket = gdtv96_next[gdtv96_index]
+    let gdtv96_updated = []
+    let gdtv96_found = no
+    let gdtv96_i = 0
+    while gdtv96_i < length of gdtv96_bucket
+      if gdtv96_bucket[gdtv96_i].key == gdtv96_key then
+        set gdtv96_updated to push(gdtv96_updated, {key: gdtv96_key, next: gdtv96_value})
+        set gdtv96_found to yes
+      else
+        set gdtv96_updated to push(gdtv96_updated, gdtv96_bucket[gdtv96_i])
+      end
+      set gdtv96_i to gdtv96_i + 1
+    end
+    if gdtv96_found == no then
+      set gdtv96_updated to push(gdtv96_updated, {key: gdtv96_key, next: gdtv96_value})
+    end
+    give chain(take(gdtv96_next, gdtv96_index), [gdtv96_updated], skip(gdtv96_next, gdtv96_index + 1))
+  end
+
+  to unique_row_id(gdtv96_base, gdtv96_used)
+    if length of gdtv96_base > max_id_length_value() * 4 then
+      set gdtv96_base to cap_text(gdtv96_base, max_id_length_value())
+    end
+    if text.grapheme_count(gdtv96_base) == 0 then
+      set gdtv96_base to "row"
+    end
+    if not (used_contains(gdtv96_used, gdtv96_base)) then
+      let gdtv96_bucket = id_bucket(gdtv96_base)
+      give {id: gdtv96_base, used: used_add(gdtv96_used, gdtv96_base, gdtv96_bucket)}
+    end
+    let gdtv96_suffix = next_lookup(gdtv96_used.next, gdtv96_base)
+    while gdtv96_suffix <= max_entries_value() + 1024
+      let gdtv96_tail = "#" + to_text(gdtv96_suffix)
+      let gdtv96_room = max_id_length_value() - text.grapheme_count(gdtv96_tail)
+      if gdtv96_room < 1 then
+        set gdtv96_room to 1
+      end
+      let gdtv96_candidate = cap_text(gdtv96_base, gdtv96_room) + gdtv96_tail
+      if not (used_contains(gdtv96_used, gdtv96_candidate)) then
+        let gdtv96_bucket = id_bucket(gdtv96_candidate)
+        let gdtv96_added = used_add(gdtv96_used, gdtv96_candidate, gdtv96_bucket)
+        let gdtv96_next = next_store(gdtv96_added.next, gdtv96_base, gdtv96_suffix + 1)
+        give {id: gdtv96_candidate, used: {ids: gdtv96_added.ids, next: gdtv96_next}}
+      end
+      set gdtv96_suffix to gdtv96_suffix + 1
+    end
+    // Exhaustion fallback: probe a bounded sequence of distinct tags and
+    // always record the emitted id so identities never collide or go unmarked.
+    let gdtv96_tags = ["#x", "#y", "#z", "#w", "#v", "#u", "#t", "#s"]
+    let gdtv96_ti = 0
+    let gdtv96_last = gdtv96_base
+    while gdtv96_ti < length of gdtv96_tags
+      let gdtv96_tag = gdtv96_tags[gdtv96_ti]
+      let gdtv96_room = max_id_length_value() - text.grapheme_count(gdtv96_tag)
+      if gdtv96_room < 1 then
+        set gdtv96_room to 1
+      end
+      let gdtv96_candidate = cap_text(gdtv96_base, gdtv96_room) + gdtv96_tag
+      set gdtv96_last to gdtv96_candidate
+      if not (used_contains(gdtv96_used, gdtv96_candidate)) then
+        let gdtv96_bucket = id_bucket(gdtv96_candidate)
+        give {id: gdtv96_candidate, used: used_add(gdtv96_used, gdtv96_candidate, gdtv96_bucket)}
+      end
+      set gdtv96_ti to gdtv96_ti + 1
+    end
+    let gdtv96_bucket = id_bucket(gdtv96_last)
+    give {id: gdtv96_last, used: used_add(gdtv96_used, gdtv96_last, gdtv96_bucket)}
+  end
+
+  to is_expanded_sorted(gdtv47_sorted, gdtv47_target)
+    let gdtv47_lo = 0
+    let gdtv47_hi = (length of gdtv47_sorted) - 1
+    while gdtv47_lo <= gdtv47_hi
+      let gdtv47_mid = floor((gdtv47_lo + gdtv47_hi) / 2)
+      let gdtv47_cmp = compare_text(gdtv47_sorted[gdtv47_mid], gdtv47_target)
+      if gdtv47_cmp == 0 then
+        give yes
+      end
+      if gdtv47_cmp < 0 then
+        set gdtv47_lo to gdtv47_mid + 1
+      else
+        set gdtv47_hi to gdtv47_mid - 1
+      end
+    end
+    give no
+  end
+
+  to range_buckets_new()
+    let gdtv120_buckets = []
+    let gdtv120_i = 0
+    while gdtv120_i < 256
+      set gdtv120_buckets to push(gdtv120_buckets, [])
+      set gdtv120_i to gdtv120_i + 1
+    end
+    give gdtv120_buckets
+  end
+
+  to range_bucket_index(gdtv120_parent)
+    let gdtv120_value = floor(gdtv120_parent)
+    if gdtv120_value < 0 then
+      give 0
+    end
+    give gdtv120_value % 256
+  end
+
+  to range_add(gdtv120_buckets, gdtv120_parent, gdtv120_start, gdtv120_count)
+    let gdtv120_index = range_bucket_index(gdtv120_parent)
+    let gdtv120_bucket = push(gdtv120_buckets[gdtv120_index], {parent: gdtv120_parent, start: gdtv120_start, count: gdtv120_count})
+    give chain(take(gdtv120_buckets, gdtv120_index), [gdtv120_bucket], skip(gdtv120_buckets, gdtv120_index + 1))
+  end
+
+  to range_find(gdtv120_buckets, gdtv120_parent)
+    let gdtv120_index = range_bucket_index(gdtv120_parent)
+    let gdtv120_bucket = gdtv120_buckets[gdtv120_index]
+    let gdtv120_i = 0
+    while gdtv120_i < length of gdtv120_bucket
+      if gdtv120_bucket[gdtv120_i].parent == gdtv120_parent then
+        give gdtv120_bucket[gdtv120_i]
+      end
+      set gdtv120_i to gdtv120_i + 1
+    end
+    give {parent: gdtv120_parent, start: 0, count: 0}
+  end
+
+  // Pre-assign unique ids and expansion state in original pre-order so
+  // identities remain stable regardless of sibling sort order.
+  to build_flat_nodes(gdtv120_rows, gdtv120_expanded)
+    let gdtv120_used = used_new()
+    let gdtv120_nodes = builder_new()
+    let gdtv120_ranges = range_buckets_new()
+    let gdtv120_count = 0
+    let gdtv120_root_prepared = prepare_rows(gdtv120_rows, "", max_entries_value(), gdtv120_used)
+    set gdtv120_used to gdtv120_root_prepared.used
+    let gdtv120_root_items = gdtv120_root_prepared.items
+    let gdtv120_root_count = length of gdtv120_root_items
+    let gdtv120_root_frames = []
+    let gdtv120_i = 0
+    while gdtv120_i < gdtv120_root_count
+      let gdtv120_item = gdtv120_root_items[gdtv120_i]
+      let gdtv120_has = length of row_children(gdtv120_item.row) > 0
+      let gdtv120_open = no
+      if gdtv120_has and is_expanded_sorted(gdtv120_expanded, gdtv120_item.id) then
+        set gdtv120_open to yes
+      end
+      let gdtv120_node = {row: gdtv120_item.row, path: gdtv120_item.path, id: gdtv120_item.id, base_id: gdtv120_item.base_id, index: gdtv120_i, depth: 0, ancestors: [], has_children: gdtv120_has, open: gdtv120_open}
+      set gdtv120_nodes to builder_add(gdtv120_nodes, gdtv120_node)
+      if gdtv120_open and max_tree_depth_value() > 0 then
+        set gdtv120_root_frames to push(gdtv120_root_frames, gdtv120_node)
+      end
+      set gdtv120_i to gdtv120_i + 1
+    end
+    set gdtv120_count to gdtv120_root_count
+    let gdtv120_frames = []
+    set gdtv120_i to (length of gdtv120_root_frames) - 1
+    while gdtv120_i >= 0
+      set gdtv120_frames to push(gdtv120_frames, gdtv120_root_frames[gdtv120_i])
+      set gdtv120_i to gdtv120_i - 1
+    end
+    while length of gdtv120_frames > 0 and gdtv120_count < max_entries_value()
+      let gdtv120_top = (length of gdtv120_frames) - 1
+      let gdtv120_frame = gdtv120_frames[gdtv120_top]
+      set gdtv120_frames to take(gdtv120_frames, gdtv120_top)
+      if gdtv120_frame.open and gdtv120_frame.depth < max_tree_depth_value() then
+        let gdtv120_remaining = max_entries_value() - gdtv120_count
+        if gdtv120_remaining > 0 then
+          let gdtv120_prepared = prepare_rows(row_children(gdtv120_frame.row), gdtv120_frame.path, gdtv120_remaining, gdtv120_used)
+          set gdtv120_used to gdtv120_prepared.used
+          let gdtv120_child_items = gdtv120_prepared.items
+          let gdtv120_child_count = length of gdtv120_child_items
+          if gdtv120_child_count > 0 then
+            let gdtv120_start = gdtv120_count
+            let gdtv120_next_depth = gdtv120_frame.depth + 1
+            let gdtv120_ancestors = push(gdtv120_frame.ancestors, gdtv120_frame.base_id)
+            let gdtv120_open_frames = []
+            let gdtv120_j = 0
+            while gdtv120_j < gdtv120_child_count
+              let gdtv120_child = gdtv120_child_items[gdtv120_j]
+              let gdtv120_has = length of row_children(gdtv120_child.row) > 0 and not contains(gdtv120_ancestors, gdtv120_child.base_id)
+              let gdtv120_open = no
+              if gdtv120_has and is_expanded_sorted(gdtv120_expanded, gdtv120_child.id) then
+                set gdtv120_open to yes
+              end
+              let gdtv120_node = {row: gdtv120_child.row, path: gdtv120_child.path, id: gdtv120_child.id, base_id: gdtv120_child.base_id, index: gdtv120_start + gdtv120_j, depth: gdtv120_next_depth, ancestors: gdtv120_ancestors, has_children: gdtv120_has, open: gdtv120_open}
+              set gdtv120_nodes to builder_add(gdtv120_nodes, gdtv120_node)
+              if gdtv120_open and gdtv120_next_depth < max_tree_depth_value() then
+                set gdtv120_open_frames to push(gdtv120_open_frames, gdtv120_node)
+              end
+              set gdtv120_j to gdtv120_j + 1
+            end
+            set gdtv120_count to gdtv120_count + gdtv120_child_count
+            set gdtv120_ranges to range_add(gdtv120_ranges, gdtv120_frame.index, gdtv120_start, gdtv120_child_count)
+            set gdtv120_j to (length of gdtv120_open_frames) - 1
+            while gdtv120_j >= 0
+              set gdtv120_frames to push(gdtv120_frames, gdtv120_open_frames[gdtv120_j])
+              set gdtv120_j to gdtv120_j - 1
+            end
+          end
+        end
+      end
+    end
+    give {nodes: builder_finish(gdtv120_nodes), ranges: gdtv120_ranges, root_count: gdtv120_root_count}
+  end
+
+  to entries_from_flat(gdtv121_flat, gdtv121_columns, gdtv121_sort_idx, gdtv121_desc)
+    let gdtv121_cols = sanitize_columns(gdtv121_columns)
+    let gdtv121_nodes = gdtv121_flat.nodes
+    let gdtv121_ranges = gdtv121_flat.ranges
+    let gdtv121_root_count = gdtv121_flat.root_count
+    if gdtv121_root_count > length of gdtv121_nodes then
+      set gdtv121_root_count to length of gdtv121_nodes
+    end
+    let gdtv121_root_builder = builder_new()
+    let gdtv121_i = 0
+    while gdtv121_i < gdtv121_root_count
+      set gdtv121_root_builder to builder_add(gdtv121_root_builder, gdtv121_nodes[gdtv121_i])
+      set gdtv121_i to gdtv121_i + 1
+    end
+    let gdtv121_root_ordered = sort_items_for_column(builder_finish(gdtv121_root_builder), gdtv121_sort_idx, gdtv121_desc, gdtv121_cols)
+    let gdtv121_result = builder_new()
+    let gdtv121_stack = []
+    if length of gdtv121_root_ordered > 0 then
+      set gdtv121_stack to push(gdtv121_stack, {items: gdtv121_root_ordered, depth: 0, next: 0})
+    end
+    while length of gdtv121_stack > 0 and gdtv121_result.count < max_entries_value()
+      let gdtv121_top_idx = (length of gdtv121_stack) - 1
+      let gdtv121_frame = gdtv121_stack[gdtv121_top_idx]
+      if gdtv121_frame.next < length of gdtv121_frame.items then
+        let gdtv121_node = gdtv121_frame.items[gdtv121_frame.next]
+        set gdtv121_stack to push(take(gdtv121_stack, gdtv121_top_idx), {items: gdtv121_frame.items, depth: gdtv121_frame.depth, next: gdtv121_frame.next + 1})
+        set gdtv121_result to builder_add(gdtv121_result, {row: gdtv121_node.row, id: gdtv121_node.id, depth: gdtv121_frame.depth, has_children: gdtv121_node.has_children, expanded: gdtv121_node.open, cells: cells_from_columns(gdtv121_node.row, gdtv121_cols)})
+        if gdtv121_node.open and gdtv121_frame.depth < max_tree_depth_value() and gdtv121_result.count < max_entries_value() then
+          let gdtv121_range = range_find(gdtv121_ranges, gdtv121_node.index)
+          if gdtv121_range.count > 0 then
+            let gdtv121_child_builder = builder_new()
+            let gdtv121_j = 0
+            while gdtv121_j < gdtv121_range.count and gdtv121_result.count + gdtv121_child_builder.count < max_entries_value()
+              let gdtv121_child_idx = gdtv121_range.start + gdtv121_j
+              if gdtv121_child_idx >= 0 and gdtv121_child_idx < length of gdtv121_nodes then
+                set gdtv121_child_builder to builder_add(gdtv121_child_builder, gdtv121_nodes[gdtv121_child_idx])
+              end
+              set gdtv121_j to gdtv121_j + 1
+            end
+            let gdtv121_children = sort_items_for_column(builder_finish(gdtv121_child_builder), gdtv121_sort_idx, gdtv121_desc, gdtv121_cols)
+            if length of gdtv121_children > 0 then
+              let gdtv121_child_limit = max_entries_value() - gdtv121_result.count
+              if length of gdtv121_children > gdtv121_child_limit then
+                set gdtv121_children to take(gdtv121_children, gdtv121_child_limit)
+              end
+              if length of gdtv121_children > 0 then
+                set gdtv121_stack to push(gdtv121_stack, {items: gdtv121_children, depth: gdtv121_frame.depth + 1, next: 0})
+              end
+            end
+          end
+        end
+      else
+        set gdtv121_stack to take(gdtv121_stack, gdtv121_top_idx)
+      end
+    end
+    give builder_finish(gdtv121_result)
+  end
+
+  to append_tree_level(gdtv47_rows, gdtv47_columns, gdtv47_expanded, gdtv47_sort_idx, gdtv47_desc, gdtv47_depth, gdtv47_prefix, gdtv47_out)
+    if not (is_list(gdtv47_rows)) then
+      give gdtv47_out
+    end
+    if gdtv47_depth > max_tree_depth_value() then
+      give gdtv47_out
+    end
+    let gdtv47_flat = build_flat_nodes(gdtv47_rows, gdtv47_expanded)
+    let gdtv47_entries = entries_from_flat(gdtv47_flat, gdtv47_columns, gdtv47_sort_idx, gdtv47_desc)
+    if length of gdtv47_out == 0 then
+      give gdtv47_entries
+    end
+    let gdtv47_result = builder_new()
+    let gdtv47_i = 0
+    while gdtv47_i < length of gdtv47_out
+      set gdtv47_result to builder_add(gdtv47_result, gdtv47_out[gdtv47_i])
+      set gdtv47_i to gdtv47_i + 1
+    end
+    set gdtv47_i to 0
+    while gdtv47_i < length of gdtv47_entries
+      set gdtv47_result to builder_add(gdtv47_result, gdtv47_entries[gdtv47_i])
+      set gdtv47_i to gdtv47_i + 1
+    end
+    give builder_finish(gdtv47_result)
+  end
+
+  to decorate_entries(gdtv48_entries)
+    let gdtv48_out = builder_new()
+    let gdtv48_i = 0
+    while gdtv48_i < length of gdtv48_entries
+      let gdtv48_e = gdtv48_entries[gdtv48_i]
+      set gdtv48_out to builder_add(gdtv48_out, {row: gdtv48_e.row, id: gdtv48_e.id, depth: gdtv48_e.depth, has_children: gdtv48_e.has_children, expanded: gdtv48_e.expanded, cells: gdtv48_e.cells, index: gdtv48_i})
+      set gdtv48_i to gdtv48_i + 1
+    end
+    give builder_finish(gdtv48_out)
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI rendering
+  // ---------------------------------------------------------------------------
+
+  to tree_prefix(gdtv49_entry, gdtv49_selected)
+    if not (is_record(gdtv49_entry)) then
+      give "  "
+    end
+    let gdtv49_marker = "  "
+    if is_number(gdtv49_selected) then
+      if is_number(gdtv49_entry.index) then
+        if gdtv49_selected == gdtv49_entry.index then
+          set gdtv49_marker to "> "
+        end
+      end
+    end
+    let gdtv49_depth = clamp_whole(gdtv49_entry.depth, 0, 0, 8)
+    let gdtv49_indent = gdtv49_depth * 2
+    let gdtv49_icon = "  "
+    if gdtv49_entry.has_children then
+      if gdtv49_entry.expanded then
+        set gdtv49_icon to "▾ "
+      else
+        set gdtv49_icon to "▸ "
+      end
+    end
+    give gdtv49_marker + spaces(gdtv49_indent) + gdtv49_icon
+  end
+
+  to header_cell_text(gdtv50_column, gdtv50_state)
+    let gdtv50_title = sanitize_line(gdtv50_column.title)
+    if gdtv50_state.sort_column is not nothing and gdtv50_state.sort_dir != "none" then
+      if gdtv50_column.key == gdtv50_state.sort_column and gdtv50_column.sortable == yes then
+        if gdtv50_state.sort_dir == "asc" then
+          give gdtv50_title + " ▲"
+        end
+        if gdtv50_state.sort_dir == "desc" then
+          give gdtv50_title + " ▼"
+        end
+      end
+    end
+    give gdtv50_title
+  end
+
+  to tui_body_line(gdtv51_entry, gdtv51_cols, gdtv51_selected)
+    let gdtv51_cells = []
+    let gdtv51_i = 0
+    while gdtv51_i < length of gdtv51_cols
+      let gdtv51_value = nothing
+      if is_list(gdtv51_entry.cells) then
+        if gdtv51_i < length of gdtv51_entry.cells then
+          set gdtv51_value to gdtv51_entry.cells[gdtv51_i]
+        end
+      end
+      let gdtv51_label = cell_text(gdtv51_value)
+      let gdtv51_align = gdtv51_cols[gdtv51_i].align
+      if gdtv51_i == 0 then
+        set gdtv51_label to tree_prefix(gdtv51_entry, gdtv51_selected) + gdtv51_label
+        set gdtv51_align to "left"
+      end
+      set gdtv51_cells to push(gdtv51_cells, pad_text(gdtv51_label, gdtv51_cols[gdtv51_i].width, gdtv51_align))
+      set gdtv51_i to gdtv51_i + 1
+    end
+    give join(gdtv51_cells, separator_text())
+  end
+
+  // ---------------------------------------------------------------------------
+  // Framebuffer / WASM command stream
+  // ---------------------------------------------------------------------------
+
+  to sanitize_layout(gdtv52_layout)
+    let gdtv52_source = gdtv52_layout
+    if not (is_record(gdtv52_source)) then
+      set gdtv52_source to {}
+    end
+    let gdtv52_width = clamp_whole(gdtv52_source.width, 480, 0, max_frame_width_value())
+    let gdtv52_max_x = max_coord_value() - gdtv52_width
+    let gdtv52_x = clamp_whole(gdtv52_source.x, 0, 0 - max_coord_value(), gdtv52_max_x)
+    let gdtv52_max_y = max_coord_value() - max_frame_height_value()
+    let gdtv52_y = clamp_whole(gdtv52_source.y, 0, 0 - max_coord_value(), gdtv52_max_y)
+    let gdtv52_padding = clamp_whole(gdtv52_source.padding, 1, 0, 16)
+    let gdtv52_gap = clamp_whole(gdtv52_source.gap, 1, 0, 16)
+    let gdtv52_row_height = clamp_whole(gdtv52_source.row_height, 16, 1, 64)
+    let gdtv52_scrollbar_width = clamp_whole(gdtv52_source.scrollbar_width, 6, 0, 64)
+    let gdtv52_show_scrollbar = yes
+    if gdtv52_source.scrollbar == no then
+      set gdtv52_show_scrollbar to no
+    end
+    // Validate all color inputs before command emission.
+    let gdtv52_bg = color_or(gdtv52_source.background, "#101418")
+    let gdtv52_row_bg = color_or(gdtv52_source.row_background, "#101418")
+    let gdtv52_alt_bg = color_or(gdtv52_source.alternate_background, "#161c22")
+    let gdtv52_selected_bg = color_or(gdtv52_source.selected_background, "#2b6cb0")
+    let gdtv52_header_bg = color_or(gdtv52_source.header_background, "#1b2430")
+    let gdtv52_fg = color_or(gdtv52_source.text_color, "#e6edf3")
+    let gdtv52_selected_fg = color_or(gdtv52_source.selected_text_color, "#ffffff")
+    let gdtv52_header_fg = color_or(gdtv52_source.header_text_color, "#f0f4f8")
+    let gdtv52_track = color_or(gdtv52_source.scrollbar_track_color, "#222a33")
+    let gdtv52_thumb = color_or(gdtv52_source.scrollbar_thumb_color, "#4a5568")
+    let gdtv52_separator = color_or(gdtv52_source.separator_color, "#2d3748")
+    give {x: gdtv52_x, y: gdtv52_y, width: gdtv52_width, padding: gdtv52_padding, gap: gdtv52_gap, row_height: gdtv52_row_height, scrollbar_width: gdtv52_scrollbar_width, show_scrollbar: gdtv52_show_scrollbar, bg: gdtv52_bg, row_bg: gdtv52_row_bg, alt_bg: gdtv52_alt_bg, selected_bg: gdtv52_selected_bg, header_bg: gdtv52_header_bg, fg: gdtv52_fg, selected_fg: gdtv52_selected_fg, header_fg: gdtv52_header_fg, track: gdtv52_track, thumb: gdtv52_thumb, separator: gdtv52_separator}
+  end
+
+  to draw_cells(gdtv53_commands, gdtv53_x_start, gdtv53_y, gdtv53_height, gdtv53_texts, gdtv53_cols, gdtv53_max_width, gdtv53_fg, gdtv53_separator_color)
+    let gdtv53_out = gdtv53_commands
+    let gdtv53_cursor = gdtv53_x_start
+    let gdtv53_limit = gdtv53_x_start + gdtv53_max_width
+    let gdtv53_i = 0
+    while gdtv53_i < length of gdtv53_cols
+      if gdtv53_cursor >= gdtv53_limit then
+        give gdtv53_out
+      end
+      let gdtv53_col = gdtv53_cols[gdtv53_i]
+      let gdtv53_remaining = gdtv53_limit - gdtv53_cursor
+      let gdtv53_draw_w = min_value(gdtv53_col.width, gdtv53_remaining)
+      if gdtv53_draw_w > 0 then
+        let gdtv53_raw = ""
+        if is_list(gdtv53_texts) then
+          if gdtv53_i < length of gdtv53_texts then
+            set gdtv53_raw to cell_text(gdtv53_texts[gdtv53_i])
+          end
+        end
+        let gdtv53_line = pad_text(gdtv53_raw, gdtv53_draw_w, gdtv53_col.align)
+        if text.grapheme_count(gdtv53_line) > 0 then
+          set gdtv53_out to builder_add(gdtv53_out, {op: "draw_text", x: gdtv53_cursor, y: gdtv53_y, width: gdtv53_draw_w, height: gdtv53_height, text: gdtv53_line, color: gdtv53_fg})
+        end
+      end
+      set gdtv53_cursor to gdtv53_cursor + gdtv53_col.width
+      if gdtv53_i < (length of gdtv53_cols) - 1 then
+        if gdtv53_cursor < gdtv53_limit and gdtv53_separator_color != "" then
+          set gdtv53_out to builder_add(gdtv53_out, {op: "fill_rect", x: gdtv53_cursor, y: gdtv53_y, width: 1, height: gdtv53_height, color: gdtv53_separator_color})
+        end
+        set gdtv53_cursor to gdtv53_cursor + 3
+      end
+      set gdtv53_i to gdtv53_i + 1
+    end
+    give gdtv53_out
+  end
+
+  to clamp_state(gdtv55_state)
+    if not (is_record(gdtv55_state)) then
+      give pack_state(0, 0, nothing, nothing, "none", [], yes)
+    end
+    let gdtv55_height = clamp_whole(gdtv55_state.height, 0, 0, max_height_value())
+    let gdtv55_scroll_top = clamp_whole(gdtv55_state.scroll_top, 0, 0, max_total_value())
+    let gdtv55_selected = nothing
+    if is_number(gdtv55_state.selected) then
+      if gdtv55_state.selected == gdtv55_state.selected then
+        set gdtv55_selected to clamp_whole(gdtv55_state.selected, nothing, 0, max_total_value())
+      end
+    end
+    let gdtv55_sort_column = normalize_sort_column(gdtv55_state.sort_column)
+    let gdtv55_sort_dir = normalize_sort_dir(gdtv55_state.sort_dir)
+    if gdtv55_sort_column is nothing then
+      set gdtv55_sort_dir to "none"
+    end
+    if gdtv55_sort_dir == "none" then
+      set gdtv55_sort_column to nothing
+    end
+    let gdtv55_expanded = sanitize_expanded(gdtv55_state.expanded)
+    let gdtv55_header = yes
+    if gdtv55_state.header == no then
+      set gdtv55_header to no
+    end
+    give pack_state(gdtv55_height, gdtv55_scroll_top, gdtv55_selected, gdtv55_sort_column, gdtv55_sort_dir, gdtv55_expanded, gdtv55_header)
+  end
+
+  to normalize_to_total(gdtv56_state, gdtv56_total)
+    let gdtv56_st = clamp_state(gdtv56_state)
+    let gdtv56_n = clamp_whole(gdtv56_total, 0, 0, max_total_value())
+    let gdtv56_max_top = gdtv56_n - gdtv56_st.height
+    if gdtv56_max_top < 0 then
+      set gdtv56_max_top to 0
+    end
+    let gdtv56_top = gdtv56_st.scroll_top
+    if gdtv56_top > gdtv56_max_top then
+      set gdtv56_top to gdtv56_max_top
+    end
+    let gdtv56_selected = gdtv56_st.selected
+    if gdtv56_n == 0 then
+      set gdtv56_selected to nothing
+    else
+      if is_number(gdtv56_selected) then
+        if gdtv56_selected > gdtv56_n - 1 then
+          set gdtv56_selected to gdtv56_n - 1
+        end
+      end
+    end
+    give pack_state(gdtv56_st.height, gdtv56_top, gdtv56_selected, gdtv56_st.sort_column, gdtv56_st.sort_dir, gdtv56_st.expanded, gdtv56_st.header)
+  end
+
+  to max_scroll(gdtv57_state, gdtv57_total)
+    let gdtv57_st = normalize_to_total(gdtv57_state, gdtv57_total)
+    let gdtv57_n = clamp_whole(gdtv57_total, 0, 0, max_total_value())
+    let gdtv57_result = gdtv57_n - gdtv57_st.height
+    if gdtv57_result < 0 then
+      give 0
+    end
+    give gdtv57_result
+  end
+
+  to visible_range(gdtv58_state, gdtv58_total)
+    let gdtv58_n = clamp_whole(gdtv58_total, 0, 0, max_total_value())
+    let gdtv58_st = normalize_to_total(gdtv58_state, gdtv58_n)
+    if gdtv58_n == 0 or gdtv58_st.height == 0 then
+      give {start: 0, stop: 0, count: 0, first: nothing, last: nothing}
+    end
+    let gdtv58_start = gdtv58_st.scroll_top
+    let gdtv58_stop = gdtv58_start + gdtv58_st.height
+    if gdtv58_stop > gdtv58_n then
+      set gdtv58_stop to gdtv58_n
+    end
+    let gdtv58_count = gdtv58_stop - gdtv58_start
+    if gdtv58_count < 0 then
+      set gdtv58_count to 0
+    end
+    let gdtv58_first = nothing
+    let gdtv58_last = nothing
+    if gdtv58_count > 0 then
+      set gdtv58_first to gdtv58_start
+      set gdtv58_last to gdtv58_stop - 1
+    end
+    give {start: gdtv58_start, stop: gdtv58_stop, count: gdtv58_count, first: gdtv58_first, last: gdtv58_last}
+  end
+
+  to scrollbar(gdtv59_state, gdtv59_total)
+    let gdtv59_n = clamp_whole(gdtv59_total, 0, 0, max_total_value())
+    let gdtv59_st = normalize_to_total(gdtv59_state, gdtv59_n)
+    let gdtv59_track = gdtv59_st.height
+    if gdtv59_track <= 0 then
+      give {needed: no, track: 0, thumb_start: 0, thumb_size: 0, ratio: 0}
+    end
+    if gdtv59_n <= gdtv59_track then
+      give {needed: no, track: gdtv59_track, thumb_start: 0, thumb_size: gdtv59_track, ratio: 1}
+    end
+    let gdtv59_thumb = floor((gdtv59_track * gdtv59_track) / gdtv59_n)
+    if gdtv59_thumb < 1 then
+      set gdtv59_thumb to 1
+    end
+    if gdtv59_thumb > gdtv59_track then
+      set gdtv59_thumb to gdtv59_track
+    end
+    let gdtv59_max_top = gdtv59_n - gdtv59_track
+    if gdtv59_max_top < 1 then
+      set gdtv59_max_top to 1
+    end
+    let gdtv59_travel = gdtv59_track - gdtv59_thumb
+    let gdtv59_start = floor((gdtv59_travel * gdtv59_st.scroll_top) / gdtv59_max_top)
+    if gdtv59_start < 0 then
+      set gdtv59_start to 0
+    end
+    if gdtv59_start > gdtv59_travel then
+      set gdtv59_start to gdtv59_travel
+    end
+    give {needed: yes, track: gdtv59_track, thumb_start: gdtv59_start, thumb_size: gdtv59_thumb, ratio: gdtv59_track / gdtv59_n}
+  end
+
+  to scroll_to(gdtv60_state, gdtv60_top, gdtv60_total)
+    let gdtv60_st = normalize_to_total(gdtv60_state, gdtv60_total)
+    let gdtv60_n = clamp_whole(gdtv60_total, 0, 0, max_total_value())
+    let gdtv60_max_top = gdtv60_n - gdtv60_st.height
+    if gdtv60_max_top < 0 then
+      set gdtv60_max_top to 0
+    end
+    let gdtv60_next_top = clamp_whole(gdtv60_top, gdtv60_st.scroll_top, 0, gdtv60_max_top)
+    give pack_state(gdtv60_st.height, gdtv60_next_top, gdtv60_st.selected, gdtv60_st.sort_column, gdtv60_st.sort_dir, gdtv60_st.expanded, gdtv60_st.header)
+  end
+
+  to scroll_by(gdtv61_state, gdtv61_delta, gdtv61_total)
+    let gdtv61_st = normalize_to_total(gdtv61_state, gdtv61_total)
+    let gdtv61_n = clamp_whole(gdtv61_total, 0, 0, max_total_value())
+    let gdtv61_max_top = gdtv61_n - gdtv61_st.height
+    if gdtv61_max_top < 0 then
+      set gdtv61_max_top to 0
+    end
+    let gdtv61_step = clamp_whole(gdtv61_delta, 0, 0 - max_total_value(), max_total_value())
+    let gdtv61_target = gdtv61_st.scroll_top + gdtv61_step
+    if gdtv61_target < 0 then
+      set gdtv61_target to 0
+    end
+    if gdtv61_target > gdtv61_max_top then
+      set gdtv61_target to gdtv61_max_top
+    end
+    give pack_state(gdtv61_st.height, gdtv61_target, gdtv61_st.selected, gdtv61_st.sort_column, gdtv61_st.sort_dir, gdtv61_st.expanded, gdtv61_st.header)
+  end
+
+  to page_down(gdtv62_state, gdtv62_total)
+    let gdtv62_st = normalize_to_total(gdtv62_state, gdtv62_total)
+    give scroll_by(gdtv62_st, gdtv62_st.height, gdtv62_total)
+  end
+
+  to page_up(gdtv63_state, gdtv63_total)
+    let gdtv63_st = normalize_to_total(gdtv63_state, gdtv63_total)
+    give scroll_by(gdtv63_st, 0 - gdtv63_st.height, gdtv63_total)
+  end
+
+  to scroll_home(gdtv64_state, gdtv64_total)
+    give scroll_to(gdtv64_state, 0, gdtv64_total)
+  end
+
+  to scroll_to_end(gdtv65_state, gdtv65_total)
+    let gdtv65_st = normalize_to_total(gdtv65_state, gdtv65_total)
+    let gdtv65_n = clamp_whole(gdtv65_total, 0, 0, max_total_value())
+    let gdtv65_limit = gdtv65_n - gdtv65_st.height
+    if gdtv65_limit < 0 then
+      set gdtv65_limit to 0
+    end
+    give scroll_to(gdtv65_st, gdtv65_limit, gdtv65_total)
+  end
+
+  to select(gdtv66_state, gdtv66_index, gdtv66_total)
+    let gdtv66_n = clamp_whole(gdtv66_total, 0, 0, max_total_value())
+    let gdtv66_st = normalize_to_total(gdtv66_state, gdtv66_n)
+    if gdtv66_n == 0 then
+      give pack_state(gdtv66_st.height, gdtv66_st.scroll_top, nothing, gdtv66_st.sort_column, gdtv66_st.sort_dir, gdtv66_st.expanded, gdtv66_st.header)
+    end
+    if not (is_number(gdtv66_index)) then
+      give pack_state(gdtv66_st.height, gdtv66_st.scroll_top, nothing, gdtv66_st.sort_column, gdtv66_st.sort_dir, gdtv66_st.expanded, gdtv66_st.header)
+    end
+    if gdtv66_index != gdtv66_index then
+      give pack_state(gdtv66_st.height, gdtv66_st.scroll_top, nothing, gdtv66_st.sort_column, gdtv66_st.sort_dir, gdtv66_st.expanded, gdtv66_st.header)
+    end
+    let gdtv66_idx = clamp_whole(gdtv66_index, 0, 0, gdtv66_n - 1)
+    give pack_state(gdtv66_st.height, gdtv66_st.scroll_top, gdtv66_idx, gdtv66_st.sort_column, gdtv66_st.sort_dir, gdtv66_st.expanded, gdtv66_st.header)
+  end
+
+  to reveal(gdtv67_state, gdtv67_index, gdtv67_total)
+    let gdtv67_n = clamp_whole(gdtv67_total, 0, 0, max_total_value())
+    let gdtv67_st = normalize_to_total(gdtv67_state, gdtv67_n)
+    if gdtv67_n == 0 or gdtv67_st.height == 0 then
+      give gdtv67_st
+    end
+    if not (is_number(gdtv67_index)) then
+      give gdtv67_st
+    end
+    if gdtv67_index != gdtv67_index then
+      give gdtv67_st
+    end
+    let gdtv67_idx = clamp_whole(gdtv67_index, 0, 0, gdtv67_n - 1)
+    let gdtv67_top = gdtv67_st.scroll_top
+    if gdtv67_idx < gdtv67_st.scroll_top then
+      set gdtv67_top to gdtv67_idx
+    else
+      let gdtv67_bottom = gdtv67_st.scroll_top + gdtv67_st.height
+      if gdtv67_idx >= gdtv67_bottom then
+        set gdtv67_top to gdtv67_idx - gdtv67_st.height + 1
+      end
+    end
+    let gdtv67_result = scroll_to(gdtv67_st, gdtv67_top, gdtv67_n)
+    give gdtv67_result
+  end
+
+  to select_and_reveal(gdtv68_state, gdtv68_index, gdtv68_total)
+    let gdtv68_next = select(gdtv68_state, gdtv68_index, gdtv68_total)
+    if gdtv68_next.selected is nothing then
+      give gdtv68_next
+    end
+    give reveal(gdtv68_next, gdtv68_next.selected, gdtv68_total)
+  end
+
+  to select_next(gdtv69_state, gdtv69_total)
+    let gdtv69_n = clamp_whole(gdtv69_total, 0, 0, max_total_value())
+    let gdtv69_st = normalize_to_total(gdtv69_state, gdtv69_n)
+    if gdtv69_n == 0 then
+      give pack_state(gdtv69_st.height, gdtv69_st.scroll_top, nothing, gdtv69_st.sort_column, gdtv69_st.sort_dir, gdtv69_st.expanded, gdtv69_st.header)
+    end
+    let gdtv69_idx = 0
+    if is_number(gdtv69_st.selected) then
+      set gdtv69_idx to gdtv69_st.selected + 1
+      if gdtv69_idx > gdtv69_n - 1 then
+        set gdtv69_idx to gdtv69_n - 1
+      end
+    end
+    let gdtv69_next = select(gdtv69_st, gdtv69_idx, gdtv69_n)
+    give reveal(gdtv69_next, gdtv69_next.selected, gdtv69_n)
+  end
+
+  to select_prev(gdtv70_state, gdtv70_total)
+    let gdtv70_n = clamp_whole(gdtv70_total, 0, 0, max_total_value())
+    let gdtv70_st = normalize_to_total(gdtv70_state, gdtv70_n)
+    if gdtv70_n == 0 then
+      give pack_state(gdtv70_st.height, gdtv70_st.scroll_top, nothing, gdtv70_st.sort_column, gdtv70_st.sort_dir, gdtv70_st.expanded, gdtv70_st.header)
+    end
+    let gdtv70_idx = 0
+    if is_number(gdtv70_st.selected) then
+      set gdtv70_idx to gdtv70_st.selected - 1
+      if gdtv70_idx < 0 then
+        set gdtv70_idx to 0
+      end
+    end
+    let gdtv70_next = select(gdtv70_st, gdtv70_idx, gdtv70_n)
+    give reveal(gdtv70_next, gdtv70_next.selected, gdtv70_n)
+  end
+
+  to move_selection(gdtv71_state, gdtv71_delta, gdtv71_total)
+    let gdtv71_n = clamp_whole(gdtv71_total, 0, 0, max_total_value())
+    let gdtv71_st = normalize_to_total(gdtv71_state, gdtv71_n)
+    if gdtv71_n == 0 then
+      give pack_state(gdtv71_st.height, gdtv71_st.scroll_top, nothing, gdtv71_st.sort_column, gdtv71_st.sort_dir, gdtv71_st.expanded, gdtv71_st.header)
+    end
+    let gdtv71_base = 0
+    if is_number(gdtv71_st.selected) then
+      set gdtv71_base to gdtv71_st.selected
+    end
+    let gdtv71_step = clamp_whole(gdtv71_delta, 0, 0 - max_total_value(), max_total_value())
+    let gdtv71_target = gdtv71_base + gdtv71_step
+    if gdtv71_target < 0 then
+      set gdtv71_target to 0
+    end
+    if gdtv71_target > gdtv71_n - 1 then
+      set gdtv71_target to gdtv71_n - 1
+    end
+    let gdtv71_next = select(gdtv71_st, gdtv71_target, gdtv71_n)
+    give reveal(gdtv71_next, gdtv71_next.selected, gdtv71_n)
+  end
+
+  to add_expanded_clean(gdtv72_expanded, gdtv72_target)
+    if text.grapheme_count(gdtv72_target) == 0 then
+      give gdtv72_expanded
+    end
+    if contains(gdtv72_expanded, gdtv72_target) then
+      give gdtv72_expanded
+    end
+    if length of gdtv72_expanded >= max_expanded_value() then
+      give gdtv72_expanded
+    end
+    give push(gdtv72_expanded, gdtv72_target)
+  end
+
+  to add_expanded(gdtv72_expanded, gdtv72_id)
+    give add_expanded_clean(sanitize_expanded(gdtv72_expanded), canonical_id(gdtv72_id))
+  end
+
+  to expand(gdtv73_state, gdtv73_id)
+    let gdtv73_st = clamp_state(gdtv73_state)
+    let gdtv73_expanded = add_expanded_clean(gdtv73_st.expanded, canonical_id(gdtv73_id))
+    give pack_state(gdtv73_st.height, gdtv73_st.scroll_top, gdtv73_st.selected, gdtv73_st.sort_column, gdtv73_st.sort_dir, gdtv73_expanded, gdtv73_st.header)
+  end
+
+  to collapse(gdtv74_state, gdtv74_id)
+    let gdtv74_st = clamp_state(gdtv74_state)
+    let gdtv74_expanded = remove_expanded_clean(gdtv74_st.expanded, canonical_id(gdtv74_id))
+    give pack_state(gdtv74_st.height, gdtv74_st.scroll_top, gdtv74_st.selected, gdtv74_st.sort_column, gdtv74_st.sort_dir, gdtv74_expanded, gdtv74_st.header)
+  end
+
+  to toggle_expand(gdtv75_state, gdtv75_id)
+    let gdtv75_st = clamp_state(gdtv75_state)
+    let gdtv75_target = canonical_id(gdtv75_id)
+    let gdtv75_expanded = nothing
+    if is_expanded_in(gdtv75_st.expanded, gdtv75_target) then
+      set gdtv75_expanded to remove_expanded_clean(gdtv75_st.expanded, gdtv75_target)
+    else
+      set gdtv75_expanded to add_expanded_clean(gdtv75_st.expanded, gdtv75_target)
+    end
+    give pack_state(gdtv75_st.height, gdtv75_st.scroll_top, gdtv75_st.selected, gdtv75_st.sort_column, gdtv75_st.sort_dir, gdtv75_expanded, gdtv75_st.header)
+  end
+
+  to collapse_all(gdtv76_state)
+    let gdtv76_st = clamp_state(gdtv76_state)
+    give pack_state(gdtv76_st.height, gdtv76_st.scroll_top, gdtv76_st.selected, gdtv76_st.sort_column, gdtv76_st.sort_dir, [], gdtv76_st.header)
+  end
+
+  to clear_sort(gdtv77_state)
+    let gdtv77_st = clamp_state(gdtv77_state)
+    give pack_state(gdtv77_st.height, 0, gdtv77_st.selected, nothing, "none", gdtv77_st.expanded, gdtv77_st.header)
+  end
+
+  to sort_by(gdtv78_state, gdtv78_column_key, gdtv78_dir, gdtv78_columns)
+    let gdtv78_st = clamp_state(gdtv78_state)
+    let gdtv78_idx = find_sortable_column(gdtv78_columns, gdtv78_column_key)
+    let gdtv78_direction = normalize_sort_dir(gdtv78_dir)
+    if gdtv78_idx < 0 or gdtv78_direction == "none" then
+      give clear_sort(gdtv78_st)
+    end
+    let gdtv78_target = normalize_sort_column(gdtv78_column_key)
+    give pack_state(gdtv78_st.height, 0, gdtv78_st.selected, gdtv78_target, gdtv78_direction, gdtv78_st.expanded, gdtv78_st.header)
+  end
+
+  to toggle_sort(gdtv79_state, gdtv79_column_key, gdtv79_columns)
+    let gdtv79_st = clamp_state(gdtv79_state)
+    let gdtv79_idx = find_sortable_column(gdtv79_columns, gdtv79_column_key)
+    if gdtv79_idx < 0 then
+      give gdtv79_st
+    end
+    let gdtv79_target = normalize_sort_column(gdtv79_column_key)
+    let gdtv79_next_dir = "asc"
+    if gdtv79_st.sort_column is not nothing then
+      if gdtv79_st.sort_column == gdtv79_target then
+        if gdtv79_st.sort_dir == "asc" then
+          set gdtv79_next_dir to "desc"
+        else
+          set gdtv79_next_dir to "none"
+        end
+      end
+    end
+    if gdtv79_next_dir == "none" then
+      give clear_sort(gdtv79_st)
+    end
+    give pack_state(gdtv79_st.height, 0, gdtv79_st.selected, gdtv79_target, gdtv79_next_dir, gdtv79_st.expanded, gdtv79_st.header)
+  end
+
+  to materialize_entries(gdtv80_rows, gdtv80_columns, gdtv80_state)
+    let gdtv80_cols = sanitize_columns(gdtv80_columns)
+    let gdtv80_st = clamp_state(gdtv80_state)
+    let gdtv80_sort_idx = 0 - 1
+    if gdtv80_st.sort_column is not nothing and gdtv80_st.sort_dir != "none" then
+      let gdtv80_idx = column_index(gdtv80_cols, gdtv80_st.sort_column)
+      if gdtv80_idx >= 0 then
+        if gdtv80_cols[gdtv80_idx].sortable == yes then
+          set gdtv80_sort_idx to gdtv80_idx
+        end
+      end
+    end
+    let gdtv80_desc = no
+    if gdtv80_st.sort_dir == "desc" then
+      set gdtv80_desc to yes
+    end
+    let gdtv80_expanded = sort(gdtv80_st.expanded)
+    let gdtv80_flat = append_tree_level(gdtv80_rows, gdtv80_cols, gdtv80_expanded, gdtv80_sort_idx, gdtv80_desc, 0, "", [])
+    give decorate_entries(gdtv80_flat)
+  end
+
+  to visible_count(gdtv81_rows, gdtv81_columns, gdtv81_state)
+    give length of materialize_entries(gdtv81_rows, gdtv81_columns, gdtv81_state)
+  end
+
+  to viewport_entries(gdtv82_rows, gdtv82_columns, gdtv82_state)
+    let gdtv82_entries = materialize_entries(gdtv82_rows, gdtv82_columns, gdtv82_state)
+    let gdtv82_total = length of gdtv82_entries
+    let gdtv82_st = normalize_to_total(gdtv82_state, gdtv82_total)
+    let gdtv82_window = visible_range(gdtv82_st, gdtv82_total)
+    let gdtv82_out = []
+    let gdtv82_i = gdtv82_window.start
+    while gdtv82_i < gdtv82_window.stop
+      if gdtv82_i >= 0 and gdtv82_i < gdtv82_total then
+        set gdtv82_out to push(gdtv82_out, gdtv82_entries[gdtv82_i])
+      end
+      set gdtv82_i to gdtv82_i + 1
+    end
+    give gdtv82_out
+  end
+
+  to index_at_y(gdtv83_state, gdtv83_total, gdtv83_y, gdtv83_row_height, gdtv83_header_height)
+    let gdtv83_n = clamp_whole(gdtv83_total, 0, 0, max_total_value())
+    let gdtv83_st = normalize_to_total(gdtv83_state, gdtv83_n)
+    let gdtv83_rh = clamp_whole(gdtv83_row_height, 1, 1, 64)
+    let gdtv83_hh = clamp_whole(gdtv83_header_height, 0, 0, 64)
+    if gdtv83_n == 0 or gdtv83_st.height == 0 then
+      give nothing
+    end
+    if not (is_number(gdtv83_y)) then
+      give nothing
+    end
+    if gdtv83_y != gdtv83_y or gdtv83_y < gdtv83_hh then
+      give nothing
+    end
+    let gdtv83_row = floor((gdtv83_y - gdtv83_hh) / gdtv83_rh)
+    if gdtv83_row < 0 or gdtv83_row >= gdtv83_st.height then
+      give nothing
+    end
+    let gdtv83_idx = gdtv83_st.scroll_top + gdtv83_row
+    if gdtv83_idx < 0 or gdtv83_idx >= gdtv83_n then
+      give nothing
+    end
+    give gdtv83_idx
+  end
+
+  to y_for_index(gdtv84_state, gdtv84_total, gdtv84_index, gdtv84_row_height, gdtv84_header_height)
+    let gdtv84_n = clamp_whole(gdtv84_total, 0, 0, max_total_value())
+    let gdtv84_st = normalize_to_total(gdtv84_state, gdtv84_n)
+    let gdtv84_rh = clamp_whole(gdtv84_row_height, 1, 1, 64)
+    let gdtv84_hh = clamp_whole(gdtv84_header_height, 0, 0, 64)
+    if gdtv84_n == 0 or gdtv84_st.height == 0 then
+      give nothing
+    end
+    if not (is_number(gdtv84_index)) then
+      give nothing
+    end
+    if gdtv84_index != gdtv84_index or gdtv84_index < 0 or gdtv84_index >= gdtv84_n then
+      give nothing
+    end
+    let gdtv84_idx = floor(gdtv84_index)
+    let gdtv84_row = gdtv84_idx - gdtv84_st.scroll_top
+    if gdtv84_row < 0 or gdtv84_row >= gdtv84_st.height then
+      give nothing
+    end
+    give gdtv84_hh + gdtv84_row * gdtv84_rh
+  end
+
+  to tui_header_line(gdtv85_columns, gdtv85_state)
+    let gdtv85_cols = sanitize_columns(gdtv85_columns)
+    let gdtv85_st = clamp_state(gdtv85_state)
+    let gdtv85_cells = []
+    let gdtv85_i = 0
+    while gdtv85_i < length of gdtv85_cols
+      let gdtv85_label = header_cell_text(gdtv85_cols[gdtv85_i], gdtv85_st)
+      set gdtv85_cells to push(gdtv85_cells, pad_text(gdtv85_label, gdtv85_cols[gdtv85_i].width, gdtv85_cols[gdtv85_i].align))
+      set gdtv85_i to gdtv85_i + 1
+    end
+    give join(gdtv85_cells, separator_text())
+  end
+
+  to tui_body_rows(gdtv86_rows, gdtv86_columns, gdtv86_state)
+    let gdtv86_cols = sanitize_columns(gdtv86_columns)
+    let gdtv86_entries = materialize_entries(gdtv86_rows, gdtv86_cols, gdtv86_state)
+    let gdtv86_total = length of gdtv86_entries
+    let gdtv86_st = normalize_to_total(gdtv86_state, gdtv86_total)
+    let gdtv86_out = builder_new()
+    if gdtv86_st.height == 0 then
+      give []
+    end
+    let gdtv86_window = visible_range(gdtv86_st, gdtv86_total)
+    // Build blank rows cell-by-cell so wide tables wider than max_text_width_value()
+    // keep the exact same display width as populated rows.
+    let gdtv86_blank_cells = []
+    let gdtv86_blank_i = 0
+    while gdtv86_blank_i < length of gdtv86_cols
+      if gdtv86_blank_i > 0 then
+        set gdtv86_blank_cells to push(gdtv86_blank_cells, spaces(3))
+      end
+      set gdtv86_blank_cells to push(gdtv86_blank_cells, spaces(gdtv86_cols[gdtv86_blank_i].width))
+      set gdtv86_blank_i to gdtv86_blank_i + 1
+    end
+    let gdtv86_blank = join(gdtv86_blank_cells, "")
+    let gdtv86_i = 0
+    while gdtv86_i < gdtv86_st.height
+      let gdtv86_idx = gdtv86_window.start + gdtv86_i
+      if gdtv86_idx < gdtv86_window.stop and gdtv86_idx < gdtv86_total then
+        set gdtv86_out to builder_add(gdtv86_out, tui_body_line(gdtv86_entries[gdtv86_idx], gdtv86_cols, gdtv86_st.selected))
+      else
+        set gdtv86_out to builder_add(gdtv86_out, gdtv86_blank)
+      end
+      set gdtv86_i to gdtv86_i + 1
+    end
+    give builder_finish(gdtv86_out)
+  end
+
+  to tui_rows(gdtv87_rows, gdtv87_columns, gdtv87_state)
+    let gdtv87_cols = sanitize_columns(gdtv87_columns)
+    let gdtv87_st = clamp_state(gdtv87_state)
+    let gdtv87_out = []
+    if gdtv87_st.header == yes then
+      set gdtv87_out to push(gdtv87_out, tui_header_line(gdtv87_cols, gdtv87_st))
+    end
+    let gdtv87_body = tui_body_rows(gdtv87_rows, gdtv87_cols, gdtv87_st)
+    let gdtv87_i = 0
+    while gdtv87_i < length of gdtv87_body
+      set gdtv87_out to push(gdtv87_out, gdtv87_body[gdtv87_i])
+      set gdtv87_i to gdtv87_i + 1
+    end
+    give gdtv87_out
+  end
+
+  to render_tui(gdtv88_rows, gdtv88_columns, gdtv88_state)
+    let gdtv88_lines = tui_rows(gdtv88_rows, gdtv88_columns, gdtv88_state)
+    if length of gdtv88_lines == 0 then
+      give ""
+    end
+    give join(gdtv88_lines, "\n")
+  end
+
+  to build_frame(gdtv89_target, gdtv89_rows, gdtv89_columns, gdtv89_state, gdtv89_layout)
+    let gdtv89_cols = sanitize_columns(gdtv89_columns)
+    let gdtv89_entries = materialize_entries(gdtv89_rows, gdtv89_cols, gdtv89_state)
+    let gdtv89_total = length of gdtv89_entries
+    let gdtv89_st = normalize_to_total(gdtv89_state, gdtv89_total)
+    let gdtv89_lay = sanitize_layout(gdtv89_layout)
+    let gdtv89_frame_w = gdtv89_lay.width
+    let gdtv89_header_h = 0
+    if gdtv89_st.header == yes then
+      set gdtv89_header_h to gdtv89_lay.row_height
+    end
+    let gdtv89_body_h = gdtv89_st.height * gdtv89_lay.row_height
+    let gdtv89_frame_h = gdtv89_header_h + gdtv89_body_h
+    let gdtv89_window = visible_range(gdtv89_st, gdtv89_total)
+    let gdtv89_commands = builder_new()
+    if gdtv89_frame_w <= 0 or gdtv89_frame_h <= 0 then
+      give {target: gdtv89_target, width: gdtv89_frame_w, height: gdtv89_frame_h, header_height: gdtv89_header_h, body_height: gdtv89_body_h, total: gdtv89_total, visible_count: gdtv89_window.count, scroll_top: gdtv89_st.scroll_top, sort_column: gdtv89_st.sort_column, sort_dir: gdtv89_st.sort_dir, commands: builder_finish(gdtv89_commands)}
+    end
+    let gdtv89_sep_color = gdtv89_lay.separator
+    if gdtv89_lay.row_height < 2 then
+      set gdtv89_sep_color to ""
+    end
+    set gdtv89_commands to builder_add(gdtv89_commands, {op: "fill_rect", x: gdtv89_lay.x, y: gdtv89_lay.y, width: gdtv89_frame_w, height: gdtv89_frame_h, color: gdtv89_lay.bg})
+    let gdtv89_sb_needed = no
+    let gdtv89_sb_w = 0
+    let gdtv89_gap_w = 0
+    if gdtv89_lay.show_scrollbar == yes and gdtv89_st.height > 0 and gdtv89_total > gdtv89_st.height then
+      if gdtv89_lay.scrollbar_width > 0 and gdtv89_frame_w > gdtv89_lay.scrollbar_width + gdtv89_lay.gap then
+        set gdtv89_sb_needed to yes
+        set gdtv89_sb_w to gdtv89_lay.scrollbar_width
+        set gdtv89_gap_w to gdtv89_lay.gap
+      end
+    end
+    let gdtv89_inner_w = gdtv89_frame_w - gdtv89_lay.padding * 2 - gdtv89_sb_w - gdtv89_gap_w
+    if gdtv89_inner_w < 0 then
+      set gdtv89_inner_w to 0
+    end
+    let gdtv89_text_x = gdtv89_lay.x + gdtv89_lay.padding
+    let gdtv89_body_y = gdtv89_lay.y + gdtv89_header_h
+    if gdtv89_header_h > 0 then
+      set gdtv89_commands to builder_add(gdtv89_commands, {op: "fill_rect", x: gdtv89_lay.x, y: gdtv89_lay.y, width: gdtv89_frame_w, height: gdtv89_header_h, color: gdtv89_lay.header_bg})
+      let gdtv89_header_texts = []
+      let gdtv89_ci = 0
+      while gdtv89_ci < length of gdtv89_cols
+        set gdtv89_header_texts to push(gdtv89_header_texts, header_cell_text(gdtv89_cols[gdtv89_ci], gdtv89_st))
+        set gdtv89_ci to gdtv89_ci + 1
+      end
+      set gdtv89_commands to draw_cells(gdtv89_commands, gdtv89_text_x, gdtv89_lay.y, gdtv89_header_h, gdtv89_header_texts, gdtv89_cols, gdtv89_inner_w, gdtv89_lay.header_fg, gdtv89_sep_color)
+    end
+    if gdtv89_body_h > 0 then
+      set gdtv89_commands to builder_add(gdtv89_commands, {op: "push_clip", x: gdtv89_lay.x, y: gdtv89_body_y, width: gdtv89_frame_w, height: gdtv89_body_h})
+      let gdtv89_i = gdtv89_window.start
+      while gdtv89_i < gdtv89_window.stop
+        let gdtv89_entry = gdtv89_entries[gdtv89_i]
+        let gdtv89_py = gdtv89_body_y + (gdtv89_i - gdtv89_st.scroll_top) * gdtv89_lay.row_height
+        let gdtv89_is_selected = no
+        if is_number(gdtv89_st.selected) then
+          if gdtv89_st.selected == gdtv89_i then
+            set gdtv89_is_selected to yes
+          end
+        end
+        let gdtv89_row_color = gdtv89_lay.row_bg
+        if gdtv89_i % 2 != 0 then
+          set gdtv89_row_color to gdtv89_lay.alt_bg
+        end
+        let gdtv89_text_color = gdtv89_lay.fg
+        let gdtv89_selected_index = nothing
+        if gdtv89_is_selected then
+          set gdtv89_row_color to gdtv89_lay.selected_bg
+          set gdtv89_text_color to gdtv89_lay.selected_fg
+          set gdtv89_selected_index to gdtv89_i
+        end
+        set gdtv89_commands to builder_add(gdtv89_commands, {op: "fill_rect", x: gdtv89_lay.x, y: gdtv89_py, width: gdtv89_frame_w, height: gdtv89_lay.row_height, color: gdtv89_row_color})
+        let gdtv89_texts = []
+        let gdtv89_ci = 0
+        while gdtv89_ci < length of gdtv89_entry.cells
+          let gdtv89_value = cell_text(gdtv89_entry.cells[gdtv89_ci])
+          if gdtv89_ci == 0 then
+            set gdtv89_value to tree_prefix(gdtv89_entry, gdtv89_selected_index) + gdtv89_value
+          end
+          set gdtv89_texts to push(gdtv89_texts, gdtv89_value)
+          set gdtv89_ci to gdtv89_ci + 1
+        end
+        set gdtv89_commands to draw_cells(gdtv89_commands, gdtv89_text_x, gdtv89_py, gdtv89_lay.row_height, gdtv89_texts, gdtv89_cols, gdtv89_inner_w, gdtv89_text_color, gdtv89_sep_color)
+        set gdtv89_i to gdtv89_i + 1
+      end
+      set gdtv89_commands to builder_add(gdtv89_commands, {op: "pop_clip"})
+    end
+    if gdtv89_sb_needed == yes then
+      let gdtv89_bar = scrollbar(gdtv89_st, gdtv89_total)
+      if gdtv89_bar.needed then
+        let gdtv89_bar_x = gdtv89_lay.x + gdtv89_frame_w - gdtv89_sb_w
+        set gdtv89_commands to builder_add(gdtv89_commands, {op: "fill_rect", x: gdtv89_bar_x, y: gdtv89_body_y, width: gdtv89_sb_w, height: gdtv89_body_h, color: gdtv89_lay.track})
+        let gdtv89_thumb_y = gdtv89_body_y + gdtv89_bar.thumb_start * gdtv89_lay.row_height
+        let gdtv89_thumb_h = gdtv89_bar.thumb_size * gdtv89_lay.row_height
+        let gdtv89_bottom = gdtv89_body_y + gdtv89_body_h
+        if gdtv89_thumb_y < gdtv89_body_y then
+          set gdtv89_thumb_y to gdtv89_body_y
+        end
+        if gdtv89_thumb_y + gdtv89_thumb_h > gdtv89_bottom then
+          set gdtv89_thumb_h to gdtv89_bottom - gdtv89_thumb_y
+        end
+        if gdtv89_thumb_h > 0 then
+          set gdtv89_commands to builder_add(gdtv89_commands, {op: "fill_rect", x: gdtv89_bar_x, y: gdtv89_thumb_y, width: gdtv89_sb_w, height: gdtv89_thumb_h, color: gdtv89_lay.thumb})
+        end
+      end
+    end
+    give {target: gdtv89_target, width: gdtv89_frame_w, height: gdtv89_frame_h, header_height: gdtv89_header_h, body_height: gdtv89_body_h, total: gdtv89_total, visible_count: gdtv89_window.count, scroll_top: gdtv89_st.scroll_top, sort_column: gdtv89_st.sort_column, sort_dir: gdtv89_st.sort_dir, commands: builder_finish(gdtv89_commands)}
+  end
+
+  to render_rbos_fb(gdtv90_rows, gdtv90_columns, gdtv90_state, gdtv90_layout)
+    give build_frame("rbos-fb", gdtv90_rows, gdtv90_columns, gdtv90_state, gdtv90_layout)
+  end
+
+  to render_wasm(gdtv91_rows, gdtv91_columns, gdtv91_state, gdtv91_layout)
+    give build_frame("wasm", gdtv91_rows, gdtv91_columns, gdtv91_state, gdtv91_layout)
+  end
+
+  to fb_frame(gdtv92_rows, gdtv92_columns, gdtv92_state, gdtv92_layout)
+    give render_rbos_fb(gdtv92_rows, gdtv92_columns, gdtv92_state, gdtv92_layout)
+  end
+
+  to wasm_frame(gdtv93_rows, gdtv93_columns, gdtv93_state, gdtv93_layout)
+    give render_wasm(gdtv93_rows, gdtv93_columns, gdtv93_state, gdtv93_layout)
+  end
+
+  to new_state(gdtv94_height)
+    give clamp_state(pack_state(gdtv94_height, 0, nothing, nothing, "none", [], yes))
+  end
+
+  to selected_entry(gdtv95_rows, gdtv95_columns, gdtv95_state)
+    let gdtv95_entries = materialize_entries(gdtv95_rows, gdtv95_columns, gdtv95_state)
+    let gdtv95_st = normalize_to_total(gdtv95_state, length of gdtv95_entries)
+    if not (is_number(gdtv95_st.selected)) then
+      give nothing
+    end
+    if gdtv95_st.selected < 0 or gdtv95_st.selected >= length of gdtv95_entries then
+      give nothing
+    end
+    give gdtv95_entries[gdtv95_st.selected]
+  end
+
+end
