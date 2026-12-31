@@ -780,7 +780,7 @@ jobs:
                 if [ "$PENDING_LEFT" -gt 0 ]; then
                   echo "No claimable phase while $PENDING_LEFT pending (deps/busy/time budget); triggering auditor synthesis."
                   gh workflow run auditor.yml -f force=true -R "$GITHUB_REPOSITORY" 2>/dev/null || true
-                elif [ "$PENDING_LEFT" -le 3 ]; then
+                elif [ "$PENDING_LEFT" -le 4 ]; then
                   gh workflow run auditor.yml -R "$GITHUB_REPOSITORY" 2>/dev/null || true
                 fi
               fi
@@ -803,12 +803,14 @@ jobs:
             ( land_phase "$CLAIMED" ) || echo "::warning::Landing for $CLAIMED failed; its phase remains in_progress for the next run."
             ATTEMPTED="$ATTEMPTED $CLAIMED"
             INC_KIND=$(jq -r '.inc // ""' "logs/worker-${MATRIX_WORKER_ID}.outcome.json" 2>/dev/null || echo "")
-            if [ "$INC_KIND" = "inc_defer" ]; then
-              echo "::warning::Quota/infra limit reached on worker ${MATRIX_WORKER_ID} (key slot ${SLOT}); verified WIP checkpoint/patch and terminating to respawn on a fresh VM."
+            if [ "$INC_KIND" = "inc_defer" ] && grep -qE "quota/rate limit hit on|DEFERRED_QUOTA" "logs/${CLAIMED}.log" 2>/dev/null; then
+              echo "::warning::Quota/rate limit reached on worker ${MATRIX_WORKER_ID} (key slot ${SLOT}); verified WIP checkpoint/patch and terminating to respawn on a fresh VM."
               echo "quota_hit=true" >> "$GITHUB_OUTPUT"
               rm -f "logs/worker-${MATRIX_WORKER_ID}.outcome.json"
               echo "::endgroup::"
               break
+            elif [ "$INC_KIND" = "inc_defer" ]; then
+              echo "::warning::Infra deferral (non-quota) on worker ${MATRIX_WORKER_ID} for ${CLAIMED}; continuing drain with next claimable phase instead of faking quota exhaustion."
             fi
             rm -f "logs/worker-${MATRIX_WORKER_ID}.outcome.json"
             echo "::endgroup::"
@@ -886,7 +888,7 @@ jobs:
           fi
           if [ "$REMAINING" -gt 0 ]; then
             if [ "${WID:-1}" -gt "4" ]; then
-              echo "Worker $WID exceeds 3; stopping self-retrigger."
+              echo "Worker $WID exceeds 4; stopping self-retrigger."
               exit 0
             fi
             if [ "$QHIT" = "true" ]; then
