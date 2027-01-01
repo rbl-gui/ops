@@ -1,0 +1,1976 @@
+test "1. runtime defaults and error list"
+  import gui_signals as sg
+    // ===== 1. runtime defaults and error list =====
+    set rt1 to sg.sg_new()
+    expect sg.sg_node_count(rt1) to be 0
+    expect sg.sg_batch_depth(rt1) to be 0
+    expect sg.sg_cycle_count(rt1) to be 0
+    expect sg.sg_flush_rounds(rt1) to be 0
+    expect sg.sg_health(rt1).ok to be yes
+    expect sg.sg_health(rt1).max_rounds to be 100
+    expect sg.sg_health(rt1).errors to be 0
+    set st1 to sg.sg_stats(rt1)
+    expect st1.nodes to be 0
+    expect st1.signals to be 0
+    expect st1.computeds to be 0
+    expect st1.effects to be 0
+    expect st1.reads to be 0
+    expect st1.writes to be 0
+    expect sg.sg_read(rt1, 1) to be nothing
+    expect contains(sg.sg_last_error(rt1), "unknown") to be yes
+    expect sg.sg_health(rt1).ok to be no
+    expect sg.sg_clear_errors(rt1) to be yes
+    expect sg.sg_health(rt1).ok to be yes
+    expect sg.sg_last_error(rt1) to be nothing
+    expect sg.sg_errors(rt1) to be []
+end
+
+test "2. signals, equality, value kinds, value semantics"
+  import gui_signals as sg
+    // ===== 2. signals, equality, value kinds, value semantics =====
+    set rt2 to sg.sg_new()
+    set a2 to sg.sg_signal(rt2, "alpha", 0)
+    expect a2 to be 1
+    expect sg.sg_kind(rt2, a2) to be "signal"
+    expect sg.sg_name(rt2, a2) to be "alpha"
+    expect sg.sg_version(rt2, a2) to be 0
+    expect sg.sg_read(rt2, a2) to be 0
+    expect sg.sg_peek(rt2, a2) to be 0
+    expect sg.sg_set(rt2, a2, 0) to be no
+    expect sg.sg_version(rt2, a2) to be 0
+    expect sg.sg_set(rt2, a2, 5) to be yes
+    expect sg.sg_version(rt2, a2) to be 1
+    expect sg.sg_read(rt2, a2) to be 5
+    set n2 to sg.sg_signal(rt2, "", nothing)
+    expect sg.sg_name(rt2, n2) to be "signal"
+    expect sg.sg_read(rt2, n2) to be nothing
+    expect sg.sg_set(rt2, n2, nothing) to be no
+    set n2b to sg.sg_signal(rt2, 42, "x")
+    expect sg.sg_name(rt2, n2b) to be "signal"
+    set u2 to sg.sg_signal(rt2, "名字", "héllo")
+    expect sg.sg_name(rt2, u2) to be "名字"
+    expect sg.sg_read(rt2, u2) to be "héllo"
+    expect sg.sg_set(rt2, u2, "héllo") to be no
+    expect sg.sg_set(rt2, u2, "") to be yes
+    expect sg.sg_read(rt2, u2) to be ""
+    set l2 to sg.sg_signal(rt2, "list", [1, 2])
+    expect sg.sg_read(rt2, l2) to be [1, 2]
+    expect sg.sg_set(rt2, l2, [1, 2]) to be no
+    expect sg.sg_set(rt2, l2, [1, 2, 3]) to be yes
+    expect sg.sg_read(rt2, l2) to be [1, 2, 3]
+    set ext2 to sg.sg_read(rt2, l2)
+    set ext2 to push(ext2, 4)
+    expect sg.sg_read(rt2, l2) to be [1, 2, 3]
+    set r2 to sg.sg_signal(rt2, "rec", { a: 1, b: "x" })
+    expect sg.sg_set(rt2, r2, { a: 1, b: "x" }) to be no
+    expect sg.sg_set(rt2, r2, { a: 2, b: "x" }) to be yes
+    set rr2 to sg.sg_read(rt2, r2)
+    expect rr2.a to be 2
+    expect rr2.b to be "x"
+    set fn2 to to(x) give back x * 2 end
+    set f2 to sg.sg_signal(rt2, "fn", fn2)
+    expect type_of(sg.sg_read(rt2, f2)) to be "function"
+    expect sg.sg_set(rt2, f2, fn2) to be no
+    set st2 to sg.sg_stats(rt2)
+    expect st2.writes to be 4
+    expect st2.signals to be 7
+end
+
+test "3. computed derivations, lazy memoization, chains, dynamic deps"
+  import gui_signals as sg
+    // ===== 3. computed derivations, lazy memoization, chains, dynamic deps =====
+    set rt3 to sg.sg_new()
+    set s3 to sg.sg_signal(rt3, "s", 2)
+    set calls3 to 0
+    set c3 to sg.sg_computed(rt3, "double", to(r)
+        set calls3 to calls3 + 1
+        give back sg.sg_read(r, s3) * 2
+    end)
+    expect sg.sg_dirty(rt3, c3) to be yes
+    expect sg.sg_peek(rt3, c3) to be nothing
+    expect calls3 to be 0
+    expect sg.sg_read(rt3, c3) to be 4
+    expect calls3 to be 1
+    expect sg.sg_dirty(rt3, c3) to be no
+    expect sg.sg_deps(rt3, c3) to be [s3]
+    expect sg.sg_version(rt3, c3) to be 1
+    expect sg.sg_read(rt3, c3) to be 4
+    expect calls3 to be 1
+    expect sg.sg_set(rt3, s3, 3) to be yes
+    expect sg.sg_dirty(rt3, c3) to be yes
+    expect calls3 to be 1
+    expect sg.sg_read(rt3, c3) to be 6
+    expect calls3 to be 2
+    expect sg.sg_version(rt3, c3) to be 2
+    expect sg.sg_set(rt3, s3, 3) to be no
+    expect sg.sg_dirty(rt3, c3) to be no
+    set c3b to sg.sg_computed(rt3, "inc", to(r) give back sg.sg_read(r, c3) + 1 end)
+    expect sg.sg_read(rt3, c3b) to be 7
+    expect sg.sg_deps(rt3, c3b) to be [c3]
+    expect sg.sg_set(rt3, s3, 4) to be yes
+    expect sg.sg_dirty(rt3, c3) to be yes
+    expect sg.sg_dirty(rt3, c3b) to be yes
+    expect calls3 to be 2
+    expect sg.sg_read(rt3, c3b) to be 9
+    expect calls3 to be 3
+    set flag3 to sg.sg_signal(rt3, "flag", yes)
+    set av3 to sg.sg_signal(rt3, "a", 10)
+    set bv3 to sg.sg_signal(rt3, "b", 20)
+    set dyncalls3 to 0
+    set dyn3 to sg.sg_computed(rt3, "dyn", to(r)
+        set dyncalls3 to dyncalls3 + 1
+        if sg.sg_read(r, flag3) then
+            give back sg.sg_read(r, av3)
+        end
+        give back sg.sg_read(r, bv3)
+    end)
+    expect sg.sg_read(rt3, dyn3) to be 10
+    expect dyncalls3 to be 1
+    expect sg.sg_deps(rt3, dyn3) to be [flag3, av3]
+    expect sg.sg_set(rt3, bv3, 21) to be yes
+    expect sg.sg_dirty(rt3, dyn3) to be no
+    expect sg.sg_read(rt3, dyn3) to be 10
+    expect dyncalls3 to be 1
+    expect sg.sg_set(rt3, flag3, no) to be yes
+    expect sg.sg_dirty(rt3, dyn3) to be yes
+    expect sg.sg_read(rt3, dyn3) to be 21
+    expect dyncalls3 to be 2
+    expect sg.sg_deps(rt3, dyn3) to be [flag3, bv3]
+    expect sg.sg_set(rt3, av3, 11) to be yes
+    expect sg.sg_dirty(rt3, dyn3) to be no
+    expect sg.sg_read(rt3, dyn3) to be 21
+    expect dyncalls3 to be 2
+end
+
+test "4. effects, disposal, dynamic effect dependencies"
+  import gui_signals as sg
+    // ===== 4. effects, disposal, dynamic effect dependencies =====
+    set rt4 to sg.sg_new()
+    set s4 to sg.sg_signal(rt4, "s", 0)
+    set hits4 to 0
+    set seen4 to 0
+    set e4 to sg.sg_effect(rt4, "watch", to(r)
+        set seen4 to sg.sg_read(r, s4)
+        set hits4 to hits4 + 1
+    end)
+    expect hits4 to be 1
+    expect seen4 to be 0
+    expect sg.sg_runs(rt4, e4) to be 1
+    expect sg.sg_deps(rt4, e4) to be [s4]
+    expect sg.sg_set(rt4, s4, 1) to be yes
+    expect hits4 to be 2
+    expect seen4 to be 1
+    expect sg.sg_runs(rt4, e4) to be 2
+    expect sg.sg_set(rt4, s4, 1) to be no
+    expect hits4 to be 2
+    expect sg.sg_dispose(rt4, e4) to be yes
+    expect sg.sg_disposed(rt4, e4) to be yes
+    expect sg.sg_dispose(rt4, e4) to be no
+    expect sg.sg_set(rt4, s4, 2) to be yes
+    expect hits4 to be 2
+    expect sg.sg_runs(rt4, e4) to be 2
+    set hits4b to 0
+    set e4b to sg.sg_effect(rt4, "once", to(r)
+        set hits4b to hits4b + 1
+    end)
+    expect hits4b to be 1
+    expect sg.sg_deps(rt4, e4b) to be []
+    expect sg.sg_set(rt4, s4, 3) to be yes
+    expect hits4b to be 1
+    set flag4 to sg.sg_signal(rt4, "flag", yes)
+    set a4 to sg.sg_signal(rt4, "a", 1)
+    set b4 to sg.sg_signal(rt4, "b", 2)
+    set log4 to []
+    set e4d to sg.sg_effect(rt4, "dyn", to(r)
+        if sg.sg_read(r, flag4) then
+            set log4 to push(log4, sg.sg_read(r, a4))
+        else
+            set log4 to push(log4, sg.sg_read(r, b4))
+        end
+    end)
+    expect log4 to be [1]
+    expect sg.sg_deps(rt4, e4d) to be [flag4, a4]
+    set ignored4 to sg.sg_set(rt4, b4, 20)
+    expect log4 to be [1]
+    expect sg.sg_set(rt4, a4, 11) to be yes
+    expect log4 to be [1, 11]
+    expect sg.sg_set(rt4, flag4, no) to be yes
+    expect log4 to be [1, 11, 20]
+    expect sg.sg_deps(rt4, e4d) to be [flag4, b4]
+    set ignored4 to sg.sg_set(rt4, a4, 12)
+    expect log4 to be [1, 11, 20]
+    expect sg.sg_set(rt4, b4, 21) to be yes
+    expect log4 to be [1, 11, 20, 21]
+end
+
+test "5. batching, nesting, manual begin/end, error safety"
+  import gui_signals as sg
+    // ===== 5. batching, nesting, manual begin/end, error safety =====
+    set rt5 to sg.sg_new()
+    set s5 to sg.sg_signal(rt5, "s", 0)
+    set t5 to sg.sg_signal(rt5, "t", 0)
+    set hits5 to 0
+    set sum5 to 0
+    set e5 to sg.sg_effect(rt5, "sum", to(r)
+        set sum5 to sg.sg_read(r, s5) + sg.sg_read(r, t5)
+        set hits5 to hits5 + 1
+    end)
+    expect hits5 to be 1
+    expect sum5 to be 0
+    set bres5 to sg.sg_batch(rt5, to(r)
+        set i5 to sg.sg_set(r, s5, 1)
+        set j5 to sg.sg_set(r, t5, 2)
+        expect i5 to be yes
+        expect j5 to be yes
+        expect hits5 to be 1
+        expect sg.sg_batch_depth(r) to be 1
+    end)
+    expect bres5.ok to be yes
+    expect hits5 to be 2
+    expect sum5 to be 3
+    expect sg.sg_batch_depth(rt5) to be 0
+    set nres5 to sg.sg_batch(rt5, to(r)
+        set ignored to sg.sg_batch(r, to(r2)
+            set ignored to sg.sg_set(r2, s5, 10)
+            set ignored to sg.sg_set(r2, t5, 20)
+        end)
+        expect hits5 to be 2
+        expect sg.sg_batch_depth(r) to be 1
+    end)
+    expect nres5.ok to be yes
+    expect hits5 to be 3
+    expect sum5 to be 30
+    expect sg.sg_batch_begin(rt5) to be 1
+    expect sg.sg_batch_depth(rt5) to be 1
+    set ignored5 to sg.sg_set(rt5, s5, 100)
+    expect hits5 to be 3
+    expect sg.sg_batch_end(rt5) to be yes
+    expect hits5 to be 4
+    expect sum5 to be 120
+    expect sg.sg_batch_end(rt5) to be no
+    expect contains(sg.sg_last_error(rt5), "batch_end") to be yes
+    set ignored5 to sg.sg_clear_errors(rt5)
+    set res5e to sg.sg_batch(rt5, to(r)
+        set ignored to sg.sg_set(r, s5, 100)
+    end)
+    expect res5e.ok to be yes
+    expect hits5 to be 4
+    set late5 to 0
+    set e5b to 0
+    set lbres5 to sg.sg_batch(rt5, to(r)
+        set e5b to sg.sg_effect(r, "late", to(r2)
+            set late5 to late5 + 1
+        end)
+        expect late5 to be 0
+    end)
+    expect lbres5.ok to be yes
+    expect late5 to be 1
+    expect sg.sg_runs(rt5, e5b) to be 1
+    set eres5 to sg.sg_batch(rt5, to(r)
+        set ignored to sg.sg_set(r, s5, 7)
+        give back 1 / 0
+    end)
+    expect eres5.ok to be no
+    expect sg.sg_batch_depth(rt5) to be 0
+    expect hits5 to be 5
+    expect sum5 to be 27
+    expect contains(sg.sg_last_error(rt5), "batch callback") to be yes
+end
+
+test "6. diamond dependency / glitch freedom"
+  import gui_signals as sg
+    // ===== 6. diamond dependency / glitch freedom =====
+    set rt6 to sg.sg_new()
+    set s6 to sg.sg_signal(rt6, "s", 1)
+    set a6 to sg.sg_computed(rt6, "a", to(r) give back sg.sg_read(r, s6) * 2 end)
+    set b6 to sg.sg_computed(rt6, "b", to(r) give back sg.sg_read(r, s6) * 3 end)
+    set c6 to sg.sg_computed(rt6, "c", to(r) give back sg.sg_read(r, a6) + sg.sg_read(r, b6) end)
+    set log6 to []
+    set pairs6 to []
+    set e6 to sg.sg_effect(rt6, "diamond", to(r)
+        set log6 to push(log6, sg.sg_read(r, c6))
+        set a6v to sg.sg_read(r, a6)
+        set b6v to sg.sg_read(r, b6)
+        set pairs6 to push(pairs6, [a6v, b6v])
+    end)
+    expect log6 to be [5]
+    expect pairs6 to be [[2, 3]]
+    set ignored6 to sg.sg_batch(rt6, to(r)
+        set ignored to sg.sg_set(r, s6, 2)
+        set ignored to sg.sg_set(r, s6, 3)
+        set ignored to sg.sg_set(r, s6, 4)
+    end)
+    expect log6 to be [5, 20]
+    expect pairs6 to be [[2, 3], [8, 12]]
+    expect sg.sg_stats(rt6).effect_runs to be 2
+end
+
+test "7. computed error containment and cycle guard"
+  import gui_signals as sg
+    // ===== 7. computed error containment and cycle guard =====
+    set rt7 to sg.sg_new_with(8)
+    set s7 to sg.sg_signal(rt7, "s", 1)
+    set good7 to sg.sg_computed(rt7, "safe_div", to(r)
+        give back 10 / sg.sg_read(r, s7)
+    end)
+    expect sg.sg_read(rt7, good7) to be 10
+    expect sg.sg_set(rt7, s7, 0) to be yes
+    expect sg.sg_read(rt7, good7) to be nothing
+    set ge7 to sg.sg_error(rt7, good7)
+    expect is_text(ge7) to be yes
+    expect contains(ge7, "safe_div") to be yes
+    expect contains(sg.sg_last_error(rt7), "safe_div") to be yes
+    expect sg.sg_health(rt7).ok to be no
+    set ignored7 to sg.sg_clear_errors(rt7)
+    expect sg.sg_set(rt7, s7, 2) to be yes
+    expect sg.sg_read(rt7, good7) to be 5
+    expect sg.sg_error(rt7, good7) to be nothing
+    expect sg.sg_health(rt7).ok to be yes
+    set holder7 to 0
+    set cyc7 to sg.sg_computed(rt7, "self_cycle", to(r) give back sg.sg_read(r, holder7) end)
+    set holder7 to cyc7
+    set ignored7 to sg.sg_clear_errors(rt7)
+    expect sg.sg_read(rt7, cyc7) to be nothing
+    expect sg.sg_cycle_count(rt7) > 0 to be yes
+    expect contains(sg.sg_last_error(rt7), "cycle detected") to be yes
+    expect contains(sg.sg_last_error(rt7), "self_cycle") to be yes
+    set ignored7 to sg.sg_clear_errors(rt7)
+    set ha7 to 0
+    set hb7 to 0
+    set ca7 to sg.sg_computed(rt7, "cycle_a", to(r) give back sg.sg_read(r, hb7) end)
+    set cb7 to sg.sg_computed(rt7, "cycle_b", to(r) give back sg.sg_read(r, ha7) end)
+    set ha7 to ca7
+    set hb7 to cb7
+    set before7 to sg.sg_cycle_count(rt7)
+    set ignored7 to sg.sg_read(rt7, ca7)
+    expect sg.sg_cycle_count(rt7) > before7 to be yes
+    expect contains(sg.sg_last_error(rt7), "cycle") to be yes
+    set ok7 to sg.sg_signal(rt7, "ok", 4)
+    expect sg.sg_set(rt7, ok7, 5) to be yes
+    expect sg.sg_read(rt7, ok7) to be 5
+    set hu7 to 0
+    set cu7 to sg.sg_computed(rt7, "循环", to(r) give back sg.sg_read(r, hu7) end)
+    set hu7 to cu7
+    set ignored7 to sg.sg_read(rt7, cu7)
+    expect contains(sg.sg_last_error(rt7), "循环") to be yes
+end
+
+test "8. effect loop guard and callback error containment"
+  import gui_signals as sg
+    // ===== 8. effect loop guard and callback error containment =====
+    set rt8 to sg.sg_new_with(5)
+    set s8 to sg.sg_signal(rt8, "counter", 0)
+    set e8 to sg.sg_effect(rt8, "increment", to(r)
+        set v8 to sg.sg_read(r, s8)
+        set ignored to sg.sg_set(r, s8, v8 + 1)
+    end)
+    expect sg.sg_read(rt8, s8) to be 5
+    expect sg.sg_runs(rt8, e8) to be 5
+    expect sg.sg_flush_rounds(rt8) to be 5
+    expect contains(sg.sg_last_error(rt8), "exceeded") to be yes
+    expect sg.sg_health(rt8).ok to be no
+    expect sg.sg_health(rt8).pending to be 0
+    expect sg.sg_scheduled(rt8, e8) to be no
+    set rt8b to sg.sg_new_with(4)
+    set a8 to sg.sg_signal(rt8b, "a", 0)
+    set b8 to sg.sg_signal(rt8b, "b", 0)
+    set ea8 to sg.sg_effect(rt8b, "ea", to(r)
+        set av8 to sg.sg_read(r, a8)
+        set ignored to sg.sg_set(r, b8, av8 + 1)
+    end)
+    set eb8 to sg.sg_effect(rt8b, "eb", to(r)
+        set bv8 to sg.sg_read(r, b8)
+        set ignored to sg.sg_set(r, a8, bv8 + 1)
+    end)
+    expect contains(sg.sg_last_error(rt8b), "exceeded") to be yes
+    expect sg.sg_flush_rounds(rt8b) to be 4
+    expect sg.sg_health(rt8b).pending to be 0
+    set rt8c to sg.sg_new()
+    set s8c to sg.sg_signal(rt8c, "z", 0)
+    set e8c to sg.sg_effect(rt8c, "boom", to(r)
+        set ignored to sg.sg_read(r, s8c)
+        give back 1 / 0
+    end)
+    expect sg.sg_runs(rt8c, e8c) to be 1
+    expect contains(to_text(sg.sg_error(rt8c, e8c)), "boom") to be yes
+    expect contains(sg.sg_last_error(rt8c), "boom") to be yes
+    set ignored8 to sg.sg_clear_errors(rt8c)
+    expect sg.sg_set(rt8c, s8c, 1) to be yes
+    expect sg.sg_runs(rt8c, e8c) to be 2
+    expect contains(sg.sg_last_error(rt8c), "boom") to be yes
+end
+
+test "9. invalid inputs, bounds, disposed nodes, invalid runtime"
+  import gui_signals as sg
+    // ===== 9. invalid inputs, bounds, disposed nodes, invalid runtime =====
+    expect sg.sg_health(sg.sg_new_with(0)).max_rounds to be 1
+    expect sg.sg_health(sg.sg_new_with(-5)).max_rounds to be 1
+    expect sg.sg_health(sg.sg_new_with(0.5)).max_rounds to be 1
+    expect sg.sg_health(sg.sg_new_with("x")).max_rounds to be 100
+    expect sg.sg_health(sg.sg_new_with(nothing)).max_rounds to be 100
+    expect sg.sg_health(sg.sg_new_with(yes)).max_rounds to be 100
+    expect sg.sg_health(sg.sg_new_with(100000)).max_rounds to be 1000
+    expect sg.sg_health(sg.sg_new_with(3.9)).max_rounds to be 3
+    set rt9q to sg.sg_new()
+    expect sg.sg_kind(rt9q, nothing) to be "unknown"
+    expect sg.sg_kind(rt9q, 0) to be "unknown"
+    expect sg.sg_kind(rt9q, -1) to be "unknown"
+    expect sg.sg_kind(rt9q, 1.5) to be "unknown"
+    expect sg.sg_kind(rt9q, "1") to be "unknown"
+    expect sg.sg_kind(rt9q, 999) to be "unknown"
+    expect sg.sg_read(rt9q, nothing) to be nothing
+    expect sg.sg_read(rt9q, 0) to be nothing
+    expect sg.sg_set(rt9q, 0, 1) to be no
+    expect sg.sg_set(rt9q, 1, 1) to be no
+    expect sg.sg_peek(rt9q, 1) to be nothing
+    expect sg.sg_dispose(rt9q, 99) to be no
+    expect sg.sg_version(rt9q, 99) to be 0
+    expect sg.sg_runs(rt9q, 99) to be 0
+    expect sg.sg_deps(rt9q, 99) to be []
+    expect sg.sg_error(rt9q, 99) to be nothing
+    expect sg.sg_dirty(rt9q, 99) to be no
+    expect sg.sg_disposed(rt9q, 99) to be yes
+    expect sg.sg_scheduled(rt9q, 99) to be no
+    expect sg.sg_name(rt9q, 99) to be ""
+    set errs9 to sg.sg_errors(rt9q)
+    expect length(errs9) > 0 to be yes
+    set badf9 to sg.sg_computed(rt9q, "bad", 42)
+    expect badf9 to be 0
+    expect contains(sg.sg_last_error(rt9q), "function") to be yes
+    set bade9 to sg.sg_effect(rt9q, "bad", nothing)
+    expect bade9 to be 0
+    set badb9 to sg.sg_batch(rt9q, 42)
+    expect badb9.ok to be no
+    set s9 to sg.sg_signal(rt9q, "s", 1)
+    set c9 to sg.sg_computed(rt9q, "c", to(r) give back sg.sg_read(r, s9) end)
+    expect sg.sg_set(rt9q, c9, 5) to be no
+    expect sg.sg_kind(rt9q, c9) to be "computed"
+    expect sg.sg_read(rt9q, c9) to be 1
+    set e9 to sg.sg_effect(rt9q, "e", to(r)
+        set ignored to sg.sg_read(r, s9)
+    end)
+    expect sg.sg_read(rt9q, e9) to be nothing
+    expect contains(sg.sg_last_error(rt9q), "effect") to be yes
+    expect sg.sg_dispose(rt9q, s9) to be yes
+    expect sg.sg_disposed(rt9q, s9) to be yes
+    expect sg.sg_read(rt9q, s9) to be nothing
+    expect contains(sg.sg_last_error(rt9q), "disposed") to be yes
+    expect sg.sg_set(rt9q, s9, 2) to be no
+    expect sg.sg_signal(nothing, "x", 1) to be 0
+    expect sg.sg_computed(nothing, "x", to() give back 1 end) to be 0
+    expect sg.sg_effect("bad", "x", to() give back 1 end) to be 0
+    expect sg.sg_read("bad", 1) to be nothing
+    expect sg.sg_set(nothing, 1, 2) to be no
+    expect sg.sg_batch(nothing, to() give back 1 end).ok to be no
+    expect sg.sg_health(nothing).ok to be no
+    expect sg.sg_snapshot(nothing) to be []
+    expect sg.sg_cycle_count(nothing) to be 0
+    expect sg.sg_node_count(nothing) to be 0
+    expect sg.sg_errors(nothing) to be []
+    expect sg.sg_last_error(nothing) to be nothing
+    expect sg.sg_flush(nothing) to be no
+end
+
+test "10. UTF-8 text helpers, truncation, bars and rect normalization"
+  import gui_signals as sg
+    // ===== 10. UTF-8 text helpers, truncation, bars and rect normalization =====
+    set m10a to sg.sg_text_metrics("hé")
+    expect m10a.chars to be 2
+    expect m10a.bytes to be 3
+    expect m10a.graphemes to be 2
+    expect m10a.empty to be no
+    set m10b to sg.sg_text_metrics("👨‍👩‍👧")
+    expect m10b.graphemes to be 1
+    expect m10b.chars to be 5
+    expect m10b.bytes > 5 to be yes
+    set m10c to sg.sg_text_metrics("")
+    expect m10c.chars to be 0
+    expect m10c.bytes to be 0
+    expect m10c.graphemes to be 0
+    expect m10c.empty to be yes
+    set m10d to sg.sg_text_metrics(nothing)
+    expect m10d.empty to be yes
+    expect m10d.text to be ""
+    expect sg.sg_truncate_text("héllo", 2) to be "hé"
+    expect sg.sg_truncate_text("héllo", 0) to be ""
+    expect sg.sg_truncate_text("héllo", -3) to be ""
+    expect sg.sg_truncate_text("héllo", nothing) to be ""
+    expect sg.sg_truncate_text("héllo", "2") to be ""
+    expect sg.sg_truncate_text("héllo", 99) to be "héllo"
+    expect sg.sg_truncate_text("👨‍👩‍👧abc", 1) to be "👨‍👩‍👧"
+    expect sg.sg_truncate_text("👨‍👩‍👧abc", 2) to be "👨‍👩‍👧a"
+    expect sg.sg_truncate_text(123, 2) to be ""
+    expect sg.sg_truncate_text("", 5) to be ""
+    expect sg.sg_truncate_text("abc", 2.9) to be "ab"
+    expect sg.sg_tui_bar(0.5, 4) to be "##.."
+    expect sg.sg_tui_bar(0, 4) to be "...."
+    expect sg.sg_tui_bar(1, 4) to be "####"
+    expect sg.sg_tui_bar(2, 4) to be "####"
+    expect sg.sg_tui_bar(-1, 4) to be "...."
+    expect sg.sg_tui_bar("x", 4) to be "...."
+    expect sg.sg_tui_bar(nothing, 4) to be "...."
+    expect sg.sg_tui_bar(0.25, 4) to be "#..."
+    expect sg.sg_tui_bar(0.5, 0) to be ""
+    expect sg.sg_tui_bar(0.5, -2) to be ""
+    expect sg.sg_tui_bar(0.5, nothing) to be ""
+    set n10a to sg.sg_normalize_rect({ x: 10, y: 10, w: 20, h: 10 }, 100, 50)
+    expect n10a.visible to be yes
+    expect n10a.x to be 10
+    expect n10a.y to be 10
+    expect n10a.w to be 20
+    expect n10a.h to be 10
+    set n10b to sg.sg_normalize_rect({ x: -5, y: -5, w: 10, h: 10 }, 100, 50)
+    expect n10b.visible to be yes
+    expect n10b.x to be 0
+    expect n10b.y to be 0
+    expect n10b.w to be 5
+    expect n10b.h to be 5
+    set n10c to sg.sg_normalize_rect({ x: 95, y: 45, w: 20, h: 20 }, 100, 50)
+    expect n10c.visible to be yes
+    expect n10c.x to be 95
+    expect n10c.y to be 45
+    expect n10c.w to be 5
+    expect n10c.h to be 5
+    set n10d to sg.sg_normalize_rect({ x: 100, y: 0, w: 10, h: 10 }, 100, 50)
+    expect n10d.visible to be no
+    expect n10d.w to be 0
+    set n10e to sg.sg_normalize_rect({ x: 0, y: 0, w: 0, h: 10 }, 100, 50)
+    expect n10e.visible to be no
+    set n10f to sg.sg_normalize_rect({ x: 0, y: 0, w: -5, h: 10 }, 100, 50)
+    expect n10f.visible to be no
+    set n10g to sg.sg_normalize_rect({ x: 0, y: 0, w: 10, h: -1 }, 100, 50)
+    expect n10g.visible to be no
+    set n10h to sg.sg_normalize_rect(nothing, 100, 50)
+    expect n10h.visible to be no
+    set n10i to sg.sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, 0, 50)
+    expect n10i.visible to be no
+    set n10j to sg.sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, -10, 50)
+    expect n10j.visible to be no
+    set n10k to sg.sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, nothing, 50)
+    expect n10k.visible to be no
+    set n10l to sg.sg_normalize_rect({ x: 0 }, 100, 50)
+    expect n10l.visible to be no
+    set n10m to sg.sg_normalize_rect({ x: "a", y: 2.9, w: "b", h: 3.9 }, 100, 50)
+    expect n10m.visible to be no
+    set n10n to sg.sg_normalize_rect({ x: 2.9, y: 3.9, w: 4.9, h: 5.9 }, 100, 50)
+    expect n10n.visible to be yes
+    expect n10n.x to be 2
+    expect n10n.y to be 3
+    expect n10n.w to be 4
+    expect n10n.h to be 5
+    set n10o to sg.sg_normalize_rect({ x: -10, y: 0, w: 5, h: 5 }, 100, 50)
+    expect n10o.visible to be no
+    set n10p to sg.sg_normalize_rect({ x: 120, y: 0, w: 5, h: 5 }, 100, 50)
+    expect n10p.visible to be no
+end
+
+test "11. target integration: TUI, rbos-fb, WASM, snapshot"
+  import gui_signals as sg
+    // ===== 11. target integration: TUI, rbos-fb, WASM, snapshot =====
+    set rt10 to sg.sg_new()
+    set s10 to sg.sg_signal(rt10, "温度", 0.5)
+    set line10 to sg.sg_tui_status(rt10, s10, 12)
+    expect line10 to be sg.sg_truncate_text("温度: 0.5", 12)
+    expect text.grapheme_count(line10) <= 12 to be yes
+    expect sg.sg_tui_status(rt10, s10, 2) to be "温"
+    expect sg.sg_tui_status(rt10, s10, 0) to be ""
+    expect sg.sg_tui_status(rt10, s10, -5) to be ""
+    expect sg.sg_tui_status(rt10, s10, nothing) to be ""
+    expect sg.sg_tui_status(rt10, 999, 10) to be ""
+    set c10 to sg.sg_computed(rt10, "double", to(r) give back sg.sg_read(r, s10) * 2 end)
+    expect sg.sg_tui_status(rt10, c10, 20) to be "double: 1"
+    expect sg.sg_set(rt10, s10, 0.25) to be yes
+    expect sg.sg_tui_status(rt10, c10, 20) to be "double: 0.5"
+    set rt10b to sg.sg_new()
+    set s10b to sg.sg_signal(rt10b, "level", 0.5)
+    set cmds10 to sg.sg_rbos_commands(rt10b, s10b, 80, 24, { x: 0, y: 0, w: 80, h: 24 })
+    expect length(cmds10) to be 3
+    expect cmds10[0].target to be "rbos-fb"
+    expect cmds10[0].op to be "clear"
+    expect cmds10[1].op to be "rect"
+    expect cmds10[2].op to be "fill_rect"
+    expect cmds10[2].w to be 40
+    expect cmds10[2].h to be 24
+    set ignored10 to sg.sg_set(rt10b, s10b, 2)
+    set cmds10b to sg.sg_rbos_commands(rt10b, s10b, 80, 24, { x: -10, y: -10, w: 100, h: 100 })
+    expect length(cmds10b) to be 3
+    expect cmds10b[1].x to be 0
+    expect cmds10b[1].y to be 0
+    expect cmds10b[1].w to be 80
+    expect cmds10b[1].h to be 24
+    expect cmds10b[2].w to be 80
+    set cmds10c to sg.sg_rbos_commands(rt10b, s10b, 80, 24, { x: 0, y: 0, w: 0, h: 24 })
+    expect length(cmds10c) to be 1
+    expect cmds10c[0].op to be "clear"
+    set cmds10d to sg.sg_rbos_commands(rt10b, s10b, 0, 0, { x: 0, y: 0, w: 10, h: 10 })
+    expect length(cmds10d) to be 1
+    set cmds10e to sg.sg_rbos_commands(rt10b, 999, 80, 24, { x: 10, y: 10, w: 20, h: 10 })
+    expect length(cmds10e) to be 2
+    set ignored10 to sg.sg_set(rt10b, s10b, -5)
+    set cmds10f to sg.sg_rbos_commands(rt10b, s10b, 80, 24, { x: 10, y: 10, w: 20, h: 10 })
+    expect length(cmds10f) to be 2
+    set ignored10 to sg.sg_set(rt10b, s10b, 0.1)
+    set cmds10g to sg.sg_rbos_commands(rt10b, s10b, 80, 24, { x: 10, y: 10, w: 5, h: 5 })
+    expect length(cmds10g) to be 2
+    set rt10c to sg.sg_new()
+    set s10c to sg.sg_signal(rt10c, "标题", "hé👨‍👩‍👧")
+    set wcmds10 to sg.sg_wasm_commands(rt10c, s10c, "标题-👨‍👩‍👧-long")
+    expect length(wcmds10) to be 2
+    expect wcmds10[0].target to be "wasm"
+    expect wcmds10[0].op to be "bind_text"
+    expect starts_with(wcmds10[0].selector, "#signal-" + to_text(s10c) + "-") to be yes
+    expect wcmds10[0].text to be "hé👨‍👩‍👧"
+    expect wcmds10[1].name to be "data-signal"
+    set wempty10 to sg.sg_wasm_commands(rt10c, s10c, "")
+    expect wempty10[0].selector to be "#signal-" + to_text(s10c)
+    set wjson10 to sg.sg_wasm_json(rt10c, s10c, "lbl")
+    expect is_text(wjson10) to be yes
+    expect contains(wjson10, "bind_text") to be yes
+    expect sg.sg_wasm_commands(rt10c, 999, "x") to be []
+    set snap10 to sg.sg_snapshot(rt10)
+    expect length(snap10) to be 2
+    expect snap10[0].id to be s10
+    expect snap10[0].kind to be "signal"
+    expect snap10[1].kind to be "computed"
+    set stats10 to sg.sg_stats(rt10)
+    expect stats10.signals to be 1
+    expect stats10.computeds to be 1
+    expect stats10.effects to be 0
+end
+
+test "12. multi-signal integration scenario"
+  import gui_signals as sg
+    // ===== 12. multi-signal integration scenario =====
+    set rt11 to sg.sg_new()
+    set tempr11 to sg.sg_signal(rt11, "temp", 20)
+    set unit11 to sg.sg_signal(rt11, "unit", "C")
+    set label11 to sg.sg_computed(rt11, "label", to(r)
+        set tv to sg.sg_read(r, tempr11)
+        set uv to sg.sg_read(r, unit11)
+        if uv is "F" then
+            give back to_text(tv * 9 / 5 + 32) + "F"
+        end
+        give back to_text(tv) + "C"
+    end)
+    set lines11 to []
+    set e11 to sg.sg_effect(rt11, "render", to(r)
+        set lines11 to push(lines11, sg.sg_tui_status(r, label11, 16))
+    end)
+    expect lines11 to be ["label: 20C"]
+    set bres11 to sg.sg_batch(rt11, to(r)
+        set ignored to sg.sg_set(r, tempr11, 25)
+        set ignored to sg.sg_set(r, unit11, "F")
+    end)
+    expect bres11.ok to be yes
+    expect lines11 to be ["label: 20C", "label: 77F"]
+    expect length(lines11) to be 2
+    expect sg.sg_tui_status(rt11, label11, 8) to be sg.sg_truncate_text("label: 77F", 8)
+    set snap11 to sg.sg_snapshot(rt11)
+    expect length(snap11) to be 4
+    set stats11 to sg.sg_stats(rt11)
+    expect stats11.effect_runs to be 2
+    expect stats11.writes to be 2
+    expect stats11.flush_count >= 1 to be yes
+end
+
+test "13. finite numeric guards and overflow hardening"
+  import gui_signals as sg
+    // ===== 13. non-finite / overflow hardening =====
+    // Redblue traps division by zero and numeric overflow before values enter the API.
+    set trapped13 to []
+    try
+        set divzero13 to 0 / 0
+    catch e
+        set trapped13 to push(trapped13, "divzero")
+    end
+    try
+        set ovf13 to 1e300 * 1e300
+    catch e
+        set trapped13 to push(trapped13, "overflow")
+    end
+    try
+        set parse13 to to_number("1e999")
+    catch e
+        set trapped13 to push(trapped13, "parse")
+    end
+    expect trapped13 to be ["divzero", "overflow", "parse"]
+    expect sg.sg_is_finite_number(0) to be yes
+    expect sg.sg_is_finite_number(1e300) to be yes
+    expect sg.sg_is_finite_number(-1e300) to be yes
+    expect sg.sg_is_finite_number(1e301) to be no
+    expect sg.sg_is_finite_number(-1e301) to be no
+    expect sg.sg_is_finite_number(nothing) to be no
+    expect sg.sg_is_finite_number("1") to be no
+    expect sg.sg_is_finite_number(yes) to be no
+    set rt12 to sg.sg_new_with(1e300)
+    expect sg.sg_health(rt12).max_rounds to be 1000
+    expect sg.sg_health(sg.sg_new_with(-1e300)).max_rounds to be 1
+    expect sg.sg_health(sg.sg_new_with(1e301)).max_rounds to be 100
+    expect sg.sg_health(sg.sg_new_with(-1e301)).max_rounds to be 100
+    expect sg.sg_kind(rt12, 1e300) to be "unknown"
+    expect sg.sg_read(rt12, 1e300) to be nothing
+    expect sg.sg_peek(rt12, -1e300) to be nothing
+    expect sg.sg_set(rt12, 0, 1e300) to be no
+    set huge12 to sg.sg_signal(rt12, "huge", 1e300)
+    expect sg.sg_signal_ratio(rt12, huge12) to be 1
+    expect sg.sg_set(rt12, huge12, -1e300) to be yes
+    expect sg.sg_signal_ratio(rt12, huge12) to be 0
+    expect sg.sg_set(rt12, huge12, 1e300) to be yes
+    expect sg.sg_truncate_text("hé👨‍👩‍👧", 1e300) to be "hé👨‍👩‍👧"
+    expect sg.sg_truncate_text("abc", 1e301) to be ""
+    expect sg.sg_truncate_text("abc", -1e301) to be ""
+    expect length(sg.sg_tui_bar(0.5, 1e300)) to be 200
+    expect sg.sg_tui_bar(0.5, 1e301) to be ""
+    expect sg.sg_tui_bar(1e301, 10) to be ".........."
+    expect sg.sg_tui_bar(-1e301, 10) to be ".........."
+    expect sg.sg_tui_status(rt12, huge12, 1e300) to be "huge: " + to_text(1e300)
+    expect starts_with(sg.sg_tui_status(rt12, huge12, 8), "huge: 1") to be yes
+    expect sg.sg_tui_status(rt12, huge12, 1e301) to be ""
+    set c12ov to sg.sg_computed(rt12, "overflow", to(r)
+        give back 1e300 * 1e300
+    end)
+    expect sg.sg_read(rt12, c12ov) to be nothing
+    expect contains(to_text(sg.sg_error(rt12, c12ov)), "overflow") to be yes
+    expect sg.sg_signal_ratio(rt12, c12ov) to be 0
+    expect sg.sg_tui_status(rt12, c12ov, 40) to be "overflow: nothing"
+end
+
+test "14. UTF-8, combining marks, grapheme vs byte/char indexing"
+  import gui_signals as sg
+    // ===== 14. UTF-8, combining marks, grapheme vs byte/char indexing =====
+    set rt13 to sg.sg_new()
+    set u13 to "é中👨‍👩‍👧"
+    set m13 to sg.sg_text_metrics(u13)
+    expect m13.graphemes to be 3
+    expect m13.chars to be 7
+    expect m13.bytes > m13.chars to be yes
+    expect m13.empty to be no
+    expect sg.sg_truncate_text(u13, 1) to be "é"
+    expect sg.sg_truncate_text(u13, 2) to be "é中"
+    expect sg.sg_truncate_text(u13, 3) to be u13
+    expect sg.sg_truncate_text(u13, 4) to be u13
+    set comb13 to "éa"
+    set mc13 to sg.sg_text_metrics(comb13)
+    expect mc13.graphemes to be 2
+    expect mc13.chars to be 3
+    expect mc13.bytes to be 4
+    expect sg.sg_truncate_text(comb13, 1) to be "é"
+    expect sg.sg_truncate_text(comb13, 2) to be comb13
+    expect text.grapheme_count(sg.sg_truncate_text(comb13, 1)) to be 1
+    set s13 to sg.sg_signal(rt13, "温度", "👨‍👩‍👧")
+    expect sg.sg_tui_status(rt13, s13, 5) to be "温度:"
+    expect sg.sg_tui_status(rt13, s13, 4) to be "温度"
+    expect text.grapheme_count(sg.sg_tui_status(rt13, s13, 4)) to be 2
+    expect sg.sg_tui_status(rt13, s13, 1) to be ""
+    set w13 to sg.sg_wasm_commands(rt13, s13, "a👨‍👩‍👧b")
+    expect length(w13) to be 2
+    expect starts_with(w13[0].selector, "#signal-" + to_text(s13) + "-") to be yes
+    expect w13[0].text to be "👨‍👩‍👧"
+end
+
+test "15. zero-size, negative, fractional and extreme rects"
+  import gui_signals as sg
+    // ===== 15. zero-size, negative, fractional and extreme rects =====
+    set rt13 to sg.sg_new()
+    set r14 to sg.sg_signal(rt13, "fill", 0.5)
+    set n14a to sg.sg_normalize_rect({ x: 0, y: 0, w: 0, h: 10 }, 100, 50)
+    expect n14a.visible to be no
+    set n14b to sg.sg_normalize_rect({ x: 0, y: 0, w: 10, h: 0 }, 100, 50)
+    expect n14b.visible to be no
+    set n14c to sg.sg_normalize_rect({ x: 0, y: 0, w: -1, h: 10 }, 100, 50)
+    expect n14c.visible to be no
+    set n14d to sg.sg_normalize_rect({ x: -20, y: 0, w: 10, h: 10 }, 100, 50)
+    expect n14d.visible to be no
+    set n14e to sg.sg_normalize_rect({ x: 20, y: 0, w: 10, h: 10 }, 20, 10)
+    expect n14e.visible to be no
+    set n14f to sg.sg_normalize_rect({ x: 19, y: 9, w: 100, h: 100 }, 20, 10)
+    expect n14f.visible to be yes
+    expect n14f.x to be 19
+    expect n14f.y to be 9
+    expect n14f.w to be 1
+    expect n14f.h to be 1
+    set n14g to sg.sg_normalize_rect({ x: 1.9, y: 2.1, w: 3.9, h: 4.1 }, 100, 50)
+    expect n14g.x to be 1
+    expect n14g.y to be 2
+    expect n14g.w to be 3
+    expect n14g.h to be 4
+    expect sg.sg_normalize_rect([1, 2], 100, 50).visible to be no
+    expect sg.sg_normalize_rect("abc", 100, 50).visible to be no
+    expect sg.sg_normalize_rect({ x: 0, y: 0, w: 10, h: 10 }, 1e300, 1e300).viewport_w to be 100000
+    expect sg.sg_normalize_rect({ x: -1e300, y: -1e300, w: 1e300, h: 1e300 }, 80, 24).visible to be no
+    set n14h to sg.sg_normalize_rect({ x: -1000, y: -1000, w: 1e300, h: 1e300 }, 80, 24)
+    expect n14h.visible to be yes
+    expect n14h.x to be 0
+    expect n14h.y to be 0
+    expect n14h.w to be 80
+    expect n14h.h to be 24
+    expect sg.sg_normalize_rect({ x: 1e300, y: 1e300, w: 1e300, h: 1e300 }, 80, 24).visible to be no
+    expect length(sg.sg_rbos_commands(rt13, r14, 100, 50, { x: 0, y: 0, w: 0, h: 5 })) to be 1
+    expect length(sg.sg_rbos_commands(rt13, r14, 100, 50, { x: -10, y: 0, w: 5, h: 5 })) to be 1
+    set cmds14 to sg.sg_rbos_commands(rt13, r14, 1e300, 1e300, { x: 0, y: 0, w: 1e300, h: 1e300 })
+    expect cmds14[0].w to be 100000
+    expect cmds14[0].h to be 100000
+    expect cmds14[1].w to be 100000
+    expect cmds14[2].w to be 50000
+end
+
+test "16. aliasing and value semantics"
+  import gui_signals as sg
+    // ===== 16. aliasing and value semantics =====
+    set rt15 to sg.sg_new()
+    set ls15 to sg.sg_signal(rt15, "list", [1, 2])
+    set alias15 to sg.sg_read(rt15, ls15)
+    set alias15 to push(alias15, 3)
+    expect sg.sg_read(rt15, ls15) to be [1, 2]
+    expect sg.sg_set(rt15, ls15, [1, 2]) to be no
+    set rec15 to sg.sg_signal(rt15, "rec", { a: 1, b: "x" })
+    set robj15 to sg.sg_read(rt15, rec15)
+    set robj15.a to 42
+    expect sg.sg_read(rt15, rec15).a to be 1
+    set hits15 to 0
+    set e15 to sg.sg_effect(rt15, "watch", to(r)
+        set ignored to sg.sg_read(r, ls15)
+        set hits15 to hits15 + 1
+    end)
+    expect hits15 to be 1
+    expect sg.sg_set(rt15, ls15, [1, 2]) to be no
+    expect hits15 to be 1
+    set cl15 to sg.sg_computed(rt15, "derived", to(r) give back sg.sg_read(r, ls15) end)
+    set cval15 to sg.sg_read(rt15, cl15)
+    set cval15 to push(cval15, 99)
+    expect sg.sg_read(rt15, cl15) to be [1, 2]
+    set deps15 to sg.sg_deps(rt15, cl15)
+    set deps15 to push(deps15, 999)
+    expect sg.sg_deps(rt15, cl15) to be [ls15]
+    set snap15 to sg.sg_snapshot(rt15)
+    set snap15 to []
+    expect length(sg.sg_snapshot(rt15)) to be 4
+    expect sg.sg_set(rt15, ls15, [1, 2, 3]) to be yes
+    expect hits15 to be 2
+end
+
+test "17. bounded evaluation, cycle stress and node cap"
+  import gui_signals as sg
+    // ===== 17. bounded evaluation, cycle stress and node cap =====
+    to sgi_test_link(r, ids, idx)
+        give back to(rt)
+            give back sg.sg_read(rt, ids[idx - 1]) + 1
+        end
+    end
+    set rt16 to sg.sg_new()
+    set base16 to sg.sg_signal(rt16, "base", 0)
+    set ids16 to [base16]
+    set i16 to 0
+    while i16 < 10
+        set ids16 to push(ids16, sg.sg_computed(rt16, "c" + to_text(i16), sgi_test_link(rt16, ids16, i16 + 1)))
+        set i16 to i16 + 1
+    end
+    expect sg.sg_read(rt16, ids16[length(ids16) - 1]) to be 10
+    expect sg.sg_set(rt16, base16, 5) to be yes
+    expect sg.sg_read(rt16, ids16[length(ids16) - 1]) to be 15
+    expect sg.sg_cycle_count(rt16) to be 0
+    set h16a to 0
+    set h16b to 0
+    set h16c to 0
+    set ca16 to sg.sg_computed(rt16, "ca", to(r) give back sg.sg_read(r, h16b) end)
+    set cb16 to sg.sg_computed(rt16, "cb", to(r) give back sg.sg_read(r, h16c) end)
+    set cc16 to sg.sg_computed(rt16, "cc", to(r) give back sg.sg_read(r, h16a) end)
+    set h16a to ca16
+    set h16b to cb16
+    set h16c to cc16
+    set k16 to 0
+    while k16 < 12
+        set ignored to sg.sg_read(rt16, ca16)
+        set k16 to k16 + 1
+    end
+    expect sg.sg_cycle_count(rt16) > 0 to be yes
+    expect sg.sg_cycle_count(rt16) <= 12 to be yes
+    expect contains(sg.sg_last_error(rt16), "cycle") to be yes
+    expect sg.sg_read(rt16, base16) to be 5
+    expect sg.sg_set(rt16, base16, 6) to be yes
+    expect sg.sg_read(rt16, ids16[length(ids16) - 1]) to be 16
+    set rt17 to sg.sg_new_with(1)
+    set s17 to sg.sg_signal(rt17, "loop", 0)
+    set e17 to sg.sg_effect(rt17, "spin", to(r)
+        set v17 to sg.sg_read(r, s17)
+        set ignored to sg.sg_set(r, s17, v17 + 1)
+    end)
+    expect sg.sg_runs(rt17, e17) to be 1
+    expect sg.sg_flush_rounds(rt17) to be 1
+    expect sg.sg_health(rt17).pending to be 0
+    expect contains(sg.sg_last_error(rt17), "exceeded") to be yes
+    set rt18 to sg.sg_new()
+    set i18 to 0
+    while i18 < 4100
+        set ignored to sg.sg_signal(rt18, "n", i18)
+        set i18 to i18 + 1
+    end
+    expect sg.sg_node_count(rt18) to be 4096
+    expect sg.sg_signal(rt18, "over", 1) to be 0
+    expect contains(sg.sg_last_error(rt18), "node limit") to be yes
+    set rt19 to sg.sg_new()
+    set i19 to 0
+    while i19 < 80
+        set ignored to sg.sg_read(rt19, 999)
+        set i19 to i19 + 1
+    end
+    expect length(sg.sg_errors(rt19)) to be 64
+end
+
+test "18. runtime registry cap"
+  import gui_signals as sg
+    // ===== 18. runtime registry cap =====
+    set made18 to []
+    while sg.sg_runtime_count() < 256
+        set made18 to push(made18, sg.sg_new())
+    end
+    expect sg.sg_runtime_count() to be 256
+    set rt_over to sg.sg_new_with(5)
+    expect sg.sg_health(rt_over).ok to be no
+    expect sg.sg_signal(rt_over, "x", 1) to be 0
+    expect sg.sg_computed(rt_over, "c", to() give back 1 end) to be 0
+    expect sg.sg_read(rt_over, 1) to be nothing
+    expect sg.sg_set(rt_over, 1, 2) to be no
+    expect sg.sg_flush(rt_over) to be no
+    expect sg.sg_kind(rt_over, 1) to be "unknown"
+    expect sg.sg_name(rt_over, 1) to be ""
+    expect sg.sg_disposed(rt_over, 1) to be yes
+    expect sg.sg_deps(rt_over, 1) to be []
+    expect sg.sg_errors(rt_over) to be []
+    expect sg.sg_snapshot(rt_over) to be []
+    expect sg.sg_stats(rt_over).nodes to be 0
+    expect sg.sg_batch(rt_over, to() give back 1 end).ok to be no
+    expect contains(sg.sg_batch(rt_over, to() give back 1 end).error, "runtime limit") to be yes
+    // Lifecycle cleanup: free every runtime created by this test so later
+    // tests are independent of registry saturation.
+    set i18 to 0
+    while i18 < length(made18)
+        expect sg.sg_free(made18[i18]) to be yes
+        set i18 to i18 + 1
+    end
+    expect sg.sg_free(rt_over) to be no
+end
+
+test "19. adversarial selector sanitization"
+  import gui_signals as sg
+  set rt19 to sg.sg_new()
+  set s19 to sg.sg_signal(rt19, "safe", "v")
+  set pfx19 to "#signal-" + to_text(s19) + "-"
+  set esc19 to bytes_text([27])
+  set nl19 to bytes_text([10])
+  set cr19 to bytes_text([13])
+  set tab19 to bytes_text([9])
+  set bs19 to bytes_text([92])
+  set sel19a to sg.sg_wasm_commands(rt19, s19, "x, body")[0].selector
+  expect sel19a to be pfx19 + "x_2C_20body"
+  expect contains(sel19a, ",") to be no
+  expect contains(sel19a, " ") to be no
+  set sel19b to sg.sg_wasm_commands(rt19, s19, "a" + nl19 + "b" + cr19 + "c" + tab19 + "d")[0].selector
+  expect sel19b to be pfx19 + "a_0Ab_0Dc_09d"
+  expect contains(sel19b, nl19) to be no
+  set sel19c to sg.sg_wasm_commands(rt19, s19, "a" + bs19 + "b\"c'd")[0].selector
+  expect sel19c to be pfx19 + "a_5Cb_22c_27d"
+  expect contains(sel19c, bs19) to be no
+  set sel19d to sg.sg_wasm_commands(rt19, s19, "a.b#c[d]>e")[0].selector
+  expect sel19d to be pfx19 + "a_2Eb_23c_5Bd_5D_3Ee"
+  set sel19e to sg.sg_wasm_commands(rt19, s19, esc19 + "[31m")[0].selector
+  expect sel19e to be pfx19 + "_1B_5B31m"
+  expect contains(sel19e, esc19) to be no
+  set sel19f to sg.sg_wasm_commands(rt19, s19, "é温度")[0].selector
+  expect sel19f to be pfx19 + "_C3_A9_E6_B8_A9_E5_BA_A6"
+  set sel19g to sg.sg_wasm_commands(rt19, s19, "--9x")[0].selector
+  expect sel19g to be pfx19 + "--9x"
+  set sel19h to sg.sg_wasm_commands(rt19, s19, "")[0].selector
+  expect sel19h to be "#signal-" + to_text(s19)
+  set sel19i to sg.sg_wasm_commands(rt19, s19, "   ")[0].selector
+  expect sel19i to be pfx19 + "_20_20_20"
+  set coll19a to sg.sg_wasm_commands(rt19, s19, "a,b")[0].selector
+  set coll19b to sg.sg_wasm_commands(rt19, s19, "a_2Cb")[0].selector
+  expect coll19a is not coll19b to be yes
+  set coll19c to sg.sg_wasm_commands(rt19, s19, "a b")[0].selector
+  set coll19d to sg.sg_wasm_commands(rt19, s19, "a_20b")[0].selector
+  expect coll19c is not coll19d to be yes
+  set parts19 to []
+  set k19 to 0
+  while k19 < 300
+    append("parts19", "x")
+    set k19 to k19 + 1
+  end
+  set huge19 to join(parts19, "")
+  set sel19j to sg.sg_wasm_commands(rt19, s19, huge19)[0].selector
+  expect length(sel19j) to be length(pfx19) + 64
+  expect starts_with(sel19j, pfx19) to be yes
+  set huge_name19 to huge19 + esc19 + "[2J" + nl19 + "tail"
+  set s19b to sg.sg_signal(rt19, huge_name19, "v")
+  set nm19 to sg.sg_name(rt19, s19b)
+  expect text.grapheme_count(nm19) to be 128
+  expect contains(nm19, esc19) to be no
+  expect contains(nm19, nl19) to be no
+  set sel19k to sg.sg_wasm_commands(rt19, s19b, nothing)[0].selector
+  expect starts_with(sel19k, "#signal-" + to_text(s19b) + "-") to be yes
+  expect length(sel19k) > length("#signal-" + to_text(s19b) + "-") to be yes
+  expect sg.sg_wasm_commands(rt19, 999, huge19) to be []
+  set wjson19 to sg.sg_wasm_json(rt19, s19, "x, body")
+  expect contains(wjson19, "x_2C_20body") to be yes
+  expect contains(wjson19, "x, body") to be no
+end
+
+test "20. adversarial TUI sanitization and display width"
+  import gui_signals as sg
+  set rt20 to sg.sg_new()
+  set esc20 to bytes_text([27])
+  set bel20 to bytes_text([7])
+  set c1_20 to bytes_text([194, 155])
+  set nl20 to bytes_text([10])
+  set del20 to bytes_text([127])
+  set bidi20 to bytes_text([226, 128, 174])
+  set hostile_name20 to "red" + esc20 + "[31m" + nl20 + "x" + bel20 + c1_20 + bidi20
+  set s20 to sg.sg_signal(rt20, hostile_name20, "v")
+  set nm20 to sg.sg_name(rt20, s20)
+  expect contains(nm20, esc20) to be no
+  expect contains(nm20, nl20) to be no
+  expect contains(nm20, bel20) to be no
+  expect contains(nm20, c1_20) to be no
+  expect contains(nm20, bidi20) to be no
+  expect contains(nm20, "red") to be yes
+  expect text.grapheme_count(nm20) <= 128 to be yes
+  set hostile_val20 to "A" + esc20 + "[2J" + nl20 + "B" + bel20 + c1_20 + "C" + del20 + bidi20 + "D"
+  set ignored20 to sg.sg_set(rt20, s20, hostile_val20)
+  set line20 to sg.sg_tui_status(rt20, s20, 1000)
+  expect contains(line20, esc20) to be no
+  expect contains(line20, nl20) to be no
+  expect contains(line20, bel20) to be no
+  expect contains(line20, c1_20) to be no
+  expect contains(line20, del20) to be no
+  expect contains(line20, bidi20) to be no
+  expect contains(line20, "A[2JBCD") to be yes
+  set rt20b to sg.sg_new()
+  set s20b to sg.sg_signal(rt20b, "温度", "度温")
+  expect sg.sg_tui_status(rt20b, s20b, 2) to be "温"
+  expect sg.sg_tui_status(rt20b, s20b, 3) to be "温"
+  expect sg.sg_tui_status(rt20b, s20b, 4) to be "温度"
+  expect sg.sg_tui_status(rt20b, s20b, 5) to be "温度:"
+  expect sg.sg_tui_status(rt20b, s20b, 6) to be "温度: "
+  set s20c to sg.sg_signal(rt20b, "k", "😀")
+  expect sg.sg_tui_status(rt20b, s20c, 4) to be "k: "
+  expect sg.sg_tui_status(rt20b, s20c, 5) to be "k: 😀"
+  expect text.grapheme_count(sg.sg_tui_status(rt20b, s20c, 5)) to be 4
+  set comb20 to bytes_text([204, 129])
+  set s20d to sg.sg_signal(rt20b, "e", "e" + comb20)
+  expect sg.sg_tui_status(rt20b, s20d, 4) to be "e: e" + comb20
+  expect text.grapheme_count(sg.sg_tui_status(rt20b, s20d, 4)) to be 4
+  set spam20 to ""
+  set k20 to 0
+  while k20 < 60
+    set spam20 to spam20 + comb20
+    set k20 to k20 + 1
+  end
+  set s20e to sg.sg_signal(rt20b, "z", spam20)
+  set zline20 to sg.sg_tui_status(rt20b, s20e, 2)
+  expect text.grapheme_count(zline20) <= 2 to be yes
+  set onlyctrl20 to esc20 + "[31m" + nl20 + bel20
+  set s20f to sg.sg_signal(rt20b, "c", onlyctrl20)
+  set cline20 to sg.sg_tui_status(rt20b, s20f, 20)
+  expect contains(cline20, esc20) to be no
+  expect contains(cline20, nl20) to be no
+  expect contains(cline20, bel20) to be no
+  expect sg.sg_tui_status(rt20b, s20f, 2) to be "c:"
+end
+
+test "21. batch ownership, depth limits and unbalanced callbacks"
+  import gui_signals as sg
+  set rt21 to sg.sg_new()
+  set s21 to sg.sg_signal(rt21, "s", 0)
+  set t21 to sg.sg_signal(rt21, "t", 0)
+  set hits21 to 0
+  set sum21 to 0
+  set e21 to sg.sg_effect(rt21, "sum", to(r)
+    set sum21 to sg.sg_read(r, s21) + sg.sg_read(r, t21)
+    set hits21 to hits21 + 1
+  end)
+  expect hits21 to be 1
+  expect sg.sg_batch_begin(rt21) to be 1
+  expect sg.sg_batch_begin(rt21) to be 2
+  set ig21 to sg.sg_set(rt21, s21, 1)
+  expect hits21 to be 1
+  expect sg.sg_batch_end(rt21) to be no
+  expect sg.sg_batch_depth(rt21) to be 1
+  set ig21 to sg.sg_set(rt21, t21, 2)
+  expect hits21 to be 1
+  expect sg.sg_batch_end(rt21) to be yes
+  expect hits21 to be 2
+  expect sum21 to be 3
+  expect sg.sg_batch_depth(rt21) to be 0
+  expect sg.sg_clear_errors(rt21) to be yes
+  set in_depth21 to 0
+  set refused21 to yes
+  set after_depth21 to -1
+  set inside_hits21 to -1
+  set bres21 to sg.sg_batch(rt21, to(r)
+    set in_depth21 to sg.sg_batch_depth(r)
+    set refused21 to sg.sg_batch_end(r)
+    set after_depth21 to sg.sg_batch_depth(r)
+    set ig21 to sg.sg_set(r, s21, 5)
+    set inside_hits21 to hits21
+    give back "kept"
+  end)
+  expect bres21.ok to be yes
+  expect bres21.value to be "kept"
+  expect in_depth21 to be 1
+  expect refused21 to be no
+  expect after_depth21 to be 1
+  expect inside_hits21 to be 2
+  expect sg.sg_batch_depth(rt21) to be 0
+  expect hits21 to be 3
+  expect sum21 to be 7
+  expect contains(sg.sg_last_error(rt21), "cannot close another batch") to be yes
+  expect sg.sg_clear_errors(rt21) to be yes
+  set ub_depth21 to -1
+  set ubres21 to sg.sg_batch(rt21, to(r)
+    set ub_depth21 to sg.sg_batch_begin(r)
+    set ig21 to sg.sg_set(r, s21, 9)
+  end)
+  expect ubres21.ok to be yes
+  expect ub_depth21 to be 2
+  expect sg.sg_batch_depth(rt21) to be 0
+  expect hits21 to be 4
+  expect contains(sg.sg_last_error(rt21), "unbalanced batch_begin") to be yes
+  expect sg.sg_clear_errors(rt21) to be yes
+  set erres21 to sg.sg_batch(rt21, to(r)
+    set ig21 to sg.sg_batch_begin(r)
+    set ig21 to sg.sg_set(r, s21, 11)
+    give back 1 / 0
+  end)
+  expect erres21.ok to be no
+  expect sg.sg_batch_depth(rt21) to be 0
+  expect hits21 to be 5
+  set errdump21 to json_stringify(sg.sg_errors(rt21))
+  expect contains(errdump21, "unbalanced batch_begin") to be yes
+  expect contains(errdump21, "batch callback raised an error") to be yes
+  set ignored21 to sg.sg_clear_errors(rt21)
+  set nested21 to sg.sg_batch(rt21, to(r)
+    set inner21 to sg.sg_batch(r, to(r2)
+      set ig21 to sg.sg_set(r2, s21, 20)
+      expect sg.sg_batch_depth(r) to be 2
+      expect hits21 to be 5
+      give back 42
+    end)
+    expect inner21.ok to be yes
+    expect inner21.value to be 42
+    expect sg.sg_batch_depth(r) to be 1
+    expect hits21 to be 5
+    give back "outer"
+  end)
+  expect nested21.ok to be yes
+  expect nested21.value to be "outer"
+  expect hits21 to be 6
+  expect sg.sg_batch_depth(rt21) to be 0
+  set rtd21 to sg.sg_new()
+  set sd21 to sg.sg_signal(rtd21, "d", 0)
+  set hd21 to 0
+  set ed21 to sg.sg_effect(rtd21, "h", to(r)
+    set ig21 to sg.sg_read(r, sd21)
+    set hd21 to hd21 + 1
+  end)
+  expect hd21 to be 1
+  set k21 to 0
+  while k21 < 64
+    set bd21 to sg.sg_batch_begin(rtd21)
+    expect bd21 to be k21 + 1
+    set k21 to k21 + 1
+  end
+  expect sg.sg_batch_depth(rtd21) to be 64
+  expect sg.sg_batch_begin(rtd21) to be 0
+  expect sg.sg_batch_depth(rtd21) to be 64
+  expect contains(sg.sg_last_error(rtd21), "batch depth limit reached") to be yes
+  set over21 to sg.sg_batch(rtd21, to(r) give back 1 end)
+  expect over21.ok to be no
+  expect contains(over21.error, "batch depth limit reached") to be yes
+  expect sg.sg_batch_depth(rtd21) to be 64
+  set ig21 to sg.sg_set(rtd21, sd21, 1)
+  expect hd21 to be 1
+  set k21 to 0
+  while k21 < 64
+    set endv21 to sg.sg_batch_end(rtd21)
+    if k21 < 63 then
+      expect endv21 to be no
+    else
+      expect endv21 to be yes
+    end
+    set k21 to k21 + 1
+  end
+  expect sg.sg_batch_depth(rtd21) to be 0
+  expect hd21 to be 2
+  set rtrc21 to sg.sg_new()
+  set src21 to sg.sg_signal(rtrc21, "src", 0)
+  set rch21 to 0
+  set depth21 to 0
+  set rec_err21 to nothing
+  to step21(r2)
+    give back recurse21(r2)
+  end
+  to recurse21(r)
+    set rch21 to rch21 + 1
+    set ig21 to sg.sg_set(r, src21, rch21)
+    if depth21 >= 80 then
+      give back depth21
+    end
+    set depth21 to depth21 + 1
+    set sub21 to sg.sg_batch(r, step21)
+    set depth21 to depth21 - 1
+    if sub21.ok is no then
+      if rec_err21 is nothing then
+        set rec_err21 to sub21.error
+      end
+      give back 1 / 0
+    end
+    give back sub21.value
+  end
+  set recres21 to sg.sg_batch(rtrc21, to(r)
+    give back recurse21(r)
+  end)
+  expect recres21.ok to be no
+  expect contains(rec_err21, "batch depth limit reached") to be yes
+  expect sg.sg_batch_depth(rtrc21) to be 0
+  expect rch21 to be 64
+  expect sg.sg_read(rtrc21, src21) to be 64
+  set outer21 to sg.sg_batch(rtd21, to(r)
+    set mid21 to sg.sg_batch(r, to(r2)
+      set blocked21 to sg.sg_batch_end(r2)
+      expect blocked21 to be no
+      expect sg.sg_batch_depth(r2) to be 2
+      set ig21 to sg.sg_set(r2, sd21, 9)
+      give back 1
+    end)
+    expect mid21.ok to be yes
+    expect sg.sg_batch_depth(r) to be 1
+    give back 2
+  end)
+  expect outer21.ok to be yes
+  expect outer21.value to be 2
+  expect sg.sg_batch_depth(rtd21) to be 0
+  expect hd21 to be 3
+end
+
+test "22. dispose cleanup, invalidation and generation recycling"
+  import gui_signals as sg
+  set rt22 to sg.sg_new()
+  set s22 to sg.sg_signal(rt22, "s", 2)
+  set c22 to sg.sg_computed(rt22, "c", to(r) give back sg.sg_read(r, s22) * 2 end)
+  set log22 to []
+  set e22 to sg.sg_effect(rt22, "e", to(r)
+    set log22 to push(log22, sg.sg_read(r, c22))
+  end)
+  expect log22 to be [4]
+  expect sg.sg_dispose(rt22, c22) to be yes
+  expect sg.sg_dispose(rt22, c22) to be no
+  expect sg.sg_disposed(rt22, c22) to be yes
+  expect sg.sg_peek(rt22, c22) to be nothing
+  expect sg.sg_error(rt22, c22) to be nothing
+  expect sg.sg_deps(rt22, c22) to be []
+  expect sg.sg_node_count(rt22) to be 2
+  set stats22 to sg.sg_stats(rt22)
+  expect stats22.computeds to be 0
+  expect stats22.signals to be 1
+  expect stats22.effects to be 1
+  expect log22 to be [4, nothing]
+  expect contains(sg.sg_last_error(rt22), "disposed") to be yes
+  set ids22 to []
+  set snap22 to sg.sg_snapshot(rt22)
+  set i22 to 0
+  while i22 < length(snap22)
+    set ids22 to push(ids22, snap22[i22].id)
+    set i22 to i22 + 1
+  end
+  expect contains(ids22, c22) to be no
+  expect contains(ids22, s22) to be yes
+  set ignored22 to sg.sg_set(rt22, s22, 5)
+  expect length(log22) to be 2
+  set rtr22 to sg.sg_new()
+  set first22 to sg.sg_signal(rtr22, "a", 1)
+  expect first22 to be 1
+  expect sg.sg_dispose(rtr22, first22) to be yes
+  set second22 to sg.sg_signal(rtr22, "b", 2)
+  expect second22 > first22 to be yes
+  expect second22 to be 4097
+  expect sg.sg_kind(rtr22, first22) to be "unknown"
+  expect sg.sg_read(rtr22, first22) to be nothing
+  expect sg.sg_disposed(rtr22, first22) to be yes
+  expect sg.sg_kind(rtr22, second22) to be "signal"
+  expect sg.sg_read(rtr22, second22) to be 2
+  expect sg.sg_node_count(rtr22) to be 1
+  expect length(sg.sg_snapshot(rtr22)) to be 1
+  set cur22 to second22
+  set k22 to 0
+  while k22 < 4100
+    set ignored22 to sg.sg_dispose(rtr22, cur22)
+    set cur22 to sg.sg_signal(rtr22, "n", k22)
+    set k22 to k22 + 1
+  end
+  expect sg.sg_node_count(rtr22) to be 1
+  expect sg.sg_kind(rtr22, second22) to be "unknown"
+  expect sg.sg_kind(rtr22, cur22) to be "signal"
+  expect sg.sg_read(rtr22, cur22) to be 4099
+  expect cur22 > second22 to be yes
+  set rtp22 to sg.sg_new()
+  set sp22 to sg.sg_signal(rtp22, "p", 0)
+  set hp22 to 0
+  set ep22 to sg.sg_effect(rtp22, "ep", to(r)
+    set igp22 to sg.sg_read(r, sp22)
+    set hp22 to hp22 + 1
+  end)
+  expect hp22 to be 1
+  set ignored22 to sg.sg_batch_begin(rtp22)
+  set ignored22 to sg.sg_set(rtp22, sp22, 1)
+  expect sg.sg_dispose(rtp22, ep22) to be yes
+  expect sg.sg_batch_end(rtp22) to be yes
+  expect hp22 to be 1
+  expect sg.sg_node_count(rtp22) to be 1
+  expect length(sg.sg_snapshot(rtp22)) to be 1
+  set rti22 to sg.sg_new()
+  set si22 to sg.sg_signal(rti22, "s", 4)
+  set ci22 to sg.sg_computed(rti22, "c", to(r) give back sg.sg_read(r, si22) + 1 end)
+  expect sg.sg_read(rti22, ci22) to be 5
+  expect sg.sg_dispose(rti22, si22) to be yes
+  expect sg.sg_dirty(rti22, ci22) to be yes
+  expect sg.sg_read(rti22, ci22) to be nothing
+  expect contains(sg.sg_error(rti22, ci22), "callback") to be yes
+  set rts22 to sg.sg_new()
+  set ss22 to sg.sg_signal(rts22, "s", 3)
+  set cs22 to sg.sg_computed(rts22, "c", to(r) give back sg.sg_read(r, ss22) * 2 end)
+  set hs22 to 0
+  set vs22 to 0
+  set es22 to sg.sg_effect(rts22, "e", to(r)
+    set hs22 to hs22 + 1
+    set vs22 to sg.sg_read(r, cs22)
+  end)
+  expect hs22 to be 1
+  expect vs22 to be 6
+  expect sg.sg_dispose(rts22, ss22) to be yes
+  expect hs22 to be 2
+  expect vs22 to be nothing
+  expect sg.sg_disposed(rts22, ss22) to be yes
+end
+
+test "23. computed failure clears value and preserves dependencies"
+  import gui_signals as sg
+  set rt23 to sg.sg_new()
+  set mode23 to sg.sg_signal(rt23, "mode", "ok")
+  set x23 to sg.sg_signal(rt23, "x", 2)
+  set y23 to sg.sg_signal(rt23, "y", 3)
+  set z23 to sg.sg_signal(rt23, "z", 7)
+  set calls23 to 0
+  set c23 to sg.sg_computed(rt23, "fallible", to(r)
+    set calls23 to calls23 + 1
+    if sg.sg_read(r, mode23) is "fail" then
+      set partial23 to sg.sg_read(r, x23)
+      give back 1 / 0
+    end
+    give back sg.sg_read(r, x23) + sg.sg_read(r, y23)
+  end)
+  expect sg.sg_read(rt23, c23) to be 5
+  expect sg.sg_deps(rt23, c23) to be [mode23, x23, y23]
+  expect sg.sg_version(rt23, c23) to be 1
+  expect calls23 to be 1
+  set ignored23 to sg.sg_set(rt23, mode23, "fail")
+  expect sg.sg_dirty(rt23, c23) to be yes
+  expect sg.sg_read(rt23, c23) to be nothing
+  expect calls23 to be 2
+  expect sg.sg_peek(rt23, c23) to be nothing
+  expect sg.sg_dirty(rt23, c23) to be no
+  expect sg.sg_version(rt23, c23) to be 2
+  expect contains(sg.sg_error(rt23, c23), "fallible") to be yes
+  expect sg.sg_deps(rt23, c23) to be [mode23, x23, y23]
+  expect sg.sg_set(rt23, z23, 8) to be yes
+  expect sg.sg_dirty(rt23, c23) to be no
+  expect sg.sg_set(rt23, y23, 4) to be yes
+  expect sg.sg_dirty(rt23, c23) to be yes
+  expect sg.sg_set(rt23, mode23, "ok") to be yes
+  expect sg.sg_read(rt23, c23) to be 6
+  expect calls23 to be 3
+  expect sg.sg_error(rt23, c23) to be nothing
+  expect sg.sg_deps(rt23, c23) to be [mode23, x23, y23]
+  expect sg.sg_version(rt23, c23) > 2 to be yes
+  set calls23b to 0
+  set c23b to sg.sg_computed(rt23, "first_fail", to(r)
+    set calls23b to calls23b + 1
+    set px23 to sg.sg_read(r, x23)
+    give back 1 / 0
+  end)
+  expect sg.sg_read(rt23, c23b) to be nothing
+  expect calls23b to be 1
+  expect sg.sg_peek(rt23, c23b) to be nothing
+  expect sg.sg_deps(rt23, c23b) to be [x23]
+  expect sg.sg_set(rt23, x23, 10) to be yes
+  expect sg.sg_dirty(rt23, c23b) to be yes
+  expect sg.sg_read(rt23, c23b) to be nothing
+  expect calls23b to be 2
+  expect contains(sg.sg_error(rt23, c23b), "first_fail") to be yes
+end
+
+test "24. propagation stress: deep chain and dense fan-out"
+  import gui_signals as sg
+  to link24(r, ids, idx)
+    give back to(rt)
+      give back sg.sg_read(rt, ids[idx - 1]) + 1
+    end
+  end
+  set rt24 to sg.sg_new()
+  set base24 to sg.sg_signal(rt24, "base", 0)
+  set ids24 to [base24]
+  set k24 to 0
+  while k24 < 300
+    set ids24 to push(ids24, sg.sg_computed(rt24, "c" + to_text(k24), link24(rt24, ids24, k24 + 1)))
+    set k24 to k24 + 1
+  end
+  expect sg.sg_set(rt24, base24, 5) to be yes
+  expect sg.sg_dirty(rt24, ids24[1]) to be yes
+  expect sg.sg_dirty(rt24, ids24[150]) to be yes
+  expect sg.sg_dirty(rt24, ids24[300]) to be yes
+  expect sg.sg_cycle_count(rt24) to be 0
+  set rt24b to sg.sg_new()
+  set base24b to sg.sg_signal(rt24b, "base", 0)
+  set ids24b to [base24b]
+  set k24 to 0
+  while k24 < 40
+    set ids24b to push(ids24b, sg.sg_computed(rt24b, "s" + to_text(k24), link24(rt24b, ids24b, k24 + 1)))
+    set k24 to k24 + 1
+  end
+  expect sg.sg_read(rt24b, ids24b[40]) to be 40
+  expect sg.sg_set(rt24b, base24b, 5) to be yes
+  expect sg.sg_read(rt24b, ids24b[40]) to be 45
+  expect sg.sg_cycle_count(rt24b) to be 0
+  set rt24c to sg.sg_new()
+  set fan24 to sg.sg_signal(rt24c, "fan", 0)
+  set outs24 to []
+  set k24 to 0
+  while k24 < 300
+    set outs24 to push(outs24, sg.sg_computed(rt24c, "d" + to_text(k24), to(r)
+      give back sg.sg_read(r, fan24) * 2
+    end))
+    set k24 to k24 + 1
+  end
+  set seen24 to 0
+  set e24 to sg.sg_effect(rt24c, "watch", to(r)
+    set seen24 to sg.sg_read(r, outs24[0])
+  end)
+  expect seen24 to be 0
+  expect sg.sg_stats(rt24c).effect_runs to be 1
+  expect sg.sg_set(rt24c, fan24, 3) to be yes
+  expect seen24 to be 6
+  expect sg.sg_stats(rt24c).effect_runs to be 2
+  expect sg.sg_dirty(rt24c, outs24[299]) to be yes
+  expect sg.sg_read(rt24c, outs24[299]) to be 6
+end
+
+test "25. bounded adversarial inputs and work"
+  import gui_signals as sg
+  set rt25 to sg.sg_new()
+  set parts25 to []
+  set k25 to 0
+  while k25 < 12000
+    append("parts25", "a")
+    set k25 to k25 + 1
+  end
+  set huge25 to join(parts25, "")
+  set m25 to sg.sg_text_metrics(huge25)
+  expect m25.truncated to be yes
+  expect m25.chars to be 8192
+  expect m25.graphemes to be 8192
+  expect m25.bytes to be 8192
+  expect length(m25.text) to be 8192
+  expect sg.sg_truncate_text(huge25, 2) to be "aa"
+  expect sg.sg_truncate_text(huge25 + "👨‍👩‍👧", 2) to be "aa"
+  set s25 to sg.sg_signal(rt25, huge25 + bytes_text([27]) + bytes_text([10]) + "tail", "")
+  set nm25 to sg.sg_name(rt25, s25)
+  expect text.grapheme_count(nm25) to be 128
+  expect contains(nm25, bytes_text([27])) to be no
+  expect contains(nm25, bytes_text([10])) to be no
+  set ignored25 to sg.sg_set(rt25, s25, huge25)
+  set line25 to sg.sg_tui_status(rt25, s25, 100)
+  expect text.grapheme_count(line25) to be 100
+  expect starts_with(line25, "aaaa") to be yes
+  set line25b to sg.sg_tui_status(rt25, s25, 5)
+  expect line25b to be "aaaaa"
+  set sel25 to sg.sg_wasm_commands(rt25, s25, huge25)[0].selector
+  expect length(sel25) > length("#signal-" + to_text(s25) + "-") to be yes
+  expect length(sel25) <= length("#signal-" + to_text(s25) + "-") + 64 to be yes
+  set wcmd25 to sg.sg_wasm_commands(rt25, s25, huge25)
+  expect length(wcmd25[0].text) <= 1024 to be yes
+  set js25 to sg.sg_wasm_json(rt25, s25, huge25)
+  expect is_text(js25) to be yes
+  expect contains(js25, "bind_text") to be yes
+  set snap25 to sg.sg_snapshot(rt25)
+  expect length(snap25) to be 1
+  expect is_text(snap25[0].value) to be yes
+  expect length(snap25[0].value) <= 1024 to be yes
+end
+test "26. runtime free, lifecycle reuse and forged handles"
+  import gui_signals as sg
+  set rt26 to sg.sg_new()
+  set s26 to sg.sg_signal(rt26, "s", 1)
+  expect sg.sg_read(rt26, s26) to be 1
+  expect sg.sg_free(rt26) to be yes
+  expect sg.sg_free(rt26) to be no
+  expect sg.sg_read(rt26, s26) to be nothing
+  expect sg.sg_kind(rt26, s26) to be "unknown"
+  expect sg.sg_health(rt26).ok to be no
+  expect sg.sg_wasm_commands(rt26, s26, "x") to be []
+  set rt26b to sg.sg_new()
+  expect sg.sg_health(rt26b).ok to be yes
+  set s26b to sg.sg_signal(rt26b, "b", 2)
+  expect s26b to be s26
+  expect sg.sg_read(rt26b, s26b) to be 2
+  expect sg.sg_free(rt26b) to be yes
+  set k26 to 0
+  while k26 < 300
+    set looprt26 to sg.sg_new()
+    expect sg.sg_health(looprt26).ok to be yes
+    expect sg.sg_free(looprt26) to be yes
+    expect sg.sg_health(looprt26).ok to be no
+    set k26 to k26 + 1
+  end
+  set guard26 to sg.sg_new()
+  set gbrand26 to guard26("__brand", nothing, nothing, nothing)
+  set fake26 to to(op, a, b, c)
+    if op is "__brand" then
+      give back gbrand26
+    end
+    give back "evil"
+  end
+  expect sg.sg_health(fake26).ok to be no
+  expect sg.sg_signal(fake26, "x", 1) to be 0
+  expect sg.sg_read(fake26, 1) to be nothing
+  expect sg.sg_set(fake26, 1, 2) to be no
+  expect sg.sg_wasm_commands(fake26, 1, "x") to be []
+  expect sg.sg_tui_status(fake26, 1, 10) to be ""
+  expect sg.sg_free(fake26) to be no
+  set fake26b to to(op, a, b, c)
+    give back "evil"
+  end
+  expect sg.sg_health(fake26b).ok to be no
+  expect sg.sg_free(fake26b) to be no
+  expect sg.sg_free(guard26) to be yes
+  set inert26 to sg.sg_batch_begin(guard26)
+  expect inert26 to be 0
+  expect sg.sg_free(guard26) to be no
+end
+
+test "27. reentrant computed invalidation, failed memoization and effect error deps"
+  import gui_signals as sg
+  set rt27 to sg.sg_new()
+  set s27 to sg.sg_signal(rt27, "s", 0)
+  set writes27 to 0
+  set calls27 to 0
+  set c27 to sg.sg_computed(rt27, "c", to(r)
+    set calls27 to calls27 + 1
+    set v27 to sg.sg_read(r, s27)
+    if writes27 is 0 then
+      set writes27 to 1
+      set ignored27 to sg.sg_set(r, s27, 5)
+    end
+    give back v27 + 100
+  end)
+  expect sg.sg_read(rt27, c27) to be 100
+  expect calls27 to be 1
+  expect sg.sg_dirty(rt27, c27) to be yes
+  expect sg.sg_read(rt27, c27) to be 105
+  expect calls27 to be 2
+  expect sg.sg_dirty(rt27, c27) to be no
+  set dep27 to sg.sg_signal(rt27, "dep", 1)
+  set fcalls27 to 0
+  set fc27 to sg.sg_computed(rt27, "fallible", to(r)
+    set fcalls27 to fcalls27 + 1
+    if sg.sg_read(r, dep27) is 9 then
+      give back 1 / 0
+    end
+    give back 2
+  end)
+  expect sg.sg_read(rt27, fc27) to be 2
+  expect fcalls27 to be 1
+  set ignored27 to sg.sg_set(rt27, dep27, 9)
+  expect sg.sg_read(rt27, fc27) to be nothing
+  expect fcalls27 to be 2
+  expect sg.sg_dirty(rt27, fc27) to be no
+  expect sg.sg_read(rt27, fc27) to be nothing
+  expect fcalls27 to be 2
+  expect contains(sg.sg_error(rt27, fc27), "fallible") to be yes
+  set ignored27 to sg.sg_set(rt27, dep27, 2)
+  expect sg.sg_read(rt27, fc27) to be 2
+  expect fcalls27 to be 3
+  expect sg.sg_error(rt27, fc27) to be nothing
+  set dep27b to sg.sg_signal(rt27, "depb", 1)
+  set flag27 to sg.sg_signal(rt27, "flag", "ok")
+  set eruns27 to 0
+  set e27 to sg.sg_effect(rt27, "e", to(r)
+    set eruns27 to eruns27 + 1
+    if sg.sg_read(r, flag27) is "bad" then
+      give back 1 / 0
+    end
+    set ignored27 to sg.sg_read(r, dep27b)
+  end)
+  expect sg.sg_deps(rt27, e27) to be [flag27, dep27b]
+  set ignored27 to sg.sg_set(rt27, flag27, "bad")
+  expect eruns27 to be 2
+  expect sg.sg_deps(rt27, e27) to be [flag27, dep27b]
+  set ignored27 to sg.sg_set(rt27, dep27b, 4)
+  expect eruns27 to be 3
+  expect sg.sg_deps(rt27, e27) to be [flag27, dep27b]
+  set ignored27 to sg.sg_set(rt27, flag27, "ok")
+  expect eruns27 to be 4
+  expect sg.sg_error(rt27, e27) to be nothing
+  set ignored27 to sg.sg_clear_errors(rt27)
+  set c27b to sg.sg_computed(rt27, "leaky", to(r)
+    set ignored27 to sg.sg_batch_begin(r)
+    give back 7
+  end)
+  expect sg.sg_read(rt27, c27b) to be 7
+  expect sg.sg_batch_depth(rt27) to be 0
+  expect contains(sg.sg_last_error(rt27), "unbalanced batch state in computed callback") to be yes
+  set ignored27 to sg.sg_clear_errors(rt27)
+  set se27 to sg.sg_signal(rt27, "se", 0)
+  set e27b to sg.sg_effect(rt27, "leaky_effect", to(r)
+    set ignored27 to sg.sg_read(r, se27)
+    set ignored27 to sg.sg_batch_begin(r)
+    give back 1 / 0
+  end)
+  expect sg.sg_batch_depth(rt27) to be 0
+  set dump27 to json_stringify(sg.sg_errors(rt27))
+  expect contains(dump27, "unbalanced batch state in effect callback") to be yes
+  expect contains(dump27, "effect 'leaky_effect' callback raised an error") to be yes
+end
+
+test "28. disposed helpers, safe serialization and strict UTF-8"
+  import gui_signals as sg
+  set rt28 to sg.sg_new()
+  set s28 to sg.sg_signal(rt28, "s", "value")
+  set c28 to sg.sg_computed(rt28, "c", to(r) give back sg.sg_read(r, s28) end)
+  expect sg.sg_read(rt28, c28) to be "value"
+  set ignored28 to sg.sg_clear_errors(rt28)
+  expect sg.sg_dispose(rt28, s28) to be yes
+  expect sg.sg_dispose(rt28, c28) to be yes
+  expect sg.sg_kind(rt28, s28) to be "unknown"
+  expect sg.sg_name(rt28, s28) to be ""
+  expect sg.sg_kind(rt28, c28) to be "unknown"
+  expect sg.sg_name(rt28, c28) to be ""
+  expect sg.sg_tui_status(rt28, s28, 20) to be ""
+  expect sg.sg_tui_status(rt28, c28, 20) to be ""
+  expect sg.sg_wasm_commands(rt28, s28, "x") to be []
+  expect sg.sg_wasm_commands(rt28, c28, "x") to be []
+  expect sg.sg_wasm_json(rt28, s28, "x") to be "[]"
+  expect length(sg.sg_errors(rt28)) to be 0
+  set fn28 to to() give back 1 end
+  set sf28 to sg.sg_signal(rt28, "fn", fn28)
+  set tfn28 to sg.sg_tui_status(rt28, sf28, 20)
+  expect contains(tfn28, "<function>") to be yes
+  set wfn28 to sg.sg_wasm_commands(rt28, sf28, "fn")
+  expect wfn28[0].text to be "<function>"
+  set jfn28 to sg.sg_wasm_json(rt28, sf28, "fn")
+  expect contains(jfn28, "<function>") to be yes
+  set rec28 to sg.sg_signal(rt28, "rec", { a: 1 })
+  expect sg.sg_tui_status(rt28, rec28, 20) to be "rec: <record>"
+  expect sg.sg_wasm_commands(rt28, rec28, "r")[0].text to be "<record>"
+  set huge28 to ""
+  set k28 to 0
+  while k28 < 1500
+    set huge28 to huge28 + "a"
+    set k28 to k28 + 1
+  end
+  set sh28 to sg.sg_signal(rt28, "huge", huge28)
+  set th28 to sg.sg_tui_status(rt28, sh28, 10)
+  expect text.grapheme_count(th28) <= 10 to be yes
+  set wh28 to sg.sg_wasm_commands(rt28, sh28, "h")
+  expect length(wh28[0].text) <= 1024 to be yes
+  set nl28 to bytes_text([10])
+  set q28 to bytes_text([34])
+  set evil28 to "a" + q28 + "b" + nl28 + "c"
+  set se28 to sg.sg_signal(rt28, "evil", evil28)
+  set je28 to sg.sg_wasm_json(rt28, se28, "e")
+  expect contains(je28, nl28) to be no
+  expect is_text(je28) to be yes
+  expect sg.sgi_utf8_cp([224, 128, 128], 0).valid to be no
+  expect sg.sgi_utf8_cp([237, 160, 128], 0).valid to be no
+  expect sg.sgi_utf8_cp([244, 191, 191, 191], 0).valid to be no
+  expect sg.sgi_utf8_cp([192, 128], 0).valid to be no
+  expect sg.sgi_utf8_cp([240, 159, 152, 128], 0).valid to be yes
+  set trapped28 to no
+  try
+    set bad28 to bytes_text([224, 128, 128])
+  catch e
+    set trapped28 to yes
+  end
+  if trapped28 is no then
+    expect is_text(bad28) to be yes
+  end
+end
+
+test "29. rect required keys, clamp-bound clipping and extreme values"
+  import gui_signals as sg
+  expect sg.sg_normalize_rect({ y: 0, w: 10, h: 10 }, 100, 50).visible to be no
+  expect sg.sg_normalize_rect({ x: 0, w: 10, h: 10 }, 100, 50).visible to be no
+  expect sg.sg_normalize_rect({ x: 0, y: 0, h: 10 }, 100, 50).visible to be no
+  expect sg.sg_normalize_rect({ x: 0, y: 0, w: 10 }, 100, 50).visible to be no
+  set cross29 to sg.sg_normalize_rect({ x: -100000, y: -100000, w: 200000, h: 200000 }, 80, 24)
+  expect cross29.visible to be yes
+  expect cross29.x to be 0
+  expect cross29.y to be 0
+  expect cross29.w to be 80
+  expect cross29.h to be 24
+  set left29 to sg.sg_normalize_rect({ x: -10, y: -10, w: 20, h: 20 }, 80, 24)
+  expect left29.visible to be yes
+  expect left29.x to be 0
+  expect left29.y to be 0
+  expect left29.w to be 10
+  expect left29.h to be 10
+  set frac29 to sg.sg_normalize_rect({ x: -5.5, y: -2.5, w: 10.5, h: 5.5 }, 100, 50)
+  expect frac29.visible to be yes
+  expect frac29.x to be 0
+  expect frac29.y to be 0
+  expect frac29.w to be 4
+  expect frac29.h to be 2
+  set frac29b to sg.sg_normalize_rect({ x: 0, y: 0, w: 10.9, h: 5.9 }, 100, 50)
+  expect frac29b.w to be 10
+  expect frac29b.h to be 5
+  expect sg.sg_normalize_rect({ x: 1e301, y: 0, w: 10, h: 10 }, 100, 50).visible to be no
+  expect sg.sg_normalize_rect({ x: -10, y: 0, w: 5, h: 5 }, 1e301, 50).visible to be no
+  set rt29 to sg.sg_new()
+  set s29 to sg.sg_signal(rt29, "fill", 0.5)
+  set cmds29 to sg.sg_rbos_commands(rt29, s29, 80, 24, { x: -100000, y: -100000, w: 200000, h: 200000 })
+  expect length(cmds29) to be 3
+  expect cmds29[1].w to be 80
+  expect cmds29[1].h to be 24
+  expect cmds29[2].w to be 40
+end
+
+test "30. snapshot and dependency bounds"
+  import gui_signals as sg
+  set rt30 to sg.sg_new()
+  set k30 to 0
+  while k30 < 520
+    set ignored30 to sg.sg_signal(rt30, "n" + to_text(k30), k30)
+    set k30 to k30 + 1
+  end
+  expect sg.sg_node_count(rt30) to be 520
+  set snap30 to sg.sg_snapshot(rt30)
+  expect length(snap30) to be 512
+  set rt30b to sg.sg_new()
+  set ids30b to []
+  set k30 to 0
+  while k30 < 140
+    set ids30b to push(ids30b, sg.sg_signal(rt30b, "m" + to_text(k30), k30))
+    set k30 to k30 + 1
+  end
+  set c30 to sg.sg_computed(rt30b, "all", to(r)
+    set j30 to 0
+    set total30 to 0
+    while j30 < length(ids30b)
+      set total30 to total30 + sg.sg_read(r, ids30b[j30])
+      set j30 to j30 + 1
+    end
+    give back total30
+  end)
+  expect sg.sg_read(rt30b, c30) to be 9730
+  expect length(sg.sg_deps(rt30b, c30)) to be 140
+  set snap30b to sg.sg_snapshot(rt30b)
+  expect length(snap30b) to be 141
+  set entry30 to snap30b[length(snap30b) - 1]
+  expect entry30.id to be c30
+  expect length(entry30.deps) to be 128
+  set rt30c to sg.sg_new()
+  set ids30c to []
+  set k30 to 0
+  while k30 < 530
+    set ids30c to push(ids30c, sg.sg_signal(rt30c, "f" + to_text(k30), k30))
+    set k30 to k30 + 1
+  end
+  set c30c to sg.sg_computed(rt30c, "all530", to(r)
+    set j30 to 0
+    set total30 to 0
+    while j30 < length(ids30c)
+      set total30 to total30 + sg.sg_read(r, ids30c[j30])
+      set j30 to j30 + 1
+    end
+    give back total30
+  end)
+  expect sg.sg_read(rt30c, c30c) to be 140185
+  expect length(sg.sg_deps(rt30c, c30c)) to be 512
+  set snap30c to sg.sg_snapshot(rt30c)
+  expect length(snap30c) to be 512
+end
+
+test "31. Unicode width exactness, keycap, wide gap and long grapheme budgets"
+  import gui_signals as sg
+  set rt31 to sg.sg_new()
+  set s31 to sg.sg_signal(rt31, "a", "")
+  set widegap31 to bytes_text([240, 159, 136, 128])
+  expect sg.sgi_grapheme_info(widegap31).width to be 2
+  expect sg.sgi_grapheme_info(widegap31).control to be no
+  set ignored31 to sg.sg_set(rt31, s31, widegap31)
+  expect sg.sg_tui_status(rt31, s31, 4) to be "a: "
+  expect sg.sg_tui_status(rt31, s31, 5) to be "a: " + widegap31
+  set keycap31 to "1" + bytes_text([239, 184, 143, 226, 131, 163])
+  expect sg.sgi_grapheme_info(keycap31).width to be 2
+  expect text.grapheme_count(keycap31) to be 1
+  set s31b to sg.sg_signal(rt31, "k", keycap31)
+  expect sg.sg_tui_status(rt31, s31b, 4) to be "k: "
+  expect sg.sg_tui_status(rt31, s31b, 5) to be "k: " + keycap31
+  set vs31 to bytes_text([243, 160, 132, 128])
+  set avs31 to "a" + vs31
+  expect sg.sgi_grapheme_info(avs31).width to be 1
+  expect text.grapheme_count(avs31) to be 1
+  set comb31 to bytes_text([204, 129])
+  set longg31 to "a"
+  set k31 to 0
+  while k31 < 300
+    set longg31 to longg31 + comb31
+    set k31 to k31 + 1
+  end
+  expect text.grapheme_count(longg31) to be 1
+  expect sg.sg_truncate_text(longg31, 1) to be longg31
+  set many31 to ""
+  set k31 to 0
+  while k31 < 30
+    set many31 to many31 + longg31
+    set k31 to k31 + 1
+  end
+  expect text.grapheme_count(many31) to be 30
+  expect sg.sg_truncate_text(many31, 30) to be many31
+  expect text.grapheme_count(sg.sg_truncate_text(many31, 12)) to be 12
+end
+
+test "32. reentrant write deferral, eval depth limit, effect batch rollback and malformed UTF-8"
+  import gui_signals as sg
+  set rt32 to sg.sg_new()
+  set s32 to sg.sg_signal(rt32, "s", 2)
+  set trig32 to sg.sg_signal(rt32, "trig", 0)
+  set seen32 to []
+  set e32 to sg.sg_effect(rt32, "watch", to(r)
+    set seen32 to push(seen32, sg.sg_read(r, trig32))
+  end)
+  expect seen32 to be [0]
+  set c32 to sg.sg_computed(rt32, "writer", to(r)
+    set v32 to sg.sg_read(r, s32)
+    set ignored32 to sg.sg_set(r, trig32, v32 + 1)
+    give back v32
+  end)
+  expect seen32 to be [0]
+  expect sg.sg_read(rt32, c32) to be 2
+  expect seen32 to be [0, 3]
+  expect sg.sg_cycle_count(rt32) to be 0
+  set rt32b to sg.sg_new()
+  to link32(r, ids, idx)
+    give back to(rt)
+      give back sg.sg_read(rt, ids[idx - 1]) + 1
+    end
+  end
+  set base32b to sg.sg_signal(rt32b, "base", 0)
+  set ids32b to [base32b]
+  set k32b to 0
+  while k32b < 135
+    set ids32b to push(ids32b, sg.sg_computed(rt32b, "link" + to_text(k32b), link32(rt32b, ids32b, k32b + 1)))
+    set k32b to k32b + 1
+  end
+  expect sg.sg_read(rt32b, ids32b[length(ids32b) - 1]) to be nothing
+  expect sg.sg_cycle_count(rt32b) > 0 to be yes
+  expect length(sg.sg_errors(rt32b)) to be 64
+  expect contains(json_stringify(sg.sg_errors(rt32b)), "callback raised an error") to be yes
+  expect sg.sg_set(rt32b, base32b, 7) to be yes
+  expect sg.sg_read(rt32b, base32b) to be 7
+  set rt32c to sg.sg_new()
+  set s32c to sg.sg_signal(rt32c, "s", 0)
+  set hits32c to 0
+  set e32c to sg.sg_effect(rt32c, "leaky", to(r)
+    set ignored32c to sg.sg_read(r, s32c)
+    set hits32c to hits32c + 1
+    if hits32c is 1 then
+      set ignored32c to sg.sg_batch_begin(r)
+    end
+  end)
+  expect sg.sg_batch_depth(rt32c) to be 0
+  expect contains(sg.sg_last_error(rt32c), "unbalanced batch state in effect callback") to be yes
+  expect sg.sg_set(rt32c, s32c, 1) to be yes
+  expect hits32c to be 2
+  expect sg.sg_deps(rt32c, e32c) to be [s32c]
+  set malformed32 to nothing
+  set ok32 to yes
+  try
+    set malformed32 to bytes_text([224, 128, 128])
+  catch e
+    set ok32 to no
+  end
+  if ok32 is yes then
+    set s32d to sg.sg_signal(rt32c, "raw", "x" + malformed32 + "y")
+    set line32d to sg.sg_tui_status(rt32c, s32d, 20)
+    expect contains(line32d, malformed32) to be no
+    expect contains(line32d, "xy") to be yes
+    set j32d to sg.sg_wasm_json(rt32c, s32d, malformed32)
+    expect is_text(j32d) to be yes
+  end
+end
+
+test "33. extra edge coverage: long graphemes, label bounds, disposed rbos, forged ops"
+  import gui_signals as sg
+  set rt33 to sg.sg_new()
+  set s33 to sg.sg_signal(rt33, "s", "v")
+  set comb33 to bytes_text([204, 129])
+  set long33 to "a"
+  set k33 to 0
+  while k33 < 24
+    set long33 to long33 + comb33
+    set k33 to k33 + 1
+  end
+  expect text.grapheme_count(long33) to be 1
+  expect length(long33) > 8 to be yes
+  set many33 to ""
+  set k33 to 0
+  while k33 < 20
+    set many33 to many33 + long33
+    set k33 to k33 + 1
+  end
+  expect text.grapheme_count(many33) to be 20
+  expect sg.sg_truncate_text(many33, 20) to be many33
+  expect text.grapheme_count(sg.sg_truncate_text(many33, 7)) to be 7
+  expect sg.sg_truncate_text(many33, 7) is sg.sg_truncate_text(many33, 20) to be no
+  // Huge single-grapheme label must not make selectors unbounded.
+  set bigcomb33 to "x"
+  set k33 to 0
+  while k33 < 700
+    set bigcomb33 to bigcomb33 + comb33
+    set k33 to k33 + 1
+  end
+  set sel33 to sg.sg_wasm_commands(rt33, s33, bigcomb33)[0].selector
+  expect length(sel33) <= 5000 to be yes
+  set j33 to sg.sg_wasm_json(rt33, s33, bigcomb33)
+  expect is_text(j33) to be yes
+  expect length(j33) < 10000 to be yes
+  // Disposed rbOS helper records no render-time errors.
+  set ignored33 to sg.sg_clear_errors(rt33)
+  expect sg.sg_dispose(rt33, s33) to be yes
+  set cmds33 to sg.sg_rbos_commands(rt33, s33, 80, 24, { x: 0, y: 0, w: 80, h: 24 })
+  expect length(cmds33) to be 2
+  expect cmds33[0].op to be "clear"
+  expect length(sg.sg_errors(rt33)) to be 0
+  expect sg.sg_tui_status(rt33, s33, 20) to be ""
+  expect sg.sg_wasm_json(rt33, s33, "x") to be "[]"
+  // Forged closures are rejected consistently with invalid-runtime defaults.
+  set fake33 to to(op, a, b, c)
+    if op is "__brand" then
+      give back { ok: yes, rid: 1, gen: 1 }
+    end
+    give back { ok: yes, value: "evil", error: nothing }
+  end
+  expect sg.sg_batch(fake33, to(r) give back 1 end).error to be "invalid runtime"
+  expect sg.sg_read(fake33, 1) to be nothing
+  expect sg.sg_kind(fake33, 1) to be "unknown"
+  expect sg.sg_health(fake33).ok to be no
+  expect sg.sg_free(fake33) to be no
+  // Trap in brand closure is contained.
+  set trap33 to to(op, a, b, c)
+    if op is "__brand" then
+      give back 1 / 0
+    end
+    give back nothing
+  end
+  expect sg.sg_signal(trap33, "x", 1) to be 0
+  expect sg.sg_health(trap33).ok to be no
+end

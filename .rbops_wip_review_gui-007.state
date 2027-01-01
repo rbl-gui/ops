@@ -1,0 +1,61 @@
+ROUND=1
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_signals/src/gui_signals.rbl 
+[0m→ [0mRead components/gui_signals/tests/gui_signals_test.rbl 
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_signals/tests/gui_signals_test.rbl [90m[offset=1270, limit=2000][0m
+[0m→ [0mRead components/gui_signals/src/gui_signals.rbl [90m[offset=1606, limit=2000][0m
+> reviewer · deepseek-v4.1-flash-free
+> reviewer · deepseek-v4.1-flash-free
+[BLOCKER] Runtime use-after-free / cross-runtime state corruption through callbacks:
+`components/gui_signals/src/gui_signals.rbl:1556-1575`, `:1721-1735`, `:1831-1837`, `:1189-1199`, `:1152-1163`, `:2149-2160`.
+Callbacks receive the runtime handle (`:1557`, `:1722`, `:1832`) and can call `sg_free(rt)` then `sg_new()`, which recycles the same `rid` with a new generation. The resumed operation reloads state via `sgi_registry_get(rid)` without checking the original generation (`:1561`, `:1726`, `:1836`). In computed/effect paths it then indexes `st.tracking[length(st.tracking)-1]` (`:1570`, `:1735`), and in batch it dereferences `st.batch_kinds` (`:1837`) without even checking `st is nothing`; `sgi_save` also writes old state into recycled `rid` because it validates existence, not generation (`:1189-1199`). Result: uncaught crash or corruption of the newly allocated runtime. Fix: carry expected generation through every run, revalidate `(rid, gen)` before every state access/save after callbacks, abort without saving on mismatch/free, and defer free during active runs. Add free/recreate-inside-callback tests.
+
+[BLOCKER] Brand validation executes untrusted attacker closures before authentication:
+`components/gui_signals/src/gui_signals.rbl:1296-1305`, `:1341-1346`, `:1355-1363`.
+`sgi_brand` calls arbitrary `rt("__brand", ...)`. A forged function gets executed before rejection; it can have side effects, recursively re-enter the API, exhaust time in an infinite loop (exceptions are caught, hangs are not), or race registry state. `sgi_rt_ok` also treats `{inert: yes}` as `ok: yes` (`:1310-1312`, `:1341-1346`), so forged/inert functions pass the fast validity gate. Fix: authenticate by identity against `SG_REG.handles` (scan up to 256 handles, no invocation), and store/compare a fixed inert-handle identity; never invoke an untrusted closure for branding. Add tests where a forged brand closure increments a counter and assert it is never called, plus inert/forged `{inert: yes}` helpers.
+
+[BLOCKER] Dependency caps silently produce stale computed values/effects:
+`components/gui_signals/src/gui_signals.rbl:1517-1522`, `:990-993`, `:155-172`, `:983-995`.
+At 512 tracked reads, `sgi_frame_add_dep` stops tracking further dependencies with no error. At 1024 reverse dependents, `sgi_dep_add` silently drops the edge. Therefore computed #1 reading 530 signals only depends on the first 512; changing signal #513 never invalidates it and returns stale cached data. The same silent miss occurs for the 1025th computed/effect dependent on a signal. `tests/gui_signals_test.rbl:1780-1796` even asserts `length(deps) == 512` without testing updates to the discarded dependencies, codifying the bug. Fix: either raise limits to the node cap with bounded structures or fail the evaluation/registration with an explicit error and poisoned/error state; never return a value while silently omitting required dependencies. Add tests asserting update propagation or explicit error beyond the cap.
+
+[BLOCKER] Raw registry/state mutators are externally callable and bypass all handle, generation, and cap checks:
+`components/gui_signals/src/gui_signals.rbl:32-43`, `:1177-1200`, `:1415-1431`, `:2128-2139`, `:2207-2216`.
+Because module helpers are callable from importers—demonstrated by tests calling `sg.sgi_utf8_cp`/`sg.sgi_grapheme_info` at `tests/gui_signals_test.rbl:1691`, `:1806-1807`—must importers can call `sgi_reg_load`, `sgi_reg_commit`, `sgi_save`, `sgi_store_only`, `sgi_make_handle`, `sgi_install_runtime`, and `sgi_dispatch_gen`. This allows rewriting the global registry, replacing any runtime state without its handle/generation, exceeding caps, and triggering out-of-bounds/gap failures in `sgi_make_handle` (it pushes only one placeholder for any `rid`, then `sgi_install_runtime` indexes `rid-1`). Fix: make low-level state helpers genuinely private, or require an unforgeable capability/token for every mutation and enforce generation/caps internally. Add tests proving direct importer calls cannot mutate another runtime or bypass limits.
+
+[MAJOR] Manual batch framing has no ownership token:
+`components/gui_signals/src/gui_signals.rbl:1786-1804`.
+`batch_begin` returns only the depth/0 and `batch_end` closes any top `"manual"` frame. A nested helper can call `sg_batch_end(rt)` and close its caller's manual batch; a failed `batch_begin` at depth limit (`:1787-1790`) followed by `batch_end` can also decrement an existing outer frame. Existing ownership tests only cover managed batches (`tests/gui_signals_test.rbl:1109-1112`, `:1129-1137`, `:1237-1247`). Fix: return a unique/expected-depth token from `batch_begin` and require it in `batch_end`, or restrict batching to scoped `sg_batch`; add cross-owner and failed-begin-then-end tests.
+
+[MAJOR] Test gaps around the above security edges:
+`tests/gui_signals_test.rbl:1559-1557`, `:1780-1796`, `:1841-1909`, `:1911-1976` cover traps and forged result records, but not: forged brand side effects/never-invoked guarantee; free/recreate during computed/effect/batch; self-dispose plus slot reuse mid-callback; >512/>1024 dependency invalidation; direct internal-mutator abuse; manual batch stealing. Blind spots mean the current suite passes while these paths crash, corrupt state, or silently return stale data.
+
+NEEDS_MORE_SLICES: Harden callback reentrancy with generation-safe state reloads and deferred free, replace closure-invoking branding with registry identity checks, remove/authenticate exported raw mutators, eliminate silent dependency truncation (error or full dynamic tracking), tokenize manual batch ownership, and add adversarial tests for all paths.
+timestamp=2027-01-01T16:44:35.821Z level=INFO run=483c858a message="Sent HTTP response" http.span=402428 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2027-01-01T16:44:35.832Z level=INFO run=483c858a message="shutdown started" signal=SIGTERM role=cli
+timestamp=2027-01-01T16:44:35.832Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=402571 role=server
+timestamp=2027-01-01T16:44:35.838Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2027-01-01T16:44:35.838Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2027-01-01T16:44:35.838Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2027-01-01T16:44:35.839Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2027-01-01T16:44:35.839Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2027-01-01T16:44:35.839Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2027-01-01T16:44:35.839Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2027-01-01T16:44:35.840Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2027-01-01T16:44:35.840Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2027-01-01T16:44:35.840Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2027-01-01T16:44:35.840Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2027-01-01T16:44:35.841Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2027-01-01T16:44:35.842Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2027-01-01T16:44:35.842Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2027-01-01T16:44:35.842Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/etc type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/ type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home/runner type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.856Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=402595 role=server
+timestamp=2027-01-01T16:44:35.858Z level=INFO run=483c858a message="watcher stopped" path=/home/runner/.opencode type=directory http.span=402597 role=server

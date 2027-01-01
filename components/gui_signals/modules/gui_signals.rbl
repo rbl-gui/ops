@@ -1,0 +1,2948 @@
+import text
+
+module gui_signals
+
+  // gui_signals - Reactive signals, computed derivations, effects, batching and cycle guard.
+  // Pure Redblue, target-agnostic (TUI, rbos framebuffer, WASM command streams).
+  //
+  // Redblue function bindings are local only for parameters, so every mutable
+  // local in this module is either a function parameter or a field of a local
+  // context record parameter. Runtime instances live in the SG_RUNTIMES registry
+  // and are addressed by a closure-captured integer handle.
+
+  private to sgi_make_registry()
+      let sgi_registry_cell_state_v1 = { runtimes: [], handles: [], gens: [], free: [], active: 0 }
+      give back {
+          read: to()
+              give back sgi_registry_cell_state_v1
+          end,
+          write: to(nr, nh, ng, nf, na)
+              set sgi_registry_cell_state_v1.runtimes to nr
+              set sgi_registry_cell_state_v1.handles to nh
+              set sgi_registry_cell_state_v1.gens to ng
+              set sgi_registry_cell_state_v1.free to nf
+              set sgi_registry_cell_state_v1.active to na
+              give back nothing
+          end
+      }
+  end
+
+  let SG_REG = sgi_make_registry()
+  let SG_CAP = to() give back nothing end
+
+  private to sgi_reg_load_raw()
+      let cell = SG_REG
+      let rd = cell.read
+      give back rd()
+  end
+
+  private to sgi_reg_commit_raw(s)
+      let cell = SG_REG
+      let wr = cell.write
+      wr(s.runtimes, s.handles, s.gens, s.free, s.active)
+      give back nothing
+  end
+
+  let SG_MAX_NODES = 4096
+  let SG_NODE_BUCKET = 64
+  let SG_MAX_RUNTIMES = 256
+  let SG_MAX_ERRORS = 64
+  let SG_MAX_BATCH_DEPTH = 64
+  let SG_MAX_NAME_GRAPHEMES = 128
+  let SG_MAX_ERROR_GRAPHEMES = 512
+  let SG_MAX_TRUNCATE_GRAPHEMES = 4096
+  let SG_MAX_TUI_CELLS = 4096
+  let SG_MAX_SCAN_CHARS = 524288
+  let SG_MAX_TEXT_CHARS = 8192
+  let SG_MAX_DEPS = 512
+  let SG_MAX_DEPENDENTS = 1024
+  let SG_MAX_SNAPSHOT_NODES = 512
+  let SG_MAX_SNAPSHOT_DEPS = 128
+  let SG_MAX_VALUE_CHARS = 1024
+  let SG_HEX = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+
+  // ---------- Small immutable list and node helpers ----------
+
+  private to sgi_replace(xs, idx, val)
+      give back sgi_replace_go(xs, idx, val, 0, [])
+  end
+
+  private to sgi_replace_go(xs, idx, val, i, out)
+      while i < length(xs)
+          if i is idx then
+              set out to push(out, val)
+          else
+              set out to push(out, xs[i])
+          end
+          set i to i + 1
+      end
+      give back out
+  end
+
+  let SG_SET_BUCKETS = 32
+
+  private to sgi_set_empty()
+      give back { buckets: [], size: 0 }
+  end
+
+  private to sgi_set_index(id)
+      if not is_number(id) then
+          give back 0
+      end
+      if not sgi_finite(id) then
+          give back 0
+      end
+      let si = floor(id - floor(id / SG_SET_BUCKETS) * SG_SET_BUCKETS)
+      if si < 0 then
+          set si to si + SG_SET_BUCKETS
+      end
+      give back si
+  end
+
+  private to sgi_set_has(hs, id)
+      if length(hs.buckets) is 0 then
+          give back no
+      end
+      let sh_i = sgi_set_index(id)
+      give back contains(hs.buckets[sh_i], id)
+  end
+
+  private to sgi_set_add(hs, id)
+      if sgi_set_has(hs, id) then
+          give back hs
+      end
+      let sa_buckets = hs.buckets
+      if length(sa_buckets) is 0 then
+          let sa_k = 0
+          while sa_k < SG_SET_BUCKETS
+              set sa_buckets to push(sa_buckets, [])
+              set sa_k to sa_k + 1
+          end
+      end
+      let sa_i = sgi_set_index(id)
+      set sa_buckets to sgi_replace(sa_buckets, sa_i, push(sa_buckets[sa_i], id))
+      give back { buckets: sa_buckets, size: hs.size + 1 }
+  end
+
+  private to sgi_set_from(xs)
+      let sf_set = sgi_set_empty()
+      let sf_i = 0
+      while sf_i < length(xs)
+          set sf_set to sgi_set_add(sf_set, xs[sf_i])
+          set sf_i to sf_i + 1
+      end
+      give back sf_set
+  end
+
+  private to sgi_unique(xs)
+      let u_set = sgi_set_empty()
+      let u_out = []
+      let u_i = 0
+      while u_i < length(xs)
+          let u_v = xs[u_i]
+          if not sgi_set_has(u_set, u_v) then
+              set u_set to sgi_set_add(u_set, u_v)
+              set u_out to push(u_out, u_v)
+          end
+          set u_i to u_i + 1
+      end
+      give back u_out
+  end
+
+  private to sgi_merge_ids(a, b)
+      let mg_set = sgi_set_empty()
+      let mg_out = []
+      let mg_i = 0
+      while mg_i < length(a)
+          let mg_v = a[mg_i]
+          if not sgi_set_has(mg_set, mg_v) then
+              set mg_set to sgi_set_add(mg_set, mg_v)
+              set mg_out to push(mg_out, mg_v)
+          end
+          set mg_i to mg_i + 1
+      end
+      set mg_i to 0
+      while mg_i < length(b)
+          let mg_v = b[mg_i]
+          if not sgi_set_has(mg_set, mg_v) then
+              set mg_set to sgi_set_add(mg_set, mg_v)
+              set mg_out to push(mg_out, mg_v)
+          end
+          set mg_i to mg_i + 1
+      end
+      give back mg_out
+  end
+
+  private to sgi_remove_id(xs, target)
+      give back sgi_remove_id_go(xs, target, 0, [])
+  end
+
+  private to sgi_remove_id_go(xs, target, i, out)
+      while i < length(xs)
+          if xs[i] is not target then
+              set out to push(out, xs[i])
+          end
+          set i to i + 1
+      end
+      give back out
+  end
+
+  private to sgi_append_error(errors, msg)
+      let bounded = sgi_clean_prefix(to_text(msg), SG_MAX_ERROR_GRAPHEMES)
+      give back sgi_append_error_go(push(errors, bounded))
+  end
+
+  private to sgi_append_error_go(out)
+      while length(out) > SG_MAX_ERRORS
+          set out to skip(out, 1)
+      end
+      give back out
+  end
+
+  private to sgi_is_function(v)
+      give back type_of(v) is "function"
+  end
+
+  private to sgi_finite(v)
+      if not is_number(v) then
+          give back no
+      end
+      if v != v then
+          give back no
+      end
+      if v > 1e300 or v < -1e300 then
+          give back no
+      end
+      give back yes
+  end
+
+  to sg_is_finite_number(v)
+      give back sgi_finite(v)
+  end
+
+  private to sgi_min(a, b)
+      if a < b then
+          give back a
+      end
+      give back b
+  end
+
+  private to sgi_max(a, b)
+      if a > b then
+          give back a
+      end
+      give back b
+  end
+
+  to sgi_utf8_cp(ub_bs, ub_i)
+      let ub_len = length(ub_bs)
+      if ub_i < 0 or ub_i >= ub_len then
+          give back { cp: 65533, n: 0, valid: no }
+      end
+      let ub_b0 = ub_bs[ub_i]
+      if ub_b0 < 128 then
+          give back { cp: ub_b0, n: 1, valid: yes }
+      end
+      if ub_b0 < 194 or ub_b0 > 244 then
+          give back { cp: 65533, n: 1, valid: no }
+      end
+      if ub_b0 < 224 then
+          if ub_i + 1 >= ub_len then
+              give back { cp: 65533, n: 1, valid: no }
+          end
+          let ub_b1 = ub_bs[ub_i + 1]
+          if ub_b1 < 128 or ub_b1 > 191 then
+              give back { cp: 65533, n: 1, valid: no }
+          end
+          give back { cp: (ub_b0 - 192) * 64 + (ub_b1 - 128), n: 2, valid: yes }
+      end
+      if ub_b0 < 240 then
+          if ub_i + 2 >= ub_len then
+              give back { cp: 65533, n: 1, valid: no }
+          end
+          let ub_b1 = ub_bs[ub_i + 1]
+          let ub_b2 = ub_bs[ub_i + 2]
+          if ub_b1 < 128 or ub_b1 > 191 or ub_b2 < 128 or ub_b2 > 191 then
+              give back { cp: 65533, n: 1, valid: no }
+          end
+          if ub_b0 is 224 and ub_b1 < 160 then
+              give back { cp: 65533, n: 1, valid: no }
+          end
+          if ub_b0 is 237 and ub_b1 > 159 then
+              give back { cp: 65533, n: 1, valid: no }
+          end
+          give back { cp: (ub_b0 - 224) * 4096 + (ub_b1 - 128) * 64 + (ub_b2 - 128), n: 3, valid: yes }
+      end
+      if ub_i + 3 >= ub_len then
+          give back { cp: 65533, n: 1, valid: no }
+      end
+      let ub_b1 = ub_bs[ub_i + 1]
+      let ub_b2 = ub_bs[ub_i + 2]
+      let ub_b3 = ub_bs[ub_i + 3]
+      if ub_b1 < 128 or ub_b1 > 191 or ub_b2 < 128 or ub_b2 > 191 or ub_b3 < 128 or ub_b3 > 191 then
+          give back { cp: 65533, n: 1, valid: no }
+      end
+      if ub_b0 is 240 and ub_b1 < 144 then
+          give back { cp: 65533, n: 1, valid: no }
+      end
+      if ub_b0 is 244 and ub_b1 > 143 then
+          give back { cp: 65533, n: 1, valid: no }
+      end
+      let ub_cp = (ub_b0 - 240) * 262144 + (ub_b1 - 128) * 4096 + (ub_b2 - 128) * 64 + (ub_b3 - 128)
+      if ub_cp > 1114111 then
+          give back { cp: 65533, n: 1, valid: no }
+      end
+      give back { cp: ub_cp, n: 4, valid: yes }
+  end
+
+  private to sgi_is_control_cp(cp)
+      if cp < 32 then
+          give back yes
+      end
+      if cp is 127 then
+          give back yes
+      end
+      if cp >= 128 and cp <= 159 then
+          give back yes
+      end
+      if cp is 1564 then
+          give back yes
+      end
+      if cp >= 8206 and cp <= 8207 then
+          give back yes
+      end
+      if cp >= 8232 and cp <= 8233 then
+          give back yes
+      end
+      if cp >= 8234 and cp <= 8238 then
+          give back yes
+      end
+      if cp >= 8288 and cp <= 8291 then
+          give back yes
+      end
+      if cp >= 8294 and cp <= 8297 then
+          give back yes
+      end
+      if cp is 65279 then
+          give back yes
+      end
+      give back no
+  end
+
+  private to sgi_cp_zero(cp)
+      if cp >= 768 and cp <= 879 then
+          give back yes
+      end
+      if cp >= 1152 and cp <= 1161 then
+          give back yes
+      end
+      if cp >= 1425 and cp <= 1469 then
+          give back yes
+      end
+      if cp >= 1552 and cp <= 1562 then
+          give back yes
+      end
+      if cp >= 1611 and cp <= 1641 then
+          give back yes
+      end
+      if cp >= 1750 and cp <= 1764 then
+          give back yes
+      end
+      if cp >= 1840 and cp <= 1866 then
+          give back yes
+      end
+      if cp >= 1958 and cp <= 1968 then
+          give back yes
+      end
+      if cp >= 2304 and cp <= 2307 then
+          give back yes
+      end
+      if cp >= 2364 and cp <= 2381 then
+          give back yes
+      end
+      if cp >= 8399 and cp <= 8447 then
+          give back yes
+      end
+      if cp >= 12330 and cp <= 12335 then
+          give back yes
+      end
+      if cp >= 12441 and cp <= 12442 then
+          give back yes
+      end
+      if cp >= 6832 and cp <= 6911 then
+          give back yes
+      end
+      if cp >= 7616 and cp <= 7679 then
+          give back yes
+      end
+      if cp >= 8203 and cp <= 8207 then
+          give back yes
+      end
+      if cp >= 8234 and cp <= 8238 then
+          give back yes
+      end
+      if cp >= 8288 and cp <= 8303 then
+          give back yes
+      end
+      if cp >= 65024 and cp <= 65039 then
+          give back yes
+      end
+      if cp >= 65056 and cp <= 65071 then
+          give back yes
+      end
+      if cp >= 917760 and cp <= 917999 then
+          give back yes
+      end
+      if cp >= 1155 and cp <= 1161 then
+          give back yes
+      end
+      if cp >= 1425 and cp <= 1469 then
+          give back yes
+      end
+      if cp >= 1536 and cp <= 1541 then
+          give back yes
+      end
+      if cp >= 1552 and cp <= 1562 then
+          give back yes
+      end
+      if cp >= 1611 and cp <= 1641 then
+          give back yes
+      end
+      if cp >= 1750 and cp <= 1764 then
+          give back yes
+      end
+      if cp >= 1840 and cp <= 1866 then
+          give back yes
+      end
+      if cp >= 1958 and cp <= 1968 then
+          give back yes
+      end
+      if cp >= 2304 and cp <= 2307 then
+          give back yes
+      end
+      if cp >= 2364 and cp <= 2381 then
+          give back yes
+      end
+      if cp >= 8203 and cp <= 8207 then
+          give back yes
+      end
+      if cp is 8205 then
+          give back yes
+      end
+      if cp >= 65024 and cp <= 65039 then
+          give back yes
+      end
+      if cp >= 127995 and cp <= 127999 then
+          give back yes
+      end
+      give back no
+  end
+
+  private to sgi_cp_wide(cp)
+      if cp >= 4352 and cp <= 4447 then
+          give back yes
+      end
+      if cp >= 8986 and cp <= 9001 then
+          give back yes
+      end
+      if cp >= 9002 and cp <= 9002 then
+          give back yes
+      end
+      if cp >= 9193 and cp <= 9196 then
+          give back yes
+      end
+      if cp >= 9728 and cp <= 10175 then
+          give back yes
+      end
+      if cp >= 11904 and cp <= 42191 then
+          give back yes
+      end
+      if cp >= 44032 and cp <= 55203 then
+          give back yes
+      end
+      if cp >= 63744 and cp <= 64255 then
+          give back yes
+      end
+      if cp >= 65072 and cp <= 65103 then
+          give back yes
+      end
+      if cp >= 65280 and cp <= 65510 then
+          give back yes
+      end
+      if cp >= 126976 and cp <= 127487 then
+          give back yes
+      end
+      if cp >= 127488 and cp <= 127743 then
+          give back yes
+      end
+      if cp >= 127744 and cp <= 129791 then
+          give back yes
+      end
+      if cp >= 129792 and cp <= 130047 then
+          give back yes
+      end
+      if cp >= 131072 and cp <= 262143 then
+          give back yes
+      end
+      give back no
+  end
+
+  to sgi_grapheme_info(gi_g)
+      if not is_text(gi_g) then
+          give back { control: yes, invalid: no, width: 0 }
+      end
+      let gi_bs = bytes_from_text(gi_g)
+      let gi_i = 0
+      let gi_width = 0
+      let gi_has_vs16 = no
+      let gi_valid = yes
+      while gi_i < length(gi_bs)
+          let gi_ci = sgi_utf8_cp(gi_bs, gi_i)
+          let gi_cp = gi_ci.cp
+          if gi_ci.valid is no then
+              set gi_valid to no
+          end
+          if gi_ci.n <= 0 then
+              give back { control: yes, invalid: yes, width: 0 }
+          end
+          set gi_i to gi_i + gi_ci.n
+          if sgi_is_control_cp(gi_cp) then
+              give back { control: yes, invalid: gi_valid is no, width: 0 }
+          end
+          if gi_cp is 65039 then
+              set gi_has_vs16 to yes
+          end
+          if not sgi_cp_zero(gi_cp) then
+              let gi_cw = 1
+              if sgi_cp_wide(gi_cp) then
+                  set gi_cw to 2
+              end
+              if gi_cw > gi_width then
+                  set gi_width to gi_cw
+              end
+          end
+      end
+      if gi_has_vs16 and gi_width < 2 then
+          set gi_width to 2
+      end
+      give back { control: no, invalid: gi_valid is no, width: gi_width }
+  end
+
+  private to sgi_bounded_graphemes(gb_value, gb_max_g)
+      let gb_total = length(gb_value)
+      let gb_budget = gb_max_g * 8 + 32
+      if gb_budget < 32 then
+          set gb_budget to 32
+      end
+      if gb_budget > SG_MAX_SCAN_CHARS then
+          set gb_budget to SG_MAX_SCAN_CHARS
+      end
+      while yes
+          if gb_total <= gb_budget then
+              give back { graphemes: text.graphemes(gb_value), complete: yes }
+          end
+          let gb_prefix = text.slice(gb_value, 0, gb_budget)
+          let gb_gl = text.graphemes(gb_prefix)
+          if length(gb_gl) > 0 then
+              set gb_gl to take(gb_gl, length(gb_gl) - 1)
+          end
+          if length(gb_gl) > gb_max_g or gb_budget >= SG_MAX_SCAN_CHARS then
+              give back { graphemes: gb_gl, complete: no }
+          end
+          set gb_budget to gb_budget * 2
+          if gb_budget > SG_MAX_SCAN_CHARS then
+              set gb_budget to SG_MAX_SCAN_CHARS
+          end
+      end
+      give back { graphemes: [], complete: no }
+  end
+
+  private to sgi_clean_prefix(cp_value, cp_max_g)
+      if not is_text(cp_value) then
+          give back ""
+      end
+      if cp_max_g <= 0 then
+          give back ""
+      end
+      let cp_info = sgi_bounded_graphemes(cp_value, cp_max_g)
+      let cp_keep = []
+      let cp_i = 0
+      while cp_i < length(cp_info.graphemes) and length(cp_keep) < cp_max_g
+          let cp_gi = sgi_grapheme_info(cp_info.graphemes[cp_i])
+          if cp_gi.control is no and cp_gi.invalid is no then
+              set cp_keep to push(cp_keep, cp_info.graphemes[cp_i])
+          end
+          set cp_i to cp_i + 1
+      end
+      give back join(cp_keep, "")
+  end
+
+  private to sgi_tui_fit(tf_value, tf_max_cells)
+      if not is_text(tf_value) then
+          give back ""
+      end
+      if tf_max_cells <= 0 then
+          give back ""
+      end
+      let tf_budget = tf_max_cells * 8 + 64
+      if tf_budget > SG_MAX_SCAN_CHARS then
+          set tf_budget to SG_MAX_SCAN_CHARS
+      end
+      let tf_total = length(tf_value)
+      let tf_prefix = tf_value
+      if tf_total > tf_budget then
+          set tf_prefix to text.slice(tf_value, 0, tf_budget)
+      end
+      let tf_gl = text.graphemes(tf_prefix)
+      let tf_out = []
+      let tf_cells = 0
+      let tf_i = 0
+      while tf_i < length(tf_gl) and length(tf_out) < tf_max_cells
+          let tf_gi = sgi_grapheme_info(tf_gl[tf_i])
+          if tf_gi.control is no and tf_gi.invalid is no then
+              if tf_gi.width is 0 then
+                  set tf_out to push(tf_out, tf_gl[tf_i])
+              else
+                  if tf_cells + tf_gi.width <= tf_max_cells then
+                      set tf_out to push(tf_out, tf_gl[tf_i])
+                      set tf_cells to tf_cells + tf_gi.width
+                  else
+                      set tf_i to length(tf_gl)
+                  end
+              end
+          end
+          set tf_i to tf_i + 1
+      end
+      give back join(tf_out, "")
+  end
+
+  private to sgi_safe_text(v, max_chars)
+      if max_chars <= 0 then
+          give back ""
+      end
+      try
+          give back sgi_safe_text_go(v, max_chars, 0)
+      catch e
+          give back "<unprintable>"
+      end
+  end
+
+  private to sgi_safe_text_go(v, st_budget, st_depth)
+      if st_budget <= 0 then
+          give back ""
+      end
+      if is_text(v) then
+          if length(v) > st_budget then
+              give back text.slice(v, 0, st_budget)
+          end
+          give back v
+      end
+      if is_number(v) then
+          try
+              let st_num = to_text(v)
+              if length(st_num) > st_budget then
+                  give back text.slice(st_num, 0, st_budget)
+              end
+              give back st_num
+          catch e
+              give back "<number>"
+          end
+      end
+      if v is nothing then
+          give back "nothing"
+      end
+      if v is yes then
+          give back "yes"
+      end
+      if v is no then
+          give back "no"
+      end
+      if sgi_is_function(v) then
+          give back "<function>"
+      end
+      if st_depth >= 4 then
+          give back "[...]"
+      end
+      if is_list(v) then
+          let st_out = "["
+          let st_i = 0
+          let st_len = length(v)
+          while st_i < st_len and st_i < 64 and length(st_out) < st_budget
+              if st_i > 0 then
+                  set st_out to st_out + ", "
+              end
+              set st_out to st_out + sgi_safe_text_go(v[st_i], st_budget - length(st_out), st_depth + 1)
+              set st_i to st_i + 1
+          end
+          if st_i < st_len and length(st_out) + 3 <= st_budget then
+              set st_out to st_out + "..."
+          end
+          if length(st_out) < st_budget then
+              set st_out to st_out + "]"
+          end
+          if length(st_out) > st_budget then
+              give back text.slice(st_out, 0, st_budget)
+          end
+          give back st_out
+      end
+      if is_record(v) then
+          if length(keys(v)) > 32 then
+              give back "<record>"
+          end
+          give back "<record>"
+      end
+      give back "<value>"
+  end
+
+  private to sgi_value_text_bounded(vb_v, vb_max_cells)
+      let vb_budget = vb_max_cells * 8 + 64
+      if vb_budget > SG_MAX_SCAN_CHARS then
+          set vb_budget to SG_MAX_SCAN_CHARS
+      end
+      give back sgi_safe_text(vb_v, vb_budget)
+  end
+
+  private to sgi_capped_dim(v, cap)
+      if not sgi_finite(v) then
+          give back 0
+      end
+      set v to floor(v)
+      if v < 0 then
+          set v to 0
+      end
+      if v > cap then
+          set v to cap
+      end
+      give back v
+  end
+
+  private to sgi_capped_int(v, cap)
+      if not sgi_finite(v) then
+          give back 0
+      end
+      set v to floor(v)
+      if v < -cap then
+          set v to -cap
+      end
+      if v > cap then
+          set v to cap
+      end
+      give back v
+  end
+
+  private to sgi_whole(v)
+      if not sgi_finite(v) then
+          give back no
+      end
+      if floor(v) != v then
+          give back no
+      end
+      give back yes
+  end
+
+  private to sgi_slot_of(id)
+      if not sgi_whole(id) then
+          give back 0
+      end
+      if id < 1 then
+          give back 0
+      end
+      if id <= SG_MAX_NODES then
+          give back id
+      end
+      give back id - floor((id - 1) / SG_MAX_NODES) * SG_MAX_NODES
+  end
+
+  private to sgi_gen_of(id)
+      if not sgi_whole(id) then
+          give back -1
+      end
+      if id <= SG_MAX_NODES then
+          give back 0
+      end
+      give back floor((id - 1) / SG_MAX_NODES)
+  end
+
+  private to sgi_node_at(nodes, slot)
+      if slot < 0 then
+          give back nothing
+      end
+      let na_b = floor(slot / SG_NODE_BUCKET)
+      if na_b >= length(nodes) then
+          give back nothing
+      end
+      let na_bucket = nodes[na_b]
+      let na_o = slot - na_b * SG_NODE_BUCKET
+      if na_o >= length(na_bucket) then
+          give back nothing
+      end
+      give back na_bucket[na_o]
+  end
+
+  private to sgi_nodes_set(nodes, slot, node)
+      let ns_b = floor(slot / SG_NODE_BUCKET)
+      let ns_o = slot - ns_b * SG_NODE_BUCKET
+      if ns_b >= length(nodes) then
+          give back push(nodes, [node])
+      end
+      let ns_bucket = nodes[ns_b]
+      let ns_newb = []
+      if ns_o >= length(ns_bucket) then
+          set ns_newb to push(ns_bucket, node)
+      else
+          set ns_newb to sgi_replace(ns_bucket, ns_o, node)
+      end
+      give back sgi_replace(nodes, ns_b, ns_newb)
+  end
+
+  private to sgi_valid_id(nodes, id)
+      if not sgi_whole(id) then
+          give back no
+      end
+      if id < 1 then
+          give back no
+      end
+      let slot = sgi_slot_of(id)
+      if slot < 1 then
+          give back no
+      end
+      let n = sgi_node_at(nodes, slot)
+      if n is nothing then
+          give back no
+      end
+      if n.id is not id then
+          give back no
+      end
+      if n.generation is not sgi_gen_of(id) then
+          give back no
+      end
+      give back yes
+  end
+
+  private to sgi_live_id(nodes, id)
+      if not sgi_valid_id(nodes, id) then
+          give back no
+      end
+      if sgi_node_at(nodes, sgi_slot_of(id)).disposed is yes then
+          give back no
+      end
+      give back yes
+  end
+
+  private to sgi_get_node(nodes, id)
+      if not sgi_valid_id(nodes, id) then
+          give back nothing
+      end
+      give back sgi_node_at(nodes, sgi_slot_of(id))
+  end
+
+  private to sgi_get_live_node(nodes, id)
+      if not sgi_live_id(nodes, id) then
+          give back nothing
+      end
+      give back sgi_node_at(nodes, sgi_slot_of(id))
+  end
+
+  private to sgi_put_node(nodes, id, node)
+      if not sgi_valid_id(nodes, id) then
+          give back nodes
+      end
+      give back sgi_nodes_set(nodes, sgi_slot_of(id), node)
+  end
+
+  private to sgi_name_of(name, fallback)
+      let candidate = fallback
+      if is_text(name) then
+          if length(name) > 0 then
+              set candidate to name
+          end
+      end
+      let cleaned = sgi_clean_prefix(candidate, SG_MAX_NAME_GRAPHEMES)
+      if length(cleaned) > SG_MAX_VALUE_CHARS then
+          set cleaned to text.slice(cleaned, 0, SG_MAX_VALUE_CHARS)
+      end
+      if length(cleaned) is 0 then
+          give back fallback
+      end
+      give back cleaned
+  end
+
+  private to sgi_node_new(id, kind, name)
+      give back {
+          id: id,
+          generation: 0,
+          kind: kind,
+          name: name,
+          value: nothing,
+          has_value: no,
+          fn: nothing,
+          deps: [],
+          dependents: [],
+          disposed: no,
+          dirty: no,
+          computing: no,
+          invalidated: no,
+          scheduled: no,
+          runs: 0,
+          version: 0,
+          error: nothing
+      }
+  end
+
+  private to sgi_n_invalidated(n, v)
+      set n.invalidated to v
+      give back n
+  end
+
+  private to sgi_n_fn(n, v)
+      set n.fn to v
+      give back n
+  end
+
+  private to sgi_n_value(n, v, had)
+      set n.value to v
+      set n.has_value to had
+      give back n
+  end
+
+  private to sgi_n_dirty(n, v)
+      set n.dirty to v
+      give back n
+  end
+
+  private to sgi_n_computing(n, v)
+      set n.computing to v
+      give back n
+  end
+
+  private to sgi_n_error(n, v)
+      set n.error to v
+      give back n
+  end
+
+  private to sgi_n_deps(n, v)
+      set n.deps to v
+      give back n
+  end
+
+  private to sgi_n_version(n, v)
+      set n.version to v
+      give back n
+  end
+
+  private to sgi_n_scheduled(n, v)
+      set n.scheduled to v
+      give back n
+  end
+
+  private to sgi_n_disposed(n, v)
+      set n.disposed to v
+      give back n
+  end
+
+  private to sgi_n_runs(n, v)
+      set n.runs to v
+      give back n
+  end
+
+  private to sgi_n_dependents(n, v)
+      set n.dependents to v
+      give back n
+  end
+
+  private to sgi_n_generation(n, v)
+      set n.generation to v
+      give back n
+  end
+
+  private to sgi_n_has_value(n, v)
+      set n.has_value to v
+      give back n
+  end
+
+  private to sgi_node_read_value(n)
+      if n.has_value then
+          give back n.value
+      end
+      give back nothing
+  end
+
+  private to sgi_frame_deps(f)
+      give back f.deps
+  end
+
+  private to sgi_frame_owner(f)
+      give back f.owner
+  end
+
+  private to sgi_frame_add_dep(f, dep)
+      set f.deps to push(f.deps, dep)
+      set f.index to sgi_set_add(f.index, dep)
+      give back f
+  end
+
+  private to sgi_dep_add(nodes, dep_id, owner_id)
+      if not sgi_live_id(nodes, dep_id) then
+          give back nodes
+      end
+      let d = sgi_get_node(nodes, dep_id)
+      if contains(d.dependents, owner_id) then
+          give back nodes
+      end
+      give back sgi_put_node(nodes, dep_id, sgi_n_dependents(d, push(d.dependents, owner_id)))
+  end
+
+  private to sgi_dep_remove(nodes, dep_id, owner_id)
+      if not sgi_valid_id(nodes, dep_id) then
+          give back nodes
+      end
+      let d = sgi_get_node(nodes, dep_id)
+      if not contains(d.dependents, owner_id) then
+          give back nodes
+      end
+      give back sgi_put_node(nodes, dep_id, sgi_n_dependents(d, sgi_remove_id(d.dependents, owner_id)))
+  end
+
+  private to sgi_rewire_deps(nodes, owner_id, old_deps, new_deps)
+      let rw_old = sgi_set_from(old_deps)
+      let rw_new = sgi_set_from(new_deps)
+      let rw_i = 0
+      while rw_i < length(old_deps)
+          if not sgi_set_has(rw_new, old_deps[rw_i]) then
+              set nodes to sgi_dep_remove(nodes, old_deps[rw_i], owner_id)
+          end
+          set rw_i to rw_i + 1
+      end
+      let rw_j = 0
+      while rw_j < length(new_deps)
+          if not sgi_set_has(rw_old, new_deps[rw_j]) then
+              set nodes to sgi_dep_add(nodes, new_deps[rw_j], owner_id)
+          end
+          set rw_j to rw_j + 1
+      end
+      give back nodes
+  end
+
+  private to sgi_propagate(nodes, pending, root_id, tracking)
+      let pr_queue = [root_id]
+      let pr_qi = 0
+      while pr_qi < length(pr_queue)
+          let pr_cur_id = pr_queue[pr_qi]
+          set pr_qi to pr_qi + 1
+          if sgi_valid_id(nodes, pr_cur_id) then
+              let pr_cur = sgi_get_node(nodes, pr_cur_id)
+              let pr_deps = pr_cur.dependents
+              let pr_di = 0
+              while pr_di < length(pr_deps)
+                  let pr_dep_id = pr_deps[pr_di]
+                  set pr_di to pr_di + 1
+                  if sgi_valid_id(nodes, pr_dep_id) then
+                      let pr_dn = sgi_get_node(nodes, pr_dep_id)
+                      if pr_dn.disposed is no then
+                          if pr_dn.kind is "computed" then
+                              if pr_dn.computing is yes then
+                                  if pr_dn.invalidated is no then
+                                      set nodes to sgi_put_node(nodes, pr_dep_id, sgi_n_invalidated(pr_dn, yes))
+                                      set nodes to sgi_put_node(nodes, pr_dep_id, sgi_n_dirty(sgi_get_node(nodes, pr_dep_id), yes))
+                                      set pr_queue to push(pr_queue, pr_dep_id)
+                                  end
+                              else
+                                  if pr_dn.dirty is no then
+                                      set nodes to sgi_put_node(nodes, pr_dep_id, sgi_n_dirty(pr_dn, yes))
+                                      set pr_queue to push(pr_queue, pr_dep_id)
+                                  end
+                              end
+                          else
+                              if pr_dn.kind is "effect" then
+                                  if pr_dn.scheduled is no then
+                                      set nodes to sgi_put_node(nodes, pr_dep_id, sgi_n_scheduled(pr_dn, yes))
+                                      set pending to push(pending, pr_dep_id)
+                                  end
+                              end
+                          end
+                      end
+                  end
+              end
+          end
+      end
+      let pr_ti = 0
+      while pr_ti < length(tracking)
+          let pr_fr = tracking[pr_ti]
+          set pr_ti to pr_ti + 1
+          let pr_hit = no
+          let pr_ai = 0
+          while pr_ai < length(sgi_frame_deps(pr_fr))
+              let pr_did = pr_fr.deps[pr_ai]
+              if pr_did is root_id then
+                  set pr_hit to yes
+              else
+                  if sgi_valid_id(nodes, pr_did) then
+                      let pr_dn2 = sgi_get_node(nodes, pr_did)
+                      if pr_dn2.kind is "computed" and pr_dn2.dirty is yes then
+                          set pr_hit to yes
+                      end
+                  end
+              end
+              set pr_ai to pr_ai + 1
+          end
+          if pr_hit then
+              let pr_oid = pr_fr.owner
+              if sgi_valid_id(nodes, pr_oid) then
+                  let pr_on = sgi_get_node(nodes, pr_oid)
+                  if pr_on.kind is "computed" and pr_on.computing is yes then
+                      set nodes to sgi_put_node(nodes, pr_oid, sgi_n_invalidated(pr_on, yes))
+                      set nodes to sgi_put_node(nodes, pr_oid, sgi_n_dirty(sgi_get_node(nodes, pr_oid), yes))
+                  end
+                  if pr_on.kind is "effect" and pr_on.disposed is no and pr_on.scheduled is no then
+                      set nodes to sgi_put_node(nodes, pr_oid, sgi_n_scheduled(pr_on, yes))
+                      set pending to push(pending, pr_oid)
+                  end
+              end
+          end
+      end
+      give back { nodes: nodes, pending: pending }
+  end
+
+  private to sgi_cycle_path(nodes, stack, target_id)
+      give back sgi_cycle_path_go(nodes, stack, target_id, 0, [])
+  end
+
+  private to sgi_cycle_path_go(nodes, stack, target_id, i, parts)
+      let start_i = 0
+      if length(stack) > 32 then
+          set start_i to length(stack) - 32
+      end
+      set i to start_i
+      while i < length(stack) and length(parts) < 32
+          let sn = sgi_get_node(nodes, stack[i])
+          if sn is not nothing then
+              set parts to push(parts, sn.name)
+          else
+              set parts to push(parts, "?")
+          end
+          set i to i + 1
+      end
+      let tn = sgi_get_node(nodes, target_id)
+      if tn is not nothing then
+          set parts to push(parts, tn.name)
+      else
+          set parts to push(parts, "?")
+      end
+      give back sgi_clean_prefix(join(parts, " -> "), SG_MAX_ERROR_GRAPHEMES)
+  end
+
+  private to sgi_clamp_rounds(mr)
+      if not sgi_finite(mr) then
+          give back 100
+      end
+      set mr to floor(mr)
+      if mr < 1 then
+          set mr to 1
+      end
+      if mr > 1000 then
+          set mr to 1000
+      end
+      give back mr
+  end
+
+  // ---------- Runtime registry (one process, many independent runtimes) ----------
+
+  private to sgi_registry_get(rid)
+      if not sgi_whole(rid) then
+          give back nothing
+      end
+      if rid < 1 then
+          give back nothing
+      end
+      let reg = sgi_reg_load_raw()
+      if rid > length(reg.runtimes) then
+          give back nothing
+      end
+      give back reg.runtimes[rid - 1]
+  end
+
+  private to sgi_registry_get_gen(rid, rgen)
+      if not sgi_whole(rid) or not sgi_whole(rgen) then
+          give back nothing
+      end
+      if rid < 1 or rgen < 0 then
+          give back nothing
+      end
+      let gg_reg = sgi_reg_load_raw()
+      if rid > length(gg_reg.runtimes) or rid > length(gg_reg.gens) then
+          give back nothing
+      end
+      if gg_reg.gens[rid - 1] is not rgen then
+          give back nothing
+      end
+      give back gg_reg.runtimes[rid - 1]
+  end
+
+  private to sgi_registry_gen(rid)
+      if not sgi_whole(rid) then
+          give back 0
+      end
+      let reg = sgi_reg_load_raw()
+      if rid < 1 or rid > length(reg.gens) then
+          give back 0
+      end
+      give back reg.gens[rid - 1]
+  end
+
+  private to sgi_store_only_raw(rid, st)
+      if sgi_whole(rid) and rid >= 1 then
+          let reg = sgi_reg_load_raw()
+          if rid <= length(reg.runtimes) then
+              if reg.runtimes[rid - 1] is not nothing then
+                  let nrt = sgi_replace(reg.runtimes, rid - 1, st)
+                  sgi_reg_commit_raw({ runtimes: nrt, handles: reg.handles, gens: reg.gens, free: reg.free, active: reg.active })
+              end
+          end
+      end
+  end
+
+  private to sgi_save_raw(rid, st, result)
+      if sgi_whole(rid) and rid >= 1 then
+          let reg = sgi_reg_load_raw()
+          if rid <= length(reg.runtimes) then
+              if reg.runtimes[rid - 1] is not nothing then
+                  let nrt = sgi_replace(reg.runtimes, rid - 1, st)
+                  sgi_reg_commit_raw({ runtimes: nrt, handles: reg.handles, gens: reg.gens, free: reg.free, active: reg.active })
+              end
+          end
+      end
+      give back result
+  end
+
+  private to sgi_initial_state(limit)
+      give back {
+          nodes: [[sgi_node_new(0, "none", "")]],
+          slot_count: 1,
+          free_slots: [],
+          active_count: 0,
+          pending: [],
+          batch_depth: 0,
+          batch_kinds: [],
+          batch_tokens: [],
+          batch_token_seq: 0,
+          callback_depth: 0,
+          dispatch_depth: 0,
+          free_pending: no,
+          flushing: no,
+          flush_rounds: 0,
+          flush_count: 0,
+          max_rounds: limit,
+          errors: [],
+          cycle_count: 0,
+          tracking: [],
+          eval_stack: [],
+          read_count: 0,
+          write_count: 0,
+          effect_runs: 0
+      }
+  end
+
+  private to sgi_alloc_signal(st, name, value)
+      if st.active_count >= SG_MAX_NODES then
+          give back { ok: no, st: st, id: 0 }
+      end
+      let as_free = st.free_slots
+      let as_nodes = st.nodes
+      let as_slot = 0
+      let as_gen = 0
+      let as_id = 0
+      if length(as_free) > 0 then
+          set as_slot to as_free[length(as_free) - 1]
+          set as_free to take(as_free, length(as_free) - 1)
+          set as_gen to sgi_node_at(as_nodes, as_slot).generation + 1
+          set as_id to as_gen * SG_MAX_NODES + as_slot
+      else
+          set as_slot to st.slot_count
+          set st.slot_count to st.slot_count + 1
+          set as_id to as_slot
+      end
+      let as_node = sgi_node_new(as_id, "signal", sgi_name_of(name, "signal"))
+      set as_node to sgi_n_generation(as_node, as_gen)
+      set as_node to sgi_n_value(as_node, value, yes)
+      set as_nodes to sgi_nodes_set(as_nodes, as_slot, as_node)
+      set st.nodes to as_nodes
+      set st.free_slots to as_free
+      set st.active_count to st.active_count + 1
+      give back { ok: yes, st: st, id: as_id }
+  end
+
+  private to sgi_alloc_node(st, kind, name)
+      if st.active_count >= SG_MAX_NODES then
+          give back { ok: no, st: st, id: 0 }
+      end
+      let free = st.free_slots
+      let nodes = st.nodes
+      let slot = 0
+      let gen = 0
+      let id = 0
+      if length(free) > 0 then
+          set slot to free[length(free) - 1]
+          set free to take(free, length(free) - 1)
+          set gen to sgi_node_at(nodes, slot).generation + 1
+          set id to gen * SG_MAX_NODES + slot
+      else
+          set slot to st.slot_count
+          set st.slot_count to st.slot_count + 1
+          set id to slot
+      end
+      let node = sgi_node_new(id, kind, sgi_name_of(name, kind))
+      set node to sgi_n_generation(node, gen)
+      set nodes to sgi_nodes_set(nodes, slot, node)
+      set st.nodes to nodes
+      set st.free_slots to free
+      set st.active_count to st.active_count + 1
+      give back { ok: yes, st: st, id: id }
+  end
+
+  private to sgi_handle_for(rid)
+      if sgi_whole(rid) then
+          let hreg = sgi_reg_load_raw()
+          if rid >= 1 and rid <= length(hreg.handles) then
+              if hreg.handles[rid - 1] is not nothing then
+                  give back hreg.handles[rid - 1]
+              end
+          end
+      end
+      give back to(op, a, b, c)
+          give back nothing
+      end
+  end
+
+  private to sgi_brand(rt)
+      if type_of(rt) is not "function" then
+          give back { ok: no, rid: 0, gen: 0 }
+      end
+      if rt is SG_INERT then
+          give back { ok: yes, rid: 0, gen: 0, inert: yes }
+      end
+      let br_reg = sgi_reg_load_raw()
+      let br_i = 0
+      while br_i < length(br_reg.handles)
+          if br_reg.handles[br_i] is rt then
+              let br_rid = br_i + 1
+              if br_rid <= length(br_reg.runtimes) and br_rid <= length(br_reg.gens) then
+                  if br_reg.runtimes[br_rid - 1] is not nothing then
+                      give back { ok: yes, rid: br_rid, gen: br_reg.gens[br_rid - 1], inert: no }
+                  end
+              end
+              give back { ok: no, rid: 0, gen: 0 }
+          end
+          set br_i to br_i + 1
+      end
+      give back { ok: no, rid: 0, gen: 0 }
+  end
+
+  private to sgi_rt_ok(rt)
+      if sgi_brand(rt).ok is yes then
+          give back yes
+      end
+      give back no
+  end
+
+  private to sgi_invalid_default(op)
+      if op is "batch" then
+          give back { ok: no, value: nothing, error: "invalid runtime" }
+      end
+      give back sgi_inert_default(op)
+  end
+
+  private to sgi_invoke(rt, op, a, b, c)
+      let inv_br = sgi_brand(rt)
+      if inv_br.ok is no then
+          give back sgi_invalid_default(op)
+      end
+      if inv_br.inert is yes then
+          give back sgi_inert_default(op)
+      end
+      give back sgi_dispatch_gen_raw(inv_br.rid, inv_br.gen, op, a, b, c)
+  end
+
+  private to sgi_call1(fn, arg)
+      give back fn(arg)
+  end
+
+  private to sgi_new_ctx()
+      give back {
+          id: 0,
+          node: nothing,
+          fn: nothing,
+          ok: yes,
+          val: nothing,
+          frame: nothing,
+          frame_deps: [],
+          cur: nothing,
+          cycle_before: 0,
+          cycle_added: 0,
+          old_had: no,
+          old_val: nothing,
+          old_deps: [],
+          new_deps: [],
+          batch_pre_depth: 0,
+          batch_pre_kinds: [],
+          batch_pre_tokens: [],
+          alloc: nothing,
+          prop: nothing,
+          enode: nothing,
+          enode2: nothing,
+          eid: 0,
+          efn: nothing,
+          queue: [],
+          qi: 0,
+          rounds: 0,
+          left: [],
+          lid: 0,
+          ln: nothing,
+          li: 0,
+          ignored: nothing,
+          path: nothing,
+          msg: nothing,
+          signals: 0,
+          computeds: 0,
+          effects: 0,
+          i: 0,
+          n: nothing,
+          out: [],
+          deps: [],
+          h: nothing
+      }
+  end
+
+  private to sgi_finalize_free_raw(rid, fgen)
+      if not sgi_whole(rid) or not sgi_whole(fgen) then
+          give back no
+      end
+      if rid < 1 then
+          give back no
+      end
+      let ff_reg = sgi_reg_load_raw()
+      if rid > length(ff_reg.runtimes) or rid > length(ff_reg.gens) then
+          give back no
+      end
+      if ff_reg.gens[rid - 1] is not fgen then
+          give back no
+      end
+      if ff_reg.runtimes[rid - 1] is nothing then
+          give back no
+      end
+      let ff_nr = sgi_replace(ff_reg.runtimes, rid - 1, nothing)
+      let ff_nh = sgi_replace(ff_reg.handles, rid - 1, nothing)
+      let ff_nf = ff_reg.free
+      if not contains(ff_nf, rid) then
+          set ff_nf to push(ff_nf, rid)
+      end
+      let ff_na = ff_reg.active
+      if ff_na > 0 then
+          set ff_na to ff_na - 1
+      end
+      sgi_reg_commit_raw({ runtimes: ff_nr, handles: ff_nh, gens: ff_reg.gens, free: ff_nf, active: ff_na })
+      give back yes
+  end
+
+  private to sgi_batch_token_new(st)
+      let bt_seq = st.batch_token_seq + 1
+      set st.batch_token_seq to bt_seq
+      give back to() give back bt_seq end
+  end
+
+  private to sgi_dispatch_raw(rid, op, a, b, c)
+      give back sgi_dispatch_gen_raw(rid, sgi_registry_gen(rid), op, a, b, c)
+  end
+
+  private to sgi_dispatch_gen_raw(rid, dgen, op, a, b, c)
+      if dgen is not sgi_registry_gen(rid) then
+          give back nothing
+      end
+      let dg_st = sgi_registry_get_gen(rid, dgen)
+      if dg_st is nothing then
+          give back nothing
+      end
+      if dg_st.free_pending is yes then
+          give back sgi_invalid_default(op)
+      end
+      if op is "__brand" then
+          give back { rid: rid, gen: dgen }
+      end
+      set dg_st.dispatch_depth to dg_st.dispatch_depth + 1
+      sgi_save_raw(rid, dg_st, dg_st)
+      let dres = sgi_run_raw(rid, dgen, op, a, b, c, dg_st)
+      let dcur = sgi_registry_get_gen(rid, dgen)
+      if dcur is not nothing then
+          if dcur.dispatch_depth > 0 then
+              set dcur.dispatch_depth to dcur.dispatch_depth - 1
+          end
+          if dcur.free_pending is yes and dcur.dispatch_depth <= 0 and dcur.callback_depth <= 0 then
+              sgi_finalize_free_raw(rid, dgen)
+          else
+              sgi_save_raw(rid, dcur, dres)
+          end
+      end
+      give back dres
+  end
+
+  private to sgi_run_raw(rid, rgen, op, a, b, c, st)
+      if st is nothing then
+          give back nothing
+      end
+      give back sgi_run_ctx(rid, rgen, op, a, b, c, st, sgi_new_ctx())
+  end
+
+  private to sgi_run_ctx(rid, rgen, op, a, b, c, st, ctx)
+      // ----- create signal -----
+      if op is "signal" then
+          set ctx.alloc to sgi_alloc_signal(st, a, b)
+          set st to ctx.alloc.st
+          if ctx.alloc.ok is no then
+              set st.errors to sgi_append_error(st.errors, "node limit reached")
+              give back sgi_save_raw(rid, st, 0)
+          end
+          give back sgi_save_raw(rid, st, ctx.alloc.id)
+      end
+
+      // ----- create computed -----
+      if op is "computed" then
+          if not sgi_is_function(b) then
+              set st.errors to sgi_append_error(st.errors, "computed requires a function")
+              give back sgi_save_raw(rid, st, 0)
+          end
+          set ctx.alloc to sgi_alloc_node(st, "computed", a)
+          set st to ctx.alloc.st
+          if ctx.alloc.ok is no then
+              set st.errors to sgi_append_error(st.errors, "node limit reached")
+              give back sgi_save_raw(rid, st, 0)
+          end
+          set ctx.id to ctx.alloc.id
+          set ctx.node to sgi_get_node(st.nodes, ctx.id)
+          set ctx.node to sgi_n_fn(ctx.node, b)
+          set ctx.node to sgi_n_dirty(ctx.node, yes)
+          set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.node)
+          give back sgi_save_raw(rid, st, ctx.id)
+      end
+
+      // ----- create effect -----
+      if op is "effect" then
+          if not sgi_is_function(b) then
+              set st.errors to sgi_append_error(st.errors, "effect requires a function")
+              give back sgi_save_raw(rid, st, 0)
+          end
+          set ctx.alloc to sgi_alloc_node(st, "effect", a)
+          set st to ctx.alloc.st
+          if ctx.alloc.ok is no then
+              set st.errors to sgi_append_error(st.errors, "node limit reached")
+              give back sgi_save_raw(rid, st, 0)
+          end
+          set ctx.id to ctx.alloc.id
+          set ctx.node to sgi_get_node(st.nodes, ctx.id)
+          set ctx.node to sgi_n_fn(ctx.node, b)
+          set ctx.node to sgi_n_scheduled(ctx.node, yes)
+          set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.node)
+          set st.pending to push(st.pending, ctx.id)
+          if st.batch_depth is 0 and st.flushing is no and length(st.eval_stack) is 0 then
+              sgi_store_only_raw(rid, st)
+              set ctx.ignored to sgi_dispatch_raw(rid, "flush", nothing, nothing, nothing)
+              set st to sgi_registry_get_gen(rid, rgen)
+          end
+          give back sgi_save_raw(rid, st, ctx.id)
+      end
+
+      // ----- read (tracked, evaluates computed lazily) -----
+      if op is "read" then
+          if not sgi_valid_id(st.nodes, a) then
+              set st.errors to sgi_append_error(st.errors, "read: unknown signal id")
+              give back sgi_save_raw(rid, st, nothing)
+          end
+          set ctx.id to a
+          set ctx.node to sgi_get_node(st.nodes, ctx.id)
+          if ctx.node.disposed is yes then
+              set st.errors to sgi_append_error(st.errors, "read: disposed node '" + ctx.node.name + "'")
+              give back sgi_save_raw(rid, st, nothing)
+          end
+          if ctx.node.kind is "effect" then
+              set st.errors to sgi_append_error(st.errors, "read: node '" + ctx.node.name + "' is an effect")
+              give back sgi_save_raw(rid, st, nothing)
+          end
+          if ctx.node.kind is "signal" or ctx.node.kind is "computed" then
+              if length(st.tracking) > 0 then
+                  set ctx.frame to st.tracking[length(st.tracking) - 1]
+                  if not sgi_set_has(ctx.frame.index, ctx.id) then
+                      set ctx.frame to sgi_frame_add_dep(ctx.frame, ctx.id)
+                      set st.tracking to sgi_replace(st.tracking, length(st.tracking) - 1, ctx.frame)
+                  end
+              end
+          end
+          if ctx.node.kind is "signal" then
+              set st.read_count to st.read_count + 1
+              give back sgi_save_raw(rid, st, ctx.node.value)
+          end
+          if ctx.node.kind is "computed" then
+              set st.read_count to st.read_count + 1
+              if ctx.node.computing is yes then
+                  set st.cycle_count to st.cycle_count + 1
+                  set ctx.path to sgi_cycle_path(st.nodes, st.eval_stack, ctx.id)
+                  set st.errors to sgi_append_error(st.errors, "cycle detected: " + ctx.path)
+                  give back sgi_save_raw(rid, st, nothing)
+              end
+              if ctx.node.dirty is yes or ctx.node.version is 0 then
+                  if length(st.eval_stack) >= 128 then
+                      set st.cycle_count to st.cycle_count + 1
+                      set st.errors to sgi_append_error(st.errors, "evaluation depth limit reached at '" + ctx.node.name + "'")
+                      give back sgi_save_raw(rid, st, nothing)
+                  end
+                  set ctx.cycle_before to st.cycle_count
+                  set ctx.old_deps to ctx.node.deps
+                  set ctx.node to sgi_n_computing(ctx.node, yes)
+                  set ctx.node to sgi_n_invalidated(ctx.node, no)
+                  set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.node)
+                  set st.eval_stack to push(st.eval_stack, ctx.id)
+                  set st.tracking to push(st.tracking, { owner: ctx.id, deps: [], index: sgi_set_empty() })
+                  set ctx.fn to ctx.node.fn
+                  set ctx.batch_pre_depth to st.batch_depth
+                  set ctx.batch_pre_kinds to st.batch_kinds
+                  set ctx.batch_pre_tokens to st.batch_tokens
+                  set st.callback_depth to st.callback_depth + 1
+                  sgi_store_only_raw(rid, st)
+                  set ctx.ok to yes
+                  set ctx.val to nothing
+                  try
+                      set ctx.val to sgi_call1(ctx.fn, sgi_handle_for(rid))
+                  catch e
+                      set ctx.ok to no
+                  end
+                  set st to sgi_registry_get_gen(rid, rgen)
+                  if st is nothing then
+                      give back nothing
+                  end
+                  if st.callback_depth > 0 then
+                      set st.callback_depth to st.callback_depth - 1
+                  end
+                  if st.batch_depth is not ctx.batch_pre_depth or length(st.batch_kinds) is not length(ctx.batch_pre_kinds) or length(st.batch_tokens) is not length(ctx.batch_pre_tokens) then
+                      set st.batch_depth to ctx.batch_pre_depth
+                      set st.batch_kinds to ctx.batch_pre_kinds
+                      set st.batch_tokens to ctx.batch_pre_tokens
+                      set st.errors to sgi_append_error(st.errors, "unbalanced batch state in computed callback")
+                  end
+                  set ctx.frame to st.tracking[length(st.tracking) - 1]
+                  set ctx.frame_deps to sgi_frame_deps(ctx.frame)
+                  set st.tracking to take(st.tracking, length(st.tracking) - 1)
+                  set st.eval_stack to take(st.eval_stack, length(st.eval_stack) - 1)
+                  set ctx.cur to sgi_get_node(st.nodes, ctx.id)
+                  if ctx.cur is nothing then
+                      give back sgi_save_raw(rid, st, nothing)
+                  end
+                  if ctx.cur.disposed is yes then
+                      give back sgi_save_raw(rid, st, nothing)
+                  end
+                  set ctx.cur to sgi_n_computing(ctx.cur, no)
+                  set ctx.cycle_added to st.cycle_count - ctx.cycle_before
+                  set ctx.old_had to ctx.cur.has_value
+                  set ctx.old_val to ctx.cur.value
+                  if ctx.ok is yes then
+                      set ctx.new_deps to ctx.frame_deps
+                      set ctx.cur to sgi_n_deps(ctx.cur, ctx.new_deps)
+                      set ctx.cur to sgi_n_value(ctx.cur, ctx.val, yes)
+                      if (ctx.val is ctx.old_val) and (ctx.old_had is yes) then
+                          set ctx.cur to sgi_n_version(ctx.cur, ctx.cur.version)
+                      else
+                          set ctx.cur to sgi_n_version(ctx.cur, ctx.cur.version + 1)
+                      end
+                      if ctx.cycle_added > 0 then
+                          set ctx.cur to sgi_n_error(ctx.cur, "cycle detected during computed '" + ctx.cur.name + "'")
+                      else
+                          set ctx.cur to sgi_n_error(ctx.cur, nothing)
+                      end
+                  else
+                      set ctx.new_deps to sgi_merge_ids(ctx.old_deps, ctx.frame_deps)
+                      set ctx.cur to sgi_n_deps(ctx.cur, ctx.new_deps)
+                      set ctx.cur to sgi_n_value(ctx.cur, nothing, no)
+                      set ctx.cur to sgi_n_version(ctx.cur, ctx.cur.version + 1)
+                      set ctx.cur to sgi_n_error(ctx.cur, "computed '" + ctx.cur.name + "' callback raised an error")
+                      set ctx.msg to ctx.cur.error
+                      if ctx.cycle_added > 0 then
+                          set ctx.cur to sgi_n_error(ctx.cur, ctx.msg + " (cycle)")
+                      end
+                      set st.errors to sgi_append_error(st.errors, ctx.msg)
+                  end
+                  if ctx.cur.invalidated is yes then
+                      set ctx.cur to sgi_n_dirty(ctx.cur, yes)
+                  else
+                      set ctx.cur to sgi_n_dirty(ctx.cur, no)
+                  end
+                  set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.cur)
+                  set st.nodes to sgi_rewire_deps(st.nodes, ctx.id, ctx.old_deps, ctx.new_deps)
+                  set ctx.cur to sgi_get_node(st.nodes, ctx.id)
+                  set ctx.val to sgi_node_read_value(ctx.cur)
+                  if length(st.pending) > 0 and st.batch_depth is 0 and st.flushing is no and length(st.eval_stack) is 0 then
+                      sgi_store_only_raw(rid, st)
+                      set ctx.ignored to sgi_dispatch_raw(rid, "flush", nothing, nothing, nothing)
+                      set st to sgi_registry_get_gen(rid, rgen)
+                      if st is nothing then
+                          give back ctx.val
+                      end
+                  end
+                  give back sgi_save_raw(rid, st, ctx.val)
+              end
+              give back sgi_save_raw(rid, st, ctx.node.value)
+          end
+          give back sgi_save_raw(rid, st, nothing)
+      end
+
+      // ----- peek (raw, untracked, no computed evaluation) -----
+      if op is "peek" then
+          if not sgi_live_id(st.nodes, a) then
+              if sgi_valid_id(st.nodes, a) then
+                  set st.errors to sgi_append_error(st.errors, "peek: node '" + sgi_get_node(st.nodes, a).name + "' is disposed")
+              else
+                  set st.errors to sgi_append_error(st.errors, "peek: unknown signal id")
+              end
+              give back sgi_save_raw(rid, st, nothing)
+          end
+          give back sgi_save_raw(rid, st, sgi_node_read_value(sgi_get_node(st.nodes, a)))
+      end
+
+      // ----- write signal -----
+      if op is "set" then
+          if not sgi_valid_id(st.nodes, a) then
+              set st.errors to sgi_append_error(st.errors, "set: unknown signal id")
+              give back sgi_save_raw(rid, st, no)
+          end
+          set ctx.id to a
+          set ctx.node to sgi_get_node(st.nodes, ctx.id)
+          if ctx.node.kind is not "signal" then
+              set st.errors to sgi_append_error(st.errors, "set: node '" + ctx.node.name + "' is not a signal")
+              give back sgi_save_raw(rid, st, no)
+          end
+          if ctx.node.disposed is yes then
+              set st.errors to sgi_append_error(st.errors, "set: node '" + ctx.node.name + "' is disposed")
+              give back sgi_save_raw(rid, st, no)
+          end
+          if ctx.node.value is b then
+              give back sgi_save_raw(rid, st, no)
+          end
+          set ctx.node to sgi_n_value(ctx.node, b, yes)
+          set ctx.node to sgi_n_version(ctx.node, ctx.node.version + 1)
+          set ctx.node to sgi_n_error(ctx.node, nothing)
+          set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.node)
+          set st.write_count to st.write_count + 1
+          set ctx.prop to sgi_propagate(st.nodes, st.pending, ctx.id, st.tracking)
+          set st.nodes to ctx.prop.nodes
+          set st.pending to ctx.prop.pending
+          if st.batch_depth is 0 and st.flushing is no and length(st.eval_stack) is 0 then
+              sgi_store_only_raw(rid, st)
+              set ctx.ignored to sgi_dispatch_raw(rid, "flush", nothing, nothing, nothing)
+              set st to sgi_registry_get_gen(rid, rgen)
+          end
+          give back sgi_save_raw(rid, st, yes)
+      end
+
+      // ----- flush pending effects (bounded rounds) -----
+      if op is "flush" then
+          if st.flushing is yes then
+              give back no
+          end
+          if st.batch_depth > 0 or length(st.eval_stack) > 0 then
+              give back no
+          end
+          if length(st.pending) is 0 then
+              set st.flush_rounds to 0
+              give back sgi_save_raw(rid, st, no)
+          end
+          set st.flushing to yes
+          set st.flush_count to st.flush_count + 1
+          set ctx.rounds to 0
+          while length(st.pending) > 0 and ctx.rounds < st.max_rounds
+              set ctx.rounds to ctx.rounds + 1
+              set ctx.queue to st.pending
+              set st.pending to []
+              set ctx.qi to 0
+              while ctx.qi < length(ctx.queue)
+                  set ctx.eid to ctx.queue[ctx.qi]
+                  set ctx.qi to ctx.qi + 1
+                  if sgi_valid_id(st.nodes, ctx.eid) then
+                      set ctx.enode to sgi_get_node(st.nodes, ctx.eid)
+                      if ctx.enode.kind is "effect" and ctx.enode.disposed is no then
+                          set ctx.enode to sgi_n_scheduled(ctx.enode, no)
+                          set ctx.enode to sgi_n_runs(ctx.enode, ctx.enode.runs + 1)
+                          set st.nodes to sgi_put_node(st.nodes, ctx.eid, ctx.enode)
+                          set st.effect_runs to st.effect_runs + 1
+                          set st.eval_stack to push(st.eval_stack, ctx.eid)
+                          set st.tracking to push(st.tracking, { owner: ctx.eid, deps: [], index: sgi_set_empty() })
+                          set ctx.efn to ctx.enode.fn
+                          set ctx.batch_pre_depth to st.batch_depth
+                          set ctx.batch_pre_kinds to st.batch_kinds
+                          set ctx.batch_pre_tokens to st.batch_tokens
+                          set st.callback_depth to st.callback_depth + 1
+                          sgi_store_only_raw(rid, st)
+                          set ctx.ok to yes
+                          set ctx.val to nothing
+                          try
+                              set ctx.val to sgi_call1(ctx.efn, sgi_handle_for(rid))
+                          catch e
+                              set ctx.ok to no
+                          end
+                          set st to sgi_registry_get_gen(rid, rgen)
+                          if st is nothing then
+                              give back nothing
+                          end
+                          if st.callback_depth > 0 then
+                              set st.callback_depth to st.callback_depth - 1
+                          end
+                          if st.batch_depth is not ctx.batch_pre_depth or length(st.batch_kinds) is not length(ctx.batch_pre_kinds) or length(st.batch_tokens) is not length(ctx.batch_pre_tokens) then
+                              set st.batch_depth to ctx.batch_pre_depth
+                              set st.batch_kinds to ctx.batch_pre_kinds
+                              set st.batch_tokens to ctx.batch_pre_tokens
+                              set st.errors to sgi_append_error(st.errors, "unbalanced batch state in effect callback")
+                          end
+                          set ctx.frame to st.tracking[length(st.tracking) - 1]
+                          set ctx.frame_deps to sgi_frame_deps(ctx.frame)
+                          set st.tracking to take(st.tracking, length(st.tracking) - 1)
+                          set st.eval_stack to take(st.eval_stack, length(st.eval_stack) - 1)
+                          if sgi_valid_id(st.nodes, ctx.eid) then
+                              set ctx.enode2 to sgi_get_node(st.nodes, ctx.eid)
+                              if ctx.enode2.disposed is yes then
+                                  set ctx.enode2 to nothing
+                              end
+                              if ctx.enode2 is not nothing then
+                                  set ctx.old_deps to ctx.enode2.deps
+                                  if ctx.ok is yes then
+                                      set ctx.new_deps to ctx.frame_deps
+                                  else
+                                      set ctx.new_deps to sgi_merge_ids(ctx.old_deps, ctx.frame_deps)
+                                  end
+                                  set ctx.enode2 to sgi_n_deps(ctx.enode2, ctx.new_deps)
+                                  if ctx.ok is yes then
+                                      set ctx.enode2 to sgi_n_error(ctx.enode2, nothing)
+                                  else
+                                      set ctx.enode2 to sgi_n_error(ctx.enode2, "effect '" + ctx.enode2.name + "' callback raised an error")
+                                      set st.errors to sgi_append_error(st.errors, ctx.enode2.error)
+                                  end
+                                  set st.nodes to sgi_put_node(st.nodes, ctx.eid, ctx.enode2)
+                                  set st.nodes to sgi_rewire_deps(st.nodes, ctx.eid, ctx.old_deps, ctx.new_deps)
+                              end
+                          end
+                      end
+                  end
+              end
+          end
+          if length(st.pending) > 0 then
+              set ctx.left to st.pending
+              set st.pending to []
+              set ctx.li to 0
+              while ctx.li < length(ctx.left)
+                  set ctx.lid to ctx.left[ctx.li]
+                  set ctx.li to ctx.li + 1
+                  if sgi_valid_id(st.nodes, ctx.lid) then
+                      set ctx.ln to sgi_n_scheduled(sgi_get_node(st.nodes, ctx.lid), no)
+                      set st.nodes to sgi_put_node(st.nodes, ctx.lid, ctx.ln)
+                  end
+              end
+              set st.errors to sgi_append_error(st.errors, "effect flush exceeded " + to_text(st.max_rounds) + " rounds")
+          end
+          set st.flush_rounds to ctx.rounds
+          set st.flushing to no
+          give back sgi_save_raw(rid, st, yes)
+      end
+
+      // ----- manual batching -----
+      if op is "batch_begin" then
+          if st.batch_depth >= SG_MAX_BATCH_DEPTH then
+              set st.errors to sgi_append_error(st.errors, "batch depth limit reached")
+              give back sgi_save_raw(rid, st, 0)
+          end
+          set st.batch_depth to st.batch_depth + 1
+          set st.batch_kinds to push(st.batch_kinds, "manual")
+          let bb_tok = sgi_batch_token_new(st)
+          set st.batch_tokens to push(st.batch_tokens, bb_tok)
+          give back sgi_save_raw(rid, st, { depth: st.batch_depth, token: bb_tok })
+      end
+
+      if op is "batch_end" then
+          if st.batch_depth <= 0 then
+              set st.errors to sgi_append_error(st.errors, "batch_end without batch_begin")
+              give back sgi_save_raw(rid, st, no)
+          end
+          if length(st.batch_kinds) is 0 or st.batch_kinds[length(st.batch_kinds) - 1] is not "manual" then
+              set st.errors to sgi_append_error(st.errors, "batch_end cannot close another batch")
+              give back sgi_save_raw(rid, st, no)
+          end
+          if is_record(a) is no then
+              set st.errors to sgi_append_error(st.errors, "batch_end requires matching batch token")
+              give back sgi_save_raw(rid, st, no)
+          end
+          if not contains(keys(a), "depth") or not contains(keys(a), "token") then
+              set st.errors to sgi_append_error(st.errors, "batch_end requires matching batch token")
+              give back sgi_save_raw(rid, st, no)
+          end
+          if a.depth is not st.batch_depth or length(st.batch_tokens) is 0 or a.token is not st.batch_tokens[length(st.batch_tokens) - 1] then
+              set st.errors to sgi_append_error(st.errors, "batch_end token does not match active batch")
+              give back sgi_save_raw(rid, st, no)
+          end
+          set st.batch_kinds to take(st.batch_kinds, length(st.batch_kinds) - 1)
+          set st.batch_tokens to take(st.batch_tokens, length(st.batch_tokens) - 1)
+          set st.batch_depth to st.batch_depth - 1
+          if st.batch_depth is 0 and st.flushing is no and length(st.eval_stack) is 0 then
+              sgi_store_only_raw(rid, st)
+              set ctx.ignored to sgi_dispatch_raw(rid, "flush", nothing, nothing, nothing)
+              set st to sgi_registry_get_gen(rid, rgen)
+              if st is nothing then
+                  give back yes
+              end
+              give back sgi_save_raw(rid, st, yes)
+          end
+          give back sgi_save_raw(rid, st, no)
+      end
+
+      if op is "batch" then
+          if not sgi_is_function(a) then
+              set st.errors to sgi_append_error(st.errors, "batch callback must be a function")
+              give back sgi_save_raw(rid, st, { ok: no, value: nothing, error: "batch callback must be a function" })
+          end
+          if st.batch_depth >= SG_MAX_BATCH_DEPTH then
+              set st.errors to sgi_append_error(st.errors, "batch depth limit reached")
+              give back sgi_save_raw(rid, st, { ok: no, value: nothing, error: "batch depth limit reached" })
+          end
+          set st.batch_depth to st.batch_depth + 1
+          set st.batch_kinds to push(st.batch_kinds, "managed")
+          let mb_tok = sgi_batch_token_new(st)
+          set st.batch_tokens to push(st.batch_tokens, mb_tok)
+          set st.callback_depth to st.callback_depth + 1
+          sgi_store_only_raw(rid, st)
+          set ctx.ok to yes
+          set ctx.val to nothing
+          set ctx.fn to a
+          try
+              set ctx.val to sgi_call1(ctx.fn, sgi_handle_for(rid))
+          catch e
+              set ctx.ok to no
+          end
+          set st to sgi_registry_get_gen(rid, rgen)
+          if st is nothing then
+              give back nothing
+          end
+          if st.callback_depth > 0 then
+              set st.callback_depth to st.callback_depth - 1
+          end
+          while length(st.batch_kinds) > 0 and st.batch_kinds[length(st.batch_kinds) - 1] is not "managed"
+              set st.batch_kinds to take(st.batch_kinds, length(st.batch_kinds) - 1)
+              if length(st.batch_tokens) > 0 then
+                  set st.batch_tokens to take(st.batch_tokens, length(st.batch_tokens) - 1)
+              end
+              if st.batch_depth > 0 then
+                  set st.batch_depth to st.batch_depth - 1
+              end
+              set st.errors to sgi_append_error(st.errors, "unbalanced batch_begin in batch callback")
+          end
+          if length(st.batch_kinds) > 0 and st.batch_kinds[length(st.batch_kinds) - 1] is "managed" then
+              set st.batch_kinds to take(st.batch_kinds, length(st.batch_kinds) - 1)
+              if length(st.batch_tokens) > 0 then
+                  set st.batch_tokens to take(st.batch_tokens, length(st.batch_tokens) - 1)
+              end
+              if st.batch_depth > 0 then
+                  set st.batch_depth to st.batch_depth - 1
+              end
+          end
+          if ctx.ok is no then
+              set st.errors to sgi_append_error(st.errors, "batch callback raised an error")
+          end
+          if st.batch_depth is 0 and st.flushing is no and length(st.eval_stack) is 0 then
+              sgi_store_only_raw(rid, st)
+              set ctx.ignored to sgi_dispatch_raw(rid, "flush", nothing, nothing, nothing)
+              set st to sgi_registry_get_gen(rid, rgen)
+          end
+          if ctx.ok is yes then
+              set ctx.msg to nothing
+          else
+              set ctx.msg to "batch callback raised an error"
+          end
+          give back sgi_save_raw(rid, st, { ok: ctx.ok, value: ctx.val, error: ctx.msg })
+      end
+
+      // ----- dispose -----
+      if op is "dispose" then
+          if not sgi_valid_id(st.nodes, a) then
+              set st.errors to sgi_append_error(st.errors, "dispose: unknown signal id")
+              give back sgi_save_raw(rid, st, no)
+          end
+          set ctx.id to a
+          set ctx.node to sgi_get_node(st.nodes, ctx.id)
+          if ctx.node.disposed is yes then
+              give back sgi_save_raw(rid, st, no)
+          end
+          set ctx.old_deps to ctx.node.deps
+          set ctx.node to sgi_n_disposed(ctx.node, yes)
+          set ctx.node to sgi_n_computing(ctx.node, no)
+          set ctx.node to sgi_n_scheduled(ctx.node, no)
+          set ctx.node to sgi_n_dirty(ctx.node, no)
+          set ctx.node to sgi_n_fn(ctx.node, nothing)
+          set ctx.node to sgi_n_value(ctx.node, nothing, no)
+          set ctx.node to sgi_n_deps(ctx.node, [])
+          set ctx.node to sgi_n_error(ctx.node, nothing)
+          set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.node)
+          set ctx.prop to sgi_propagate(st.nodes, st.pending, ctx.id, st.tracking)
+          set st.nodes to ctx.prop.nodes
+          set st.pending to ctx.prop.pending
+          set ctx.node to sgi_n_dependents(ctx.node, [])
+          set st.nodes to sgi_put_node(st.nodes, ctx.id, ctx.node)
+          set st.nodes to sgi_rewire_deps(st.nodes, ctx.id, ctx.old_deps, [])
+          set st.pending to sgi_remove_id(st.pending, ctx.id)
+          if st.active_count > 0 then
+              set st.active_count to st.active_count - 1
+          end
+          if not contains(st.free_slots, sgi_slot_of(ctx.id)) then
+              set st.free_slots to push(st.free_slots, sgi_slot_of(ctx.id))
+          end
+          if st.batch_depth is 0 and st.flushing is no and length(st.eval_stack) is 0 and length(st.pending) > 0 then
+              sgi_store_only_raw(rid, st)
+              set ctx.ignored to sgi_dispatch_raw(rid, "flush", nothing, nothing, nothing)
+              set st to sgi_registry_get_gen(rid, rgen)
+          end
+          give back sgi_save_raw(rid, st, yes)
+      end
+
+      // ----- read-only getters -----
+      if op is "kind" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).kind
+          end
+          give back "unknown"
+      end
+      if op is "name" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).name
+          end
+          give back ""
+      end
+      if op is "version" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).version
+          end
+          give back 0
+      end
+      if op is "runs" then
+          if sgi_valid_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).runs
+          end
+          give back 0
+      end
+      if op is "deps" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).deps
+          end
+          give back []
+      end
+      if op is "error" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).error
+          end
+          give back nothing
+      end
+      if op is "dirty" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).dirty
+          end
+          give back no
+      end
+      if op is "disposed" then
+          if sgi_valid_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).disposed
+          end
+          give back yes
+      end
+      if op is "scheduled" then
+          if sgi_live_id(st.nodes, a) then
+              give back sgi_get_node(st.nodes, a).scheduled
+          end
+          give back no
+      end
+      if op is "node_count" then
+          give back st.active_count
+      end
+      if op is "cycle_count" then
+          give back st.cycle_count
+      end
+      if op is "batch_depth" then
+          give back st.batch_depth
+      end
+      if op is "flush_rounds" then
+          give back st.flush_rounds
+      end
+      if op is "last_error" then
+          if length(st.errors) > 0 then
+              give back st.errors[length(st.errors) - 1]
+          end
+          give back nothing
+      end
+      if op is "errors" then
+          give back st.errors
+      end
+      if op is "clear_errors" then
+          set st.errors to []
+          give back sgi_save_raw(rid, st, yes)
+      end
+      if op is "health" then
+          set ctx.ok to yes
+          if length(st.errors) > 0 then
+              set ctx.ok to no
+          end
+          if st.cycle_count > 0 then
+              set ctx.ok to no
+          end
+          give back {
+              ok: ctx.ok,
+              errors: length(st.errors),
+              cycle_count: st.cycle_count,
+              pending: length(st.pending),
+              batch_depth: st.batch_depth,
+              flushing: st.flushing,
+              node_count: st.active_count,
+              max_rounds: st.max_rounds
+          }
+      end
+      if op is "stats" then
+          set ctx.signals to 0
+          set ctx.computeds to 0
+          set ctx.effects to 0
+          set ctx.i to 1
+          while ctx.i < st.slot_count
+              set ctx.n to sgi_node_at(st.nodes, ctx.i)
+              if ctx.n.kind is "signal" and ctx.n.disposed is no then
+                  set ctx.signals to ctx.signals + 1
+              end
+              if ctx.n.kind is "computed" and ctx.n.disposed is no then
+                  set ctx.computeds to ctx.computeds + 1
+              end
+              if ctx.n.kind is "effect" and ctx.n.disposed is no then
+                  set ctx.effects to ctx.effects + 1
+              end
+              set ctx.i to ctx.i + 1
+          end
+          give back {
+              nodes: st.active_count,
+              signals: ctx.signals,
+              computeds: ctx.computeds,
+              effects: ctx.effects,
+              reads: st.read_count,
+              writes: st.write_count,
+              effect_runs: st.effect_runs,
+              flush_count: st.flush_count,
+              flush_rounds: st.flush_rounds,
+              cycle_count: st.cycle_count,
+              errors: length(st.errors),
+              max_rounds: st.max_rounds
+          }
+      end
+      if op is "snapshot" then
+          set ctx.out to []
+          set ctx.i to 1
+          while ctx.i < st.slot_count and length(ctx.out) < SG_MAX_SNAPSHOT_NODES
+              set ctx.n to sgi_node_at(st.nodes, ctx.i)
+              if ctx.n.id > 0 and ctx.n.disposed is no then
+                  set ctx.out to push(ctx.out, {
+                      id: ctx.n.id,
+                      name: ctx.n.name,
+                      kind: ctx.n.kind,
+                      value: sgi_snapshot_value(ctx.n.value),
+                      has_value: ctx.n.has_value,
+                      version: ctx.n.version,
+                      dirty: ctx.n.dirty,
+                      disposed: ctx.n.disposed,
+                      runs: ctx.n.runs,
+                      scheduled: ctx.n.scheduled,
+                      deps: take(ctx.n.deps, SG_MAX_SNAPSHOT_DEPS),
+                      error: ctx.n.error
+                  })
+              end
+              set ctx.i to ctx.i + 1
+          end
+          give back ctx.out
+      end
+
+      give back nothing
+  end
+
+  private to sgi_snapshot_value(v)
+      if v is nothing then
+          give back nothing
+      end
+      if is_number(v) then
+          if sgi_finite(v) then
+              give back v
+          end
+          give back "<non-finite>"
+      end
+      if v is yes or v is no then
+          give back v
+      end
+      if is_text(v) then
+          let snap_s = sgi_clean_prefix(v, 128)
+          if length(snap_s) > SG_MAX_VALUE_CHARS then
+              give back text.slice(snap_s, 0, SG_MAX_VALUE_CHARS)
+          end
+          give back snap_s
+      end
+      if sgi_is_function(v) then
+          give back "<function>"
+      end
+      give back sgi_safe_text(v, SG_MAX_VALUE_CHARS)
+  end
+
+  // ---------- Public runtime API ----------
+
+  to sg_runtime_count()
+      give back sgi_reg_load_raw().active
+  end
+
+  to sg_new()
+      give back gui_signals.sg_new_with(100)
+  end
+
+  to sg_new_with(max_rounds)
+      let reg = sgi_reg_load_raw()
+      if reg.active >= SG_MAX_RUNTIMES then
+          give back sgi_inert_handle()
+      end
+      let sn_rid = 0
+      let nr = reg.runtimes
+      let nh = reg.handles
+      let ng = reg.gens
+      let nf = reg.free
+      if length(nf) > 0 then
+          set sn_rid to nf[length(nf) - 1]
+          set nf to take(nf, length(nf) - 1)
+      else
+          set sn_rid to length(nr) + 1
+          set nr to push(nr, nothing)
+          set nh to push(nh, nothing)
+          set ng to push(ng, 0)
+      end
+      sgi_reg_commit_raw({ runtimes: nr, handles: nh, gens: ng, free: nf, active: reg.active })
+      give back sgi_install_runtime_raw(sgi_clamp_rounds(max_rounds), sn_rid)
+  end
+
+  private to sgi_install_runtime_raw(limit, rid)
+      if not sgi_whole(rid) then
+          give back sgi_inert_handle()
+      end
+      if rid < 1 or rid > SG_MAX_RUNTIMES then
+          give back sgi_inert_handle()
+      end
+      let reg = sgi_reg_load_raw()
+      if rid > length(reg.runtimes) or rid > length(reg.gens) or rid > length(reg.handles) then
+          give back sgi_inert_handle()
+      end
+      if reg.runtimes[rid - 1] is not nothing or reg.handles[rid - 1] is not nothing then
+          give back sgi_inert_handle()
+      end
+      if reg.active >= SG_MAX_RUNTIMES then
+          give back sgi_inert_handle()
+      end
+      let ir_gen = reg.gens[rid - 1] + 1
+      let ng = sgi_replace(reg.gens, rid - 1, ir_gen)
+      let nr = sgi_replace(reg.runtimes, rid - 1, sgi_initial_state(limit))
+      let ir_handle = to(op, a, b, c)
+          give back sgi_dispatch_gen_raw(rid, ir_gen, op, a, b, c)
+      end
+      let nh = sgi_replace(reg.handles, rid - 1, ir_handle)
+      let ir_free = []
+      let ir_fi = 0
+      while ir_fi < length(reg.free)
+          if reg.free[ir_fi] is not rid then
+              set ir_free to push(ir_free, reg.free[ir_fi])
+          end
+          set ir_fi to ir_fi + 1
+      end
+      sgi_reg_commit_raw({ runtimes: nr, handles: nh, gens: ng, free: ir_free, active: reg.active + 1 })
+      give back ir_handle
+  end
+
+  to sg_free(rt)
+      let sf_br = sgi_brand(rt)
+      if sf_br.ok is no then
+          give back no
+      end
+      if sf_br.inert is yes then
+          give back no
+      end
+      let sf_st = sgi_registry_get_gen(sf_br.rid, sf_br.gen)
+      if sf_st is nothing then
+          give back no
+      end
+      if sf_st.free_pending is yes then
+          give back no
+      end
+      if sf_st.callback_depth > 0 or length(sf_st.eval_stack) > 0 or sf_st.flushing is yes then
+          let reg = sgi_reg_load_raw()
+          let nst = sf_st
+          set nst.free_pending to yes
+          let nr = sgi_replace(reg.runtimes, sf_br.rid - 1, nst)
+          sgi_reg_commit_raw({ runtimes: nr, handles: reg.handles, gens: reg.gens, free: reg.free, active: reg.active })
+          give back yes
+      end
+      give back sgi_finalize_free_raw(sf_br.rid, sf_br.gen)
+  end
+
+  let SG_INERT = to(op, a, b, c)
+      if op is "__brand" then
+          give back { ok: no, rid: 0, gen: 0, inert: yes }
+      end
+      give back sgi_inert_default(op)
+  end
+
+  private to sgi_inert_handle()
+      give back SG_INERT
+  end
+
+  private to sgi_inert_default(op)
+      if op is "health" then
+          give back { ok: no, errors: 1, cycle_count: 0, pending: 0, batch_depth: 0, flushing: no, node_count: 0, max_rounds: 0 }
+      end
+      if op is "stats" then
+          give back { nodes: 0, signals: 0, computeds: 0, effects: 0, reads: 0, writes: 0, effect_runs: 0, flush_count: 0, flush_rounds: 0, cycle_count: 0, errors: 0, max_rounds: 0 }
+      end
+      if op is "batch" then
+          give back { ok: no, value: nothing, error: "runtime limit reached" }
+      end
+      if op is "kind" then
+          give back "unknown"
+      end
+      if op is "name" then
+          give back ""
+      end
+      if op is "deps" or op is "errors" or op is "snapshot" then
+          give back []
+      end
+      if op is "disposed" then
+          give back yes
+      end
+      if op is "error" or op is "last_error" or op is "read" or op is "peek" then
+          give back nothing
+      end
+      if op is "signal" or op is "computed" or op is "effect" or op is "batch_begin" then
+          give back 0
+      end
+      if op is "set" or op is "dispose" or op is "flush" or op is "batch_end" or op is "clear_errors" then
+          give back no
+      end
+      give back 0
+  end
+
+  private to sgi_make_handle_raw(limit, rid)
+      if not sgi_whole(rid) then
+          give back sgi_inert_handle()
+      end
+      if rid < 1 or rid > SG_MAX_RUNTIMES then
+          give back sgi_inert_handle()
+      end
+      let reg = sgi_reg_load_raw()
+      if reg.active >= SG_MAX_RUNTIMES then
+          give back sgi_inert_handle()
+      end
+      if rid > length(reg.runtimes) + 1 then
+          give back sgi_inert_handle()
+      end
+      if rid > length(reg.runtimes) then
+          let nr = push(reg.runtimes, nothing)
+          let nh = push(reg.handles, nothing)
+          let ng = push(reg.gens, 0)
+          sgi_reg_commit_raw({ runtimes: nr, handles: nh, gens: ng, free: reg.free, active: reg.active })
+      end
+      give back sgi_install_runtime_raw(limit, rid)
+  end
+
+  to sg_signal(rt, name, initial)
+      give back sgi_invoke(rt, "signal", name, initial, nothing)
+  end
+
+  to sg_computed(rt, name, fn)
+      give back sgi_invoke(rt, "computed", name, fn, nothing)
+  end
+
+  to sg_effect(rt, name, fn)
+      give back sgi_invoke(rt, "effect", name, fn, nothing)
+  end
+
+  to sg_read(rt, id)
+      give back sgi_invoke(rt, "read", id, nothing, nothing)
+  end
+
+  to sg_peek(rt, id)
+      give back sgi_invoke(rt, "peek", id, nothing, nothing)
+  end
+
+  to sg_set(rt, id, value)
+      give back sgi_invoke(rt, "set", id, value, nothing)
+  end
+
+  to sg_batch_begin(rt)
+      give back sgi_invoke(rt, "batch_begin", nothing, nothing, nothing)
+  end
+
+  to sg_batch_end(rt)
+      give back sgi_invoke(rt, "batch_end", nothing, nothing, nothing)
+  end
+
+  to sg_batch(rt, fn)
+      give back sgi_invoke(rt, "batch", fn, nothing, nothing)
+  end
+
+  to sg_make_batch(rt, fn)
+      give back sgi_invoke(rt, "batch", fn, nothing, nothing)
+  end
+
+  to sg_dispose(rt, id)
+      give back sgi_invoke(rt, "dispose", id, nothing, nothing)
+  end
+
+  to sg_flush(rt)
+      give back sgi_invoke(rt, "flush", nothing, nothing, nothing)
+  end
+
+  to sg_kind(rt, id)
+      give back sgi_invoke(rt, "kind", id, nothing, nothing)
+  end
+
+  to sg_name(rt, id)
+      give back sgi_invoke(rt, "name", id, nothing, nothing)
+  end
+
+  to sg_version(rt, id)
+      give back sgi_invoke(rt, "version", id, nothing, nothing)
+  end
+
+  to sg_runs(rt, id)
+      give back sgi_invoke(rt, "runs", id, nothing, nothing)
+  end
+
+  to sg_deps(rt, id)
+      give back sgi_invoke(rt, "deps", id, nothing, nothing)
+  end
+
+  to sg_error(rt, id)
+      give back sgi_invoke(rt, "error", id, nothing, nothing)
+  end
+
+  to sg_dirty(rt, id)
+      give back sgi_invoke(rt, "dirty", id, nothing, nothing)
+  end
+
+  to sg_disposed(rt, id)
+      give back sgi_invoke(rt, "disposed", id, nothing, nothing)
+  end
+
+  to sg_scheduled(rt, id)
+      give back sgi_invoke(rt, "scheduled", id, nothing, nothing)
+  end
+
+  to sg_node_count(rt)
+      give back sgi_invoke(rt, "node_count", nothing, nothing, nothing)
+  end
+
+  to sg_cycle_count(rt)
+      give back sgi_invoke(rt, "cycle_count", nothing, nothing, nothing)
+  end
+
+  to sg_batch_depth(rt)
+      give back sgi_invoke(rt, "batch_depth", nothing, nothing, nothing)
+  end
+
+  to sg_flush_rounds(rt)
+      give back sgi_invoke(rt, "flush_rounds", nothing, nothing, nothing)
+  end
+
+  to sg_last_error(rt)
+      give back sgi_invoke(rt, "last_error", nothing, nothing, nothing)
+  end
+
+  to sg_errors(rt)
+      give back sgi_invoke(rt, "errors", nothing, nothing, nothing)
+  end
+
+  to sg_clear_errors(rt)
+      give back sgi_invoke(rt, "clear_errors", nothing, nothing, nothing)
+  end
+
+  to sg_health(rt)
+      give back sgi_invoke(rt, "health", nothing, nothing, nothing)
+  end
+
+  to sg_stats(rt)
+      give back sgi_invoke(rt, "stats", nothing, nothing, nothing)
+  end
+
+  to sg_snapshot(rt)
+      give back sgi_invoke(rt, "snapshot", nothing, nothing, nothing)
+  end
+
+  // ---------- Target helpers: TUI, rbos framebuffer, WASM command stream ----------
+
+  to sg_text_metrics(value)
+      give back sgi_text_metrics_go(value, "", [])
+  end
+
+  private to sgi_text_metrics_go(value, tm_s, tm_gl)
+      let tm_truncated = no
+      if is_text(value) then
+          if length(value) > SG_MAX_TEXT_CHARS then
+              set tm_s to text.slice(value, 0, SG_MAX_TEXT_CHARS)
+              set tm_truncated to yes
+          else
+              set tm_s to value
+          end
+      end
+      set tm_gl to text.graphemes(tm_s)
+      give back {
+          text: tm_s,
+          chars: length(tm_s),
+          bytes: length(bytes_from_text(tm_s)),
+          graphemes: length(tm_gl),
+          empty: length(tm_gl) is 0,
+          truncated: tm_truncated
+      }
+  end
+
+  to sg_truncate_text(value, max_graphemes)
+      if not is_text(value) then
+          give back ""
+      end
+      if not sgi_finite(max_graphemes) then
+          give back ""
+      end
+      give back sgi_truncate_go(value, floor(max_graphemes))
+  end
+
+  private to sgi_truncate_go(value, n)
+      if not sgi_finite(n) then
+          give back ""
+      end
+      set n to floor(n)
+      if n <= 0 then
+          give back ""
+      end
+      if n > SG_MAX_TRUNCATE_GRAPHEMES then
+          set n to SG_MAX_TRUNCATE_GRAPHEMES
+      end
+      let info = sgi_bounded_graphemes(value, n)
+      if length(info.graphemes) <= n then
+          give back join(info.graphemes, "")
+      end
+      give back join(take(info.graphemes, n), "")
+  end
+
+  to sg_tui_bar(ratio, width)
+      if not sgi_finite(width) then
+          give back ""
+      end
+      give back sgi_bar_go(floor(width), ratio)
+  end
+
+  private to sgi_bar_go(w, ratio)
+      if not sgi_finite(w) then
+          give back ""
+      end
+      set w to floor(w)
+      if w <= 0 then
+          give back ""
+      end
+      if w > 200 then
+          set w to 200
+      end
+      give back sgi_bar_loop(w, floor(sgi_bar_ratio(ratio) * w), 0, "")
+  end
+
+  private to sgi_bar_ratio(r)
+      if not sgi_finite(r) then
+          give back 0
+      end
+      if r < 0 then
+          give back 0
+      end
+      if r > 1 then
+          give back 1
+      end
+      give back r
+  end
+
+  private to sgi_bar_loop(w, filled, i, out)
+      if filled < 0 then
+          set filled to 0
+      end
+      if filled > w then
+          set filled to w
+      end
+      while i < w
+          if i < filled then
+              set out to out + "#"
+          else
+              set out to out + "."
+          end
+          set i to i + 1
+      end
+      give back out
+  end
+
+  private to sgi_dim(v)
+      give back sgi_capped_dim(v, 100000)
+  end
+
+  private to sgi_rect_num(v)
+      if not sgi_finite(v) then
+          give back 0
+      end
+      give back floor(v)
+  end
+
+  private to sgi_rect_has(rect, key)
+      if not is_record(rect) then
+          give back no
+      end
+      if not contains(keys(rect), key) then
+          give back no
+      end
+      give back yes
+  end
+
+  private to sgi_rect_ok(rect)
+      if not is_record(rect) then
+          give back no
+      end
+      let ro_keys = keys(rect)
+      if not contains(ro_keys, "x") or not contains(ro_keys, "y") or not contains(ro_keys, "w") or not contains(ro_keys, "h") then
+          give back no
+      end
+      if not sgi_finite(rect.x) then
+          give back no
+      end
+      if not sgi_finite(rect.y) then
+          give back no
+      end
+      if not sgi_finite(rect.w) then
+          give back no
+      end
+      if not sgi_finite(rect.h) then
+          give back no
+      end
+      give back yes
+  end
+
+  private to sgi_rect_x(rect)
+      if not sgi_rect_has(rect, "x") then
+          give back 0
+      end
+      give back sgi_rect_num(rect.x)
+  end
+
+  private to sgi_rect_y(rect)
+      if not sgi_rect_has(rect, "y") then
+          give back 0
+      end
+      give back sgi_rect_num(rect.y)
+  end
+
+  private to sgi_rect_w(rect)
+      if not sgi_rect_has(rect, "w") then
+          give back 0
+      end
+      give back sgi_rect_num(rect.w)
+  end
+
+  private to sgi_rect_h(rect)
+      if not sgi_rect_has(rect, "h") then
+          give back 0
+      end
+      give back sgi_rect_num(rect.h)
+  end
+
+  private to sgi_clip_axis(start, size, limit)
+      if not sgi_finite(start) then
+          set start to 0
+      end
+      if not sgi_finite(size) then
+          set size to 0
+      end
+      if size <= 0 then
+          give back [0, 0]
+      end
+      if start >= limit then
+          give back [0, 0]
+      end
+      if start < 0 then
+          if size + start <= 0 then
+              give back [0, 0]
+          end
+          set size to size + start
+          set start to 0
+      end
+      if start + size > limit then
+          set size to limit - start
+      end
+      if size <= 0 then
+          give back [0, 0]
+      end
+      give back [start, size]
+  end
+
+  to sg_normalize_rect(rect, viewport_w, viewport_h)
+      let nr_w = sgi_dim(viewport_w)
+      let nr_h = sgi_dim(viewport_h)
+      if sgi_rect_ok(rect) is no then
+          give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: nr_w, viewport_h: nr_h }
+      end
+      give back sgi_norm_check(rect, nr_w, nr_h, sgi_rect_num(rect.x), sgi_rect_num(rect.y), sgi_rect_num(rect.w), sgi_rect_num(rect.h))
+  end
+
+  private to sgi_norm_check(rect, W, H, rx, ry, rw, rh)
+      if W <= 0 or H <= 0 or rw <= 0 or rh <= 0 then
+          give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: W, viewport_h: H }
+      end
+      if rx >= W or ry >= H then
+          give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: W, viewport_h: H }
+      end
+      give back sgi_norm_finish(W, H, sgi_clip_axis(rx, rw, W), sgi_clip_axis(ry, rh, H))
+  end
+
+  private to sgi_norm_finish(W, H, xa, ya)
+      if xa[1] <= 0 or ya[1] <= 0 then
+          give back { x: 0, y: 0, w: 0, h: 0, visible: no, viewport_w: W, viewport_h: H }
+      end
+      give back { x: xa[0], y: ya[0], w: xa[1], h: ya[1], visible: yes, viewport_w: W, viewport_h: H }
+  end
+
+  private to sgi_readable(k)
+      if k is "signal" or k is "computed" then
+          give back yes
+      end
+      give back no
+  end
+
+  private to sgi_clamp_ratio(v)
+      if not sgi_finite(v) then
+          give back 0
+      end
+      if v < 0 then
+          give back 0
+      end
+      if v > 1 then
+          give back 1
+      end
+      give back v
+  end
+
+  to sg_signal_ratio(rt, id)
+      if sgi_rt_ok(rt) is no then
+          give back 0
+      end
+      if not is_number(id) then
+          give back 0
+      end
+      if not sgi_readable(gui_signals.sg_kind(rt, id)) then
+          give back 0
+      end
+      give back sgi_clamp_ratio(gui_signals.sg_read(rt, id))
+  end
+
+  to sg_tui_status(rt, id, width)
+      if sgi_rt_ok(rt) is no then
+          give back ""
+      end
+      if not sgi_finite(width) then
+          give back ""
+      end
+      set width to floor(width)
+      if width <= 0 then
+          give back ""
+      end
+      if width > SG_MAX_TUI_CELLS then
+          set width to SG_MAX_TUI_CELLS
+      end
+      if not sgi_readable(gui_signals.sg_kind(rt, id)) then
+          give back ""
+      end
+      let name_part = sgi_name_text(gui_signals.sg_name(rt, id))
+      let value_part = sgi_value_text_bounded(gui_signals.sg_read(rt, id), width)
+      give back sgi_tui_fit(name_part + ": " + value_part, width)
+  end
+
+  private to sgi_display_line(rt, id)
+      let dl_name = sgi_name_text(gui_signals.sg_name(rt, id))
+      let dl_val = sgi_value_text_bounded(gui_signals.sg_read(rt, id), SG_MAX_TUI_CELLS)
+      give back sgi_tui_fit(dl_name + ": " + dl_val, SG_MAX_TUI_CELLS)
+  end
+
+  private to sgi_name_text(nm)
+      if is_text(nm) then
+          give back nm
+      end
+      give back ""
+  end
+
+  private to sgi_fill_width(ratio, w)
+      if not sgi_finite(ratio) then
+          give back 0
+      end
+      set ratio to sgi_clamp_ratio(ratio)
+      set w to sgi_dim(w)
+      if ratio <= 0 then
+          give back 0
+      end
+      if ratio >= 1 then
+          give back w
+      end
+      set w to floor(w * ratio)
+      if w < 0 then
+          set w to 0
+      end
+      give back w
+  end
+
+  to sg_rbos_commands(rt, id, viewport_w, viewport_h, rect)
+      give back sgi_rbos_build(rt, id, gui_signals.sg_normalize_rect(rect, viewport_w, viewport_h), [])
+  end
+
+  private to sgi_rbos_build(rt, id, norm, cmds)
+      set cmds to push(cmds, { target: "rbos-fb", op: "clear", x: 0, y: 0, w: norm.viewport_w, h: norm.viewport_h, color: 0 })
+      if norm.visible is no then
+          give back cmds
+      end
+      set cmds to push(cmds, { target: "rbos-fb", op: "rect", x: norm.x, y: norm.y, w: norm.w, h: norm.h, color: 1 })
+      give back sgi_rbos_fill(cmds, norm, sgi_fill_width(gui_signals.sg_signal_ratio(rt, id), norm.w))
+  end
+
+  private to sgi_rbos_fill(cmds, norm, fw)
+      if fw > 0 then
+          set cmds to push(cmds, { target: "rbos-fb", op: "fill_rect", x: norm.x, y: norm.y, w: fw, h: norm.h, color: 2 })
+      end
+      give back cmds
+  end
+
+  to sg_wasm_commands(rt, id, label)
+      if sgi_rt_ok(rt) is no then
+          give back []
+      end
+      if not is_number(id) then
+          give back []
+      end
+      if not sgi_readable(gui_signals.sg_kind(rt, id)) then
+          give back []
+      end
+      give back sgi_wasm_build(id, sgi_wasm_selector(id, sgi_wasm_label(rt, id, label)), gui_signals.sg_read(rt, id))
+  end
+
+  private to sgi_wasm_label(rt, id, label)
+      let wl_raw = sgi_name_text(gui_signals.sg_name(rt, id))
+      if is_text(label) then
+          set wl_raw to label
+      end
+      let wl_short = gui_signals.sg_truncate_text(wl_raw, 64)
+      if length(wl_short) > SG_MAX_VALUE_CHARS then
+          give back text.slice(wl_short, 0, SG_MAX_VALUE_CHARS)
+      end
+      give back wl_short
+  end
+
+  private to sgi_wasm_selector(id, lbl)
+      if length(lbl) is 0 then
+          give back "#signal-" + to_text(id)
+      end
+      give back "#signal-" + to_text(id) + "-" + sgi_css_encode(lbl)
+  end
+
+  private to sgi_css_encode(ce_text)
+      let ce_bs = bytes_from_text(ce_text)
+      let ce_out = ""
+      let ce_i = 0
+      while ce_i < length(ce_bs)
+          let ce_b = ce_bs[ce_i]
+          if (ce_b >= 48 and ce_b <= 57) or (ce_b >= 65 and ce_b <= 90) or (ce_b >= 97 and ce_b <= 122) or ce_b is 45 then
+              set ce_out to ce_out + bytes_text([ce_b])
+          else
+              set ce_out to ce_out + "_" + SG_HEX[floor(ce_b / 16)] + SG_HEX[floor(ce_b mod 16)]
+          end
+          set ce_i to ce_i + 1
+      end
+      give back ce_out
+  end
+
+  private to sgi_wasm_build(id, selector, v)
+      let wb_raw = sgi_safe_text(v, SG_MAX_VALUE_CHARS)
+      let wb_text = sgi_tui_fit(wb_raw, SG_MAX_VALUE_CHARS)
+      give back [
+          { target: "wasm", op: "bind_text", selector: selector, text: wb_text },
+          { target: "wasm", op: "set_attribute", selector: selector, name: "data-signal", value: wb_text }
+      ]
+  end
+
+  to sg_wasm_json(rt, id, label)
+      try
+          let wj_cmds = gui_signals.sg_wasm_commands(rt, id, label)
+          give back json_stringify(wj_cmds)
+      catch e
+          give back "[]"
+      end
+  end
+
+  // ---------- Capability-guarded legacy low-level entry points ----------
+  // These names are kept callable for compatibility, but every state mutation
+  // requires the module-private capability token. External callers cannot
+  // obtain the capability, so old one/two-argument forms fail closed.
+
+  to sgi_reg_load(cap)
+      if cap is not SG_CAP then
+          give back { runtimes: [], handles: [], gens: [], free: [], active: 0 }
+      end
+      give back sgi_reg_load_raw()
+  end
+
+  to sgi_reg_commit(s, cap)
+      if cap is not SG_CAP then
+          give back nothing
+      end
+      sgi_reg_commit_raw(s)
+      give back nothing
+  end
+
+  to sgi_store_only(rid, st, cap)
+      if cap is not SG_CAP then
+          give back nothing
+      end
+      sgi_store_only_raw(rid, st)
+      give back nothing
+  end
+
+  to sgi_save(rid, st, result, cap)
+      if cap is SG_CAP then
+          sgi_save_raw(rid, st, result)
+      end
+      give back result
+  end
+
+  to sgi_make_handle(limit, rid, cap)
+      if cap is not SG_CAP then
+          give back sgi_inert_handle()
+      end
+      give back sgi_make_handle_raw(limit, rid)
+  end
+
+  to sgi_install_runtime(limit, rid, cap)
+      if cap is not SG_CAP then
+          give back sgi_inert_handle()
+      end
+      give back sgi_install_runtime_raw(limit, rid)
+  end
+
+  to sgi_dispatch_gen(rid, pgen, op, a, b, c, cap)
+      if cap is not SG_CAP then
+          give back nothing
+      end
+      give back sgi_dispatch_gen_raw(rid, pgen, op, a, b, c)
+  end
+
+  to sgi_dispatch(rid, op, a, b, c, cap)
+      if cap is not SG_CAP then
+          give back nothing
+      end
+      give back sgi_dispatch_raw(rid, op, a, b, c)
+  end
+end
