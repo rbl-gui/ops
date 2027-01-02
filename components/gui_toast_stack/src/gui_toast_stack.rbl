@@ -1,0 +1,139 @@
+// gui_toast_stack - Notification toast stack with severity, max_visible queue, TTL auto-dismiss, and layout rects.
+module gui_toast_stack
+    to create(max_visible, default_ttl_ms)
+        if not is_number(max_visible) then
+            give back {ok: no, error: "max_visible must be >= 1"}
+        end
+        if max_visible < 1 then
+            give back {ok: no, error: "max_visible must be >= 1"}
+        end
+        if not is_number(default_ttl_ms) then
+            give back {ok: no, error: "default_ttl_ms must be >= 0"}
+        end
+        if default_ttl_ms < 0 then
+            give back {ok: no, error: "default_ttl_ms must be >= 0"}
+        end
+        give back {
+            ok: yes,
+            stack: {max_visible: floor(max_visible), default_ttl_ms: default_ttl_ms, next_id: 1, toasts: []}
+        }
+    end
+
+    to push(stack, level, message, now_ms, ttl_ms)
+        if not is_record(stack) or not is_text(message) or not is_number(now_ms) then
+            give back {ok: no, error: "invalid stack, message, or now_ms"}
+        end
+        if level is not "info" and level is not "success" and level is not "warn" and level is not "error" then
+            give back {ok: no, error: "level must be info, success, warn, or error"}
+        end
+        set _ps_ttl to stack.default_ttl_ms
+        if ttl_ms is not nothing then
+            if not is_number(ttl_ms) then
+                give back {ok: no, error: "ttl_ms must be >= 0"}
+            end
+            if ttl_ms < 0 then
+                give back {ok: no, error: "ttl_ms must be >= 0"}
+            end
+            set _ps_ttl to ttl_ms
+        end
+        set _ps_exp to -1
+        if _ps_ttl > 0 then
+            set _ps_exp to now_ms + _ps_ttl
+        end
+        set _ps_id to stack.next_id
+        set _ps_next to []
+        set _ps_i to 0
+        while _ps_i < length(stack.toasts)
+            append("_ps_next", stack.toasts[_ps_i])
+            set _ps_i to _ps_i + 1
+        end
+        append("_ps_next", {id: _ps_id, level: level, message: message, expires_at: _ps_exp})
+        give back {
+            ok: yes,
+            toast_id: _ps_id,
+            stack: {max_visible: stack.max_visible, default_ttl_ms: stack.default_ttl_ms, next_id: _ps_id + 1, toasts: _ps_next}
+        }
+    end
+
+    to tick(stack, now_ms)
+        if not is_record(stack) or not is_number(now_ms) then
+            give back {ok: no, error: "invalid stack or now_ms"}
+        end
+        set _tk_live to []
+        set _tk_expired to 0
+        set _tk_i to 0
+        while _tk_i < length(stack.toasts)
+            set _tk_t to stack.toasts[_tk_i]
+            if _tk_t.expires_at >= 0 and now_ms >= _tk_t.expires_at then
+                set _tk_expired to _tk_expired + 1
+            else
+                append("_tk_live", _tk_t)
+            end
+            set _tk_i to _tk_i + 1
+        end
+        give back {
+            ok: yes,
+            expired_count: _tk_expired,
+            stack: {max_visible: stack.max_visible, default_ttl_ms: stack.default_ttl_ms, next_id: stack.next_id, toasts: _tk_live}
+        }
+    end
+
+    to dismiss(stack, toast_id)
+        if not is_record(stack) or not is_number(toast_id) then
+            give back {ok: no, error: "invalid stack or toast_id"}
+        end
+        set _ds_next to []
+        set _ds_removed to no
+        set _ds_i to 0
+        while _ds_i < length(stack.toasts)
+            if stack.toasts[_ds_i].id is toast_id then
+                set _ds_removed to yes
+            else
+                append("_ds_next", stack.toasts[_ds_i])
+            end
+            set _ds_i to _ds_i + 1
+        end
+        give back {
+            ok: yes,
+            removed: _ds_removed,
+            stack: {max_visible: stack.max_visible, default_ttl_ms: stack.default_ttl_ms, next_id: stack.next_id, toasts: _ds_next}
+        }
+    end
+
+    to visible_rects(stack, anchor_x, anchor_y, toast_w, toast_h, gap)
+        if not is_record(stack) then
+            give back {ok: no, error: "invalid stack"}
+        end
+        if not is_number(anchor_x) or not is_number(anchor_y) or not is_number(gap) then
+            give back {ok: no, error: "invalid coordinates or gap"}
+        end
+        if not is_number(toast_w) or not is_number(toast_h) then
+            give back {ok: no, error: "invalid dimensions"}
+        end
+        if toast_w < 1 or toast_h < 1 then
+            give back {ok: no, error: "invalid stack or dimensions"}
+        end
+        set _vr_n to length(stack.toasts)
+        set _vr_show to _vr_n
+        if _vr_show > stack.max_visible then
+            set _vr_show to stack.max_visible
+        end
+        set _vr_start to _vr_n - _vr_show
+        set _vr_rects to []
+        set _vr_k to 0
+        while _vr_k < _vr_show
+            set _vr_t to stack.toasts[_vr_start + _vr_k]
+            append("_vr_rects", {
+                id: _vr_t.id,
+                level: _vr_t.level,
+                message: _vr_t.message,
+                x: anchor_x,
+                y: anchor_y + (_vr_k * (toast_h + gap)),
+                w: toast_w,
+                h: toast_h
+            })
+            set _vr_k to _vr_k + 1
+        end
+        give back {ok: yes, visible: _vr_rects, hidden_count: _vr_n - _vr_show}
+    end
+end
