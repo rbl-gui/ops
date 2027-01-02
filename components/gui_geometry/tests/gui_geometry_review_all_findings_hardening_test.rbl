@@ -1,0 +1,328 @@
+import gui_geometry as gg
+import text
+import regex
+
+test "whole sanitizers never leak fractions and always report empty integer domains"
+  import gui_geometry as gg
+  let degenerate = [[1.2, 1.8], [0 - 1.8, 0 - 1.2], [2.0000001, 2.9999999], [0.5, 0.5], [0 - 0.5, 0 - 0.1]]
+  let probes = [0, 1, 2, 0 - 2, 2.9, 1e308, 0 - 1e308, "bad", nothing, yes]
+  let di = 0
+  while di < length of degenerate
+    let lo = degenerate[di][0]
+    let hi = degenerate[di][1]
+    let pi = 0
+    while pi < length of probes
+      let info = gg.sanitize_whole_info(probes[pi], 1.7, lo, hi)
+      let info_fb = gg.sanitize_whole_info(probes[pi], 0 - 2.3, lo, hi)
+      expect info.ok to be no
+      expect info_fb.ok to be no
+      expect info.value == floor(info.value) to be yes
+      expect info_fb.value == floor(info_fb.value) to be yes
+      expect is_number(info.value) to be yes
+      expect is_number(info_fb.value) to be yes
+      expect gg.clamp_whole_info(probes[pi], 1.7, lo, hi) to be info
+      expect gg.clamp_whole(probes[pi], 1.7, lo, hi) to be info.value
+      set pi to pi + 1
+    end
+    set di to di + 1
+  end
+  // Fractional bounds that contain an integer snap to the integer interior.
+  let mixed = [[1.2, 2.8], [0 - 2.8, 0 - 1.2], [0.0, 0.9], [0 - 0.9, 0.0], [1.2, 3.0]]
+  let mi = 0
+  while mi < length of mixed
+    let lo = mixed[mi][0]
+    let hi = mixed[mi][1]
+    let info = gg.sanitize_whole_info(1e308, 1.7, lo, hi)
+    expect info.ok to be yes
+    expect info.value == floor(info.value) to be yes
+    expect info.value >= lo to be yes
+    expect info.value <= hi to be yes
+    set mi to mi + 1
+  end
+  // Every internal caller uses integer bounds, so layout/index/cap fields are whole.
+  let lay = gg.sanitize_layout({x: 1.7, y: 0 - 2.3, width: 33.9, height: 44.1, padding: 2.8, border: 1.9, max_lines: 7.5})
+  expect lay.x == floor(lay.x) to be yes
+  expect lay.y == floor(lay.y) to be yes
+  expect lay.width == floor(lay.width) to be yes
+  expect lay.height == floor(lay.height) to be yes
+  expect lay.padding == floor(lay.padding) to be yes
+  expect lay.border == floor(lay.border) to be yes
+  expect lay.max_lines == floor(lay.max_lines) to be yes
+end
+
+test "derived edge domain is consistent across wide clips, visible entry clipping and transforms"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let edge = d * 2
+  // Clips with right/bottom edges up to 2*D are legal in the derived rect
+  // domain and must not be truncated to D by visible_entry_rect.
+  let wide = {x: 0, y: 0, width: edge, height: edge}
+  let view = {ox: 0, oy: 0, clip: wide}
+  expect gg.visible_entry_rect(view, {rect: wide}) to be wide
+  let offset_clip = {x: d - 100, y: d - 100, width: d + 100, height: d + 100}
+  let offset_entry = {rect: {x: 0, y: 0, width: edge, height: edge}}
+  expect gg.visible_entry_rect({ox: 0, oy: 0, clip: offset_clip}, offset_entry) to be offset_clip
+  // Negative edge clips still preserve their full [-2D, -D] span.
+  let neg_clip = {x: 0 - d, y: 0 - d, width: d * 3, height: d * 3}
+  expect gg.visible_entry_rect({ox: 0, oy: 0, clip: neg_clip}, {rect: neg_clip}) to be neg_clip
+  // Transformation overflow at the derived edge collapses to empty rather
+  // than fabricating a phantom boundary rectangle.
+  let over_pos = gg.transform_apply_rect(gg.transform_translate(100, 100), {x: d - 100, y: d - 100, width: 100, height: 100})
+  expect gg.rect_is_empty(over_pos) to be yes
+  expect over_pos.x <= d to be yes
+  expect over_pos.y <= d to be yes
+  let over_neg = gg.transform_apply_rect(gg.transform_translate(0 - 100, 0 - 100), {x: 0 - d, y: 0 - d, width: 100, height: 100})
+  expect gg.rect_is_empty(over_neg) to be yes
+  // Explicit overflow semantics on inverse/local/world probes remain intact.
+  let tiny = gg.transform_scale(0.000001, 0.000001)
+  let inv_over = gg.transform_inverse_point(tiny, [5, 5])
+  expect inv_over.ok to be no
+  expect inv_over.overflow to be yes
+  expect inv_over.point to be {x: 0, y: 0}
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {transform: tiny})
+  let local_over = gg.hitbox_local_point(hb, [5, 5])
+  expect local_over.ok to be no
+  expect local_over.overflow to be yes
+  let hit_over = gg.hitbox_hit(hb, 5, 5)
+  expect hit_over.inverse_ok to be no
+  expect hit_over.inverse_overflow to be yes
+  expect hit_over.local_point to be {x: 0, y: 0}
+  let big = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {transform: gg.transform_scale(1000000, 1000000)})
+  let world_over = gg.hitbox_world_point(big, [5, 5])
+  expect world_over.ok to be no
+  expect world_over.overflow to be yes
+end
+
+test "Unicode color grammar blocks combining prefix, ZWJ and alpha precision bypasses"
+  import gui_geometry as gg
+  import text
+  let bad_hex = [
+    "#\u0301abc", "#\u0301abcd", "#\u030112233", "#\u0301112233",
+    "#a\u0301bc", "#ab\u0301c", "#abc\u0301", "#abcd\u0301",
+    "#a\u200db", "#\u200dabc", "#12\u030134\u030156", "#112233\u0301",
+    "#11223344\u0301", "#abc\u200d", "#\ufe0fabc"
+  ]
+  let i = 0
+  while i < length of bad_hex
+    expect gg.sanitize_color(bad_hex[i]) to be ""
+    set i to i + 1
+  end
+  let bad_alpha = [
+    "rgba(0,0,0,0.1234567)",
+    "rgba(0,0,0,0.9999999)",
+    "rgba(0,0,0,1.0000001)",
+    "rgba(0,0,0,1.0000000000000001)",
+    "rgba(0,0,0,01.0000001)",
+    "rgb(0 0 0 / 0.0000001)",
+    "rgb(0 0 0 / 0.9999999)",
+    "rgb(0 0 0 / 1.0000001)",
+    "rgb(0 0 0 / 100.000001%)",
+    "hsl(120 100% 50% / 0.9999999)",
+    "hsla(120,100%,50%,1.0000001)"
+  ]
+  set i to 0
+  while i < length of bad_alpha
+    expect gg.sanitize_color(bad_alpha[i]) to be ""
+    set i to i + 1
+  end
+  let good = [
+    "#abc", "#abcd", "#112233", "#11223344",
+    "rgb(255, 255, 255)", "rgba(0,0,0,0.999999)",
+    "rgba(0,0,0,1.000000)", "rgb(0 0 0 / 0.123456)",
+    "rgb(0 0 0 / 50%)", "hsl(120,100%,50%)",
+    "hsla(120,100%,50%,1.000000)"
+  ]
+  set i to 0
+  while i < length of good
+    expect gg.sanitize_color(good[i]) to be good[i]
+    set i to i + 1
+  end
+  // Hostile colors never leak combining marks or escape payloads into adapters.
+  let hostile = "#\u0301abc"
+  let item = {x: 0, y: 0, width: 10, height: 10, id: "c", color: hostile}
+  let fb = gg.render_rbos_fb([item], {width: 20, height: 20, padding: 0, border: 0, show_labels: no})
+  let wf = gg.render_wasm([item], {width: 20, height: 20, padding: 0, border: 0, show_labels: no})
+  expect fb.commands[0].color to be "#101418"
+  expect wf.commands[1].color to be "#2b6cb0"
+end
+
+test "raw probe boundary cluster splits never emit partial graphemes"
+  import gui_geometry as gg
+  import text
+  let cp_cap = gg.max_text_length() * 8
+  let gcap = gg.max_text_length()
+  let prefix_parts = []
+  let pi = 0
+  while pi < gcap - 1
+    set prefix_parts to push(prefix_parts, "a")
+    set pi to pi + 1
+  end
+  let prefix = join(prefix_parts, "")
+  let marks = ["e"]
+  let mi = 0
+  while mi < cp_cap + 16
+    set marks to push(marks, "\u0301")
+    set mi to mi + 1
+  end
+  let giant = join(marks, "")
+  expect text.grapheme_count(giant) to be 1
+  let raw = prefix + giant
+  expect gg.bound_text(raw) to be prefix
+  expect gg.safe_text(raw) to be prefix
+  expect gg.sanitize_line(raw) to be prefix
+  expect gg.truncate_text(raw, gcap - 1) to be prefix
+  let cut = gg.truncate_text(raw, gcap)
+  expect text.count(cut, "\u0301") to be 0
+  // ZWJ and regional-indicator clusters at the probe boundary stay whole.
+  let zwj_cluster = "👨\u200d👩\u200d👧\u200d👦"
+  let flags = "🇺🇸🇬🇧🇫🇷"
+  let head_parts = []
+  let hi = 0
+  while hi < gcap - 2
+    set head_parts to push(head_parts, "z")
+    set hi to hi + 1
+  end
+  let head = join(head_parts, "")
+  let zwj_raw = head + zwj_cluster + join(take(marks, cp_cap), "")
+  let zwj_out = gg.sanitize_line(zwj_raw)
+  expect (text.count(zwj_out, "\u200d")) to be 0
+  expect (text.count(zwj_out, "\u0301")) to be 0
+  let flag_raw = head + flags + join(take(marks, cp_cap), "")
+  expect (text.count(gg.sanitize_line(flag_raw), "\u0301")) to be 0
+  // Label sanitization across hitboxes, scenes and legacy wasm is identical.
+  let label = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: raw}).id
+  let expected_label = join(take(text.graphemes(prefix), gg.max_label_length()), "")
+  expect label to be expected_label
+  expect text.grapheme_count(label) to be gg.max_label_length()
+  expect text.count(label, "\u0301") to be 0
+  expect gg.sanitize_scene([{x: 0, y: 0, width: 10, height: 10, id: raw}])[0].id to be label
+end
+
+test "legacy wasm rejects malformed framing and degenerate commands idempotently"
+  import gui_geometry as gg
+  let begin = {op: "begin", width: 80, height: 60, x: 0, y: 0, count: 1, truncated: no, processed: 1, total: 1}
+  let end_cmd = {op: "end", count: 1, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 10, height: 10}}
+  let rect = {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#112233", index: 0}
+  let malformed = [
+    [],
+    [begin],
+    [end_cmd],
+    [rect],
+    [begin, rect],
+    [rect, end_cmd],
+    [end_cmd, begin, rect],
+    [begin, end_cmd, rect],
+    [rect, begin, end_cmd],
+    [begin, begin, rect, end_cmd],
+    [begin, rect, end_cmd, end_cmd],
+    [begin, rect, end_cmd, {op: "draw_text", x: 0, y: 0, color: "#ffffff", text: "tail"}],
+    [begin, rect, end_cmd, "junk"],
+    [begin, {op: "end", count: 0, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin, {op: "end", count: 1, truncated: yes, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin, {op: "end", count: 1, truncated: no, processed: 0, total: 1, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin, {op: "end", count: 1, truncated: no, processed: 1, total: 0, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [{op: "begin", width: 80, height: 60, count: 0, truncated: no, processed: 1, total: 1}, rect, end_cmd],
+    [begin, rect, rect, end_cmd]
+  ]
+  let i = 0
+  while i < length of malformed
+    expect gg.wasm_commands({commands: malformed[i]}) to be []
+    set i to i + 1
+  end
+  // Valid framed stream round-trips; degenerate commands are dropped.
+  let valid = {commands: [
+    begin,
+    rect,
+    {op: "rect", x: 0, y: 0, width: 0, height: 10, color: "#112233", index: 0},
+    {op: "fill_rect", x: 0, y: 0, width: 10, height: 0, color: "#445566"},
+    {op: "draw_text", x: 0, y: 0, color: "#ff0000", text: "  \u001b[31m  "},
+    end_cmd
+  ]}
+  let out = gg.wasm_commands(valid)
+  expect (length of out) to be 3
+  expect out[0].op to be "begin"
+  expect out[1].op to be "rect"
+  expect out[2].op to be "end"
+  expect gg.wasm_commands({commands: out}) to be out
+  let info = gg.wasm_commands_info({commands: out})
+  expect info.truncated to be no
+  expect info.processed to be 3
+  expect info.total to be 3
+  expect info.commands to be out
+end
+
+test "worst-case capped scenes stay within single-pass command and text budgets"
+  import gui_geometry as gg
+  import text
+  to gb_check(cmds)
+    let bi = 0
+    while bi < length of cmds
+      let bc = cmds[bi]
+      if bc.op == "draw_text" then
+        if (text.count(bc.text, "\u001b") != 0) then
+          give no
+        end
+        if (text.length(bc.text) > gg.max_label_length() * 8) then
+          give no
+        end
+      end
+      set bi to bi + 1
+    end
+    give yes
+  end
+  to gw_check(cmds)
+    let gwi = 0
+    while gwi < length of cmds
+      let gwc = cmds[gwi]
+      if gwc.op == "rect" then
+        if (text.count(to_text(gwc.color), "\u001b") != 0) then
+          give no
+        end
+        if gwc.id is not nothing then
+          if (text.count(gwc.id, "\u001b") != 0) then
+            give no
+          end
+          if (text.length(gwc.id) > gg.max_label_length() * 8) then
+            give no
+          end
+        end
+      end
+      set gwi to gwi + 1
+    end
+    give yes
+  end
+  let escape_parts = []
+  let ei = 0
+  while ei < 24
+    set escape_parts to push(escape_parts, " \u001b[31m")
+    set ei to ei + 1
+  end
+  let payload = join(escape_parts, "")
+  let items = []
+  let i = 0
+  while i < gg.max_scene_items()
+    set items to push(items, {
+      x: i % 64, y: (i / 64) % 32, width: 2, height: 2,
+      id: payload + to_text(i) + join(take(text.graphemes("\u0301\u0301\u0301"), 3), ""),
+      color: "#112233"
+    })
+    set i to i + 1
+  end
+  let lay = {x: 0, y: 0, width: 256, height: 128, padding: 0, border: 1, show_labels: yes, show_background: yes}
+  let fb = gg.render_rbos_fb(items, lay)
+  let wf = gg.render_wasm(items, lay)
+  let tui = gg.render_tui_info(items, {width: 80, height: 24, max_lines: 8})
+  expect fb.processed to be gg.max_scene_items()
+  expect fb.total to be gg.max_scene_items()
+  expect fb.count to be gg.max_scene_items()
+  expect wf.count to be gg.max_scene_items()
+  expect tui.active to be gg.max_scene_items()
+  expect tui.processed to be gg.max_scene_items()
+  expect tui.truncated to be no
+  expect tui.lines_truncated to be yes
+  expect (length of fb.commands <= gg.max_wasm_commands()) to be yes
+  expect (length of wf.commands <= gg.max_wasm_commands()) to be yes
+  expect gb_check(fb.commands) to be yes
+  expect gw_check(wf.commands) to be yes
+  expect (text.count(tui.text, "\u001b")) to be 0
+end

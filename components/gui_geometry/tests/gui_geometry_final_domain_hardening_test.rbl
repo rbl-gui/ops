@@ -1,0 +1,233 @@
+import gui_geometry as gg
+import text
+
+test "final: visible_entry_rect stays inside the declared derived origin domain"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let edge = d * 2
+  let wide_clip = {x: d - 100, y: d - 100, width: d + 100, height: d + 100}
+  // An offset that pushes the shifted source origin past +D must be dropped
+  // instead of emitting an out-of-domain rect with a phantom positive origin.
+  let far_view = {ox: d, oy: d, clip: wide_clip}
+  let near_entry = {rect: {x: 100, y: 100, width: 10, height: 10}}
+  let dropped = gg.visible_entry_rect(far_view, near_entry)
+  expect dropped to be {x: 0, y: 0, width: 0, height: 0}
+  expect gg.sanitize_rect_domain(dropped, d) to be dropped
+  // Shifted origins at exactly +D remain representable when the clip reaches
+  // into (D, 2D].
+  let edge_view = {ox: d - 100, oy: d - 100, clip: wide_clip}
+  let edge_visible = gg.visible_entry_rect(edge_view, near_entry)
+  expect edge_visible to be {x: d, y: d, width: 10, height: 10}
+  expect gg.sanitize_rect_domain(edge_visible, d) to be edge_visible
+  // Negative-bound clipping keeps the full shifted window with canonical edges.
+  let neg_view = {ox: 0, oy: 0, clip: {x: 0 - d, y: 0 - d, width: d * 3, height: d * 3}}
+  let neg_visible = gg.visible_entry_rect(neg_view, {rect: {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}})
+  expect neg_visible to be {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}
+  expect (neg_visible.x + neg_visible.width <= edge) to be yes
+  // Frame adapters use the same origin bound and clip policy.
+  let layout = {x: gg.max_coord(), y: 0 - gg.max_coord(), width: 4096, height: 4096, padding: 8, border: 0, show_labels: no, show_background: no}
+  let scene = gg.sanitize_scene([{x: d, y: d, width: d, height: d, color: "#112233"}])
+  let view = gg.layout_viewport(layout)
+  let vis = gg.visible_entry_rect(view, scene[0])
+  let f = gg.render_rbos_fb(scene, layout)
+  let w = gg.render_wasm(scene, layout)
+  expect vis to be gg.visible_entry_rect(view, scene[0])
+  if vis.width > 0 then
+    expect (abs(vis.x) <= d) to be yes
+    expect (abs(vis.y) <= d) to be yes
+    expect (vis.x + vis.width <= edge) to be yes
+    expect f.commands[0].x to be vis.x
+    expect w.commands[1].x to be vis.x
+  end
+end
+
+test "final: strict color grammar rejects combining prefixes and alpha precision tricks"
+  import gui_geometry as gg
+  import text
+  let rejected = [
+    "#\u0301abc", "#\u0301abcd", "#\u0301123456", "#\u030112345678",
+    "#abc\u0301", "#123456\u0301", "\u0301#abc",
+    "rgba(0,0,0,1.0000000000000001)", "rgba(0,0,0,1.0000001)",
+    "rgb(255.0,0,0)", "hsl(120.5,50%,50%)", "rgb(256,0,0)",
+    "rgb(-1,0,0)", "rgba(0,0,0,-0.1)", "rgba(0,0,0,101%)",
+    "currentcolor", "inherit", "initial", "unset", "none",
+    "url(#abc)", "<red>", "red;evil", "#abc\u200d", "#abc\u200c"
+  ]
+  let i = 0
+  while i < length of rejected
+    expect gg.sanitize_color(rejected[i]) to be ""
+    set i to i + 1
+  end
+  let accepted = ["#abc", "#abcd", "#123456", "#12345678", "red", "transparent", "rgb(255, 0, 0)", "rgba(0,0,0,1.000000)", "hsl(120, 50%, 50%)", "rgb(0 0 0 / 0.5)"]
+  let j = 0
+  while j < length of accepted
+    expect gg.sanitize_color(accepted[j]) to be accepted[j]
+    expect gg.sanitize_color(accepted[j] + "\u00ad") to be accepted[j]
+    set j to j + 1
+  end
+  // Invalid item colors are omitted, layout falls back to its default palette.
+  let item = {x: 0, y: 0, width: 10, height: 10, id: "ok", color: "#\u0301abc"}
+  let scene = gg.sanitize_scene([item])
+  expect scene[0].color to be ""
+  expect scene[0].id to be "ok"
+  expect gg.render_rbos_fb([item], {width: 40, height: 40}).commands[0].color to be "#101418"
+end
+
+test "final: codepoint probe boundaries never split grapheme clusters"
+  import gui_geometry as gg
+  import text
+  let cp_cap = gg.max_text_length() * 8
+  let probe = cp_cap + 1
+  // Put a multi-codepoint cluster exactly across the raw codepoint probe cut.
+  let prefix_budget = probe - 4
+  let pad = ""
+  let k = 0
+  while k < prefix_budget
+    set pad to pad + "a"
+    set k to k + 1
+  end
+  let family = "👨\u200d👩\u200d👧\u200d👦"
+  let flag = "🇺🇸"
+  let cases = [family, "e\u0301\u0301\u0301", flag, "\u0301\u0301\u0301\u0301"]
+  let ci = 0
+  while ci < length of cases
+    let cl = cases[ci]
+    let joined = pad + cl + "tail"
+    let bounded = gg.bound_text(joined)
+    expect (text.length(bounded) <= cp_cap) to be yes
+    // Never emit a leading/trailing partial cluster: the result must be a
+    // prefix of intact graphemes from the original string.
+    let gs = text.graphemes(joined)
+    let bi = 0
+    let complete = yes
+    let bgs = text.graphemes(bounded)
+    while bi < length of bgs
+      if bgs[bi] != gs[bi] then
+        set complete to no
+      end
+      set bi to bi + 1
+    end
+    expect complete to be yes
+    let trunc = gg.truncate_text(joined, gg.max_text_length())
+    expect (text.length(trunc) <= cp_cap) to be yes
+    expect (text.grapheme_count(trunc) <= gg.max_text_length()) to be yes
+    set ci to ci + 1
+  end
+end
+
+test "final: whole sanitizers and legacy WASM framing reject degenerate domains"
+  import gui_geometry as gg
+  let frac = gg.sanitize_whole_info(2.9, 0, 0.5, 0.9)
+  expect frac.ok to be no
+  expect (frac.value == floor(frac.value)) to be yes
+  let good = gg.sanitize_whole_info(2.9, 0, 0.5, 2.8)
+  expect good to be {value: 2, ok: yes}
+  expect gg.clamp_whole_info(7.7, 3, 0, 10) to be {value: 7, ok: yes}
+  let cap = gg.max_wasm_commands()
+  // Malformed framed streams are rejected as a whole.
+  let malformed = [
+    {commands: [{op: "end", count: 0}]},
+    {commands: [{op: "begin", count: 1}, {op: "end", count: 2}]},
+    {commands: [
+      {op: "begin", count: 0, truncated: no, processed: 0, total: 0},
+      {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#fff"},
+      {op: "end", count: 0, truncated: no, processed: 0, total: 0}
+    ]},
+    {commands: [
+      {op: "begin", count: 0, truncated: no, processed: 0, total: 0},
+      {op: "begin", count: 0, truncated: no, processed: 0, total: 0},
+      {op: "end", count: 0, truncated: no, processed: 0, total: 0}
+    ]}
+  ]
+  let mi = 0
+  while mi < length of malformed
+    expect gg.wasm_commands(malformed[mi]) to be []
+    set mi to mi + 1
+  end
+  // Degenerate body commands are dropped while valid framing is preserved.
+  let degenerate = {commands: [
+    {op: "begin", count: 1, truncated: no, processed: 1, total: 1},
+    {op: "rect", x: 0, y: 0, width: 0, height: 10, color: "#fff"},
+    {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "url(evil)", id: "\u001b[31m"},
+    {op: "end", count: 1, truncated: no, processed: 1, total: 1}
+  ]}
+  let clean = gg.wasm_commands(degenerate)
+  expect (length of clean) to be 2
+  expect clean[0].op to be "begin"
+  expect clean[1].op to be "end"
+  // A full framed stream with max_scene_items() rects is accepted and copied.
+  let body = gg.max_scene_items()
+  let full = [{op: "begin", width: 40, height: 40, x: 0, y: 0, count: body, truncated: no, processed: body, total: body}]
+  let fi = 0
+  while fi < body
+    set full to push(full, {op: "rect", x: 1, y: 2, width: 3, height: 4, color: "#abc", index: fi, id: "ok"})
+    set fi to fi + 1
+  end
+  set full to push(full, {op: "end", count: body, truncated: no, processed: body, total: body, bounds: {x: 1, y: 2, width: 3, height: 4}})
+  let full_info = gg.wasm_commands_info({commands: full})
+  expect full_info.truncated to be no
+  expect full_info.processed to be body + 2
+  expect full_info.total to be body + 2
+  expect (length of full_info.commands) to be body + 2
+  expect full_info.commands[0].op to be "begin"
+  expect full_info.commands[body + 1].op to be "end"
+  // Excess rects push the closing `end` past max_wasm_commands(), so the
+  // truncated prefix is an incomplete frame and is rejected without mutating
+  // the caller's command list.
+  let tail = [{op: "begin", width: 40, height: 40, x: 0, y: 0, count: body, truncated: no, processed: body, total: body}]
+  let ti = 0
+  while ti < cap
+    set tail to push(tail, {op: "rect", x: 0, y: 0, width: 1, height: 1, color: "#fff"})
+    set ti to ti + 1
+  end
+  set tail to push(tail, {op: "end", count: body, truncated: no, processed: body, total: body})
+  expect (length of tail) to be cap + 2
+  let info = gg.wasm_commands_info({commands: tail})
+  expect info.truncated to be yes
+  expect info.processed to be cap
+  expect info.total to be cap + 2
+  expect info.commands to be []
+  expect (length of full) to be body + 2
+end
+
+test "final: worst-case capped scene stays single-pass, bounded and idempotent"
+  import gui_geometry as gg
+  import text
+  let cap = gg.max_scene_items()
+  let label = "x\u001b[31m\u0000" + "界"
+  let item = {x: 0, y: 0, width: 10, height: 10, id: label, color: "url(evil)"}
+  let scene = []
+  let i = 0
+  while i < cap + 4
+    set scene to push(scene, item)
+    set i to i + 1
+  end
+  let sinfo = gg.sanitize_scene_info(scene)
+  expect sinfo.truncated to be yes
+  expect sinfo.processed to be cap
+  expect sinfo.total to be cap + 4
+  expect (length of sinfo.entries) to be cap
+  expect gg.sanitize_scene(sinfo.entries) to be sinfo.entries
+  let active = gg.count_active_entries_info(scene)
+  expect active.count to be cap
+  expect active.truncated to be yes
+  expect gg.entries_bounds_info(scene).rect to be {x: 0, y: 0, width: 10, height: 10}
+  let w = gg.render_wasm(scene, {width: 64, height: 64, padding: 2, border: 0})
+  let f = gg.render_rbos_fb(scene, {width: 64, height: 64, padding: 2, border: 0})
+  let t = gg.render_tui_info(scene, {width: 64, max_lines: 8})
+  expect w.truncated to be yes
+  expect f.truncated to be yes
+  expect t.truncated to be yes
+  expect w.processed to be cap
+  expect f.processed to be cap
+  expect t.processed to be cap
+  expect (length of w.commands) to be cap + 2
+  expect (length of f.commands) to be cap * 2 + 1
+  let wi = 1
+  while wi < cap + 1
+    expect w.commands[wi].op to be "rect"
+    expect w.commands[wi].id to be "x 界"
+    expect w.commands[wi].color to be "#2b6cb0"
+    set wi to wi + 1
+  end
+end

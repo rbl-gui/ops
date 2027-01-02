@@ -1,0 +1,208 @@
+test "edge hardening: whole sanitizers keep aliases, status and integer interior consistent"
+  import gui_geometry as gg
+  let cases = [
+    [2.9, 1.2, 1.8],
+    [0 - 2.9, 0 - 1.8, 0 - 1.2],
+    [1e308, 0.5, 0.75],
+    ["bad", 0.1, 0.9],
+    [nothing, 0 - 0.9, 0 - 0.1]
+  ]
+  let i = 0
+  while i < length of cases
+    let c = cases[i]
+    let info = gg.sanitize_whole_info(c[0], 1.7, c[1], c[2])
+    expect info.ok to be no
+    expect is_number(info.value) to be yes
+    expect info.value == floor(info.value) to be yes
+    expect gg.sanitize_whole(c[0], 1.7, c[1], c[2]) to be info.value
+    expect gg.clamp_whole_info(c[0], 1.7, c[1], c[2]) to be info
+    expect gg.clamp_whole(c[0], 1.7, c[1], c[2]) to be info.value
+    set i to i + 1
+  end
+  // Reversed fractional bounds are normalized before snapping inward.
+  let rev = gg.sanitize_whole_info(99, 1.7, 2.8, 1.2)
+  expect rev.ok to be yes
+  expect rev.value to be 2
+  // Fractional bounds with no integer must still produce finite whole output.
+  let missing = gg.sanitize_whole_info(1e308, 0 - 1e308, 3.2, 3.8)
+  expect missing.ok to be no
+  expect (missing.value == floor(missing.value)) to be yes
+  expect gg.is_finite_number(missing.value) to be yes
+  // Callers with internal integer bounds always land on whole values.
+  let lay = gg.sanitize_layout({x: 1.9, y: 0 - 2.1, width: 33.7, height: 44.9, padding: 2.2, border: 1.8, max_lines: 7.9})
+  expect lay.x == floor(lay.x) to be yes
+  expect lay.y == floor(lay.y) to be yes
+  expect lay.width == floor(lay.width) to be yes
+  expect lay.height == floor(lay.height) to be yes
+  expect lay.padding == floor(lay.padding) to be yes
+  expect lay.border == floor(lay.border) to be yes
+  expect lay.max_lines == floor(lay.max_lines) to be yes
+end
+
+test "edge hardening: color grammar rejects trailing marks and precision-adjacent bypasses"
+  import gui_geometry as gg
+  let rejected = [
+    "#a\u0301bcd", "#ab\u0301cd", "#abc\u0301d", "#abcd\u0301",
+    "#\u0301a", "#\u03011", "#\u0301abcdef",
+    "rgba(0,0,0,0.1234567)", "rgba(0,0,0,0.9999999)",
+    "rgba(0,0,0,1.0000001)", "rgb(0 0 0 / 0.0000001)",
+    "rgb(0 0 0 / 100.000001%)", "hsl(120 100% 50% / 0.9999999)",
+    "hsla(120,100%,50%,1.0000001)",
+    "rgb(0\u0301,0,0)", "rgba(0,0,0,0.5\u0301)",
+    "red\u200c", "\u200dred", "#abc\u200d"
+  ]
+  let i = 0
+  while i < length of rejected
+    expect gg.sanitize_color(rejected[i]) to be ""
+    set i to i + 1
+  end
+  let accepted = [
+    "#abc", "#abcd", "#112233", "#11223344",
+    "rgba(0,0,0,0.999999)", "rgba(0,0,0,1.000000)",
+    "rgb(0 0 0 / 0.123456)", "rgb(0 0 0 / 50%)",
+    "hsl(120,100%,50%)", "hsla(120,100%,50%,1.000000)"
+  ]
+  let j = 0
+  while j < length of accepted
+    expect gg.sanitize_color(accepted[j]) to be accepted[j]
+    set j to j + 1
+  end
+end
+
+test "edge hardening: grapheme probe consumes whole boundary clusters only"
+  import gui_geometry as gg
+  import text
+  let gcap = gg.max_text_length()
+  let cp_cap = gcap * 8
+  // A huge cluster crossing the codepoint probe boundary must be dropped whole,
+  // leaving only the clean prefix and never a partial combining mark sequence.
+  let family = "👨\u200d👩\u200d👧\u200d👦"
+  let pad_parts = []
+  let pi = 0
+  while pi < gcap - 1
+    set pad_parts to push(pad_parts, "a")
+    set pi to pi + 1
+  end
+  let pad = join(pad_parts, "")
+  let cluster_parts = [family]
+  let ci = 0
+  while ci < cp_cap + 16
+    set cluster_parts to push(cluster_parts, "\u0301")
+    set ci to ci + 1
+  end
+  let huge_cluster = join(cluster_parts, "")
+  let raw = pad + huge_cluster
+  expect text.grapheme_count(huge_cluster) to be 1
+  expect gg.bound_text(raw) to be pad
+  expect gg.safe_text(raw) to be pad
+  expect gg.sanitize_line(raw) to be pad
+  expect gg.truncate_text(raw, gcap - 1) to be pad
+  let cut = gg.truncate_text(raw, gcap)
+  expect text.count(cut, "\u0301") to be 0
+  expect (text.length(cut) <= cp_cap) to be yes
+  // Full clusters that fit under both budgets remain intact.
+  let intact = "e\u0301" + family
+  expect gg.bound_text(intact) to be intact
+  expect text.grapheme_count(gg.safe_text(intact)) to be 2
+end
+
+test "edge hardening: legacy wasm framing rejects malformed streams idempotently"
+  import gui_geometry as gg
+  let begin = {op: "begin", width: 80, height: 60, x: 0, y: 0, count: 1, truncated: no, processed: 1, total: 1}
+  let end_cmd = {op: "end", count: 1, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 10, height: 10}}
+  let rect = {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#112233", index: 0}
+  let malformed = [
+    [],
+    [begin],
+    [end_cmd],
+    [rect],
+    [begin, rect],
+    [rect, end_cmd],
+    [end_cmd, begin, rect],
+    [begin, end_cmd, rect],
+    [rect, begin, end_cmd],
+    [begin, begin, rect, end_cmd],
+    [begin, rect, end_cmd, end_cmd],
+    [begin, rect, end_cmd, {op: "draw_text", x: 0, y: 0, color: "#ffffff", text: "tail"}],
+    [begin, rect, end_cmd, "junk"],
+    [begin, {op: "end", count: 0, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin, {op: "end", count: 1, truncated: yes, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin, {op: "end", count: 1, truncated: no, processed: 0, total: 1, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin, {op: "end", count: 1, truncated: no, processed: 1, total: 0, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [{op: "begin", width: 80, height: 60, count: 0, truncated: no, processed: 1, total: 1}, rect, end_cmd],
+    [begin, rect, rect, end_cmd]
+  ]
+  let i = 0
+  while i < length of malformed
+    let clean = gg.wasm_commands({commands: malformed[i]})
+    expect clean to be []
+    expect gg.wasm_commands({commands: clean}) to be clean
+    set i to i + 1
+  end
+  // Degenerate commands drop idempotently while valid framing survives.
+  let valid = {commands: [
+    begin,
+    rect,
+    {op: "rect", x: 0, y: 0, width: 0, height: 10, color: "#112233", index: 0},
+    {op: "fill_rect", x: 0, y: 0, width: 10, height: 0, color: "#445566"},
+    {op: "draw_text", x: 0, y: 0, color: "#ff0000", text: "  \u001b[31m  "},
+    end_cmd
+  ]}
+  let out = gg.wasm_commands(valid)
+  expect (length of out) to be 3
+  expect out[0].op to be "begin"
+  expect out[1].op to be "rect"
+  expect out[2].op to be "end"
+  expect gg.wasm_commands({commands: out}) to be out
+end
+
+test "edge hardening: capped scene adapters sanitize once and agree on counts"
+  import gui_geometry as gg
+  import text
+  let parts = []
+  let i = 0
+  while i < 12
+    set parts to push(parts, " \u001b[31m")
+    set i to i + 1
+  end
+  let payload = join(parts, "")
+  let items = []
+  let j = 0
+  while j < gg.max_scene_items()
+    set items to push(items, {x: j % 32, y: (j / 32) % 16, width: 2, height: 2, id: payload + to_text(j), color: "#112233"})
+    set j to j + 1
+  end
+  let lay = {x: 0, y: 0, width: 128, height: 96, padding: 0, border: 1, show_labels: yes, show_background: yes}
+  let scene = gg.sanitize_scene_info(items)
+  let count_info = gg.count_active_entries_info(scene.entries)
+  let bounds_info = gg.entries_bounds_info(scene.entries)
+  let fb = gg.render_rbos_fb(items, lay)
+  let wf = gg.render_wasm(items, lay)
+  let tui = gg.render_tui_info(items, {width: 80, height: 24, max_lines: 6})
+  expect scene.processed to be gg.max_scene_items()
+  expect scene.truncated to be no
+  expect count_info.count to be gg.max_scene_items()
+  expect fb.count to be count_info.count
+  expect wf.count to be count_info.count
+  expect tui.active to be count_info.count
+  expect fb.bounds to be bounds_info.rect
+  expect wf.bounds to be bounds_info.rect
+  expect (length of fb.commands <= gg.max_wasm_commands()) to be yes
+  expect (length of wf.commands <= gg.max_wasm_commands()) to be yes
+  let ci = 0
+  while ci < length of wf.commands
+    let c = wf.commands[ci]
+    if c.op == "rect" then
+      expect c.x == floor(c.x) to be yes
+      expect c.y == floor(c.y) to be yes
+      expect c.width > 0 to be yes
+      expect c.height > 0 to be yes
+      if c.id is not nothing then
+        expect (text.count(c.id, "\u001b")) to be 0
+        expect (text.grapheme_count(c.id) <= gg.max_label_length()) to be yes
+      end
+    end
+    set ci to ci + 1
+  end
+  expect (text.count(tui.text, "\u001b")) to be 0
+end

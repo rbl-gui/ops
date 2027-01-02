@@ -1,0 +1,5 @@
+# gui_geometry upstream findings
+
+| ID | Status | Target Component | Summary | Reproduction Snippet | Upstream Link |
+|---|---|---|---|---|---|
+| gui_geometry-terminal-cell-width | `[BLOCKED_BY_CORE]` | gui_geometry | The Redblue v0.59.4 runtime exposes no terminal cell-width / East Asian width / grapheme display-width primitive (`text_width` can only count grapheme clusters). TUI rendering therefore enforces width as a bounded grapheme-cluster cap, not a terminal display-cell guarantee: wide CJK/emoji clusters may occupy two cells and zero-width/combining clusters are treated as one grapheme. Cell-width-aware truncation requires an upstream core `text.display_width` / wcwidth-style primitive. Until then callers must not treat TUI lines as terminal-cell safe and the README documents the grapheme-count contract. | `import gui_geometry as gg; import text; let line = gg.render_tui([{x: 0, y: 0, width: 10, height: 10, id: "界界界界"}], {width: 2, max_lines: 1, show_bounds: no, show_labels: yes}); expect (text.grapheme_count(line) <= 2) to be yes # display cells may be 4` | Redblue v0.59.4 (`rb`) runtime |

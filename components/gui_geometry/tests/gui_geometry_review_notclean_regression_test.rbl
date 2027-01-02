@@ -1,0 +1,116 @@
+test "control-char and escape injection are stripped from text labels colors and hit lines"
+  import gui_geometry as gg
+  import text
+  let raw = "A\u0001\u0007\u001b[31mB\u009b2J\u009d0;title\u0007C\u007f\u0085\u2028\u2029\u202eD"
+  let clean = gg.sanitize_line(raw)
+  expect (text.count(clean, "\u0001")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\u009b")) to be 0
+  expect (text.count(clean, "\u009d")) to be 0
+  expect (text.count(clean, "\u007f")) to be 0
+  expect (text.count(clean, "\u2028")) to be 0
+  expect (text.count(clean, "\u2029")) to be 0
+  expect (text.count(clean, "\u202e")) to be 0
+  expect (text.count(clean, "31m")) to be 0
+  expect (text.count(clean, "2J")) to be 0
+  expect (text.count(clean, "title")) to be 0
+  let c = gg.sanitize_color("#abc\u001b]8;;http://x\u0007def\u009c")
+  expect (text.count(c, "\u001b")) to be 0
+  expect (text.count(c, "\u0007")) to be 0
+  expect (text.count(c, "http")) to be 0
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: raw})
+  let line = gg.tui_hit_line(gg.hit_test_hitboxes([hb], 1, 1))
+  expect (text.count(line, "\u001b")) to be 0
+  expect (text.count(line, "\u009b")) to be 0
+  expect (text.count(line, "\u0007")) to be 0
+end
+
+test "rotation normalizes beyond 360 and singular diagonal/inverse overflow are rejected"
+  import gui_geometry as gg
+  let r450 = gg.transform_apply(gg.transform_rotate_deg(450), [1, 0])
+  let r90 = gg.transform_apply(gg.transform_rotate_deg(90), [1, 0])
+  expect (abs(r450.x - r90.x) < 1e-9) to be yes
+  expect (abs(r450.y - r90.y) < 1e-9) to be yes
+  let rneg = gg.transform_apply(gg.transform_rotate_deg(-450), [1, 0])
+  let r270 = gg.transform_apply(gg.transform_rotate_deg(270), [1, 0])
+  expect (abs(rneg.x - r270.x) < 1e-9) to be yes
+  expect (abs(rneg.y - r270.y) < 1e-9) to be yes
+  let huge = gg.transform_apply(gg.transform_rotate_deg(360000000000090), [1, 0])
+  expect (abs(huge.x) < 1e-5) to be yes
+  expect (abs(huge.y - 1) < 1e-5) to be yes
+  let singular_diag = {a: 1, b: 2, c: 2, d: 4, e: 0, f: 0}
+  expect gg.transform_is_invertible(singular_diag) to be no
+  let inv = gg.transform_invert(singular_diag)
+  expect inv.invertible to be no
+  expect inv.transform to be gg.identity_transform()
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 20, height: 20}, {id: "sing", transform: singular_diag})
+  expect gg.hitbox_is_active(hb) to be no
+  expect gg.hitbox_contains(hb, 5, 5) to be no
+  expect gg.hit_test_hitboxes([hb], 5, 5).found to be no
+  let overflow = gg.transform_invert(gg.transform_scale(1e-12, 1))
+  expect overflow.invertible to be no
+end
+
+test "cap boundaries unified with truncation metadata and wasm/rbos parity"
+  import gui_geometry as gg
+  expect gg.max_scene_items() to be gg.max_hit_visits()
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let scene = []
+  let i = 0
+  while i < cap + 1
+    set pts to push(pts, [i, 0])
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set boxes to push(boxes, {x: i, y: 0, width: 1, height: 1, id: "b"})
+    set scene to push(scene, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set i to i + 1
+  end
+  let p = gg.points_bounds_info(pts)
+  expect p.truncated to be yes
+  expect p.processed to be cap
+  expect p.total to be cap + 1
+  let u = gg.union_many_info(rects)
+  expect u.truncated to be yes
+  expect u.processed to be cap
+  expect u.total to be cap + 1
+  let hb = gg.hitboxes_bounds_info(boxes)
+  expect hb.truncated to be yes
+  expect hb.processed to be cap
+  let si = gg.sanitize_scene_info(scene)
+  expect si.truncated to be yes
+  expect si.processed to be cap
+  let tail = []
+  let j = 0
+  while j < cap
+    set tail to push(tail, {x: 5000, y: 5000, width: 1, height: 1, id: "far"})
+    set j to j + 1
+  end
+  set tail to push(tail, {x: 0, y: 0, width: 10, height: 10, id: "tail"})
+  let hit = gg.hit_test_hitboxes(tail, 1, 1)
+  expect hit.found to be no
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+  // wasm/rbos parity
+  let layout = {x: 2, y: 3, width: 50, height: 40, padding: 4, border: 0, show_labels: yes, show_background: no}
+  let w = gg.render_wasm_info(scene, layout)
+  let f = gg.render_rbos_fb_info(scene, layout)
+  expect w.frame to be f.frame
+  expect w.truncated to be yes
+  expect f.truncated to be yes
+  expect w.processed to be f.processed
+  expect w.total to be f.total
+  let k = 0
+  while k < (length of w.commands)
+    let cmd = w.commands[k]
+    if cmd.op == "rect" then
+      expect cmd.x >= w.frame.x to be yes
+      expect cmd.y >= w.frame.y to be yes
+      expect (cmd.x + cmd.width <= w.frame.x + w.frame.width) to be yes
+      expect (cmd.y + cmd.height <= w.frame.y + w.frame.height) to be yes
+    end
+    set k to k + 1
+  end
+end

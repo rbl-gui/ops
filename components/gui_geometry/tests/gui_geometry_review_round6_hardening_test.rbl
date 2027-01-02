@@ -1,0 +1,156 @@
+test "variation selectors and Default_Ignorable spacing marks are stripped"
+  import gui_geometry as gg
+  import text
+  let vs = "️︀᠋᠌᠍᠏󠄀󠇯"
+  let mixed = gg.sanitize_line("A️︀᠋᠌᠍᠏󠄀󠇯B")
+  expect mixed to be "A B"
+  expect gg.sanitize_line("L️︀᠋᠌᠍᠏󠄀󠇯R") to be "L R"
+  expect gg.sanitize_line(vs) to be " "
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: vs + "idtail" + vs})
+  expect hb.id to be "idtail"
+  expect gg.sanitize_color("#12️︀᠋᠌᠍᠏󠄀󠇯34") to be ""
+  expect gg.sanitize_color(vs + "#1234" + vs) to be "#1234"
+  expect gg.sanitize_scene([{x: 0, y: 0, width: 10, height: 10, id: "id️︀᠋᠌᠍᠏󠄀󠇯tail", color: "#12️︀᠋᠌᠍᠏󠄀󠇯34"}])[0].color to be ""
+  let mid = "L️︀᠋᠌᠍᠏󠄀󠇯R"
+  expect (text.length("️︀᠋᠌᠍᠏󠄀󠇯")) to be 8
+  expect (text.count(mid, "️︀᠋᠌᠍᠏󠄀󠇯")) to be 1
+  expect (text.count(gg.sanitize_line(mid), "\u180b")) to be 0
+  expect (text.count(gg.sanitize_line(mid), "\ufe0f")) to be 0
+  // Ordinary printable text is left untouched.
+  expect gg.sanitize_line("normal 123 !?") to be "normal 123 !?"
+end
+
+test "whitespace-prefixed grapheme clusters are trimmed whole from labels and colors"
+  import gui_geometry as gg
+  let ws_comb = "\u00a0\u0301"
+  let sp_comb = " \u0301"
+  let nbsp_comb = "\u00a0\u0308"
+  let variants = [ws_comb, sp_comb, nbsp_comb]
+  let vi = 0
+  while vi < (length of variants)
+    let w = variants[vi]
+    let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: w + "panel" + w})
+    expect hb.id to be "panel"
+    let blank = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: w})
+    expect blank.id to be ""
+    expect gg.sanitize_color(w) to be ""
+    expect gg.sanitize_color(w + "red" + w) to be "red"
+    expect gg.sanitize_color(" #abc" + w) to be "#abc"
+    let tui_line = gg.tui_hit_line(gg.hitbox_hit(hb, 5, 5))
+    expect (text.count(tui_line, "\u0301")) to be 0
+    let cmds = gg.wasm_commands({commands: [
+      {op: "begin", width: 20, height: 20, count: 1, truncated: no, processed: 1, total: 1},
+      {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#112233", index: 0, id: w + "panel" + w},
+      {op: "draw_text", x: 0, y: 0, color: "#112233", text: w + "panel" + w},
+      {op: "end", count: 1, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 10, height: 10}}
+    ]})
+    expect (length of cmds) to be 4
+    expect cmds[1].id to be "panel"
+    expect cmds[2].text to be "panel"
+    let again = gg.wasm_commands({commands: cmds})
+    expect again to be cmds
+    set vi to vi + 1
+  end
+end
+
+test "hit testing rejects near misses while keeping transformed exact corners hittable"
+  import gui_geometry as gg
+  let base = {x: 500000, y: -250000, width: 10, height: 10}
+  let transforms = [gg.transform_rotate_deg(37), gg.make_transform(1, 0, 0.25, 1, 0, 0)]
+  let ti = 0
+  while ti < (length of transforms)
+    let hb = gg.make_hitbox(base, {transform: transforms[ti]})
+    let corner = gg.hitbox_world_point(hb, {x: base.x, y: base.y}).point
+    expect gg.hitbox_contains(hb, corner.x, corner.y) to be yes
+    let near_corner = gg.hitbox_world_point(hb, {x: base.x + base.width, y: base.y + base.height}).point
+    expect gg.hitbox_contains(hb, near_corner.x, near_corner.y) to be yes
+    let edge = gg.hitbox_world_point(hb, {x: base.x + 5, y: base.y + 5}).point
+    expect gg.hitbox_contains(hb, edge.x, edge.y) to be yes
+    // A probe clearly outside the local half-open rect in world space must not
+    // be promoted to a hit by tolerance expansion.
+    let outside = gg.hitbox_world_point(hb, {x: base.x + base.width + 0.0000005, y: base.y + 5}).point
+    expect gg.hitbox_contains(hb, outside.x, outside.y) to be no
+    let outside2 = gg.hitbox_world_point(hb, {x: base.x + 5, y: base.y - 0.000001}).point
+    expect gg.hitbox_contains(hb, outside2.x, outside2.y) to be no
+    set ti to ti + 1
+  end
+  // Small unit hitbox: exact transformed interior and near-miss rejection at
+  // a sub-nanometer offset (the old blanket 1e-9*(1+|x|+|y|) tolerance would
+  // have promoted this near-miss to a hit).
+  let tiny = gg.make_hitbox({x: 0, y: 0, width: 1, height: 1}, {transform: gg.transform_rotate_deg(45)})
+  let tiny_in = gg.hitbox_world_point(tiny, {x: 0.5, y: 0.5}).point
+  expect gg.hitbox_contains(tiny, tiny_in.x, tiny_in.y) to be yes
+  let tiny_out = gg.hitbox_world_point(tiny, {x: 1.0000000001, y: 0.5}).point
+  expect gg.hitbox_contains(tiny, tiny_out.x, tiny_out.y) to be no
+  let tiny_neg = gg.hitbox_world_point(tiny, {x: 0.5, y: -0.0000000001}).point
+  expect gg.hitbox_contains(tiny, tiny_neg.x, tiny_neg.y) to be no
+end
+
+test "non-concrete CSS-wide color keywords are rejected and concrete colors remain valid"
+  import gui_geometry as gg
+  let rejected = ["currentcolor", "inherit", "initial", "unset", "none"]
+  let ri = 0
+  while ri < (length of rejected)
+    expect gg.sanitize_color(rejected[ri]) to be ""
+    let lay = gg.sanitize_layout({bg: rejected[ri], color: rejected[ri], border_color: rejected[ri], text_color: rejected[ri]})
+    expect lay.background to be "#101418"
+    expect lay.color to be "#2b6cb0"
+    expect lay.border_color to be "#4a5568"
+    expect lay.text_color to be "#e6edf3"
+    set ri to ri + 1
+  end
+  let accepted = ["transparent", "rebeccapurple", "red", "#abc", "#abcd", "#aabbcc", "#aabbccdd", "rgb(1, 2, 3)", "rgba(1, 2, 3, 0.5)", "hsl(10 20% 30%)"]
+  let ai = 0
+  while ai < (length of accepted)
+    expect gg.sanitize_color(accepted[ai]) to be accepted[ai]
+    set ai to ai + 1
+  end
+end
+
+test "wasm_commands preserves max framed envelopes and reports truncation metadata"
+  import gui_geometry as gg
+  expect gg.max_wasm_commands() >= 2054 to be yes
+  let cap = gg.max_wasm_commands()
+  let scene_cap = gg.max_scene_items()
+  let full = [{op: "begin", width: 4096, height: 4096, x: 0, y: 0, count: scene_cap, truncated: no, processed: scene_cap, total: scene_cap}]
+  let ri = 0
+  while ri < scene_cap
+    set full to push(full, {op: "rect", x: 0, y: 0, width: 1, height: 1, color: "#112233", index: ri})
+    set ri to ri + 1
+  end
+  let ti = 0
+  while length of full < cap - 1
+    set full to push(full, {op: "draw_text", x: 0, y: 0, color: "#112233", text: "r" + to_text(ti)})
+    set ti to ti + 1
+  end
+  set full to push(full, {op: "end", count: scene_cap, truncated: no, processed: scene_cap, total: scene_cap, bounds: {x: 0, y: 0, width: 1, height: 1}})
+  let full_info = gg.wasm_commands_info({commands: full})
+  expect (length of full_info.commands) to be cap
+  expect full_info.truncated to be no
+  expect full_info.processed to be cap
+  expect full_info.total to be cap
+  expect gg.wasm_commands({commands: full}) to be full_info.commands
+  let overflow = push(full, {op: "draw_text", x: 0, y: 0, color: "#ffffff", text: "overflow"})
+  let over_info = gg.wasm_commands_info({commands: overflow})
+  expect (length of over_info.commands) to be cap
+  expect over_info.truncated to be yes
+  expect over_info.processed to be cap
+  expect over_info.total to be (cap + 1)
+  expect gg.wasm_commands({commands: overflow}) to be over_info.commands
+  // Sanitized legacy commands are idempotent and labels match make_hitbox.
+  let dirty = "  id  "
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 4, height: 4}, {id: dirty})
+  let once = gg.wasm_commands({commands: [
+    {op: "begin", width: 20, height: 20, count: 1, truncated: no, processed: 1, total: 1},
+    {op: "rect", x: 0, y: 0, width: 4, height: 4, color: "inherit", index: 0, id: dirty},
+    {op: "rect", x: 0, y: 0, width: 4, height: 4, color: "#abcdef", index: 0, id: dirty},
+    {op: "draw_text", x: 0, y: 0, color: "#abcdef", text: dirty},
+    {op: "end", count: 1, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 4, height: 4}}
+  ]})
+  expect (length of once) to be 4
+  expect once[1].id to be hb.id
+  expect once[2].text to be hb.id
+  expect gg.wasm_commands({commands: once}) to be once
+  // Invalid non-concrete colors are dropped from legacy command streams.
+  expect once[1].color to be "#abcdef"
+end

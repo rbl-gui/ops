@@ -1,0 +1,134 @@
+test "hit-test cap boundary is exact and reports truncation without scanning past cap"
+  import gui_geometry as gg
+  let cap = gg.max_hit_visits()
+  let exact = []
+  let i = 0
+  while i < cap
+    set exact to push(exact, {x: i, y: 0, width: 2, height: 2, id: "e"})
+    set i to i + 1
+  end
+  let hit_exact = gg.hit_test_hitboxes(exact, cap - 1, 1)
+  expect hit_exact.found to be yes
+  expect hit_exact.index to be (cap - 1)
+  expect hit_exact.truncated to be no
+  expect hit_exact.processed to be cap
+  expect hit_exact.total to be cap
+  let over = push(exact, {x: cap, y: 0, width: 2, height: 2, id: "late"})
+  let hit_over = gg.hit_test_hitboxes(over, cap + 1, 1)
+  expect hit_over.found to be no
+  expect hit_over.truncated to be yes
+  expect hit_over.processed to be cap
+  expect hit_over.total to be (cap + 1)
+  // Huge z on a dropped tail entry must not affect the capped scan.
+  let padded = []
+  let j = 0
+  while j < cap
+    set padded to push(padded, {x: 0, y: 0, width: 1, height: 1, id: "pad"})
+    set j to j + 1
+  end
+  set padded to push(padded, {x: 0, y: 0, width: 10, height: 10, id: "hidden", z: gg.max_coord()})
+  let hidden = gg.hit_test_hitboxes(padded, 0.5, 0.5)
+  expect hidden.found to be yes
+  expect hidden.id to be "pad"
+  expect hidden.truncated to be yes
+  expect hidden.processed to be cap
+end
+
+test "inverse component and translation limits reject unrepresentable inverses"
+  import gui_geometry as gg
+  let exact_recip = gg.transform_invert(gg.transform_scale(1e-6, 1e-6))
+  expect exact_recip.invertible to be yes
+  expect (abs(exact_recip.transform.a - 1000000) < 1e-3) to be yes
+  let past_recip = gg.transform_invert(gg.transform_scale(9e-7, 1))
+  expect past_recip.invertible to be no
+  expect past_recip.transform to be gg.identity_transform()
+  let translate_overflow = gg.transform_invert(gg.make_transform(1e-6, 0, 0, 1e-6, 1e6, 0 - 1e6))
+  expect translate_overflow.invertible to be no
+  let near_singular = gg.transform_invert({a: 1, b: 1, c: 1, d: 1.0000000001, e: 0, f: 0})
+  expect near_singular.invertible to be no
+  expect gg.transform_is_invertible({a: 1, b: 1, c: 1, d: 1, e: 0, f: 0}) to be no
+end
+
+test "WASM and RBOs full-frame parity with background border labels and extreme offsets"
+  import gui_geometry as gg
+  let scene = [
+    {x: -2000000, y: -2000000, width: 4000000, height: 4000000, id: "full", color: "#112233"},
+    {x: 0, y: 0, width: 4, height: 4, id: "tiny", color: "#445566"},
+    {x: 1000000, y: 1000000, width: 50, height: 50, id: "far", color: "#778899"}
+  ]
+  let layouts = [
+    {x: 0, y: 0, width: 50, height: 40, padding: 3, border: 2, show_background: yes, show_labels: yes},
+    {x: 1000000, y: 0 - 1000000, width: 64, height: 64, padding: 4, border: 3, show_background: yes, show_labels: yes},
+    {x: 0, y: 0, width: 6, height: 6, padding: 3, border: 2, show_background: yes, show_labels: yes}
+  ]
+  let li = 0
+  while li < (length of layouts)
+    let layout = layouts[li]
+    let w = gg.render_wasm(scene, layout)
+    let f = gg.render_rbos_fb(scene, layout)
+    expect w.frame to be f.frame
+    expect w.truncated to be f.truncated
+    expect w.count to be f.count
+    let wrects = []
+    let wi = 0
+    while wi < (length of w.commands)
+      let c = w.commands[wi]
+      if c.op == "rect" then
+        expect c.width > 0 to be yes
+        expect c.height > 0 to be yes
+        expect c.x >= w.frame.x to be yes
+        expect c.y >= w.frame.y to be yes
+        expect (c.x + c.width <= w.frame.x + w.frame.width) to be yes
+        expect (c.y + c.height <= w.frame.y + w.frame.height) to be yes
+        set wrects to push(wrects, {x: c.x, y: c.y, width: c.width, height: c.height, color: c.color})
+      end
+      set wi to wi + 1
+    end
+    // RBOs emits clipped background/border chrome using the default palette;
+    // item rects carry the scene colors. Also verify every chrome primitive is
+    // confined to the shared inner frame clip.
+    let frects = []
+    let fi = 0
+    while fi < (length of f.commands)
+      let fc = f.commands[fi]
+      if fc.op == "fill_rect" then
+        expect fc.x >= f.frame.x to be yes
+        expect fc.y >= f.frame.y to be yes
+        expect (fc.x + fc.width <= f.frame.x + f.frame.width) to be yes
+        expect (fc.y + fc.height <= f.frame.y + f.frame.height) to be yes
+        expect fc.width > 0 to be yes
+        expect fc.height > 0 to be yes
+        if fc.color != "#101418" and fc.color != "#4a5568" then
+          set frects to push(frects, {x: fc.x, y: fc.y, width: fc.width, height: fc.height, color: fc.color})
+        end
+      end
+      if fc.op == "draw_text" then
+        expect fc.x >= f.frame.x to be yes
+        expect fc.y >= f.frame.y to be yes
+        expect fc.x < f.frame.x + f.frame.width to be yes
+        expect fc.y < f.frame.y + f.frame.height to be yes
+      end
+      set fi to fi + 1
+    end
+    expect wrects to be frects
+    set li to li + 1
+  end
+  let zero = gg.render_rbos_fb(scene, {width: 4, height: 4, padding: 3, border: 2})
+  let zero_w = gg.render_wasm(scene, {width: 4, height: 4, padding: 3, border: 2})
+  // With padding consuming the whole frame the clip is empty, so both
+  // adapters suppress all commands (including background/border chrome).
+  expect zero_w.frame.width to be 0
+  expect zero_w.frame.height to be 0
+  expect zero_w.commands to be []
+  expect zero.commands to be []
+  let zero_w_items = 0
+  let zi = 0
+  while zi < (length of zero_w.commands)
+    if zero_w.commands[zi].op == "rect" then
+      set zero_w_items to zero_w_items + 1
+    end
+    set zi to zi + 1
+  end
+  expect zero_w_items to be 0
+end
+

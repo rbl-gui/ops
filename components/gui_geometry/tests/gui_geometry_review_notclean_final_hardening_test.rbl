@@ -1,0 +1,160 @@
+test "control chars ansi c1 osc nul del are stripped from lines colors labels and hit lines"
+  import gui_geometry as gg
+  import text
+  let raw = "A\u0000\u0001\u0002\u0007\u0008\u000b\u000c\u001b[31mB\u001b]2;title\u0007C\u009b2JD\u009dX\u009cE\u007f\u0085\u2028\u2029\u2066\ufeff\u200b\t\n\rZ"
+  let clean = gg.sanitize_line(raw)
+  expect (text.count(clean, "\u0000")) to be 0
+  expect (text.count(clean, "\u0001")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "\u0008")) to be 0
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\n")) to be 0
+  expect (text.count(clean, "\r")) to be 0
+  expect (text.count(clean, "\t")) to be 0
+  expect (text.count(clean, "\u009b")) to be 0
+  expect (text.count(clean, "\u009d")) to be 0
+  expect (text.count(clean, "\u007f")) to be 0
+  expect (text.count(clean, "\u2028")) to be 0
+  expect (text.count(clean, "\u2029")) to be 0
+  expect (text.count(clean, "\u200b")) to be 0
+  expect (text.count(clean, "31m")) to be 0
+  expect (text.count(clean, "title")) to be 0
+  expect (text.count(clean, "2J")) to be 0
+  expect (text.count(clean, "A")) to be 1
+  expect (text.count(clean, "Z")) to be 1
+
+  let color = gg.sanitize_color("\u001b[31m#abc\u0007\u009dX\u009c")
+  expect color to be "#abc"
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: raw})
+  expect (text.count(hb.id, "\u001b")) to be 0
+  expect (text.count(hb.id, "\u0007")) to be 0
+  let hitline = gg.tui_hit_line(gg.hit_test_hitboxes([hb], 1, 1))
+  expect (text.count(hitline, "\u001b")) to be 0
+  expect (text.count(hitline, "\u0007")) to be 0
+end
+
+test "point_clamp_rect enforces rect_contains invariant on half-open edges"
+  import gui_geometry as gg
+  let r = {x: 10, y: 10, width: 20, height: 10}
+  let p = gg.point_clamp_rect(r, [99, 99])
+  expect p to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p.x, p.y) to be yes
+  expect gg.rect_contains(r, 30, 20) to be no
+  let p2 = gg.point_clamp_rect(r, [30, 20])
+  expect p2 to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p2.x, p2.y) to be yes
+  let p3 = gg.point_clamp_rect(r, [-5, -5])
+  expect p3 to be {x: 10, y: 10}
+  expect gg.rect_contains(r, p3.x, p3.y) to be yes
+  let empty = {x: 1, y: 1, width: 0, height: 5}
+  expect gg.point_clamp_rect(empty, [1, 1]) to be {x: 0, y: 0}
+end
+
+test "rotation normalizes outside 360 and singular diagonal overflow inverses are rejected"
+  import gui_geometry as gg
+  let r90 = gg.transform_apply(gg.transform_rotate_deg(90), [10, 0])
+  let r450 = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  let rneg270 = gg.transform_apply(gg.transform_rotate_deg(-270), [10, 0])
+  let rbig = gg.transform_apply(gg.transform_rotate_deg(360000000090), [10, 0])
+  expect (abs(r450.x - r90.x) < 1e-6) to be yes
+  expect (abs(r450.y - r90.y) < 1e-6) to be yes
+  expect (abs(rneg270.x - r90.x) < 1e-6) to be yes
+  expect (abs(rneg270.y - r90.y) < 1e-6) to be yes
+  expect (abs(rbig.x - r90.x) < 1e-5) to be yes
+  expect (abs(rbig.y - r90.y) < 1e-5) to be yes
+
+  let singular = gg.make_transform(1, 2, 2, 4, 0, 0)
+  let inv = gg.transform_invert(singular)
+  expect inv.invertible to be no
+  expect inv.transform to be gg.identity_transform()
+  expect gg.hitbox_is_active(gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {transform: singular})) to be no
+
+  let tiny = gg.transform_invert(gg.transform_scale(1e-12, 1))
+  expect tiny.invertible to be no
+  let tip = gg.transform_inverse_point(gg.transform_scale(1e-12, 1), [1, 2])
+  expect tip.ok to be no
+  expect tip.point to be {x: 0, y: 0}
+end
+
+test "cap boundaries expose truncation consistently across apis"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  expect gg.max_hit_visits() to be cap
+  let at = []
+  let over = []
+  let i = 0
+  while i < cap
+    set at to push(at, {x: i, y: 0, width: 1, height: 1, id: "r"})
+    set over to push(over, {x: i, y: 0, width: 1, height: 1, id: "r"})
+    set i to i + 1
+  end
+  set over to push(over, {x: cap, y: 0, width: 1, height: 1, id: "tail"})
+  let p_at = gg.points_bounds_info(at)
+  let p_over = gg.points_bounds_info(over)
+  expect p_at.truncated to be no
+  expect p_at.processed to be cap
+  expect p_over.truncated to be yes
+  expect p_over.processed to be cap
+  expect p_over.total to be (cap + 1)
+  let u_at = gg.union_many_info(at)
+  let u_over = gg.union_many_info(over)
+  expect u_at.truncated to be no
+  expect u_over.truncated to be yes
+  expect u_over.total to be (cap + 1)
+  let s_at = gg.scene_bounds_info(at)
+  let s_over = gg.scene_bounds_info(over)
+  expect s_at.truncated to be no
+  expect s_over.truncated to be yes
+  let hb_at = gg.hitboxes_bounds_info(at)
+  let hb_over = gg.hitboxes_bounds_info(over)
+  expect hb_at.truncated to be no
+  expect hb_over.truncated to be yes
+  let hit = gg.hit_test_hitboxes(over, cap, 0)
+  expect hit.found to be no
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+  expect hit.total to be (cap + 1)
+end
+
+test "wasm and rbos share clipping offset and truncation parity"
+  import gui_geometry as gg
+  let items = [
+    {x: 0, y: 0, width: 20, height: 10, id: "ok", color: "#00ff00"},
+    {x: 100, y: 100, width: 20, height: 20, id: "off"},
+    {x: -50, y: -50, width: 200, height: 200, id: "big"}
+  ]
+  let layout = {x: 10, y: 20, width: 40, height: 30, padding: 4, border: 0, show_background: no, show_labels: yes}
+  let fb = gg.render_rbos_fb_info(items, layout)
+  let wasm = gg.render_wasm_info(items, layout)
+  expect fb.frame to be {x: 14, y: 24, width: 32, height: 22}
+  expect wasm.frame to be fb.frame
+  expect fb.truncated to be no
+  expect wasm.truncated to be no
+  expect fb.processed to be wasm.processed
+  expect fb.total to be wasm.total
+
+  let i = 0
+  while i < (length of wasm.commands)
+    let cmd = wasm.commands[i]
+    if cmd.op == "rect" then
+      expect cmd.x >= wasm.frame.x to be yes
+      expect cmd.y >= wasm.frame.y to be yes
+      expect (cmd.x + cmd.width <= wasm.frame.x + wasm.frame.width) to be yes
+      expect (cmd.y + cmd.height <= wasm.frame.y + wasm.frame.height) to be yes
+      expect (cmd.id is nothing) to be no
+    end
+    set i to i + 1
+  end
+
+  let j = 0
+  while j < (length of fb.commands)
+    let c = fb.commands[j]
+    if c.op == "fill_rect" then
+      expect c.x >= fb.frame.x to be yes
+      expect c.y >= fb.frame.y to be yes
+      expect (c.x + c.width <= fb.frame.x + fb.frame.width) to be yes
+      expect (c.y + c.height <= fb.frame.y + fb.frame.height) to be yes
+    end
+    set j to j + 1
+  end
+end

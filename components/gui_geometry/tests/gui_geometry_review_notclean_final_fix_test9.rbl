@@ -1,0 +1,137 @@
+test "color grammar rejects unbounded negative overflow and combining components"
+  import gui_geometry as gg
+  let rejected = [
+    "rgb(999999999999999999999999999999,0,0)",
+    "rgb(256,0,0)",
+    "rgb(-1,0,0)",
+    "rgb(1,-2,3)",
+    "rgb(1,2,3.0001)",
+    "rgba(0,0,0,1.0001)",
+    "rgba(0,0,0,-0.5)",
+    "rgba(0,0,0,999999999999999999999999999999)",
+    "rgb(0 0 0 / 101%)",
+    "rgb(0 0 0 / -1%)",
+    "hsl(361,100%,50%)",
+    "hsl(120,101%,50%)",
+    "hsl(120,100%,100.1%)",
+    "hsl(-10,100%,50%)",
+    "rgb(1\u0301,2,3)",
+    "rgb(1,2,3\u0301)",
+    "rgb(NaN,0,0)",
+    "rgb(inf,0,0)",
+    "rgb(1e3,0,0)",
+    "rgb(.5.5,0,0)"
+  ]
+  let i = 0
+  while i < length of rejected
+    expect gg.sanitize_color(rejected[i]) to be ""
+    let item = {x: 0, y: 0, width: 10, height: 10, id: "c", color: rejected[i]}
+    let fb = gg.render_rbos_fb([item], {width: 20, height: 20, padding: 0, border: 0, show_labels: no, show_background: no})
+    let wf = gg.render_wasm([item], {width: 20, height: 20, padding: 0, border: 0, show_labels: no})
+    expect fb.commands[0].color to be "#2b6cb0"
+    expect wf.commands[1].color to be "#2b6cb0"
+    set i to i + 1
+  end
+  let accepted = [
+    "rgb(0,0,0)",
+    "rgb(255,255,255)",
+    "rgb(100% 50% 0%)",
+    "rgba(0,0,0,0)",
+    "rgba(0,0,0,1)",
+    "rgb(0 0 0 / 0%)",
+    "rgb(0 0 0 / 100%)",
+    "hsl(0,0%,0%)",
+    "hsl(360,100%,100%)",
+    "hsla(120,100%,50%,0.25)"
+  ]
+  let ai = 0
+  while ai < length of accepted
+    expect gg.sanitize_color(accepted[ai]) to be accepted[ai]
+    set ai to ai + 1
+  end
+end
+
+test "transform composition reports overflow instead of silently saturating"
+  import gui_geometry as gg
+  let big = gg.transform_translate(1000000, 0)
+  let info = gg.transform_multiply_info(big, big)
+  expect info.ok to be no
+  expect info.overflow to be yes
+  expect info.transform to be gg.identity_transform()
+  expect gg.transform_multiply(big, big) to be gg.identity_transform()
+  let then_info = gg.transform_then_info(big, big)
+  expect then_info.ok to be no
+  expect then_info.overflow to be yes
+  expect then_info.transform to be gg.identity_transform()
+  expect gg.transform_then(big, big) to be gg.identity_transform()
+
+  let scale_big = gg.transform_scale(1000, 1)
+  let scale_over = gg.transform_scale(1001, 1)
+  let sinfo = gg.transform_multiply_info(scale_big, scale_over)
+  expect sinfo.ok to be no
+  expect sinfo.overflow to be yes
+  expect sinfo.transform to be gg.identity_transform()
+
+  let fit = gg.transform_multiply_info(gg.transform_translate(600000, 0), gg.transform_translate(400000, 0))
+  expect fit.ok to be yes
+  expect fit.overflow to be no
+  expect fit.transform.e to be 1000000
+  let round = gg.transform_apply(fit.transform, [0, 0])
+  expect round to be {x: 1000000, y: 0}
+end
+
+test "canonical derived rect domain and wide entry clipping"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let rec = {x: 0 - d, y: 0 - d, width: d * 3, height: d * 3}
+  let lst = [0 - d, 0 - d, d * 3, d * 3]
+  expect gg.offset_rect(rec, 0, 0) to be {x: 0 - d, y: 0 - d, width: d * 3, height: d * 3}
+  expect gg.offset_rect(lst, 0, 0) to be gg.offset_rect(rec, 0, 0)
+  let clipped_over = {x: 0 - d, y: 0, width: d * 4, height: 10}
+  expect gg.offset_rect(clipped_over, 0, 0) to be {x: 0 - d, y: 0, width: d * 3, height: 10}
+  expect gg.offset_rect([0 - d, 0, d * 4, 10], 0, 0) to be gg.offset_rect(clipped_over, 0, 0)
+
+  let wide = {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}
+  let view = {ox: 0, oy: 0, clip: {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}}
+  expect gg.visible_entry_rect(view, {rect: wide}) to be wide
+  expect gg.tui_rect_line(wide) to be "rect x=-4000000 y=-4000000 w=8000000 h=8000000"
+end
+
+test "offset inset and outset clip crossing the derived domain without phantoms"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let crossing = gg.offset_rect({x: 3500000, y: 0, width: 500000, height: 10}, 1000000, 0)
+  expect gg.rect_is_empty(crossing) to be yes
+  expect crossing.width to be 0
+  let far = gg.offset_rect({x: 4000000, y: 0, width: 4000000, height: 10}, 4000000, 0)
+  expect gg.rect_is_empty(far) to be yes
+  expect far to be {x: 0, y: 0, width: 0, height: 0}
+  let left_phantom = gg.offset_rect({x: 0, y: 3500000, width: 10, height: 500000}, 0, 1000000)
+  expect gg.rect_is_empty(left_phantom) to be yes
+
+  let base = {x: 0 - 3500000, y: 0, width: 500000, height: 10}
+  let out = gg.outset_rect(base, 1000000)
+  expect out.x >= (0 - d) to be yes
+  expect out.x + out.width >= base.x + base.width to be yes
+  expect gg.rect_contains_rect(out, base) to be yes
+  let ins = gg.inset_rect(base, 100000)
+  expect ins to be {x: 0 - 3400000, y: 100000, width: 300000, height: 0}
+  expect gg.rect_is_empty(ins) to be yes
+end
+
+test "public point domain preserves derived-edge centers distances and bounds"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let r = {x: d, y: d, width: d, height: d}
+  let c = gg.rect_center(r)
+  expect c to be {x: d + d / 2, y: d + d / 2}
+  expect gg.point_add(c, [0, 0]) to be c
+  expect gg.point_sub(c, [0, 0]) to be c
+  expect gg.point_distance([0, 0], [d, 0]) to be d
+  expect gg.point_distance([0 - d, 0], [d, 0]) to be d * 2
+  expect gg.point_manhattan([0 - d, 0], [d, 0]) to be d * 2
+  let pb = gg.points_bounds_info([{x: 0 - d, y: 0 - d}, {x: d, y: d}]).rect
+  expect pb to be {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}
+  expect gg.make_point(d, 0 - d) to be {x: d, y: 0 - d}
+  expect gg.make_point(1e308, 0 - 1e308) to be {x: gg.max_point_coord(), y: 0 - gg.max_point_coord()}
+end

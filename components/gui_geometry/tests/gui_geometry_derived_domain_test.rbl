@@ -1,0 +1,247 @@
+test "wide derived union preserves right edge containment and idempotence"
+  import gui_geometry as gg
+  let a = {x: -3000000, y: -100, width: 10, height: 20}
+  let b = {x: 1000000, y: 50, width: 10, height: 20}
+  let u = gg.union_rect(a, b)
+  expect u to be {x: -3000000, y: -100, width: 4000010, height: 170}
+  expect gg.rect_left(u) to be -3000000
+  expect gg.rect_right(u) to be 1000010
+  expect gg.rect_right(u) to be gg.rect_right(b)
+  expect gg.rect_top(u) to be -100
+  expect gg.rect_bottom(u) to be 70
+  expect gg.rect_bottom(u) to be gg.rect_bottom(b)
+  expect gg.rect_is_empty(u) to be no
+  expect gg.rect_area(u) to be (4000010 * 170)
+  expect gg.rect_perimeter(u) to be ((4000010 + 170) * 2)
+  expect gg.rect_contains_rect(u, a) to be yes
+  expect gg.rect_contains_rect(u, b) to be yes
+  expect gg.rect_contains(u, 1000009, 60) to be yes
+  expect gg.rect_contains(u, 1000010, 60) to be no
+  expect gg.rect_contains_point(u, {x: 1000009, y: 60}) to be yes
+  expect gg.rect_intersects(u, b) to be yes
+  expect gg.intersect_rects(u, u) to be u
+  expect gg.rect_equals(gg.intersect_rects(u, u), u) to be yes
+  expect gg.rect_equals(gg.union_rect(u, u), u) to be yes
+  expect gg.union_rect(u, a) to be u
+  expect gg.clip_rect(u, b) to be b
+  expect gg.rect_intersection_area(u, b) to be 200
+  expect gg.offset_rect(u, 0, 0) to be u
+  let shifted = gg.offset_rect(u, 10, 20)
+  expect shifted.width to be 4000010
+  expect gg.rect_contains_rect(shifted, gg.offset_rect(a, 10, 20)) to be yes
+  expect gg.rect_contains_rect(shifted, gg.offset_rect(b, 10, 20)) to be yes
+end
+
+test "full-span derived rects and wide intersections round-trip without width truncation"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let wide = gg.union_rect({x: 0 - d, y: 0 - d, width: 1, height: 1}, {x: d - 1, y: d - 1, width: 1, height: 1})
+  expect wide to be {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}
+  expect gg.rect_right(wide) to be d
+  expect gg.rect_bottom(wide) to be d
+  expect gg.rect_contains(wide, d - 1, d - 1) to be yes
+  expect gg.rect_contains(wide, d, 0) to be no
+  expect gg.intersect_rects(wide, wide) to be wide
+  expect gg.union_rect(wide, wide) to be wide
+  let inner = {x: -3000000, y: -3000000, width: 6000000, height: 6000000}
+  expect gg.intersect_rects(wide, inner) to be inner
+  expect gg.intersect_rects(inner, wide) to be inner
+  expect gg.rect_contains_rect(wide, inner) to be yes
+  let probes = [
+    [1e308, 0 - 1e308], [0 - 1e308, 1e308], [d, d], [0 - d, 0 - d],
+    [-0.5, 0.5], [3.9, -3.9], "bad", nothing, {x: 1234567, y: -2345678}
+  ]
+  let i = 0
+  while i < (length of probes)
+    let p = gg.point_clamp_rect(wide, probes[i])
+    expect floor(p.x) to be p.x
+    expect floor(p.y) to be p.y
+    expect (abs(p.x) <= d and abs(p.y) <= d) to be yes
+    expect gg.rect_contains(wide, p.x, p.y) to be yes
+    expect gg.rect_contains_point(wide, p) to be yes
+    set i to i + 1
+  end
+  let origins = [{x: 0 - d, width: d}, {x: -1000000, width: d + 12345}, {x: 0, width: 0 - 5}]
+  let ri = 0
+  while ri < (length of origins)
+    let r = {x: origins[ri].x, y: -50, width: origins[ri].width, height: 200}
+    let cp = gg.point_clamp_rect(r, [1e308, 1e308])
+    expect gg.rect_contains(r, cp.x, cp.y) to be (not gg.rect_is_empty(r))
+    let cm = gg.point_clamp_rect(r, "bad")
+    expect gg.rect_contains(r, cm.x, cm.y) to be (not gg.rect_is_empty(r))
+    set ri to ri + 1
+  end
+end
+
+test "outset mapped and resized derived rects compose across wide extents"
+  import gui_geometry as gg
+  let base = {x: -1500000, y: -1500000, width: 3000000, height: 3000000}
+  let out = gg.outset_rect(base, 1000000)
+  expect out to be {x: -2500000, y: -2500000, width: 5000000, height: 5000000}
+  expect out.width > gg.max_derived_coord() to be yes
+  expect gg.rect_contains_rect(out, base) to be yes
+  expect gg.intersect_rects(out, out) to be out
+  expect gg.inset_rect(out, 1000000) to be base
+  let mapped = gg.transform_apply_rect(gg.transform_translate(5, -7), out)
+  expect mapped to be {x: -2499995, y: -2500007, width: 5000000, height: 5000000}
+  expect gg.rect_contains_rect(mapped, gg.offset_rect(base, 5, -7)) to be yes
+  expect gg.transform_apply_rect(gg.identity_transform(), out) to be out
+  expect gg.rect_resize(out, 200, 300) to be {x: -2500000, y: -2500000, width: 200, height: 300}
+  let um = gg.union_many([base, gg.offset_rect(base, 1000000, 0)])
+  expect gg.rect_contains_rect(um, base) to be yes
+  expect gg.rect_right(um) to be 2500000
+  let sb = gg.scene_bounds([{x: -3000000, y: 0, width: 1000000, height: 10}, {x: 1000000, y: 0, width: 100, height: 10}])
+  expect sb.width to be 2000100
+  expect gg.rect_right(sb) to be 1000100
+end
+
+test "round 1 blockers stay fixed: control injection stripping and exact Cf coverage"
+  import gui_geometry as gg
+  import text
+  import regex
+  let payload = "ok\u001b[38;5;12mRED\u001b[0m\u001b]0;evil title\u0007end\u001bPsecret dcs tail"
+  let clean = gg.sanitize_line(payload)
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "evil")) to be 0
+  expect (text.count(clean, "title")) to be 0
+  expect (text.count(clean, "secret")) to be 0
+  expect (text.count(clean, "dcs")) to be 0
+  let lb = "\u007b"
+  let rb = "\u007d"
+  let cc_cf = "\\p" + lb + "Cc" + rb + "|\\p" + lb + "Cf" + rb
+  let hostile = "A\u0000\u0007\u001b]2;pwn\u0007\u009b31mB\u202e\u202c\u200b\u00ad\u2028\u2029\ufdd0\ufffe\uffff𓐰𓐿󠀁𝄽Z"
+  let hclean = gg.sanitize_line(hostile)
+  expect (regex.match(hclean, cc_cf) is nothing) to be yes
+  expect (text.count(hclean, "pwn")) to be 0
+  expect (text.count(hclean, "31m")) to be 0
+  expect gg.sanitize_line("X\u202e\u200bY") to be "X Y"
+  // Egyptian hieroglyph Cf controls (U+13430..U+13455, including Unicode 15
+  // additions U+13440..U+13455) are stripped, while non-control Lo hieroglyph
+  // letters/signs (e.g. U+13460) are preserved.
+  expect gg.sanitize_line("A𓐰𓐿𓑀𓑕B") to be "A B"
+  expect (text.count(gg.sanitize_line("A𓐰𓐿𓑀𓑕B"), "𓑕")) to be 0
+  expect gg.sanitize_line("A𓑠B") to be "A𓑠B"
+  let lay = {width: 80, height: 6, max_lines: 6, show_bounds: no}
+  let tui = gg.render_tui([{x: 0, y: 0, width: 10, height: 5, id: "id\u001b]0;owned\u0007\u202e", color: "#\u001b[31m"}], lay)
+  expect (text.count(tui, "\u001b")) to be 0
+  expect (text.count(tui, "\u202e")) to be 0
+  expect (text.count(tui, "owned")) to be 0
+  expect (text.count(gg.tui_hit_line({found: yes, id: "h\u001b[31m\u0007\u202e", x: 1, y: 2}), "\u001b")) to be 0
+end
+
+test "round 1 transform hardening: invertibility truthfulness rotation modulo and singular hitboxes"
+  import gui_geometry as gg
+  let huge_inv = gg.transform_invert(gg.transform_scale(0.0000005, 0.0000005))
+  expect huge_inv.invertible to be no
+  expect gg.transform_is_invertible(gg.transform_scale(0.0000005, 0.0000005)) to be no
+  let tiny_ok = gg.transform_invert(gg.transform_scale(0.000001, 0.000001))
+  expect tiny_ok.invertible to be yes
+  expect gg.transform_is_invertible(gg.transform_scale(0.000001, 0.000001)) to be yes
+  let scale_small = gg.transform_scale(0.00001, 0.00001)
+  let inv_small = gg.transform_invert(scale_small)
+  expect inv_small.invertible to be yes
+  let fwd = gg.transform_apply(scale_small, [12.5, -8.25])
+  let back_pt = gg.transform_apply(inv_small.transform, fwd)
+  expect (abs(back_pt.x - 12.5) < 1e-9) to be yes
+  expect (abs(back_pt.y - (0 - 8.25)) < 1e-9) to be yes
+  let r450 = gg.transform_rotate_deg(450)
+  expect (abs(r450.a) < 1e-12) to be yes
+  expect (abs(r450.b - 1) < 1e-12) to be yes
+  let rbig = gg.transform_rotate_deg(360000000000090)
+  expect (abs(rbig.a) < 1e-12) to be yes
+  expect (abs(rbig.b - 1) < 1e-12) to be yes
+  let sing = gg.make_transform(1, 1, 1, 1, 0, 0)
+  expect gg.transform_invert(sing).invertible to be no
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {transform: sing})
+  expect gg.hitbox_is_active(hb) to be no
+  expect gg.hitbox_contains(hb, 1, 1) to be no
+end
+
+test "round 1 scalar bounds half-open clamp and cap invariants"
+  import gui_geometry as gg
+  let sw = gg.sanitize_whole(2.9, 0, 0, 0.5)
+  expect sw to be floor(sw)
+  let sf_rev = gg.sanitize_float(5, 0, 10, -10)
+  expect (sf_rev >= -10 and sf_rev <= 10) to be yes
+  let sf_bad = gg.sanitize_float("x", "y", nothing, "z")
+  expect is_number(sf_bad) to be yes
+  expect sf_bad to be floor(sf_bad)
+  expect gg.point_clamp_rect({x: 10, y: 10, width: 20, height: 10}, [30, 20]) to be {x: 29, y: 19}
+  expect gg.rect_contains({x: 10, y: 10, width: 20, height: 10}, 30, 10) to be no
+  expect gg.max_scene_items() to be gg.max_hit_visits()
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let i = 0
+  while i < cap + 3
+    set pts to push(pts, [i, 0])
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set boxes to push(boxes, {x: i, y: 0, width: 1, height: 1, id: "b"})
+    set i to i + 1
+  end
+  let pi = gg.points_bounds_info(pts)
+  expect pi.truncated to be yes
+  expect pi.processed to be cap
+  expect pi.total to be cap + 3
+  let ui = gg.union_many_info(rects)
+  expect ui.truncated to be yes
+  expect ui.processed to be cap
+  expect ui.total to be cap + 3
+  let hi = gg.hitboxes_bounds_info(boxes)
+  expect hi.truncated to be yes
+  expect hi.processed to be cap
+  expect hi.total to be cap + 3
+  let ht = gg.hit_test_hitboxes(boxes, 1, 0)
+  expect ht.truncated to be yes
+  expect ht.processed to be cap
+  expect ht.total to be cap + 3
+  let psub = take(pts, cap)
+  expect gg.points_bounds_info(psub).truncated to be no
+  expect gg.points_bounds_info(psub).processed to be cap
+end
+
+test "wasm and rbos adapters share clipping offset and label-free rect geometry"
+  import gui_geometry as gg
+  let scene = [
+    {x: -100, y: -100, width: 500, height: 500, id: "a", color: "#123456"},
+    {x: 10, y: 20, width: 30, height: 40, id: "b", color: "#abcdef"},
+    {x: 999999, y: 999999, width: 100, height: 100, id: "off"}
+  ]
+  let lay = {x: 100, y: -50, width: 120, height: 80, padding: 6, border: 0, show_background: no, show_labels: no, show_bounds: no}
+  let fb = gg.render_rbos_fb(scene, lay)
+  let wasm = gg.render_wasm(scene, lay)
+  expect fb.truncated to be no
+  expect wasm.truncated to be no
+  let fb_rects = []
+  let i = 0
+  while i < (length of fb.commands)
+    if fb.commands[i].op == "fill_rect" then
+      set fb_rects to push(fb_rects, fb.commands[i])
+    end
+    set i to i + 1
+  end
+  let wasm_rects = []
+  let wi = 0
+  while wi < (length of wasm.commands)
+    if wasm.commands[wi].op == "rect" then
+      set wasm_rects to push(wasm_rects, wasm.commands[wi])
+    end
+    set wi to wi + 1
+  end
+  expect (length of fb_rects) to be (length of wasm_rects)
+  expect (length of fb_rects) to be 2
+  let k = 0
+  while k < (length of fb_rects)
+    expect fb_rects[k].x to be wasm_rects[k].x
+    expect fb_rects[k].y to be wasm_rects[k].y
+    expect fb_rects[k].width to be wasm_rects[k].width
+    expect fb_rects[k].height to be wasm_rects[k].height
+    expect fb_rects[k].color to be wasm_rects[k].color
+    expect (fb_rects[k].x >= wasm.frame.x) to be yes
+    expect (fb_rects[k].x + fb_rects[k].width <= wasm.frame.x + wasm.frame.width) to be yes
+    set k to k + 1
+  end
+  expect fb.frame to be wasm.frame
+end

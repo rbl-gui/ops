@@ -1,0 +1,142 @@
+test "review notclean: clamp stays inside half-open rect for all probe classes"
+  import gui_geometry as gg
+  let rects = [
+    {x: 10, y: 10, width: 20, height: 10},
+    {x: -5, y: -5, width: 3, height: 2},
+    {x: gg.max_coord(), y: gg.max_coord(), width: 1, height: 1},
+    {x: 0 - gg.max_coord(), y: 0 - gg.max_coord(), width: 10, height: 10}
+  ]
+  let probes = [
+    [99, -99], [-99, 99], [30, 20], [10, 10], [29.9, 19.9],
+    nothing, "bad", {x: "x", y: 1}, [1], {x: 1e308, y: -1e308}
+  ]
+  let i = 0
+  while i < (length of rects)
+    let r = rects[i]
+    let sr = gg.sanitize_rect_domain(r, gg.max_derived_coord())
+    let j = 0
+    while j < (length of probes)
+      let p = gg.point_clamp_rect(r, probes[j])
+      expect gg.rect_contains(sr, p.x, p.y) to be yes
+      set j to j + 1
+    end
+    set i to i + 1
+  end
+end
+
+test "review notclean: caps unified and truncation signaled"
+  import gui_geometry as gg
+  expect gg.max_scene_items() to be gg.max_hit_visits()
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let scene = []
+  let i = 0
+  while i < cap + 5
+    set pts to push(pts, [i, 0])
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set boxes to push(boxes, {x: i, y: 0, width: 1, height: 1, id: "b"})
+    set scene to push(scene, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set i to i + 1
+  end
+  let p = gg.points_bounds_info(pts)
+  expect p.truncated to be yes
+  expect p.processed to be cap
+  expect p.total to be cap + 5
+  let u = gg.union_many_info(rects)
+  expect u.truncated to be yes
+  expect u.processed to be cap
+  let h = gg.hitboxes_bounds_info(boxes)
+  expect h.truncated to be yes
+  expect h.processed to be cap
+  let s = gg.sanitize_scene_info(scene)
+  expect s.truncated to be yes
+  expect s.processed to be cap
+  let hit = gg.hit_test_hitboxes(boxes, cap + 10, 0)
+  expect hit.found to be no
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+end
+
+test "review notclean: wasm honors layout offset and clip like rbos"
+  import gui_geometry as gg
+  let scene = [
+    {x: 0, y: 0, width: 10, height: 10, id: "a", color: "#111111"},
+    {x: 1000000, y: 1000000, width: 1000000, height: 1000000, id: "far", color: "#222222"},
+    {x: -50, y: -50, width: 20, height: 20, id: "neg", color: "#333333"}
+  ]
+  let layout = {x: 100, y: 200, width: 80, height: 60, padding: 5, border: 0, show_labels: yes}
+  let w = gg.render_wasm(scene, layout)
+  let f = gg.render_rbos_fb(scene, layout)
+  expect w.frame to be f.frame
+  expect w.truncated to be f.truncated
+  let wi = 0
+  while wi < (length of w.commands)
+    let c = w.commands[wi]
+    if c.op == "rect" then
+      expect c.x >= w.frame.x to be yes
+      expect c.y >= w.frame.y to be yes
+      expect (c.x + c.width <= w.frame.x + w.frame.width) to be yes
+      expect (c.y + c.height <= w.frame.y + w.frame.height) to be yes
+    end
+    set wi to wi + 1
+  end
+  // same visible item rect set (exclude rbos frame background/border chrome)
+  let wrects = []
+  let wr = 0
+  while wr < (length of w.commands)
+    if w.commands[wr].op == "rect" then
+      let c = w.commands[wr]
+      set wrects to push(wrects, {x: c.x, y: c.y, width: c.width, height: c.height})
+    end
+    set wr to wr + 1
+  end
+  let frects = []
+  let fr = 0
+  while fr < (length of f.commands)
+    let c = f.commands[fr]
+    if c.op == "fill_rect" then
+      let is_frame = c.x == f.frame.x and c.y == f.frame.y and c.width == f.frame.width and c.height == f.frame.height
+      if not is_frame then
+        set frects to push(frects, {x: c.x, y: c.y, width: c.width, height: c.height})
+      end
+    end
+    set fr to fr + 1
+  end
+  expect wrects to be frects
+end
+
+test "review notclean: control chars angles singular and inverse overflow hardened"
+  import gui_geometry as gg
+  import text
+  let dirty = "A\u001b[31mB\u0007C\u009b2JD\u202eE"
+  let clean = gg.sanitize_line(dirty)
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "\u009b")) to be 0
+  expect (text.count(clean, "\u202e")) to be 0
+  expect (text.count(clean, "31m")) to be 0
+  expect gg.sanitize_color("\u001b[32m#0f0\u0007") to be "#0f0"
+
+  let r450 = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  let r90 = gg.transform_apply(gg.transform_rotate_deg(90), [10, 0])
+  expect (abs(r450.x - r90.x) < 1e-6) to be yes
+  expect (abs(r450.y - r90.y) < 1e-6) to be yes
+  let rneg = gg.transform_apply(gg.transform_rotate_deg(-450), [10, 0])
+  let r270 = gg.transform_apply(gg.transform_rotate_deg(270), [10, 0])
+  expect (abs(rneg.x - r270.x) < 1e-6) to be yes
+  expect (abs(rneg.y - r270.y) < 1e-6) to be yes
+
+  let singular = gg.make_transform(1, 1, 1, 1, 0, 0)
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 20, height: 20}, {id: "s", transform: singular})
+  expect gg.hitbox_is_active(hb) to be no
+  expect gg.hit_test_hitboxes([hb], 5, 5).found to be no
+
+  let inv = gg.transform_invert(gg.transform_scale(0.0000001, 1))
+  // extreme inverse components must not be reported as invertible usable transform
+  if inv.invertible then
+    let p = gg.transform_apply(inv.transform, [1, 1])
+    expect gg.is_finite_number(p.x) to be yes
+  end
+end

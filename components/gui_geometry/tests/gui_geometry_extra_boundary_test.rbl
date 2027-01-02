@@ -1,0 +1,52 @@
+test "extra boundary hardening for clamp caps and adapter clipping"
+  import gui_geometry as gg
+  import text
+
+  // point_clamp_rect remains inside half-open rect_contains even when the
+  // rect's right/bottom edges would exceed the derived coordinate domain.
+  let derived = gg.max_derived_coord()
+  let wide = {x: derived, y: derived, width: 1000000, height: 1000000}
+  let clamped = gg.point_clamp_rect(wide, [1e308, 1e308])
+  expect clamped to be {x: derived + 999999, y: derived + 999999}
+  expect gg.rect_contains(wide, clamped.x, clamped.y) to be yes
+  let neg = {x: 0 - derived, y: 0 - derived, width: 1000000, height: 1000000}
+  let clamped_neg = gg.point_clamp_rect(neg, [0 - 1e308, 0 - 1e308])
+  expect gg.rect_contains(neg, clamped_neg.x, clamped_neg.y) to be yes
+  expect clamped_neg to be {x: 0 - derived, y: 0 - derived}
+
+  // Cap boundary: a hostile padding tail cannot be observed past the cap and
+  // every traversal API flags truncation consistently.
+  let cap = gg.max_scene_items()
+  let items = []
+  let i = 0
+  while i <= cap
+    set items to push(items, {x: 0, y: 0, width: 1, height: 1, id: "n"})
+    set i to i + 1
+  end
+  expect gg.points_bounds_info(items).truncated to be yes
+  expect gg.union_many_info(items).truncated to be yes
+  expect gg.hitboxes_bounds_info(items).truncated to be yes
+  expect gg.sanitize_scene_info(items).truncated to be yes
+  expect gg.hit_test_hitboxes(items, 0, 0).truncated to be yes
+
+  // WASM and RBOs adapters clip a huge off-frame rect to the shared viewport
+  // and never emit unclipped coordinates or control bytes in labels.
+  let layout = {x: -30, y: 12, width: 80, height: 40, padding: 3, border: 0, show_background: no, show_labels: yes}
+  let scene = [{x: -1000, y: -1000, width: 1000000, height: 1000000, id: "la\u001b[31mbel", color: "#123456"}]
+  let w = gg.render_wasm(scene, layout)
+  let f = gg.render_rbos_fb(scene, layout)
+  expect w.frame to be f.frame
+  expect w.commands[1].x to be f.commands[0].x
+  expect w.commands[1].y to be f.commands[0].y
+  expect w.commands[1].width to be f.commands[0].width
+  expect w.commands[1].height to be f.commands[0].height
+  expect (text.count(w.commands[1].id, "\u001b")) to be 0
+  expect (text.count(f.commands[1].text, "\u001b")) to be 0
+
+  // Exact zero padding frame with non-zero origin still renders inside clip.
+  let z = gg.render_wasm(scene, {x: 5, y: 6, width: 10, height: 10, padding: 0, border: 0, show_labels: no})
+  expect z.commands[1].x to be 5
+  expect z.commands[1].y to be 6
+  expect z.commands[1].width to be 10
+  expect z.commands[1].height to be 10
+end

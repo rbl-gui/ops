@@ -1,0 +1,235 @@
+test "caps are unified and expose truncation status"
+  import gui_geometry as gg
+
+  let pts = []
+  let i = 0
+  while i < 1026
+    set pts to push(pts, {x: i, y: i})
+    set i to i + 1
+  end
+  let pbi = gg.points_bounds_info(pts)
+  expect pbi.total to be 1026
+  expect pbi.processed to be 1024
+  expect pbi.truncated to be yes
+  expect pbi.rect.width to be 1023
+  expect pbi.rect.height to be 1023
+
+  let rects = []
+  let j = 0
+  while j < 1026
+    set rects to push(rects, {x: j, y: j, width: 1, height: 1})
+    set j to j + 1
+  end
+  let umi = gg.union_many_info(rects)
+  expect umi.total to be 1026
+  expect umi.processed to be 1024
+  expect umi.truncated to be yes
+  expect umi.rect.width to be 1024
+  expect umi.rect.height to be 1024
+
+  let scene = []
+  let k = 0
+  while k < 1026
+    set scene to push(scene, {x: k, y: 0, width: 1, height: 1, id: "r" + to_text(k)})
+    set k to k + 1
+  end
+  let ssi = gg.sanitize_scene_info(scene)
+  expect ssi.total to be 1026
+  expect ssi.processed to be 1024
+  expect ssi.truncated to be yes
+  let ebi = gg.entries_bounds_info(ssi.entries)
+  expect ebi.total to be 1024
+  expect ebi.processed to be 1024
+  expect ebi.truncated to be no
+
+  let hbs = []
+  let m = 0
+  while m < 1026
+    set hbs to push(hbs, {x: m, y: 0, width: 1, height: 1, id: "h" + to_text(m)})
+    set m to m + 1
+  end
+  let hbi = gg.hitboxes_bounds_info(hbs)
+  expect hbi.total to be 1026
+  expect hbi.processed to be 1024
+  expect hbi.truncated to be yes
+
+  let hit = gg.hit_test_hitboxes(hbs, 1025, 0)
+  expect hit.found to be no
+  expect hit.total to be 1026
+  expect hit.processed to be 1024
+  expect hit.truncated to be yes
+  let hit2 = gg.hit_test_hitboxes(hbs, 10, 0)
+  expect hit2.found to be yes
+  expect hit2.index to be 10
+  expect hit2.truncated to be yes
+end
+
+test "wasm adapter applies layout offset and clipping like rbos"
+  import gui_geometry as gg
+  let scene = [
+    {x: 0, y: 0, width: 10, height: 10, id: "in", color: "#abc"},
+    {x: 1000, y: 1000, width: 20, height: 20, id: "out", color: "#def"},
+    {x: -5, y: -5, width: 10, height: 10, id: "edge", color: "#123"}
+  ]
+  let layout = {x: 50, y: 20, width: 40, height: 30, padding: 4, border: 1, show_background: no, show_labels: yes}
+  let rb = gg.render_rbos_fb(scene, layout)
+  let wa = gg.render_wasm(scene, layout)
+
+  expect rb.frame to be wa.frame
+  expect rb.count to be wa.count
+  expect rb.truncated to be wa.truncated
+  expect rb.processed to be wa.processed
+  expect rb.total to be wa.total
+
+  let i = 0
+  while i < length of rb.commands
+    let c = rb.commands[i]
+    if c.op == "fill_rect" then
+      if c.x >= rb.frame.x and c.y >= rb.frame.y then
+        if c.x + c.width <= rb.frame.x + rb.frame.width then
+          if c.y + c.height <= rb.frame.y + rb.frame.height then
+            expect c.width > 0 to be yes
+          end
+        end
+      end
+    end
+    set i to i + 1
+  end
+
+  // wasm should only emit visible in-frame rects
+  expect wa.commands[0].op to be "begin"
+  let last = wa.commands[(length of wa.commands) - 1]
+  expect last.op to be "end"
+  let wi = 0
+  while wi < length of wa.commands
+    let wc = wa.commands[wi]
+    if wc.op == "rect" then
+      expect wc.x >= wa.frame.x to be yes
+      expect wc.y >= wa.frame.y to be yes
+      expect (wc.x + wc.width <= wa.frame.x + wa.frame.width) to be yes
+      expect (wc.y + wc.height <= wa.frame.y + wa.frame.height) to be yes
+      expect wc.width > 0 to be yes
+      expect wc.height > 0 to be yes
+    end
+    set wi to wi + 1
+  end
+
+  // first visible rect should be offset by layout origin+padding (54,24)
+  let first_rect = wa.commands[1]
+  expect first_rect.op to be "rect"
+  expect first_rect.x to be 54
+  expect first_rect.y to be 24
+  expect first_rect.id to be "in"
+
+  // edge rect is clipped to frame origin
+  let edge_rect = wa.commands[2]
+  expect edge_rect.op to be "rect"
+  expect edge_rect.x to be 54
+  expect edge_rect.y to be 24
+  expect edge_rect.id to be "edge"
+
+  // out-of-frame rect must not be emitted
+  let seen_out = no
+  let j = 0
+  while j < length of wa.commands
+    let c2 = wa.commands[j]
+    if c2.op == "rect" and c2.id == "out" then
+      set seen_out to yes
+    end
+    set j to j + 1
+  end
+  expect seen_out to be no
+end
+
+test "point_clamp_rect respects half-open rect_contains invariant"
+  import gui_geometry as gg
+  let r = {x: 10, y: 10, width: 20, height: 10}
+  let p = gg.point_clamp_rect(r, [100, 100])
+  expect p to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p.x, p.y) to be yes
+  expect gg.rect_contains_point(r, p) to be yes
+
+  let p2 = gg.point_clamp_rect(r, [30, 20])
+  expect gg.rect_contains(r, p2.x, p2.y) to be yes
+  expect p2.x <= 29 to be yes
+  expect p2.y <= 19 to be yes
+
+  let tiny = {x: 5, y: 6, width: 1, height: 1}
+  let pt = gg.point_clamp_rect(tiny, [999, 999])
+  expect pt to be {x: 5, y: 6}
+  expect gg.rect_contains(tiny, pt.x, pt.y) to be yes
+end
+
+test "sanitize_line strips control chars and preserves safe text"
+  import gui_geometry as gg
+  let injected = "A\u001b[31mB\u0007C\u0000D\r\n\tE"
+  let clean = gg.sanitize_line(injected)
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "\u0000")) to be 0
+  expect (text.count(clean, "\r")) to be 0
+  expect (text.count(clean, "\n")) to be 0
+  expect (text.count(clean, "\t")) to be 0
+  expect (text.index_of(clean, "A") is nothing) to be no
+  expect (text.index_of(clean, "B") is nothing) to be no
+  expect (text.index_of(clean, "E") is nothing) to be no
+
+  let osc = "X\u001b]0;title\u0007Y"
+  let clean2 = gg.sanitize_line(osc)
+  expect (text.count(clean2, "\u001b")) to be 0
+  expect (text.index_of(clean2, "X") is nothing) to be no
+  expect (text.index_of(clean2, "Y") is nothing) to be no
+  expect (text.index_of(clean2, "title") is nothing) to be yes
+end
+
+test "rotation normalizes outside +-360 and singular diagonal is not active"
+  import gui_geometry as gg
+  let r450 = gg.transform_rotate_deg(450)
+  let r90 = gg.transform_rotate_deg(90)
+  let p = gg.transform_apply(r450, [10, 0])
+  let p90 = gg.transform_apply(r90, [10, 0])
+  expect (abs(p.x - p90.x) < 1e-6) to be yes
+  expect (abs(p.y - p90.y) < 1e-6) to be yes
+
+  let rneg = gg.transform_rotate_deg(-450)
+  let rneg90 = gg.transform_rotate_deg(-90)
+  let pn = gg.transform_apply(rneg, [10, 0])
+  let pn90 = gg.transform_apply(rneg90, [10, 0])
+  expect (abs(pn.x - pn90.x) < 1e-6) to be yes
+  expect (abs(pn.y - pn90.y) < 1e-6) to be yes
+
+  let big = gg.transform_rotate_deg(4500)
+  let b180 = gg.transform_rotate_deg(180)
+  let pb = gg.transform_apply(big, [10, 0])
+  let pb180 = gg.transform_apply(b180, [10, 0])
+  expect (abs(pb.x - pb180.x) < 1e-6) to be yes
+  expect (abs(pb.y - pb180.y) < 1e-6) to be yes
+
+  let singular = gg.make_transform(1, 1, 1, 1, 0, 0)
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "diag", transform: singular})
+  expect gg.transform_is_invertible(singular) to be no
+  expect gg.hitbox_is_active(hb) to be no
+  expect gg.hitbox_contains(hb, 5, 5) to be no
+end
+
+test "inverse overflow is rejected and scalar sanitizers are bounded"
+  import gui_geometry as gg
+  let tiny = gg.make_transform(0.0000001, 0, 0, 0.0000001, 0, 0)
+  let inv = gg.transform_invert(tiny)
+  expect inv.invertible to be no
+  expect gg.transform_is_invertible(tiny) to be no
+
+  let ok = gg.make_transform(0.001, 0, 0, 0.001, 0, 0)
+  let inv2 = gg.transform_invert(ok)
+  expect inv2.invertible to be yes
+  let roundtrip = gg.transform_apply(inv2.transform, gg.transform_apply(ok, [3, 4]))
+  expect (abs(roundtrip.x - 3) < 1e-6) to be yes
+  expect (abs(roundtrip.y - 4) < 1e-6) to be yes
+
+  expect gg.sanitize_whole(2.9, 0, 0, 0.5) to be 0
+  let tiny_frac = gg.sanitize_whole(1.2, 0, 0.1, 0.9)
+  expect (tiny_frac == floor(tiny_frac)) to be yes
+  expect gg.sanitize_whole_info(1.2, 0, 0.1, 0.9).ok to be no
+  expect gg.sanitize_float(5, 0, 10, 1) to be 5
+  expect gg.sanitize_whole("x", 7, 0, 10) to be 7
+end

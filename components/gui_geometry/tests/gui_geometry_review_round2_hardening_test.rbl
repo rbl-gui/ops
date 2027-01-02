@@ -1,0 +1,222 @@
+test "review hardening: sanitize_whole fractional bounds stay whole and report status"
+  import gui_geometry as gg
+  // Fractional interval with no integer cannot be both whole and in-bounds;
+  // the scalar API always returns a whole number and the info helper reports ok:no.
+  let no_int = gg.sanitize_whole(2.9, 0, 1.2, 1.8)
+  expect (no_int == floor(no_int)) to be yes
+  expect gg.sanitize_whole_info(2.9, 0, 1.2, 1.8).ok to be no
+  let no_int_fb = gg.sanitize_whole("bad", 99, 1.2, 1.8)
+  expect (no_int_fb == floor(no_int_fb)) to be yes
+  expect no_int_fb to be 1
+  expect gg.sanitize_whole_info("bad", 99, 1.2, 1.8).ok to be no
+  // Intervals that contain an integer still return a whole in-bounds value.
+  let whole_int = gg.sanitize_whole(2.9, 0, 1.2, 2.8)
+  expect whole_int to be 2
+  expect whole_int == floor(whole_int) to be yes
+  // Negative fractional intervals snap inward correctly when an integer exists.
+  let neg_ok = gg.sanitize_whole(-1.5, 0, -2.8, -1.2)
+  expect neg_ok to be -2
+  expect neg_ok >= -2.8 to be yes
+  expect neg_ok <= -1.2 to be yes
+  // Fractional intervals containing integers clamp to the integer interior.
+  let with_int = gg.sanitize_whole(99, 0, 1.2, 2.8)
+  expect with_int to be 2
+  expect with_int >= 1.2 to be yes
+  expect with_int <= 2.8 to be yes
+  // Reversed and out-of-range bounds remain normalized.
+  let reversed = gg.sanitize_whole(2.5, 0, 5.0, 2.0)
+  expect reversed to be 2
+  expect reversed >= 2.0 to be yes
+  expect reversed <= 5.0 to be yes
+  let extreme = gg.sanitize_whole(1e308, 0, 0.0 - 1e12, 1e12)
+  expect extreme to be 1000000000000
+  expect extreme == floor(extreme) to be yes
+  let bad_v = gg.sanitize_whole("x", 7, 1.2, 2.8)
+  expect bad_v to be 2
+  expect bad_v >= 1.2 to be yes
+  expect bad_v <= 2.8 to be yes
+end
+
+test "review hardening: sanitize_color enforces strict token grammar at every sink"
+  import gui_geometry as gg
+  import text
+  let good = [
+    "#abc",
+    "#abcd",
+    "#112233",
+    "#11223344",
+    "#AABBCC",
+    "red",
+    "rebeccapurple",
+    "transparent",
+    "rgb(1, 2, 3)",
+    "rgba(0, 0, 0, 0.5)",
+    "rgb(0 0 0 / 50%)",
+    "hsl(120, 100%, 50%)",
+    "hsla(120, 100%, 50%, 0.25)"
+  ]
+  let gi = 0
+  while gi < length of good
+    expect gg.sanitize_color(good[gi]) to be good[gi]
+    set gi to gi + 1
+  end
+  let bad = [
+    "<script>alert(1)</script>",
+    "url(javascript:alert(1))",
+    "red; background:url(x)",
+    "\"#abc\"",
+    "'#abc'",
+    "#abc; color:red",
+    "rgb(1, 2, 3) <svg>",
+    "rgb(1, 2)",
+    "rgba(1, 2, 3)",
+    "rgb(1, 2, 3,]",
+    "rgb(1,,3)",
+    "rgb(1.2.3, 0, 0)",
+    "hsl(120, 100%, 50%, 0.5)",
+    "bad color",
+    "expression(alert(1))",
+    "</style><img src=x onerror=alert(1)>",
+    "\\u001b[31m#abc"
+  ]
+  let bi = 0
+  while bi < length of bad
+    expect gg.sanitize_color(bad[bi]) to be ""
+    set bi to bi + 1
+  end
+  // Every adapter falls back to the default palette for rejected colors and
+  // never emits raw payload text in any command field.
+  let hostile = "</style><script>alert(1)</script>;url(x)"
+  let item = {x: 0, y: 0, width: 20, height: 10, id: "ok", color: hostile}
+  let lay = {x: 2, y: 3, width: 60, height: 40, padding: 1, border: 0, color: hostile, background: hostile, border_color: hostile, text_color: hostile}
+  let held = gg.sanitize_layout(lay)
+  expect held.background to be "#101418"
+  expect held.color to be "#2b6cb0"
+  expect held.border_color to be "#4a5568"
+  expect held.text_color to be "#e6edf3"
+  let fb = gg.render_rbos_fb([item], lay)
+  let wf = gg.render_wasm([item], lay)
+  let ci = 0
+  while ci < length of fb.commands
+    let c = fb.commands[ci]
+    expect text.count(to_text(c.color), "script") to be 0
+    expect text.count(to_text(c.color), "url") to be 0
+    expect text.count(to_text(c.color), ";") to be 0
+    set ci to ci + 1
+  end
+  set ci to 0
+  while ci < length of wf.commands
+    let wc = wf.commands[ci]
+    if wc.color is not nothing then
+      expect text.count(to_text(wc.color), "script") to be 0
+      expect text.count(to_text(wc.color), "url") to be 0
+      expect text.count(to_text(wc.color), ";") to be 0
+    end
+    set ci to ci + 1
+  end
+end
+
+test "review hardening: derived rect algebra stays exact at every positive edge width"
+  import gui_geometry as gg
+  let b = gg.max_derived_coord()
+  // Width exactly max_derived_coord() at positive origins and width 2*max at x=0.
+  let edge1 = gg.sanitize_rect_domain({x: b, y: b, width: b, height: b}, b)
+  let edge2 = gg.sanitize_rect_domain({x: b - (b / 2), y: b - (b / 2), width: b, height: b}, b)
+  let low = gg.sanitize_rect_domain({x: 0, y: 0, width: b, height: b}, b)
+  let high = gg.sanitize_rect_domain({x: b, y: b, width: b, height: b}, b)
+  let span = gg.union_rect(low, high)
+  expect span to be {x: 0, y: 0, width: b * 2, height: b * 2}
+  expect gg.union_rect(span, span) to be span
+  expect gg.offset_rect(span, 0, 0) to be span
+  expect gg.intersect_rects(span, span) to be span
+  expect gg.rect_contains_rect(span, span) to be yes
+  expect gg.rect_contains_rect(span, edge1) to be yes
+  expect gg.rect_contains_rect(span, edge2) to be yes
+  let rects = [edge1, edge2, span]
+  let i = 0
+  while i < length of rects
+    let r = rects[i]
+    expect (r.x + r.width) <= (b * 2) to be yes
+    expect (r.y + r.height) <= (b * 2) to be yes
+    let u = gg.union_rect(r, r)
+    expect u to be r
+    expect gg.offset_rect(r, 0, 0) to be r
+    expect gg.intersect_rects(r, r) to be r
+    expect gg.rect_contains_rect(r, r) to be yes
+    expect gg.rect_equals(gg.union_rect(r, r), r) to be yes
+    let inset0 = gg.inset_rect_edges(r, gg.insets(0))
+    expect inset0 to be r
+    set i to i + 1
+  end
+  let last = gg.sanitize_rect_domain({x: b, y: b, width: b, height: b}, b)
+  expect gg.union_rect(last, last) to be last
+  expect (last.x + last.width) <= (b * 2) to be yes
+end
+
+test "review hardening: large and cluster-bomb inputs are bounded before segmentation"
+  import gui_geometry as gg
+  import text
+  let parts = []
+  let i = 0
+  while i < 20000
+    set parts to push(parts, "a")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  expect text.length(huge) to be 20000
+  let bounded = gg.safe_text(huge)
+  expect text.length(bounded) <= (gg.max_text_length() * 8) to be yes
+  expect text.grapheme_count(bounded) <= gg.max_text_length() to be yes
+  let clean = gg.sanitize_line(huge + "\u001b]0;secret\u0007tail")
+  expect gg.text_width(clean) to be gg.max_text_length()
+  expect text.count(clean, "\u001b") to be 0
+  expect text.count(clean, "secret") to be 0
+  // A giant combining cluster beyond the probe window is dropped whole.
+  let bomb_parts = ["a"]
+  let bi = 0
+  while bi < 20000
+    set bomb_parts to push(bomb_parts, "\u0301")
+    set bi to bi + 1
+  end
+  let bomb = join(bomb_parts, "")
+  expect text.grapheme_count(bomb) to be 1
+  expect gg.bound_text(bomb) to be ""
+  expect gg.sanitize_line(bomb) to be ""
+  expect text.length(gg.safe_text(bomb)) <= (gg.max_text_length() * 8) to be yes
+  expect gg.sanitize_color(bomb) to be ""
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: bomb})
+  expect text.length(hb.id) <= (gg.max_label_length() * 8) to be yes
+  // Many ZWJ clusters beyond the cap retain whole clusters only.
+  let zwj_parts = []
+  let zi = 0
+  while zi < 5000
+    set zwj_parts to push(zwj_parts, "👩\u200d👧")
+    set zi to zi + 1
+  end
+  let zwj = join(zwj_parts, "")
+  let zwj_clean = gg.sanitize_line(zwj)
+  expect gg.text_width(zwj_clean) to be gg.max_text_length()
+  expect text.length(zwj_clean) <= (gg.max_text_length() * 8) to be yes
+end
+
+test "review hardening: rotation normalization preserves real angles and exact turns"
+  import gui_geometry as gg
+  let tau = 6.283185307179586
+  let tiny = gg.transform_rotate_rad(1000000000000 + 0.0005)
+  expect gg.transform_is_identity(tiny) to be no
+  let exact = gg.transform_rotate_rad(1000000000000 * tau)
+  expect gg.transform_is_identity(exact) to be yes
+  let neg = gg.transform_rotate_deg(-90)
+  expect (abs(neg.a) < 1e-12) to be yes
+  expect (abs(neg.b + 1) < 1e-12) to be yes
+  let huge = gg.transform_rotate_rad(1e308)
+  expect gg.is_finite_number(huge.a) to be yes
+  expect gg.is_finite_number(huge.b) to be yes
+  expect (abs(huge.a) <= 1.000000001) to be yes
+  expect (abs(huge.b) <= 1.000000001) to be yes
+  let quarter = gg.transform_rotate_deg(360000000000090)
+  expect (abs(quarter.a) < 1e-12) to be yes
+  expect (abs(quarter.b - 1) < 1e-12) to be yes
+  let bad = gg.transform_rotate_rad("nan")
+  expect gg.transform_is_identity(bad) to be yes
+end

@@ -1,0 +1,253 @@
+import gui_geometry as gg
+import text
+
+test "public view and domain helpers never throw on non-record or hostile bounds"
+  import gui_geometry as gg
+  import text
+  expect gg.visible_entry_rect(nothing, nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  expect gg.visible_entry_rect("bad", 5) to be {x: 0, y: 0, width: 0, height: 0}
+  expect gg.visible_entry_rect([], []) to be {x: 0, y: 0, width: 0, height: 0}
+  let vbad = gg.visible_entry_rect({ox: 1e308, oy: "x", clip: nothing}, {rect: {x: 10, y: 10, width: 20, height: 20}})
+  expect vbad to be {x: 0, y: 0, width: 0, height: 0}
+  let vmiss = gg.visible_entry_rect({}, {})
+  expect vmiss to be {x: 0, y: 0, width: 0, height: 0}
+  let bounds = [nothing, "bad", -50, 0 - 1e308, yes, [], {}, 0, 25.5]
+  let bi = 0
+  while bi < length of bounds
+    let b = bounds[bi]
+    let sr = gg.sanitize_rect_domain({x: -1e308, y: 1e308, width: 1e308, height: -1e308}, b)
+    expect sr.width >= 0 to be yes
+    expect sr.height >= 0 to be yes
+    expect sr.x == floor(sr.x) to be yes
+    expect sr.width == floor(sr.width) to be yes
+    expect abs(sr.x) <= gg.max_derived_coord() * 1000000 to be yes
+    let sp = gg.sanitize_point_domain({x: 1e308, y: "bad"}, b)
+    expect gg.is_finite_number(sp.x) to be yes
+    expect gg.is_finite_number(sp.y) to be yes
+    set bi to bi + 1
+  end
+  let negb = gg.sanitize_rect_domain({x: 10, y: 20, width: 30, height: 40}, -50)
+  expect negb to be {x: 0, y: 0, width: 0, height: 0}
+  expect gg.bound_text(nothing) to be ""
+  expect gg.bound_text(5) to be ""
+  expect gg.bound_text([]) to be ""
+  expect gg.bound_text("é🙂") to be "é🙂"
+end
+
+test "combining mark bombs cannot bypass label color and text budgets"
+  import gui_geometry as gg
+  import text
+  let parts = ["a"]
+  let i = 0
+  while i < 20000
+    set parts to push(parts, "\u0301")
+    set i to i + 1
+  end
+  let bomb = join(parts, "")
+  expect text.grapheme_count(bomb) to be 1
+  let sl = gg.sanitize_line(bomb)
+  expect text.length(sl) <= gg.max_text_length() * 8 to be yes
+  expect text.grapheme_count(sl) <= gg.max_text_length() to be yes
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 5, height: 5}, {id: bomb})
+  expect text.length(hb.id) <= gg.max_label_length() * 8 to be yes
+  expect text.grapheme_count(hb.id) <= gg.max_label_length() to be yes
+  let col = gg.sanitize_color(bomb)
+  expect text.length(col) <= gg.max_color_length() * 8 to be yes
+  expect text.grapheme_count(col) <= gg.max_color_length() to be yes
+  // Normal multi-codepoint graphemes stay intact at the exact grapheme cap.
+  let clusters = []
+  let ci = 0
+  while ci < gg.max_text_length() + 1
+    set clusters to push(clusters, "e\u0301")
+    set ci to ci + 1
+  end
+  let capped = gg.sanitize_line(join(clusters, ""))
+  expect text.grapheme_count(capped) to be gg.max_text_length()
+  expect text.graphemes(capped)[gg.max_text_length() - 1] to be "e\u0301"
+end
+
+test "unicode controls format characters and separators are stripped idempotently"
+  import gui_geometry as gg
+  import text
+  let bad_chars = ["\u0085", "\u0000", "\u007f", "\u00ad", "\u061c", "\u200b", "\u200c", "\u200d", "\u200e", "\u200f", "\u2028", "\u2029", "\u202a", "\u202e", "\u2060", "\u2066", "\u2069", "\ufeff", "\ufff9"]
+  let bi = 0
+  while bi < length of bad_chars
+    let ch = bad_chars[bi]
+    let out = gg.sanitize_line("A" + ch + "B")
+    expect text.count(out, ch) to be 0
+    expect out to be "A B"
+    set bi to bi + 1
+  end
+  expect gg.sanitize_line("A\u009b31mB") to be "A B"
+  expect gg.sanitize_line("A\u009d0;title\u0007B") to be "A B"
+  expect gg.sanitize_line("A\u009dunterminated-payload") to be "A "
+  expect gg.sanitize_line("A󠁡B") to be "A B"
+  let samples = [
+    "plain ascii",
+    "a\u001b]0;title\u0007b\u001b[1;31mc",
+    "\u001b]8;;https://example.invalid\u001b\\link\u001b]8;;\u001b\\",
+    "\u001b[unterminated \u001b nested [payload",
+    "é  x\u200d\u200b y\u202ez",
+    "👩\u200d👧\u200d👦 tail",
+    "A𑂽B𑃍C󠀁D󠀠E𛲠F𓐰G𝅳H",
+    "a\u001b",
+    "\u001b[",
+    "  leading and   interior  ",
+    "a\u001b\r[31m\n\u0007b"
+  ]
+  let si = 0
+  while si < length of samples
+    let once = gg.sanitize_line(samples[si])
+    expect gg.sanitize_line(once) to be once
+    expect text.count(once, "\u001b") to be 0
+    expect text.count(once, "\n") to be 0
+    expect text.count(once, "\r") to be 0
+    expect text.grapheme_count(once) <= gg.max_text_length() to be yes
+    set si to si + 1
+  end
+end
+
+test "singular and near-singular transforms are inactive and never silently clamped inverses"
+  import gui_geometry as gg
+  let rank1 = {rect: {x: 0, y: 0, width: 50, height: 50}, transform: {a: 1, b: 1, c: 1, d: 1, e: 0, f: 0}}
+  expect gg.hitbox_is_active(rank1) to be no
+  expect gg.hitbox_contains(rank1, 10, 10) to be no
+  expect gg.hitbox_local_point(rank1, [10, 10]).ok to be no
+  let inv_small = gg.transform_invert(gg.transform_uniform_scale(0.0000001))
+  expect inv_small.invertible to be no
+  expect inv_small.transform to be gg.identity_transform()
+  let inv_ok = gg.transform_invert(gg.transform_uniform_scale(0.000001))
+  expect inv_ok.invertible to be yes
+  let world_pt = gg.transform_apply(gg.transform_uniform_scale(0.000001), [0.5, 0 - 0.25])
+  let round_trip = gg.transform_inverse_point(gg.transform_uniform_scale(0.000001), [world_pt.x, world_pt.y])
+  expect round_trip.ok to be yes
+  expect (abs(round_trip.point.x - 0.5) < 1e-6) to be yes
+  expect (abs(round_trip.point.y - (0 - 0.25)) < 1e-6) to be yes
+  let r450 = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  expect (abs(r450.x) < 1e-6) to be yes
+  expect (abs(r450.y - 10) < 1e-6) to be yes
+  let rmod = gg.transform_apply(gg.transform_rotate_rad(6.283185307179586 * 4 + 1.5707963267948966), [10, 0])
+  expect (abs(rmod.x) < 1e-6) to be yes
+  expect (abs(rmod.y - 10) < 1e-6) to be yes
+  let huge = gg.transform_apply({a: 1e6, b: 0, c: 0, d: 1e6, e: 1e6, f: 0 - 1e6}, [1e6, 0 - 1e6])
+  expect abs(huge.x) <= gg.max_derived_coord() to be yes
+  expect abs(huge.y) <= gg.max_derived_coord() to be yes
+end
+
+test "tui line budgets report truncation consistently including zero budget"
+  import gui_geometry as gg
+  let items = [{x: 1, y: 1, width: 5, height: 5, id: "one"}]
+  let t0 = gg.render_tui_info(items, {max_lines: 0})
+  expect t0.text to be ""
+  expect t0.active to be 1
+  expect t0.lines_truncated to be yes
+  let t0_empty = gg.render_tui_info([], {max_lines: 0})
+  expect t0_empty.lines_truncated to be no
+  let t1 = gg.render_tui_info(items, {max_lines: 1})
+  expect t1.lines_truncated to be yes
+  expect t1.text != "" to be yes
+  let t2 = gg.render_tui_info(items, {max_lines: 2})
+  expect t2.lines_truncated to be no
+  expect t2.active to be 1
+  let long_id = []
+  let k = 0
+  while k < 300
+    set long_id to push(long_id, "界")
+    set k to k + 1
+  end
+  let wide = gg.render_tui_info([{x: 0, y: 0, width: 5, height: 5, id: join(long_id, "")}], {width: 20, max_lines: 4, show_bounds: no})
+  let wlines = text.split(wide.text, "\n")
+  expect (length of wlines) to be 2
+  expect text.grapheme_count(wlines[0]) <= 20 to be yes
+  expect text.grapheme_count(wlines[1]) <= 20 to be yes
+  expect text.count(wide.text, "\n") to be 1
+end
+
+test "wasm and rbos adapters honor show_labels and shared viewport clipping"
+  import gui_geometry as gg
+  import text
+  let scene = [{x: 0, y: 0, width: 20, height: 20, id: "secret\u001b[31mlabel", color: "#123456"}]
+  let no_labels = {x: 5, y: 5, width: 40, height: 30, padding: 2, border: 0, show_labels: no, show_background: no}
+  let f0 = gg.render_rbos_fb(scene, no_labels)
+  let w0 = gg.render_wasm(scene, no_labels)
+  expect f0.frame to be w0.frame
+  let fi = 0
+  while fi < length of f0.commands
+    expect f0.commands[fi].op to be "fill_rect"
+    set fi to fi + 1
+  end
+  expect (length of f0.commands) to be 1
+  expect (length of w0.commands) to be 3
+  expect w0.commands[1].id is nothing to be yes
+  expect f0.commands[0].x to be w0.commands[1].x
+  expect f0.commands[0].y to be w0.commands[1].y
+  expect f0.commands[0].width to be w0.commands[1].width
+  expect f0.commands[0].height to be w0.commands[1].height
+  let yes_labels = {x: 5, y: 5, width: 40, height: 30, padding: 2, border: 0, show_labels: yes, show_background: no}
+  let f1 = gg.render_rbos_fb(scene, yes_labels)
+  let w1 = gg.render_wasm(scene, yes_labels)
+  expect f1.commands[1].op to be "draw_text"
+  expect f1.commands[1].text to be w1.commands[1].id
+  expect text.count(w1.commands[1].id, "\u001b") to be 0
+end
+
+test "hit result coordinates and point clamping stay finite on hostile probes"
+  import gui_geometry as gg
+  let hb = {x: 10, y: 10, width: 20, height: 20, id: "box"}
+  let bad_hit = gg.hitbox_hit(hb, nothing, "x")
+  expect bad_hit.hit to be no
+  expect bad_hit.inverse_ok to be no
+  expect bad_hit.x to be 0
+  expect bad_hit.y to be 0
+  expect bad_hit.local_point to be {x: 0, y: 0}
+  let ht_bad = gg.hit_test_hitboxes([hb], "bad", 1e308)
+  expect ht_bad.found to be no
+  expect gg.is_finite_number(ht_bad.x) to be yes
+  expect gg.is_finite_number(ht_bad.y) to be yes
+  expect abs(ht_bad.x) <= gg.max_derived_coord() to be yes
+  expect abs(ht_bad.y) <= gg.max_derived_coord() to be yes
+  let a = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "a", z: -5})
+  let b = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "b", z: -5})
+  expect gg.hit_test_hitboxes([a, b], 5, 5).id to be "b"
+  expect gg.hit_test_hitboxes([b, a], 5, 5).id to be "a"
+  expect gg.hit_test_hitboxes([a, b], 50, 50).processed to be 2
+  let dmax = gg.max_derived_coord()
+  let rects = [{x: dmax, y: 0 - dmax, width: dmax, height: dmax}, {x: 0 - dmax, y: 0 - dmax, width: dmax * 2, height: dmax * 2}, {x: 0, y: 0, width: 0, height: 10}, {x: 1e308, y: -1e308, width: -5, height: 1e308}]
+  let pts = [[1e308, 1e308], [0 - 1e308, 0 - 1e308], [5.5, 6.25], "bad", nothing, {x: nothing, y: yes}]
+  let ri = 0
+  while ri < length of rects
+    let pi = 0
+    while pi < length of pts
+      let p = gg.point_clamp_rect(rects[ri], pts[pi])
+      let sr = gg.sanitize_rect_domain(rects[ri], dmax * 3)
+      expect p.x == floor(p.x) to be yes
+      expect p.y == floor(p.y) to be yes
+      if sr.width > 0 and sr.height > 0 then
+        expect gg.rect_contains(sr, p.x, p.y) to be yes
+      else
+        expect p to be {x: 0, y: 0}
+      end
+      set pi to pi + 1
+    end
+    set ri to ri + 1
+  end
+end
+
+test "scene cap boundary reports truncation metadata without processing past cap"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let over = []
+  let i = 0
+  while i < cap + 1
+    set over to push(over, {x: i, y: 0, width: 2, height: 2, id: "i"})
+    set i to i + 1
+  end
+  let info = gg.sanitize_scene_info(over)
+  expect info.truncated to be yes
+  expect info.processed to be cap
+  expect info.total to be cap + 1
+  expect (length of info.entries) to be cap
+  let last = info.entries[cap - 1]
+  expect last.index to be cap - 1
+  expect last.active to be yes
+end

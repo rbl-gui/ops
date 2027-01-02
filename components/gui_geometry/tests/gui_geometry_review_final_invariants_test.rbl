@@ -1,0 +1,316 @@
+test "unified cap padding cannot hide tail without truncation signal on every API"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  expect gg.max_hit_visits() to be cap
+  // Fill the entire budget with inert padding so any later real entries are
+  // dropped by the shared cap; every traversal must report the drop explicitly.
+  let padded = []
+  let i = 0
+  while i < cap
+    if i % 3 == 0 then
+      set padded to push(padded, nothing)
+    else
+      if i % 3 == 1 then
+        set padded to push(padded, "padding")
+      else
+        set padded to push(padded, {x: "bad", y: 1e308, width: "bad"})
+      end
+    end
+    set i to i + 1
+  end
+  let tail = [
+    {x: 5, y: 5, width: 4, height: 4, id: "tail-a", z: 100, color: "#ff0000"},
+    {x: 5, y: 5, width: 4, height: 4, id: "tail-b", z: 200, color: "#00ff00"}
+  ]
+  let mixed = push(push(padded, tail[0]), tail[1])
+  expect (length of mixed) to be (cap + 2)
+  let pb = gg.points_bounds_info(mixed)
+  expect pb.truncated to be yes
+  expect pb.processed to be cap
+  expect pb.total to be (cap + 2)
+  expect pb.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let um = gg.union_many_info(mixed)
+  expect um.truncated to be yes
+  expect um.processed to be cap
+  expect um.total to be (cap + 2)
+  let hb = gg.hitboxes_bounds_info(mixed)
+  expect hb.truncated to be yes
+  expect hb.processed to be cap
+  expect hb.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let si = gg.sanitize_scene_info(mixed)
+  expect si.truncated to be yes
+  expect si.processed to be cap
+  expect si.total to be (cap + 2)
+  expect (length of si.entries) to be cap
+  let ca = gg.count_active_entries_info(mixed)
+  expect ca.truncated to be yes
+  expect ca.count to be 0
+  let eb = gg.entries_bounds_info(si.entries)
+  expect eb.truncated to be no
+  expect eb.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let sb = gg.scene_bounds_info(mixed)
+  expect sb.truncated to be yes
+  expect sb.processed to be cap
+  expect sb.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let ht = gg.hit_test_hitboxes(mixed, 6, 6)
+  expect ht.found to be no
+  expect ht.truncated to be yes
+  expect ht.processed to be gg.max_hit_visits()
+  expect ht.total to be (cap + 2)
+  let lay = {x: 0, y: 0, width: 64, height: 32, padding: 0, border: 0, max_lines: 4, show_background: no, show_labels: yes}
+  let tui = gg.render_tui_info(mixed, lay)
+  expect tui.truncated to be yes
+  expect tui.processed to be cap
+  expect tui.total to be (cap + 2)
+  expect tui.active to be 0
+  let fb = gg.render_rbos_fb_info(mixed, lay)
+  expect fb.truncated to be yes
+  expect fb.processed to be cap
+  expect fb.total to be (cap + 2)
+  let wasm = gg.render_wasm_info(mixed, lay)
+  expect wasm.truncated to be yes
+  expect wasm.processed to be cap
+  expect wasm.total to be (cap + 2)
+  expect wasm.commands[0].truncated to be yes
+  expect wasm.commands[(length of wasm.commands) - 1].truncated to be yes
+  // Exactly at the cap there is no truncation and the final visible item hits.
+  let exact = []
+  let ei = 0
+  while ei < (cap - 1)
+    set exact to push(exact, padded[ei])
+    set ei to ei + 1
+  end
+  set exact to push(exact, {x: 5, y: 5, width: 4, height: 4, id: "visible", z: 7})
+  let hit_exact = gg.hit_test_hitboxes(exact, 6, 6)
+  expect hit_exact.found to be yes
+  expect hit_exact.id to be "visible"
+  expect hit_exact.index to be (cap - 1)
+  expect hit_exact.truncated to be no
+  expect hit_exact.processed to be cap
+  expect gg.render_wasm_info(exact, lay).truncated to be no
+  expect gg.render_rbos_fb_info(exact, lay).truncated to be no
+  expect gg.render_tui_info(exact, lay).truncated to be no
+end
+
+test "point clamp containment holds for derived wide rects and hostile probes"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let rects = [
+    {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2},
+    {x: d - 2, y: 0 - d, width: d * 2, height: d},
+    {x: 0 - d, y: d - 3, width: 5, height: 4},
+    {x: 10, y: -10, width: 20, height: 20},
+    {x: 0, y: 0, width: 0, height: 10},
+    {x: 0, y: 0, width: 10, height: 0}
+  ]
+  let probes = [
+    [0, 0], [d * 2, d * 2], [0 - d * 2, 0 - d * 2],
+    [1e308, 0 - 1e308], [0 - 1e308, 1e308],
+    {x: "bad", y: 1e308}, {x: 5, y: nothing}, nothing, "bad"
+  ]
+  let ri = 0
+  while ri < (length of rects)
+    let r = rects[ri]
+    let pi = 0
+    while pi < (length of probes)
+      let p = gg.point_clamp_rect(r, probes[pi])
+      expect (p.x == floor(p.x)) to be yes
+      expect (p.y == floor(p.y)) to be yes
+      expect (p.x >= (0 - d) and p.x < (d * 2)) to be yes
+      expect (p.y >= (0 - d) and p.y < (d * 2)) to be yes
+      let canonical = gg.offset_rect(r, 0, 0)
+      if canonical.width > 0 and canonical.height > 0 then
+        expect gg.rect_contains(canonical, p.x, p.y) to be yes
+      else
+        expect p to be {x: 0, y: 0}
+      end
+      set pi to pi + 1
+    end
+    set ri to ri + 1
+  end
+  expect gg.point_clamp_rect({x: 0, y: 0, width: 0, height: 10}, [5, 5]) to be {x: 0, y: 0}
+  expect gg.point_clamp_rect({x: 10, y: -10, width: 20, height: 20}, [30, 10]) to be {x: 29, y: 9}
+end
+
+test "rotation normalization and singular or overflowing inverse never lie"
+  import gui_geometry as gg
+  let q90 = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  expect (abs(q90.x) < 1e-9) to be yes
+  expect (abs(q90.y - 10) < 1e-9) to be yes
+  let q270 = gg.transform_apply(gg.transform_rotate_deg(-810), [10, 0])
+  expect (abs(q270.x) < 1e-9) to be yes
+  expect (abs(q270.y + 10) < 1e-9) to be yes
+  let qhuge = gg.transform_apply(gg.transform_rotate_deg(360000000000090), [10, 0])
+  expect (abs(qhuge.x) < 1e-9) to be yes
+  expect (abs(qhuge.y - 10) < 1e-9) to be yes
+  expect (abs(gg.transform_determinant(gg.transform_rotate_deg(1e308)) - 1) < 1e-9) to be yes
+  expect (abs(gg.transform_determinant(gg.transform_rotate_deg(0 - 1e308)) - 1) < 1e-9) to be yes
+  let singular = [gg.make_transform(1, 1, 1, 1, 0, 0), gg.make_transform(0, 0, 0, 5, 0, 0), gg.make_transform(5, 0, 0, 0, 0, 0)]
+  let si = 0
+  while si < (length of singular)
+    let m = singular[si]
+    expect gg.transform_invert(m).invertible to be no
+    expect gg.transform_is_invertible(m) to be no
+    let hb = gg.make_hitbox({x: 0, y: 0, width: 20, height: 20}, {transform: m})
+    expect gg.hitbox_is_active(hb) to be no
+    expect gg.hitbox_contains(hb, 5, 5) to be no
+    set si to si + 1
+  end
+  let exact = gg.transform_invert(gg.transform_scale(1e-6, 1e-6))
+  expect exact.invertible to be yes
+  expect (abs(exact.transform.a - 1000000) < 1e-6) to be yes
+  let overflow = [
+    gg.transform_invert(gg.transform_scale(9.9e-7, 1)),
+    gg.transform_invert(gg.make_transform(1e-6, 0, 0, 1e-6, 1e6, 0 - 1e6)),
+    gg.transform_invert(gg.make_transform(1, 0, 0, 1e-12, 0, 0))
+  ]
+  let oi = 0
+  while oi < (length of overflow)
+    expect overflow[oi].invertible to be no
+    expect gg.transform_inverse_point(gg.transform_scale(9.9e-7, 1), {x: 1, y: 1}).ok to be no
+    set oi to oi + 1
+  end
+end
+
+test "control injection is stripped from layout colors TUI labels and clipped commands"
+  import gui_geometry as gg
+  import text
+  let payloads = [
+    "\u001b[31mred",
+    "\u001b]0;title\u0007label",
+    "\u009b2J\u009d0;title\u009c",
+    "\u001b\u200b[31mhidden",
+    "a\u0000b\u0007c\u007fd\u202ee\ufdd0f\uffffg",
+    "\u00a0\u2003\u3000"
+  ]
+  let pi = 0
+  while pi < (length of payloads)
+    let s = payloads[pi]
+    let line = gg.sanitize_line(s)
+    expect (text.count(line, "\u001b")) to be 0
+    expect (text.count(line, "\u009b")) to be 0
+    expect (text.count(line, "\u0007")) to be 0
+    expect (text.count(line, "\u0000")) to be 0
+    expect (text.count(line, "\u202e")) to be 0
+    expect (text.count(line, "\ufdd0")) to be 0
+    expect (text.count(line, "\uffff")) to be 0
+    expect gg.text_width(line) to be (text.grapheme_count(line))
+    expect (text.grapheme_count(gg.truncate_text(s, 5)) <= 5) to be yes
+    let col = gg.sanitize_color(s)
+    expect (text.length(col) <= gg.max_color_length() * 8) to be yes
+    expect (text.count(col, "\u001b")) to be 0
+    expect (text.count(col, "\u009b")) to be 0
+    let lay = gg.sanitize_layout({bg: s, color: s, border_color: s, text_color: s})
+    expect (text.count(lay.background, "\u001b")) to be 0
+    expect (text.count(lay.color, "\u001b")) to be 0
+    expect (text.count(lay.border_color, "\u001b")) to be 0
+    expect (text.count(lay.text_color, "\u001b")) to be 0
+    let hb = gg.make_hitbox({x: 0, y: 0, width: 30, height: 10}, {id: s, color: s})
+    expect (text.count(gg.tui_hit_line(gg.hitbox_hit(hb, 5, 5)), "\u001b")) to be 0
+    expect (gg.text_width(hb.id) <= gg.max_label_length()) to be yes
+    let render_lay = {x: 0, y: 0, width: 40, height: 20, padding: 0, border: 1, max_lines: 4, show_background: yes, show_labels: yes, bg: s, border_color: s, text_color: s}
+    let tui = gg.render_tui([hb], render_lay)
+    let tlines = text.split(tui, "\n")
+    expect (length of tlines <= render_lay.max_lines) to be yes
+    let ti = 0
+    while ti < length of tlines
+      expect (text.length(tlines[ti]) <= render_lay.width) to be yes
+      expect (text.count(tlines[ti], "\u001b")) to be 0
+      set ti to ti + 1
+    end
+    let fb = gg.render_rbos_fb([hb], render_lay)
+    let wf = gg.render_wasm([hb], render_lay)
+    let ci = 0
+    while ci < length of fb.commands
+      let c = fb.commands[ci]
+      if c.color is not nothing then
+        expect (text.count(c.color, "\u001b")) to be 0
+        expect (text.count(c.color, "\u009b")) to be 0
+      end
+      if c.text is not nothing then
+        expect (text.count(c.text, "\u001b")) to be 0
+        expect (text.length(c.text) <= gg.max_label_length()) to be yes
+      end
+      set ci to ci + 1
+    end
+    set ci to 0
+    while ci < length of wf.commands
+      let wc = wf.commands[ci]
+      if wc.color is not nothing then
+        expect (text.count(wc.color, "\u001b")) to be 0
+      end
+      if wc.id is not nothing then
+        expect (text.count(wc.id, "\u001b")) to be 0
+        expect (text.length(wc.id) <= gg.max_label_length()) to be yes
+      end
+      set ci to ci + 1
+    end
+    set pi to pi + 1
+  end
+end
+
+test "WASM RBOs and TUI share clipping bounds on padded negative and maximal frames"
+  import gui_geometry as gg
+  import text
+  let scene = [
+    {x: 0 - gg.max_derived_coord(), y: 0 - gg.max_derived_coord(), width: gg.max_derived_coord() * 2, height: gg.max_derived_coord() * 2, id: "world", color: "#111111"},
+    {x: 1000000, y: 1000000, width: 1000000, height: 1000000, id: "far", color: "#222222"},
+    {x: 5, y: 3, width: 12, height: 6, id: "near", color: "#333333"}
+  ]
+  let layouts = [
+    {x: 0, y: 0, width: 40, height: 24, padding: 3, border: 0, max_lines: 8, show_background: no, show_labels: yes},
+    {x: -100, y: -60, width: 32, height: 20, padding: 2, border: 2, max_lines: 8, show_background: yes, show_labels: yes},
+    {x: -1000000, y: -1000000, width: gg.max_frame_dimension(), height: gg.max_frame_dimension(), padding: 4, border: 1, max_lines: 8, show_background: no, show_labels: no},
+    {x: 1000000, y: -1000000, width: 20, height: 20, padding: 10, border: 0, max_lines: 8, show_background: no, show_labels: no},
+    {x: 0, y: 0, width: 0, height: 30, padding: 0, border: 0, max_lines: 8, show_background: yes, show_labels: yes}
+  ]
+  let li = 0
+  while li < (length of layouts)
+    let lay = layouts[li]
+    let w = gg.render_wasm(scene, lay)
+    let f = gg.render_rbos_fb(scene, lay)
+    expect w.frame to be f.frame
+    expect w.truncated to be f.truncated
+    expect w.processed to be f.processed
+    expect w.total to be f.total
+    expect w.count to be f.count
+    let wrects = []
+    let wi = 0
+    while wi < length of w.commands
+      let c = w.commands[wi]
+      if c.op == "rect" then
+        set wrects to push(wrects, {x: c.x, y: c.y, width: c.width, height: c.height, color: c.color})
+        expect (c.x >= w.frame.x) to be yes
+        expect (c.y >= w.frame.y) to be yes
+        expect ((c.x + c.width) <= (w.frame.x + w.frame.width)) to be yes
+        expect ((c.y + c.height) <= (w.frame.y + w.frame.height)) to be yes
+      end
+      set wi to wi + 1
+    end
+    let frects = []
+    let fi = 0
+    while fi < length of f.commands
+      let c2 = f.commands[fi]
+      if c2.op == "fill_rect" and (c2.color == "#111111" or c2.color == "#222222" or c2.color == "#333333") then
+        set frects to push(frects, {x: c2.x, y: c2.y, width: c2.width, height: c2.height, color: c2.color})
+      end
+      if c2.op == "draw_text" then
+        expect (c2.x >= w.frame.x) to be yes
+        expect (c2.y >= w.frame.y) to be yes
+      end
+      set fi to fi + 1
+    end
+    expect (length of wrects <= length of scene) to be yes
+    expect (length of wrects) to be (length of frects)
+    let k = 0
+    while k < length of wrects
+      expect wrects[k] to be frects[k]
+      set k to k + 1
+    end
+    let tui = gg.render_tui_info(scene, lay)
+    expect tui.truncated to be f.truncated
+    expect tui.processed to be f.processed
+    expect (text.grapheme_count(tui.text) <= lay.max_lines * gg.max_text_length()) to be yes
+    set li to li + 1
+  end
+end

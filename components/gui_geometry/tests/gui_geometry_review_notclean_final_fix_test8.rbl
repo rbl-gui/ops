@@ -1,0 +1,162 @@
+test "transform_inverse_point reports overflow instead of silently clamping low-scale inverse"
+  import gui_geometry as gg
+  // scale 1e-6 means inverse maps 1 -> 1e6; a probe at 5e6 (within derived domain)
+  // would map to 5e12 which exceeds transform domain, so it must be an explicit error.
+  let t = gg.transform_scale(0.000001, 0.000001)
+  let inv = gg.transform_inverse_point(t, {x: 5000000, y: 0})
+  expect inv.ok to be no
+  expect inv.invertible to be yes
+  expect inv.overflow to be yes
+
+  // A legal in-domain probe should round-trip cleanly.
+  let ok = gg.transform_inverse_point(t, {x: 1, y: 2})
+  expect ok.ok to be yes
+  expect ok.invertible to be yes
+  expect ok.overflow to be no
+  expect ok.point.x > 999999 to be yes
+  expect ok.point.x < 1000001 to be yes
+  expect ok.point.y > 1999999 to be yes
+  expect ok.point.y < 2000001 to be yes
+end
+
+test "hitbox_local_point and hitbox_hit expose overflow instead of clamped local point"
+  import gui_geometry as gg
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {transform: gg.transform_scale(0.000001, 0.000001)})
+  let lp = gg.hitbox_local_point(hb, {x: 5000000, y: 0})
+  expect lp.ok to be no
+  expect lp.overflow to be yes
+
+  let hit = gg.hitbox_hit(hb, 5000000, 0)
+  expect hit.hit to be no
+  expect hit.inverse_ok to be no
+  expect hit.inverse_overflow to be yes
+
+  // in-domain probe still works
+  let lp2 = gg.hitbox_local_point(hb, {x: 0.000005, y: 0.000005})
+  expect lp2.ok to be yes
+  expect lp2.overflow to be no
+  expect lp2.point.x > 4.9 to be yes
+  expect lp2.point.x < 5.1 to be yes
+end
+
+test "sanitize_scene round-trips through render_wasm and render_rbos_fb without losing transform or clip"
+  import gui_geometry as gg
+  // Use a transform that keeps world bounds inside the clip/frame so active/count/commands match.
+  let items = [
+    {id: "scaled", rect: {x: 10, y: 10, width: 20, height: 10}, transform: gg.transform_scale(2, 1), clip: {x: 0, y: 0, width: 200, height: 200}, color: "#abc"},
+    {id: "plain", rect: {x: 1, y: 2, width: 3, height: 4}, color: "#def"}
+  ]
+  let scene = gg.sanitize_scene(items)
+  let scene2 = gg.sanitize_scene(scene)
+
+  // scene entry should preserve local rect metadata
+  expect scene[0].local_rect.x to be 10
+  expect scene[0].local_rect.y to be 10
+  expect scene[0].local_rect.width to be 20
+  expect scene[0].local_rect.height to be 10
+  expect scene[0].hitbox.transform.a to be 2
+  expect scene[0].hitbox.clip.width to be 200
+
+  // re-sanitizing sanitized entries must not reinterpret world rect as local identity rect
+  let h1 = scene[0].hitbox
+  let h2 = scene2[0].hitbox
+  expect h2.rect.x to be h1.rect.x
+  expect h2.rect.y to be h1.rect.y
+  expect h2.rect.width to be h1.rect.width
+  expect h2.rect.height to be h1.rect.height
+  expect h2.transform.a to be h1.transform.a
+  expect h2.transform.b to be h1.transform.b
+  expect h2.transform.c to be h1.transform.c
+  expect h2.transform.d to be h1.transform.d
+  expect h2.clip.x to be h1.clip.x
+  expect h2.clip.y to be h1.clip.y
+  expect h2.clip.width to be h1.clip.width
+  expect h2.clip.height to be h1.clip.height
+
+  let w1 = gg.render_wasm(items, {width: 220, height: 220})
+  let w2 = gg.render_wasm(scene, {width: 220, height: 220})
+  let w3 = gg.render_wasm(scene2, {width: 220, height: 220})
+  expect w2.count to be w1.count
+  expect w3.count to be w1.count
+  expect (length of w2.commands) to be (length of w1.commands)
+  expect (length of w3.commands) to be (length of w1.commands)
+  expect w2.commands[1].x to be w1.commands[1].x
+  expect w2.commands[1].y to be w1.commands[1].y
+  expect w2.commands[1].width to be w1.commands[1].width
+  expect w2.commands[1].height to be w1.commands[1].height
+  expect w3.commands[1].x to be w1.commands[1].x
+  expect w3.commands[1].y to be w1.commands[1].y
+  expect w3.commands[1].width to be w1.commands[1].width
+  expect w3.commands[1].height to be w1.commands[1].height
+
+  let f1 = gg.render_rbos_fb(items, {width: 220, height: 220})
+  let f2 = gg.render_rbos_fb(scene, {width: 220, height: 220})
+  let f3 = gg.render_rbos_fb(scene2, {width: 220, height: 220})
+  expect f2.count to be f1.count
+  expect f3.count to be f1.count
+  expect (length of f2.commands) to be (length of f1.commands)
+  expect (length of f3.commands) to be (length of f1.commands)
+end
+
+test "transform_rotate_rad canonicalizes large integer-turn angles to exact identity"
+  import gui_geometry as gg
+  let tau = 6.283185307179586
+  let big = gg.transform_rotate_rad(1000000000000 * tau)
+  expect gg.transform_is_identity(big) to be yes
+  expect big.a to be 1
+  expect big.b to be 0
+  expect big.c to be 0
+  expect big.d to be 1
+
+  let near = gg.transform_rotate_rad(1000000000000 * tau + 0.000000000001)
+  // tiny residual should not be force-snapped as a full turn; but must remain finite/normalized
+  expect near.a <= 1.000000001 to be yes
+  expect near.a >= -1.000000001 to be yes
+
+  let deg = gg.transform_rotate_deg(360000000000090)
+  // 90 degrees
+  expect deg.a < 0.000001 to be yes
+  expect deg.a > -0.000001 to be yes
+  expect deg.b > 0.999999 to be yes
+  expect deg.b < 1.000001 to be yes
+end
+
+test "sanitize_line strips U+13440-U+13455 hieroglyph format controls and supplementary noncharacters"
+  import gui_geometry as gg
+  import text
+  let s = "A𓑀B𓑕C"
+  let out = gg.sanitize_line(s)
+  expect (text.count(out, "𓑀")) to be 0
+  expect (text.count(out, "𓑕")) to be 0
+  expect (text.count(out, "A")) to be 1
+  expect (text.count(out, "B")) to be 1
+  expect (text.count(out, "C")) to be 1
+
+  let nc = "X" + "🿾" + "Y" + "🿿" + "Z"
+  let out2 = gg.sanitize_line(nc)
+  expect (text.count(out2, "🿾")) to be 0
+  expect (text.count(out2, "🿿")) to be 0
+  expect (text.count(out2, "X")) to be 1
+  expect (text.count(out2, "Y")) to be 1
+  expect (text.count(out2, "Z")) to be 1
+end
+
+test "bound_text and truncate helpers do not split grapheme clusters"
+  import gui_geometry as gg
+  import text
+  // Family ZWJ sequence is multiple codepoints but 1 grapheme cluster.
+  let family = "👨‍👩‍👧‍👦"
+  let g = text.grapheme_count(family)
+  expect g to be 1
+  // bound_text should keep it whole (it fits within budgets)
+  let kept = gg.bound_text(family)
+  expect text.grapheme_count(kept) to be 1
+  expect kept to be family
+
+  // combining marks: base + many combining marks should not be split mid-cluster by bound_text
+  let combining = "a" + "́" + "̀" + "̂"
+  let kg = text.grapheme_count(combining)
+  expect kg to be 1
+  let kept2 = gg.bound_text(combining)
+  expect text.grapheme_count(kept2) to be 1
+end

@@ -1,0 +1,165 @@
+import gui_geometry as gg
+import text
+
+test "inverse and local point overflow are explicit errors"
+  import gui_geometry as gg
+  let tiny = gg.transform_scale(1e-6, 1e-6)
+  let ok_inv = gg.transform_invert(tiny)
+  expect ok_inv.invertible to be yes
+  let roundtrip = gg.transform_inverse_point(tiny, [0.5, -0.25])
+  expect roundtrip.ok to be yes
+  expect roundtrip.overflow to be no
+  expect (abs(roundtrip.point.x - 500000) < 1e-3) to be yes
+  expect (abs(roundtrip.point.y + 250000) < 1e-3) to be yes
+  let edge = gg.transform_inverse_point(tiny, [4, 0])
+  expect edge.ok to be yes
+  expect edge.point to be {x: 4000000, y: 0}
+  let over = gg.transform_inverse_point(tiny, [5, 5])
+  expect over.ok to be no
+  expect over.overflow to be yes
+  expect over.point to be {x: 0, y: 0}
+  let huge_probe = gg.transform_inverse_point(tiny, [1e308, 0])
+  expect huge_probe.ok to be no
+  expect huge_probe.overflow to be yes
+  expect huge_probe.point to be {x: 0, y: 0}
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "tiny", transform: tiny})
+  let lo = gg.hitbox_local_point(hb, [5, 5])
+  expect lo.ok to be no
+  expect lo.overflow to be yes
+  expect lo.point to be {x: 0, y: 0}
+  let good_lo = gg.hitbox_local_point(hb, [0.5, -0.25])
+  expect good_lo.ok to be yes
+  expect good_lo.overflow to be no
+  let hi = gg.hitbox_hit(hb, 5, 5)
+  expect hi.inverse_ok to be no
+  expect hi.inverse_overflow to be yes
+  expect hi.local_point to be {x: 0, y: 0}
+  let big_hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "big", transform: gg.transform_scale(1e6, 1e6)})
+  let wp = gg.hitbox_world_point(big_hb, [5, 5])
+  expect wp.ok to be no
+  expect wp.overflow to be yes
+  expect wp.point to be {x: 0, y: 0}
+  let ok_wp = gg.hitbox_world_point(big_hb, [1, 1])
+  expect ok_wp.ok to be yes
+  expect ok_wp.point to be {x: 1000000, y: 1000000}
+end
+
+test "Unicode 15 Cf controls and all supplementary noncharacters strip cleanly"
+  import gui_geometry as gg
+  import text
+  let cf15 = "𓑀𓑁𓑂𓑃𓑄𓑅𓑆𓑇𓑈𓑉𓑊𓑋𓑌𓑍𓑎𓑏𓑐𓑑𓑒𓑓𓑔𓑕"
+  let nonchars = "🿾🿿𯿾𯿿𿿾𿿿񏿾񏿿񟿾񟿿񯿾񯿿񿿾񿿿򏿾򏿿򟿾򟿿򯿾򯿿򿿾򿿿󏿾󏿿󟿾󟿿󯿾󯿿󿿾󿿿􏿾􏿿"
+  let all = cf15 + nonchars
+  let i = 0
+  while i < text.length(all)
+    let ch = text.slice(all, i, 1)
+    let out = gg.sanitize_line("L" + ch + "R")
+    expect (text.count(out, ch)) to be 0
+    expect out to be "L R"
+    expect gg.sanitize_line(out) to be out
+    let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "a" + ch + "b"})
+    expect (text.count(hb.id, ch)) to be 0
+    expect (text.count(gg.sanitize_color("#12" + ch + "34"), ch)) to be 0
+    set i to i + 1
+  end
+  expect gg.sanitize_line("A\u13456B") to be "A\u13456B"
+  expect gg.sanitize_line("A𓑠B") to be "A𓑠B"
+end
+
+test "grapheme clusters stay intact under codepoint budgets and truncation"
+  import gui_geometry as gg
+  import text
+  let family = "👨\u200d👩\u200d👧\u200d👦"
+  expect text.grapheme_count(family) to be 1
+  expect gg.bound_text(family) to be family
+  expect gg.bound_text(family + "x") to be family + "x"
+  let flag = "🇺🇸"
+  expect text.grapheme_count(flag) to be 1
+  expect gg.truncate_text(flag + "z", 1) to be flag
+  let combining = "e\u0301"
+  expect gg.truncate_text(combining + "q", 1) to be combining
+  let clusters = []
+  let i = 0
+  while i < gg.max_text_length() + 5
+    set clusters to push(clusters, "e\u0301")
+    set i to i + 1
+  end
+  let bounded = gg.bound_text(join(clusters, ""))
+  expect bounded to be join(take(clusters, gg.max_text_length()), "")
+  expect text.grapheme_count(bounded) to be gg.max_text_length()
+  let giant_parts = ["a"]
+  let j = 0
+  while j < gg.max_text_length() * 8 + 100
+    set giant_parts to push(giant_parts, "\u0301")
+    set j to j + 1
+  end
+  let giant = join(giant_parts, "")
+  expect text.grapheme_count(giant) to be 1
+  let sanitized = gg.sanitize_line(giant)
+  expect (text.length(sanitized) <= gg.max_text_length() * 8) to be yes
+  expect ((sanitized == "") or (sanitized == giant)) to be yes
+  expect gg.truncate_text(giant, 5) to be ""
+  let label_parts = ["a"]
+  let k = 0
+  while k < gg.max_label_length() * 8 + 1
+    set label_parts to push(label_parts, "\u0301")
+    set k to k + 1
+  end
+  let big_label = join(label_parts, "")
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 5, height: 5}, {id: big_label})
+  expect (text.length(hb.id) <= gg.max_label_length() * 8) to be yes
+  expect ((hb.id == "") or (hb.id == big_label)) to be yes
+end
+
+test "sanitize_scene entries round-trip transforms clips and render geometry"
+  import gui_geometry as gg
+  let items = [
+    {x: 0, y: 0, width: 20, height: 10, id: "rot", color: "#112233", transform: gg.transform_rotate_deg(90), clip: {x: -100, y: -100, width: 500, height: 500}},
+    {x: 5, y: 5, width: 15, height: 8, id: "scaled", color: "#445566", transform: gg.transform_then(gg.transform_scale(2, 2), gg.transform_translate(30, 20)), clip: {x: 0, y: 0, width: 120, height: 80}},
+    {x: -5, y: 10, width: 10, height: 10, id: "plain", enabled: no}
+  ]
+  let once = gg.sanitize_scene(items)
+  let twice = gg.sanitize_scene(once)
+  expect twice to be once
+  let si = 0
+  while si < length of once
+    let hb0 = gg.sanitize_hitbox(items[si])
+    let hb1 = gg.sanitize_hitbox(once[si])
+    expect hb1 to be hb0
+    expect once[si].rect to be (gg.hitbox_bounds(hb0))
+    set si to si + 1
+  end
+  let lay = {x: 5, y: 7, width: 160, height: 120, padding: 4, border: 1, show_labels: yes, show_background: yes}
+  let w0 = gg.render_wasm(items, lay)
+  let w1 = gg.render_wasm(once, lay)
+  expect w1.commands to be w0.commands
+  expect w1.bounds to be w0.bounds
+  expect w1.count to be w0.count
+  let f0 = gg.render_rbos_fb(items, lay)
+  let f1 = gg.render_rbos_fb(once, lay)
+  expect f1.commands to be f0.commands
+  expect f1.bounds to be f0.bounds
+  expect gg.render_tui(items, lay) to be gg.render_tui(once, lay)
+end
+
+test "large-angle rotation canonicalization is exact and identity-stable"
+  import gui_geometry as gg
+  let tau = 6.283185307179586
+  let turns = [10, 1000000, 1000000000, 1000000000000, 100000000000000]
+  let ti = 0
+  while ti < length of turns
+    let n = turns[ti]
+    let r = gg.transform_rotate_rad(tau * n)
+    expect gg.transform_is_identity(r) to be yes
+    expect gg.transform_equals(r, gg.identity_transform()) to be yes
+    expect r.a to be 1
+    expect r.b to be 0
+    expect gg.transform_is_identity(gg.transform_rotate_rad(0 - (tau * n))) to be yes
+    set ti to ti + 1
+  end
+  let near = gg.transform_rotate_rad(tau * 1000000000000 + 1.5707963267948966)
+  expect gg.transform_is_identity(near) to be no
+  let p = gg.transform_apply(near, [1, 0])
+  expect (abs(p.x) < 1e-2) to be yes
+  expect (abs(p.y - 1) < 1e-2) to be yes
+end

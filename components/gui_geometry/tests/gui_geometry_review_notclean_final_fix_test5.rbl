@@ -1,0 +1,76 @@
+test "review notclean fixes: clamp containment invariant, unified caps/truncation, wasm-rbos clip parity"
+  import gui_geometry as gg
+  // clamp/contains invariant (half-open)
+  let r = {x: 10, y: 10, width: 20, height: 10}
+  let p = gg.point_clamp_rect(r, [1000, -1000])
+  expect gg.rect_contains(r, p.x, p.y) to be yes
+  expect p to be {x: 29, y: 10}
+  let edge = gg.point_clamp_rect(r, [30, 20]) // right/bottom edge excluded
+  expect gg.rect_contains(r, edge.x, edge.y) to be yes
+  expect edge to be {x: 29, y: 19}
+
+  // unified caps and truncation signaling
+  expect gg.max_scene_items() to be gg.max_hit_visits()
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let scene = []
+  let i = 0
+  while i < cap + 5
+    set pts to push(pts, [i, 0])
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set boxes to push(boxes, {x: i, y: 0, width: 1, height: 1, id: "b"})
+    set scene to push(scene, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set i to i + 1
+  end
+  let pb = gg.points_bounds_info(pts)
+  expect pb.truncated to be yes
+  expect pb.processed to be cap
+  expect pb.total to be (cap + 5)
+  let ub = gg.union_many_info(rects)
+  expect ub.truncated to be yes
+  expect ub.processed to be cap
+  let hb = gg.hitboxes_bounds_info(boxes)
+  expect hb.truncated to be yes
+  expect hb.processed to be cap
+  let si = gg.sanitize_scene_info(scene)
+  expect si.truncated to be yes
+  expect si.processed to be cap
+  let hit = gg.hit_test_hitboxes(scene, 0, 0)
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+
+  // WASM/RBOs clipping+offset parity for off-frame/huge rects
+  let layout = {x: 7, y: 9, width: 30, height: 20, padding: 3, border: 1, show_background: no, show_labels: yes}
+  let items = [
+    {x: -5000000, y: -5000000, width: 10000000, height: 10000000, id: "huge", color: "#111111"},
+    {x: 1000000, y: 1000000, width: 10, height: 10, id: "far", color: "#222222"}
+  ]
+  let w = gg.render_wasm(items, layout)
+  let f = gg.render_rbos_fb(items, layout)
+  expect w.frame to be f.frame
+  expect w.truncated to be f.truncated
+  expect w.count to be f.count
+  let wi = 0
+  while wi < (length of w.commands)
+    let c = w.commands[wi]
+    if c.op == "rect" then
+      expect c.x >= w.frame.x to be yes
+      expect c.y >= w.frame.y to be yes
+      expect (c.x + c.width <= w.frame.x + w.frame.width) to be yes
+      expect (c.y + c.height <= w.frame.y + w.frame.height) to be yes
+    end
+    set wi to wi + 1
+  end
+  // no off-frame draw commands emitted
+  let fi = 0
+  while fi < (length of f.commands)
+    let fc = f.commands[fi]
+    if fc.op == "fill_rect" or fc.op == "draw_text" then
+      expect fc.x >= 0 - gg.max_derived_coord() to be yes
+      expect fc.y >= 0 - gg.max_derived_coord() to be yes
+    end
+    set fi to fi + 1
+  end
+end

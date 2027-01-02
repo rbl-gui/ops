@@ -1,0 +1,179 @@
+test "padding entries at the shared cap cannot hide later inputs without truncation"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let scene = []
+  let i = 0
+  while i < cap
+    set pts to push(pts, nothing)
+    set rects to push(rects, nothing)
+    set boxes to push(boxes, gg.make_hitbox({x: 0, y: 0, width: 1, height: 1}, {id: "padding", enabled: no}))
+    set scene to push(scene, {x: 0, y: 0, width: 1, height: 1, id: "padding", enabled: no})
+    set i to i + 1
+  end
+  set pts to push(pts, [100, 100])
+  set rects to push(rects, {x: 100, y: 100, width: 5, height: 5})
+  set boxes to push(boxes, {x: 100, y: 100, width: 5, height: 5, id: "late"})
+  set scene to push(scene, {x: 100, y: 100, width: 5, height: 5, id: "late"})
+  let pi = gg.points_bounds_info(pts)
+  expect pi.truncated to be yes
+  expect pi.processed to be cap
+  expect pi.total to be (cap + 1)
+  expect pi.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let ui = gg.union_many_info(rects)
+  expect ui.truncated to be yes
+  expect ui.processed to be cap
+  expect ui.total to be (cap + 1)
+  expect ui.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let hi = gg.hitboxes_bounds_info(boxes)
+  expect hi.truncated to be yes
+  expect hi.processed to be cap
+  expect hi.total to be (cap + 1)
+  expect hi.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let si = gg.sanitize_scene_info(scene)
+  expect si.truncated to be yes
+  expect si.processed to be cap
+  expect si.total to be (cap + 1)
+  expect (length of si.entries) to be cap
+  let ci = gg.count_active_entries_info(si.entries)
+  expect ci.count to be 0
+  expect ci.truncated to be no
+  let ei = gg.entries_bounds_info(si.entries)
+  expect ei.truncated to be no
+  expect ei.rect to be {x: 0, y: 0, width: 0, height: 0}
+  let hit = gg.hit_test_hitboxes(boxes, 102, 102)
+  expect hit.found to be no
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+  expect hit.total to be (cap + 1)
+  let w = gg.render_wasm_info(scene, {width: 20, height: 20, padding: 0, border: 0, show_labels: no})
+  expect w.truncated to be yes
+  expect w.processed to be cap
+  expect w.total to be (cap + 1)
+  expect w.count to be 0
+  let f = gg.render_rbos_fb_info(scene, {width: 20, height: 20, padding: 0, border: 0, show_labels: no, show_background: no})
+  expect f.truncated to be yes
+  expect f.processed to be cap
+  expect f.total to be (cap + 1)
+  expect f.count to be 0
+  let t = gg.render_tui_info(scene, {width: 20, height: 20, max_lines: 2, show_bounds: no})
+  expect t.truncated to be yes
+  expect t.processed to be cap
+  expect t.total to be (cap + 1)
+  expect t.active to be 0
+end
+
+test "half-open clamp containment at derived extremes with fractional and malformed probes"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let rects = [
+    {x: d, y: 0 - d, width: d, height: d},
+    {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2},
+    {x: 3, y: 4, width: 1, height: 1},
+    {x: -2, y: -3, width: 2, height: 5},
+    {x: 0, y: 0, width: 0, height: 10}
+  ]
+  let probes = [
+    [1e308, 0 - 1e308],
+    [0 - 1e308, 1e308],
+    [3.9999999, 4.9999999],
+    [4, 5],
+    [3, 4],
+    [-0.0001, 1.9999],
+    "malformed",
+    nothing,
+    {x: 2.5, y: 1.5},
+    [0.5]
+  ]
+  let ri = 0
+  while ri < (length of rects)
+    let sr = gg.offset_rect(rects[ri], 0, 0)
+    let pi = 0
+    while pi < (length of probes)
+      let p = gg.point_clamp_rect(rects[ri], probes[pi])
+      expect floor(p.x) to be p.x
+      expect floor(p.y) to be p.y
+      if sr.width > 0 and sr.height > 0 then
+        expect gg.rect_contains(sr, p.x, p.y) to be yes
+        expect (p.x >= (0 - d) and p.x < (d * 2) and p.y >= (0 - d) and p.y < (d * 2)) to be yes
+      end
+      set pi to pi + 1
+    end
+    set ri to ri + 1
+  end
+end
+
+test "adapter clipping parity on zero, negative, and padding-consumed frames"
+  import gui_geometry as gg
+  let scene = [
+    {x: -1000000, y: -1000000, width: 2000000, height: 2000000, id: "huge\u001b[31m", color: "\u009b2J#abcd\u0000"},
+    {x: 0, y: 0, width: 4, height: 4, id: "inside", color: "#123456"},
+    {x: 100, y: 100, width: 4, height: 4, id: "outside", color: "#654321"},
+    gg.make_hitbox({x: 1, y: 1, width: 3, height: 3}, {id: "rot", transform: gg.transform_rotate_deg(-810)})
+  ]
+  let layouts = [
+    {x: 0, y: 0, width: 0, height: 20, padding: 0, border: 2, show_labels: yes},
+    {x: 5, y: 6, width: 20, height: 0, padding: 3, border: 2, show_labels: yes},
+    {x: -4, y: -7, width: 12, height: 12, padding: 6, border: 4, show_labels: yes, show_background: no},
+    {x: 0, y: 0, width: 32, height: 24, padding: 3, border: 2, show_labels: yes, show_background: no}
+  ]
+  let li = 0
+  while li < (length of layouts)
+    let lay = layouts[li]
+    let w = gg.render_wasm(scene, lay)
+    let f = gg.render_rbos_fb(scene, lay)
+    expect w.frame to be f.frame
+    expect w.truncated to be f.truncated
+    expect w.processed to be f.processed
+    expect w.total to be f.total
+    expect w.count to be f.count
+    let clip = w.frame
+    let wi = 0
+    while wi < (length of w.commands)
+      let wc = w.commands[wi]
+      if wc.op == "rect" then
+        expect (clip.width > 0 and clip.height > 0) to be yes
+        expect wc.x >= clip.x to be yes
+        expect wc.y >= clip.y to be yes
+        expect (wc.x + wc.width <= clip.x + clip.width) to be yes
+        expect (wc.y + wc.height <= clip.y + clip.height) to be yes
+        expect wc.width > 0 to be yes
+        expect wc.height > 0 to be yes
+      end
+      set wi to wi + 1
+    end
+    let outer = {x: lay.x, y: lay.y, width: lay.width, height: lay.height}
+    let fi = 0
+    while fi < (length of f.commands)
+      let fc = f.commands[fi]
+      if fc.op == "fill_rect" then
+        // Background and border cover the outer frame; item fills must match
+        // the shared inner clip exactly like WASM rect commands.
+        expect fc.x >= outer.x to be yes
+        expect fc.y >= outer.y to be yes
+        expect (fc.x + fc.width <= outer.x + outer.width) to be yes
+        expect (fc.y + fc.height <= outer.y + outer.height) to be yes
+        if fc.color != "#101418" and fc.color != "#4a5568" then
+          if clip.width > 0 and clip.height > 0 then
+            expect fc.x >= clip.x to be yes
+            expect fc.y >= clip.y to be yes
+            expect (fc.x + fc.width <= clip.x + clip.width) to be yes
+            expect (fc.y + fc.height <= clip.y + clip.height) to be yes
+          end
+        end
+      end
+      set fi to fi + 1
+    end
+    set li to li + 1
+  end
+  let great = gg.transform_apply(gg.transform_rotate_deg(-810), [1, 0])
+  expect (abs(great.x) < 1e-6) to be yes
+  expect (abs(great.y + 1) < 1e-6) to be yes
+  let diagonal = {a: 2, b: 4, c: 1, d: 2, e: 0, f: 0}
+  expect gg.transform_invert(diagonal).invertible to be no
+  let overflow = gg.transform_invert(gg.make_transform(9.9e-7, 0, 0, 1, 0, 0))
+  expect overflow.invertible to be no
+  expect overflow.transform to be gg.identity_transform()
+end

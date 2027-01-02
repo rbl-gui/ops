@@ -1,0 +1,3576 @@
+import text
+import regex
+
+module gui_geometry
+
+  to max_coord()
+    give 1000000
+  end
+
+  to max_extent()
+    give 1000000
+  end
+
+  // Derived rendering coordinates combine a sanitized input rect, a layout
+  // offset/padding, and optional transform output, so they need a wider
+  // compositional domain than the input domain to avoid re-clamping.
+  to max_derived_coord()
+    give max_coord() * 4
+  end
+
+  // Public point helpers share the canonical derived edge domain
+  // ([-max_derived_coord(), max_derived_coord()] origins and up to twice that
+  // for centers/extents), so points produced by rect_center() and derived rect
+  // algebra are never silently re-clamped to the narrower input domain.
+  to max_point_coord()
+    give max_derived_coord() * 2
+  end
+
+  to max_scene_items()
+    give 1024
+  end
+
+  to max_wasm_commands()
+    give max_scene_items() * 2 + 6
+  end
+
+  to max_hit_visits()
+    give max_scene_items()
+  end
+
+  to max_text_length()
+    give 1024
+  end
+
+  to max_label_length()
+    give 128
+  end
+
+  to max_color_length()
+    give 64
+  end
+
+  to max_transform_component()
+    give 1000000
+  end
+
+  to max_frame_dimension()
+    give 4096
+  end
+
+  to is_finite_number(gg_fin_v)
+    if not (is_number(gg_fin_v)) then
+      give no
+    end
+    if gg_fin_v != gg_fin_v then
+      give no
+    end
+    if gg_fin_v < 0 - 1e308 then
+      give no
+    end
+    if gg_fin_v > 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  private to sanitize_float_raw(gg_sfr_v, gg_sfr_fallback, gg_sfr_least, gg_sfr_most)
+    if not (is_finite_number(gg_sfr_v)) then
+      give gg_sfr_fallback
+    end
+    if gg_sfr_v < gg_sfr_least then
+      give gg_sfr_least
+    end
+    if gg_sfr_v > gg_sfr_most then
+      give gg_sfr_most
+    end
+    give gg_sfr_v
+  end
+
+  private to sanitize_bounds(gg_sb_least, gg_sb_most)
+    let gg_sb_limit = 1000000000000
+    let gg_sb_lo = sanitize_float_raw(gg_sb_least, 0 - gg_sb_limit, 0 - gg_sb_limit, gg_sb_limit)
+    let gg_sb_hi = sanitize_float_raw(gg_sb_most, gg_sb_limit, 0 - gg_sb_limit, gg_sb_limit)
+    if gg_sb_lo > gg_sb_hi then
+      let gg_sb_swap = gg_sb_lo
+      set gg_sb_lo to gg_sb_hi
+      set gg_sb_hi to gg_sb_swap
+    end
+    give {least: gg_sb_lo, most: gg_sb_hi}
+  end
+
+  to sanitize_float(gg_sf_v, gg_sf_fallback, gg_sf_least, gg_sf_most)
+    // Fast path for the overwhelmingly common already-in-range finite value
+    // inside the exported sanitizer bound (1e12).
+    if is_finite_number(gg_sf_v) then
+      if is_finite_number(gg_sf_least) and is_finite_number(gg_sf_most) then
+        if gg_sf_least >= 0 - 1000000000000 and gg_sf_most <= 1000000000000 then
+          if gg_sf_least <= gg_sf_most and gg_sf_v >= gg_sf_least and gg_sf_v <= gg_sf_most then
+            give gg_sf_v
+          end
+        end
+      end
+    end
+    if is_finite_number(gg_sf_least) then
+      if is_finite_number(gg_sf_most) then
+        if gg_sf_least >= 0 - 1000000000000 and gg_sf_most <= 1000000000000 then
+          if gg_sf_least <= gg_sf_most then
+            let gg_sf_fb = sanitize_float_raw(gg_sf_fallback, gg_sf_least, gg_sf_least, gg_sf_most)
+            give sanitize_float_raw(gg_sf_v, gg_sf_fb, gg_sf_least, gg_sf_most)
+          end
+        end
+      end
+    end
+    let gg_sf_b = sanitize_bounds(gg_sf_least, gg_sf_most)
+    let gg_sf_fb2 = sanitize_float_raw(gg_sf_fallback, gg_sf_b.least, gg_sf_b.least, gg_sf_b.most)
+    give sanitize_float_raw(gg_sf_v, gg_sf_fb2, gg_sf_b.least, gg_sf_b.most)
+  end
+
+  private to sanitize_whole_raw(gg_swr_v, gg_swr_fallback, gg_swr_least, gg_swr_most)
+    if not (is_finite_number(gg_swr_v)) then
+      give gg_swr_fallback
+    end
+    if gg_swr_v < gg_swr_least then
+      give gg_swr_least
+    end
+    if gg_swr_v > gg_swr_most then
+      give gg_swr_most
+    end
+    give floor(gg_swr_v)
+  end
+
+  to sanitize_whole_info(gg_swi_v, gg_swi_fallback, gg_swi_least, gg_swi_most)
+    // Fast path for an already-whole finite value inside finite bounds within
+    // the exported sanitizer bound (1e12).
+    if is_finite_number(gg_swi_v) then
+      if is_finite_number(gg_swi_least) and is_finite_number(gg_swi_most) then
+        if gg_swi_least >= 0 - 1000000000000 and gg_swi_most <= 1000000000000 then
+          if gg_swi_least <= gg_swi_most and gg_swi_v >= gg_swi_least and gg_swi_v <= gg_swi_most then
+            if floor(gg_swi_v) == gg_swi_v then
+              give {value: gg_swi_v, ok: yes}
+            end
+          end
+        end
+      end
+    end
+    let gg_swi_lo = 0
+    let gg_swi_hi = 0
+    let gg_swi_direct = no
+    if is_finite_number(gg_swi_least) and is_finite_number(gg_swi_most) then
+      if gg_swi_least >= 0 - 1000000000000 and gg_swi_most <= 1000000000000 then
+        if gg_swi_least <= gg_swi_most then
+          set gg_swi_lo to gg_swi_least
+          set gg_swi_hi to gg_swi_most
+          set gg_swi_direct to yes
+        end
+      end
+    end
+    if not gg_swi_direct then
+      let gg_swi_b = sanitize_bounds(gg_swi_least, gg_swi_most)
+      set gg_swi_lo to gg_swi_b.least
+      set gg_swi_hi to gg_swi_b.most
+    end
+    // Snap bounds inward to the integer interior so every accepted result is a
+    // whole number inside [least, most] whenever that integer interior is
+    // non-empty.
+    let gg_swi_int_lo = floor(gg_swi_lo)
+    if gg_swi_int_lo < gg_swi_lo then
+      set gg_swi_int_lo to gg_swi_int_lo + 1
+    end
+    let gg_swi_int_hi = floor(gg_swi_hi)
+    if gg_swi_int_lo <= gg_swi_int_hi then
+      let gg_swi_fb = sanitize_whole_raw(gg_swi_fallback, gg_swi_int_lo, gg_swi_int_lo, gg_swi_int_hi)
+      give {value: sanitize_whole_raw(gg_swi_v, gg_swi_fb, gg_swi_int_lo, gg_swi_int_hi), ok: yes}
+    end
+    // Degenerate fractional bounds contain no integer. No whole value can lie
+    // inside them, so explicitly report ok:no and still return a whole number
+    // (the floor of the bounded scalar fallback) instead of leaking a
+    // fractional value from a whole-number sanitizer. Callers that need to
+    // distinguish this empty integer domain can inspect sanitize_whole_info().
+    let gg_swi_fb_float = sanitize_float_raw(gg_swi_fallback, gg_swi_lo, gg_swi_lo, gg_swi_hi)
+    let gg_swi_float = sanitize_float_raw(gg_swi_v, gg_swi_fb_float, gg_swi_lo, gg_swi_hi)
+    give {value: floor(gg_swi_float), ok: no}
+  end
+
+  to sanitize_whole(gg_sw_v, gg_sw_fallback, gg_sw_least, gg_sw_most)
+    give sanitize_whole_info(gg_sw_v, gg_sw_fallback, gg_sw_least, gg_sw_most).value
+  end
+
+  to clamp_whole(gg_cw_v, gg_cw_fallback, gg_cw_least, gg_cw_most)
+    give sanitize_whole(gg_cw_v, gg_cw_fallback, gg_cw_least, gg_cw_most)
+  end
+
+  to clamp_whole_info(gg_cwi_v, gg_cwi_fallback, gg_cwi_least, gg_cwi_most)
+    give sanitize_whole_info(gg_cwi_v, gg_cwi_fallback, gg_cwi_least, gg_cwi_most)
+  end
+
+  to bound_text(gg_bt_v)
+    if not (is_text(gg_bt_v)) then
+      give ""
+    end
+    // Bound codepoints as well as graphemes so a single giant combining-mark
+    // cluster cannot smuggle megabytes past the grapheme budget. Spend both
+    // budgets on whole grapheme clusters: never pre-slice raw codepoints that
+    // could split a ZWJ, combining, or regional-indicator cluster. Inspect at
+    // most max_text_length() * 8 + 1 codepoints before grapheme segmentation
+    // so multi-megabyte inputs are never fully materialized.
+    let gg_bt_gcap = max_text_length()
+    let gg_bt_cp_cap = gg_bt_gcap * 8
+    let gg_bt_total = text.length(gg_bt_v)
+    if gg_bt_total <= gg_bt_gcap then
+      give gg_bt_v
+    end
+    let gg_bt_scan = gg_bt_total
+    if gg_bt_scan > gg_bt_cp_cap + 1 then
+      set gg_bt_scan to gg_bt_cp_cap + 1
+    end
+    let gg_bt_probe = gg_bt_v
+    if gg_bt_scan < gg_bt_total then
+      set gg_bt_probe to text.slice(gg_bt_v, 0, gg_bt_scan)
+    end
+    let gg_bt_clusters = text.graphemes(gg_bt_probe)
+    if gg_bt_total == gg_bt_scan and length of gg_bt_clusters <= gg_bt_gcap and gg_bt_total <= gg_bt_cp_cap then
+      give gg_bt_v
+    end
+    // When the codepoint probe cut the input, the final scanned grapheme
+    // cluster may itself be truncated (combining/ZWJ/flag cluster continuing
+    // past the probe boundary). Drop it whole rather than emitting a partial
+    // cluster.
+    if gg_bt_scan < gg_bt_total and length of gg_bt_clusters > 0 then
+      set gg_bt_clusters to take(gg_bt_clusters, (length of gg_bt_clusters) - 1)
+    end
+    let gg_bt_kept = []
+    let gg_bt_used = 0
+    let gg_bt_i = 0
+    while gg_bt_i < length of gg_bt_clusters and length of gg_bt_kept < gg_bt_gcap
+      let gg_bt_cl = gg_bt_clusters[gg_bt_i]
+      let gg_bt_cl_len = text.length(gg_bt_cl)
+      if gg_bt_used + gg_bt_cl_len > gg_bt_cp_cap then
+        give join(gg_bt_kept, "")
+      end
+      set gg_bt_kept to push(gg_bt_kept, gg_bt_cl)
+      set gg_bt_used to gg_bt_used + gg_bt_cl_len
+      set gg_bt_i to gg_bt_i + 1
+    end
+    give join(gg_bt_kept, "")
+  end
+
+  to safe_text(gg_st_v)
+    if gg_st_v is nothing then
+      give ""
+    end
+    if is_text(gg_st_v) then
+      give bound_text(gg_st_v)
+    end
+    if is_number(gg_st_v) then
+      give bound_text(to_text(gg_st_v))
+    end
+    if gg_st_v == yes then
+      give "yes"
+    end
+    if gg_st_v == no then
+      give "no"
+    end
+    give ""
+  end
+
+  private to is_printable_ascii(gg_ipa_s)
+    // Single regex scan instead of a per-grapheme index_of loop over the
+    // 95-character allowlist.
+    give regex.match(gg_ipa_s, "[^ -~]") is nothing
+  end
+
+  private to finalize_sanitized_line(gg_fsl_s)
+    if gg_fsl_s == "" then
+      give ""
+    end
+    set gg_fsl_s to regex.replace(gg_fsl_s, " {2,}", " ")
+    if gg_fsl_s == "" then
+      give ""
+    end
+    if text.grapheme_count(gg_fsl_s) <= max_text_length() then
+      give gg_fsl_s
+    end
+    give join(take(text.graphemes(gg_fsl_s), max_text_length()), "")
+  end
+
+  to sanitize_line(gg_sl_v)
+    let gg_sl_s = safe_text(gg_sl_v)
+    if gg_sl_s == "" then
+      give ""
+    end
+    // Fast path: already-clean printable ASCII within the length cap and with
+    // no space runs needs no greedy ANSI/control stripping passes. Space runs
+    // take the slow path so whitespace canonicalization is identical for clean
+    // and contaminated inputs.
+    if text.count(gg_sl_s, "  ") == 0 then
+      if is_printable_ascii(gg_sl_s) then
+        give gg_sl_s
+      end
+    end
+    // safe_text already bounded the input to max_text_length() graphemes.
+    // When no character class or space run handled below can match, every
+    // replacement pass is a proven no-op and the input returns unchanged.
+    // Include Default_Ignorable code points outside Cc/Cf (e.g. Hangul
+    // fillers and the combining grapheme joiner) so invisible characters
+    // cannot be smuggled into labels/colors to spoof rendered text.
+    // Include Unicode noncharacters (U+FDD0..U+FDEF, U+FFFE, U+FFFF) with the
+    // Cc/Cf/DI set so malformed code points cannot slip into rendered labels.
+    let gg_sl_dirty = "[\u0000-\u001f\u007f-\u009f\u00a0\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f\u2028-\u202f\u205f\u2060-\u206f\u3000\u3164\ufdd0-\ufdef\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufff9-\ufffb\ufffe\uffff𑂽𑃍󠀀-󠁟󠀠-󠁿󠄀-󠇯𛲠-𛲣𓐰-𓑟𝅳-𝅺🿾-🿿𯿾-𯿿𿿾-𿿿񏿾-񏿿񟿾-񟿿񯿾-񯿿񿿾-񿿿򏿾-򏿿򟿾-򟿿򯿾-򯿿򿿾-򿿿󏿾-󏿿󟿾-󟿿󯿾-󯿿󿿾-󿿿􏿾-􏿿]| {2,}"
+    if regex.match(gg_sl_s, gg_sl_dirty) is nothing then
+      give gg_sl_s
+    end
+    let gg_sl_ascii = regex.match(gg_sl_s, "[^\u0000-\u007f]") is nothing
+    // Normalize line/tab controls and Unicode line/paragraph separators in one
+    // pass so malformed control strings cannot hide payloads behind embedded
+    // newlines during tail stripping.
+    set gg_sl_s to regex.replace(gg_sl_s, "[\u000d\u000a\u0009\u000b\u000c\u0085\u2028\u2029]", " ")
+    if not gg_sl_ascii then
+      // Canonicalize Unicode space separators (Zs) to ASCII spaces before
+      // escape parsing so introducers split by NBSP/EM/IDEOGRAPHIC spaces are
+      // rejoined and their control-string payloads are stripped instead of
+      // leaking as visible text. This matches trim_edges' whitespace set.
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]", " ")
+      // Normalize invisible format/default-ignorable characters and C0/C1
+      // controls that are not escape introducers or terminators to spaces
+      // before escape parsing.
+      let gg_sl_invisible = "[\u0000-\u0006\u0008-\u001a\u001c-\u001f\u007f-\u0084\u0086-\u008f\u0091-\u0097\u0099-\u009a\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufdd0-\ufdef\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufff9-\ufffb\ufffe\uffff𑂽𑃍󠀀-󠁟󠀠-󠁿󠄀-󠇯𛲠-𛲣𓐰-𓑟𝅳-𝅺🿾-🿿𯿾-𯿿𿿾-𿿿񏿾-񏿿񟿾-񟿿񯿾-񯿿񿿾-񿿿򏿾-򏿿򟿾-򟿿򯿾-򯿿򿿾-򿿿󏿾-󏿿󟿾-󟿿󯿾-󯿿󿿾-󿿿􏿾-􏿿]"
+      set gg_sl_s to regex.replace(gg_sl_s, gg_sl_invisible, " ")
+    else
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u0000-\u0006\u0008-\u001a\u001c-\u001f\u007f]", " ")
+    end
+    let gg_sl_has_esc = text.index_of(gg_sl_s, "\u001b") is not nothing
+    let gg_sl_has_c1 = regex.match(gg_sl_s, "[\u0090\u0098\u009b\u009d\u009e\u009f]") is not nothing
+    if gg_sl_has_esc then
+      // Drop runs of terminator bytes or spaces that appear directly after an
+      // introducer; they cannot close a real control string and would otherwise
+      // be swallowed as the single character of a malformed 2-byte ESC sequence
+      // (or downgrade a split introducer), leaking payloads such as "[31m".
+      if regex.match(gg_sl_s, "\u001b[\u0007\u009c ]+") is not nothing then
+        set gg_sl_s to regex.replace(gg_sl_s, "\u001b[\u0007\u009c ]+", "\u001b")
+      end
+    end
+    if gg_sl_has_c1 then
+      // Re-join C1 introducers split by embedded whitespace so a newline
+      // inside ESC\n[ or ESC\n] (and the C1 equivalents) cannot downgrade to a
+      // 2-byte escape and expose the rest of the control string as visible text.
+      // Terminators (BEL/ST) are preserved for C1 introducers because they may
+      // legitimately close an empty OSC/DCS/APC sequence.
+      set gg_sl_s to regex.replace(gg_sl_s, "\u0090 +", "\u0090")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u0098 +", "\u0098")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009b +", "\u009b")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009d +", "\u009d")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009e +", "\u009e")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009f +", "\u009f")
+    end
+    if gg_sl_has_esc then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\[[0-9:;<=>?]*[!-/]*[@-~]", " ")
+    end
+    if gg_sl_has_c1 then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009b[0-9:;<=>?]*[!-/]*[@-~]", " ")
+    end
+    // Escapes and introductions are handled; if only printable ASCII remains,
+    // no later Unicode/control class can match and the canonical result is a
+    // single space-collapse away.
+    if regex.match(gg_sl_s, "[^ -~]") is nothing then
+      give finalize_sanitized_line(gg_sl_s)
+    end
+    if gg_sl_has_esc then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\][^\u0007\u001b\u009c]*\u0007", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\][^\u0007\u001b\u009c]*\u001b\\\\", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\][^\u0007\u001b\u009c]*\u009c", " ")
+    end
+    if gg_sl_has_c1 then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009d[^\u0007\u009c]*\u0007", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009d[^\u0007\u009c]*\u009c", " ")
+    end
+    if gg_sl_has_esc then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b[PX^_][^\u001b\u009c]*\u001b\\\\", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b[PX^_][^\u001b\u009c]*\u009c", " ")
+    end
+    if gg_sl_has_c1 then
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u0090\u0098\u009d\u009e\u009f][^\u001b\u009c]*\u001b\\\\", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u0090\u0098\u009d\u009e\u009f][^\u001b\u009c]*\u009c", " ")
+    end
+    // Strip unterminated escape/control-string tails to end-of-input instead of
+    // leaking their payload as visible text. Match to the end even when the
+    // malformed payload contains nested ESC or printable characters.
+    if gg_sl_has_esc then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\[.*$", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b\\].*$", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b[PX^_].*$", " ")
+    end
+    if gg_sl_has_c1 then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009b.*$", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u009d.*$", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u0090\u0098\u009d\u009e\u009f].*$", " ")
+    end
+    // Valid 2-byte and intermediate+final ESC escapes (e.g. ESC M, ESC ( B).
+    if gg_sl_has_esc then
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b[ -/]*[0-~]", " ")
+      set gg_sl_s to regex.replace(gg_sl_s, "\u001b.", " ")
+    end
+    if regex.match(gg_sl_s, "[^ -~]") is nothing then
+      give finalize_sanitized_line(gg_sl_s)
+    end
+    if not gg_sl_ascii then
+      // Supplementary-plane format/tag controls (Unicode Cf): language and tag
+      // characters, shorthand format controls, and musical/hieroglyph format
+      // controls. These are written as literal UTF-8 because RedBlue string
+      // escapes only accept four hex digits (BMP).
+      set gg_sl_s to regex.replace(gg_sl_s, "[𑂽𑃍󠀀-󠁟󠀠-󠁿󠄀-󠇯𛲠-𛲣𓐰-𓑟𝅳-𝅺🿾-🿿𯿾-𯿿𿿾-𿿿񏿾-񏿿񟿾-񟿿񯿾-񯿿񿿾-񿿿򏿾-򏿿򟿾-򟿿򯿾-򯿿򿿾-򿿿󏿾-󏿿󟿾-󟿿󯿾-󯿿󿿾-󿿿􏿾-􏿿]", " ")
+      // Remove any residual ESC and control bytes that survived malformed
+      // sequences, including BMP Unicode format/control characters and lone C1 controls.
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u0000-\u001f\u007f\u0080-\u009f\u00ad\u034f\u0600-\u0605\u061c\u06dd\u070f\u0890-\u0891\u08e2\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufdd0-\ufdef\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufff8\ufff9-\ufffb\ufffe\uffff]", " ")
+    else
+      set gg_sl_s to regex.replace(gg_sl_s, "[\u0000-\u001f\u007f]", " ")
+    end
+    give finalize_sanitized_line(gg_sl_s)
+  end
+
+  to text_width(gg_tw_v)
+    give text.grapheme_count(sanitize_line(gg_tw_v))
+  end
+
+  private to truncate_clean_text(gg_tct_s, gg_tct_w)
+    if gg_tct_w <= 0 or gg_tct_s == "" then
+      give ""
+    end
+    // Inputs from sanitize_line / make_hitbox are already bounded to
+    // max_text_length() graphemes. Apply the global codepoint DoS ceiling on
+    // whole grapheme clusters (never a raw codepoint pre-slice) so ZWJ,
+    // combining-mark, and regional-indicator clusters are never split and
+    // callers always receive min(w, available) whole graphemes within budget.
+    let gg_tct_dos_cap = max_text_length() * 8
+    let gg_tct_total = text.length(gg_tct_s)
+    if gg_tct_total <= gg_tct_w and gg_tct_total <= gg_tct_dos_cap then
+      give gg_tct_s
+    end
+    let gg_tct_scan = gg_tct_total
+    if gg_tct_scan > gg_tct_dos_cap + 1 then
+      set gg_tct_scan to gg_tct_dos_cap + 1
+    end
+    let gg_tct_probe = gg_tct_s
+    if gg_tct_scan < gg_tct_total then
+      set gg_tct_probe to text.slice(gg_tct_s, 0, gg_tct_scan)
+    end
+    let gg_tct_clusters = text.graphemes(gg_tct_probe)
+    if gg_tct_total == gg_tct_scan and length of gg_tct_clusters <= gg_tct_w and gg_tct_total <= gg_tct_dos_cap then
+      give gg_tct_s
+    end
+    // A probe slice can end inside a multi-codepoint grapheme cluster; discard
+    // the boundary cluster whole so truncation never emits partial Unicode.
+    if gg_tct_scan < gg_tct_total and length of gg_tct_clusters > 0 then
+      set gg_tct_clusters to take(gg_tct_clusters, (length of gg_tct_clusters) - 1)
+    end
+    let gg_tct_kept = []
+    let gg_tct_used = 0
+    let gg_tct_i = 0
+    while gg_tct_i < length of gg_tct_clusters and length of gg_tct_kept < gg_tct_w
+      let gg_tct_cl = gg_tct_clusters[gg_tct_i]
+      let gg_tct_cl_len = text.length(gg_tct_cl)
+      if gg_tct_used + gg_tct_cl_len > gg_tct_dos_cap then
+        give join(gg_tct_kept, "")
+      end
+      set gg_tct_kept to push(gg_tct_kept, gg_tct_cl)
+      set gg_tct_used to gg_tct_used + gg_tct_cl_len
+      set gg_tct_i to gg_tct_i + 1
+    end
+    give join(gg_tct_kept, "")
+  end
+
+  private to truncate_budgeted_text(gg_tlt_s, gg_tlt_w, gg_tlt_cp_cap)
+    // Labels and colors carry both a grapheme budget and a codepoint budget
+    // (limit * 8) so a single giant combining cluster cannot smuggle kilobytes
+    // into an id or color. Spend the codepoint budget on whole grapheme
+    // clusters instead of pre-slicing limit*8 codepoints mid-cluster; an
+    // oversized cluster is dropped whole rather than split.
+    let gg_tlt_out = truncate_clean_text(gg_tlt_s, gg_tlt_w)
+    if text.length(gg_tlt_out) <= gg_tlt_cp_cap then
+      give gg_tlt_out
+    end
+    let gg_tlt_clusters = text.graphemes(gg_tlt_out)
+    let gg_tlt_kept = []
+    let gg_tlt_used = 0
+    let gg_tlt_i = 0
+    while gg_tlt_i < length of gg_tlt_clusters
+      let gg_tlt_cl = gg_tlt_clusters[gg_tlt_i]
+      let gg_tlt_cl_len = text.length(gg_tlt_cl)
+      if gg_tlt_cl_len > gg_tlt_cp_cap then
+        if length of gg_tlt_kept == 0 then
+          give ""
+        end
+        give join(gg_tlt_kept, "")
+      end
+      if gg_tlt_used + gg_tlt_cl_len > gg_tlt_cp_cap then
+        give join(gg_tlt_kept, "")
+      end
+      set gg_tlt_kept to push(gg_tlt_kept, gg_tlt_cl)
+      set gg_tlt_used to gg_tlt_used + gg_tlt_cl_len
+      set gg_tlt_i to gg_tlt_i + 1
+    end
+    give join(gg_tlt_kept, "")
+  end
+
+  private to truncate_label_text(gg_trl_s, gg_trl_w)
+    give truncate_budgeted_text(gg_trl_s, gg_trl_w, max_label_length() * 8)
+  end
+
+  private to sanitize_label_value(gg_slv_v)
+    give truncate_label_text(trim_edges(sanitize_line(gg_slv_v)), max_label_length())
+  end
+
+  to truncate_text(gg_tt_v, gg_tt_width)
+    let gg_tt_w = sanitize_whole(gg_tt_width, 0, 0, max_frame_dimension())
+    give truncate_clean_text(sanitize_line(gg_tt_v), gg_tt_w)
+  end
+
+  private to is_trim_space(gg_its_c)
+    let gg_its_ws = " \u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+    if text.index_of(gg_its_ws, gg_its_c) is nothing then
+      give no
+    end
+    give yes
+  end
+
+  private to trim_edges(gg_te_v)
+    let gg_te_s = safe_text(gg_te_v)
+    if gg_te_s == "" then
+      give ""
+    end
+    // Trim complete edge grapheme clusters whose base code point is an ASCII
+    // or Unicode space separator (Zs). Checking only a single-codepoint
+    // separator misses clusters such as NBSP + combining mark; those clusters
+    // must be dropped whole so whitespace-only labels/colors still fall back.
+    let gg_te_gs = text.graphemes(gg_te_s)
+    let gg_te_n = length of gg_te_gs
+    if gg_te_n == 0 then
+      give ""
+    end
+    let gg_te_first_cp = text.slice(gg_te_gs[0], 0, 1)
+    let gg_te_last_cp = text.slice(gg_te_gs[gg_te_n - 1], 0, 1)
+    if not (is_trim_space(gg_te_first_cp)) and not (is_trim_space(gg_te_last_cp)) then
+      give gg_te_s
+    end
+    let gg_te_lo = 0
+    let gg_te_scan_left = yes
+    while gg_te_scan_left and gg_te_lo < gg_te_n
+      if is_trim_space(text.slice(gg_te_gs[gg_te_lo], 0, 1)) then
+        set gg_te_lo to gg_te_lo + 1
+      else
+        set gg_te_scan_left to no
+      end
+    end
+    let gg_te_hi = gg_te_n - 1
+    let gg_te_scan_right = yes
+    while gg_te_scan_right and gg_te_hi >= gg_te_lo
+      if is_trim_space(text.slice(gg_te_gs[gg_te_hi], 0, 1)) then
+        set gg_te_hi to gg_te_hi - 1
+      else
+        set gg_te_scan_right to no
+      end
+    end
+    if gg_te_hi < gg_te_lo then
+      give ""
+    end
+    let gg_te_kept = []
+    let gg_te_i = gg_te_lo
+    while gg_te_i <= gg_te_hi
+      set gg_te_kept to push(gg_te_kept, gg_te_gs[gg_te_i])
+      set gg_te_i to gg_te_i + 1
+    end
+    give join(gg_te_kept, "")
+  end
+
+  private to is_color_hex(gg_ich_s)
+    let gg_ich_gs = text.graphemes(gg_ich_s)
+    let gg_ich_n = length of gg_ich_gs
+    if gg_ich_n != 4 and gg_ich_n != 5 and gg_ich_n != 7 and gg_ich_n != 9 then
+      give no
+    end
+    // Require exactly a single '#' grapheme followed by single-codepoint ASCII
+    // hex digits. Checking only codepoint length let a combining mark attach to
+    // the '#' (e.g. "#\u0301abc") slip past as a 4-grapheme color token.
+    if text.length(gg_ich_gs[0]) != 1 or gg_ich_gs[0] != "#" then
+      give no
+    end
+    let gg_ich_allowed = "0123456789abcdefABCDEF"
+    let gg_ich_i = 1
+    while gg_ich_i < gg_ich_n
+      let gg_ich_ch = gg_ich_gs[gg_ich_i]
+      if text.length(gg_ich_ch) != 1 then
+        give no
+      end
+      if text.index_of(gg_ich_allowed, gg_ich_ch) is nothing then
+        give no
+      end
+      set gg_ich_i to gg_ich_i + 1
+    end
+    give yes
+  end
+
+  private to is_color_component(gg_icc_tok, gg_icc_allow_pct, gg_icc_max_num, gg_icc_max_pct)
+    let gg_icc_s = trim_edges(gg_icc_tok)
+    let gg_icc_gs = text.graphemes(gg_icc_s)
+    let gg_icc_n = length of gg_icc_gs
+    if gg_icc_n < 1 or gg_icc_n > 32 then
+      give no
+    end
+    // Reject combining sequences and any non-ASCII component up front: the
+    // grammar is a bounded ASCII number/percentage, never arbitrary graphemes.
+    let gg_icc_allowed = "+-.%0123456789"
+    let gg_icc_i = 0
+    while gg_icc_i < gg_icc_n
+      let gg_icc_ch = gg_icc_gs[gg_icc_i]
+      if text.length(gg_icc_ch) != 1 or text.index_of(gg_icc_allowed, gg_icc_ch) is nothing then
+        give no
+      end
+      set gg_icc_i to gg_icc_i + 1
+    end
+    let gg_icc_i = 0
+    let gg_icc_neg = no
+    if gg_icc_gs[0] == "+" or gg_icc_gs[0] == "-" then
+      if gg_icc_gs[0] == "-" then
+        set gg_icc_neg to yes
+      end
+      set gg_icc_i to 1
+    end
+    if gg_icc_i >= gg_icc_n then
+      give no
+    end
+    let gg_icc_digits = 0
+    let gg_icc_dots = 0
+    let gg_icc_frac_digits = 0
+    let gg_icc_pct = no
+    let gg_icc_bad = no
+    let gg_icc_dot_pos = 0 - 1
+    while gg_icc_i < gg_icc_n
+      let gg_icc_ch = gg_icc_gs[gg_icc_i]
+      if gg_icc_ch == "%" then
+        if not gg_icc_allow_pct or gg_icc_i != gg_icc_n - 1 then
+          set gg_icc_bad to yes
+        else
+          set gg_icc_pct to yes
+        end
+      else
+        if gg_icc_ch == "." then
+          if gg_icc_dots > 0 or gg_icc_i == gg_icc_n - 1 or gg_icc_i + 1 == gg_icc_n then
+            set gg_icc_bad to yes
+          end
+          set gg_icc_dots to gg_icc_dots + 1
+          set gg_icc_dot_pos to gg_icc_i
+        else
+          if gg_icc_ch == "+" or gg_icc_ch == "-" then
+            set gg_icc_bad to yes
+          else
+            if text.index_of("0123456789", gg_icc_ch) is nothing then
+              set gg_icc_bad to yes
+            else
+              set gg_icc_digits to gg_icc_digits + 1
+              if gg_icc_dots > 0 then
+                set gg_icc_frac_digits to gg_icc_frac_digits + 1
+                if gg_icc_frac_digits > 6 then
+                  set gg_icc_bad to yes
+                end
+              end
+            end
+          end
+        end
+      end
+      set gg_icc_i to gg_icc_i + 1
+    end
+    if gg_icc_bad or gg_icc_digits < 1 then
+      give no
+    end
+    // Parse the validated ASCII numeric token with bounded arithmetic. Reject
+    // negatives and values beyond the declared CSS channel/alpha range instead
+    // of emitting out-of-range or overflowing values into render commands.
+    if gg_icc_neg then
+      give no
+    end
+    let gg_icc_int = 0
+    let gg_icc_frac = 0
+    let gg_icc_frac_mul = 0.1
+    let gg_icc_start = 0
+    if gg_icc_gs[0] == "+" then
+      set gg_icc_start to 1
+    end
+    let gg_icc_end = gg_icc_n
+    if gg_icc_pct then
+      set gg_icc_end to gg_icc_n - 1
+    end
+    let gg_icc_in_frac = no
+    let gg_icc_j = gg_icc_start
+    while gg_icc_j < gg_icc_end
+      let gg_icc_ch = gg_icc_gs[gg_icc_j]
+      if gg_icc_ch == "." then
+        set gg_icc_in_frac to yes
+      else
+        let gg_icc_d = text.index_of("0123456789", gg_icc_ch)
+        if gg_icc_in_frac then
+          set gg_icc_frac to gg_icc_frac + gg_icc_d * gg_icc_frac_mul
+          set gg_icc_frac_mul to gg_icc_frac_mul * 0.1
+        else
+          set gg_icc_int to gg_icc_int * 10 + gg_icc_d
+          if gg_icc_int > 10000 then
+            give no
+          end
+        end
+      end
+      set gg_icc_j to gg_icc_j + 1
+    end
+    let gg_icc_val = gg_icc_int + gg_icc_frac
+    if gg_icc_pct then
+      if gg_icc_val > gg_icc_max_pct then
+        give no
+      end
+      give yes
+    end
+    if gg_icc_val > gg_icc_max_num then
+      give no
+    end
+    give yes
+  end
+
+  private to color_tokens_valid(gg_ctv_tokens, gg_ctv_count, gg_ctv_hsl, gg_ctv_allow_alpha)
+    if length of gg_ctv_tokens != gg_ctv_count then
+      give no
+    end
+    let gg_ctv_i = 0
+    while gg_ctv_i < length of gg_ctv_tokens
+      let gg_ctv_tok = gg_ctv_tokens[gg_ctv_i]
+      let gg_ctv_pct = yes
+      let gg_ctv_max_num = 255
+      let gg_ctv_max_pct = 100
+      if gg_ctv_hsl then
+        if gg_ctv_i == 0 then
+          set gg_ctv_pct to no
+          set gg_ctv_max_num to 360
+          set gg_ctv_max_pct to 0
+        else
+          set gg_ctv_max_num to 100
+        end
+      end
+      // Alpha is the fourth token, if present, in both legacy and modern
+      // slash syntaxes: 0..1 or 0%..100%.
+      let gg_ctv_is_alpha = length of gg_ctv_tokens == 4 and gg_ctv_i == 3
+      if gg_ctv_is_alpha then
+        set gg_ctv_max_num to 1
+        set gg_ctv_max_pct to 100
+      end
+      // Keep color channels as whole integers/percentages; only alpha accepts
+      // fractional values. Reject fractional channel tokens before parsing so
+      // near-boundary decimals cannot slip into emitted terminal/CSS colors.
+      if not gg_ctv_is_alpha and text.index_of(gg_ctv_tok, ".") is not nothing then
+        give no
+      end
+      if not is_color_component(gg_ctv_tok, gg_ctv_pct, gg_ctv_max_num, gg_ctv_max_pct) then
+        give no
+      end
+      set gg_ctv_i to gg_ctv_i + 1
+    end
+    if length of gg_ctv_tokens == 4 and not gg_ctv_allow_alpha then
+      give no
+    end
+    give yes
+  end
+
+  private to is_color_function(gg_icf_s)
+    let gg_icf_n = text.length(gg_icf_s)
+    if gg_icf_n < 6 or gg_icf_n > 96 then
+      give no
+    end
+    let gg_icf_prefix = ""
+    let gg_icf_hsl = no
+    let gg_icf_alpha = no
+    if text.index_of(gg_icf_s, "rgba(") == 0 then
+      set gg_icf_prefix to "rgba("
+      set gg_icf_alpha to yes
+    else
+      if text.index_of(gg_icf_s, "rgb(") == 0 then
+        set gg_icf_prefix to "rgb("
+      else
+        if text.index_of(gg_icf_s, "hsla(") == 0 then
+          set gg_icf_prefix to "hsla("
+          set gg_icf_hsl to yes
+          set gg_icf_alpha to yes
+        else
+          if text.index_of(gg_icf_s, "hsl(") == 0 then
+            set gg_icf_prefix to "hsl("
+            set gg_icf_hsl to yes
+          else
+            give no
+          end
+        end
+      end
+    end
+    if text.index_of(gg_icf_s, gg_icf_prefix) != 0 or text.index_of(gg_icf_s, ")") != gg_icf_n - 1 then
+      give no
+    end
+    let gg_icf_inner = text.slice(gg_icf_s, text.length(gg_icf_prefix), gg_icf_n - text.length(gg_icf_prefix) - 1)
+    if gg_icf_inner == "" then
+      give no
+    end
+    if text.index_of(gg_icf_inner, ",") is not nothing then
+      let gg_icf_parts = text.split(gg_icf_inner, ",")
+      let gg_icf_expected = 3
+      if gg_icf_alpha then
+        set gg_icf_expected to 4
+      end
+      give color_tokens_valid(gg_icf_parts, gg_icf_expected, gg_icf_hsl, gg_icf_alpha)
+    end
+    // Modern space-separated syntax with an optional `/ alpha` suffix.
+    let gg_icf_slash = text.split(gg_icf_inner, "/")
+    if length of gg_icf_slash != 1 and length of gg_icf_slash != 2 then
+      give no
+    end
+    let gg_icf_slash_alpha = no
+    let gg_icf_space_parts = text.split(gg_icf_slash[0], " ")
+    let gg_icf_tokens = []
+    let gg_icf_pi = 0
+    while gg_icf_pi < length of gg_icf_space_parts
+      if gg_icf_space_parts[gg_icf_pi] != "" then
+        set gg_icf_tokens to push(gg_icf_tokens, gg_icf_space_parts[gg_icf_pi])
+      end
+      set gg_icf_pi to gg_icf_pi + 1
+    end
+    if length of gg_icf_slash == 2 then
+      set gg_icf_slash_alpha to yes
+      let gg_icf_alpha_tok = trim_edges(gg_icf_slash[1])
+      if not is_color_component(gg_icf_alpha_tok, yes, 1, 100) then
+        give no
+      end
+      set gg_icf_tokens to push(gg_icf_tokens, gg_icf_alpha_tok)
+    end
+    let gg_icf_expected = 3
+    if gg_icf_alpha or gg_icf_slash_alpha then
+      set gg_icf_expected to 4
+    end
+    give color_tokens_valid(gg_icf_tokens, gg_icf_expected, gg_icf_hsl, gg_icf_alpha or gg_icf_slash_alpha)
+  end
+
+  private to is_color_name(gg_icn_s)
+    let gg_icn_n = text.length(gg_icn_s)
+    if gg_icn_n < 1 or gg_icn_n > 32 then
+      give no
+    end
+    let gg_icn_named = " aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle tomato transparent turquoise violet wheat white whitesmoke yellow yellowgreen "
+    if text.index_of(gg_icn_named, " " + gg_icn_s + " ") is nothing then
+      give no
+    end
+    let gg_icn_gs = text.graphemes(gg_icn_s)
+    let gg_icn_allowed = "abcdefghijklmnopqrstuvwxyz0123456789-"
+    let gg_icn_i = 0
+    while gg_icn_i < length of gg_icn_gs
+      if text.index_of(gg_icn_allowed, gg_icn_gs[gg_icn_i]) is nothing then
+        give no
+      end
+      set gg_icn_i to gg_icn_i + 1
+    end
+    give yes
+  end
+
+  to sanitize_color(gg_sc_v)
+    if not (is_text(gg_sc_v)) then
+      give ""
+    end
+    // Bound the raw input before running any regex scan so an attacker cannot
+    // force unbounded matching work with a multi-megabyte color string. The
+    // cleaned color itself may contain at most max_color_length()*8 codepoints.
+    if text.length(gg_sc_v) > max_color_length() * 8 then
+      give ""
+    end
+    // Reject raw zero-width joiner/non-joiner anywhere. sanitize_line would
+    // canonicalize them to spaces, which trim_edges could silently drop at the
+    // token edge (e.g. "#abc\u200d") and accept a contaminated string.
+    if regex.match(gg_sc_v, "[\u200c\u200d]") is not nothing then
+      give ""
+    end
+    // Strip terminal/C1 controls and canonicalize invisible Unicode format
+    // characters to spaces exactly like labels, then trim edge whitespace and
+    // validate the remainder against the strict ASCII CSS token grammar below.
+    // Combining marks attached to color syntax stay attached to their grapheme
+    // and are rejected by the single-codepoint grapheme checks, while
+    // surrounding invisible controls trim away cleanly.
+    let gg_sc_clean = trim_edges(sanitize_line(gg_sc_v))
+    if gg_sc_clean == "" then
+      give ""
+    end
+    if text.length(gg_sc_clean) > max_color_length() * 8 then
+      give ""
+    end
+    // Colors are consumed by ANSI terminals, CSS/HTML sinks, and serialized
+    // command streams: never pass through arbitrary printable text. Accept
+    // only a bounded CSS color token grammar: #RGB/#RGBA/#RRGGBB/#RRGGBBAA,
+    // standard lowercase CSS color keywords, or plain numeric
+    // rgb()/rgba()/hsl()/hsla() functions. Everything else normalizes to "".
+    let gg_sc_ok = no
+    if text.index_of(gg_sc_clean, "#") == 0 then
+      if is_color_hex(gg_sc_clean) then
+        set gg_sc_ok to yes
+      end
+    else
+      if text.index_of(gg_sc_clean, "(") is not nothing then
+        if is_color_function(gg_sc_clean) then
+          set gg_sc_ok to yes
+        end
+      else
+        if is_color_name(gg_sc_clean) then
+          set gg_sc_ok to yes
+        end
+      end
+    end
+    if not gg_sc_ok then
+      give ""
+    end
+    if text.grapheme_count(gg_sc_clean) > max_color_length() then
+      give ""
+    end
+    give gg_sc_clean
+  end
+
+  private to snap_near_whole(gg_snw_value)
+    if not (is_finite_number(gg_snw_value)) then
+      give 0
+    end
+    let gg_snw_r = round(gg_snw_value)
+    if abs(gg_snw_value - gg_snw_r) < 1e-9 then
+      give gg_snw_r
+    end
+    give gg_snw_value
+  end
+
+  private to ceil_whole(gg_cv_v)
+    if not (is_finite_number(gg_cv_v)) then
+      give 0
+    end
+    let gg_cv_s = snap_near_whole(gg_cv_v)
+    let gg_cv_f = floor(gg_cv_s)
+    if gg_cv_s == gg_cv_f then
+      give gg_cv_f
+    end
+    give gg_cv_f + 1
+  end
+
+  // Rect primitives are declared before point helpers because point bounds and
+  // clamping build on rect normalization.
+  to sanitize_rect_domain(gg_srd_rect, gg_srd_bound)
+    let gg_srd_b = sanitize_whole(gg_srd_bound, max_coord(), 0, 1000000000000)
+    // Fast path for an already-clean whole rect inside bounds (the hot path for
+    // scene aggregation, union loops, and adapter clipping).
+    if is_record(gg_srd_rect) then
+      let gg_srd_fx = gg_srd_rect.x
+      let gg_srd_fy = gg_srd_rect.y
+      let gg_srd_fw = gg_srd_rect.width
+      let gg_srd_fh = gg_srd_rect.height
+      if is_finite_number(gg_srd_fx) and is_finite_number(gg_srd_fy) and is_finite_number(gg_srd_fw) and is_finite_number(gg_srd_fh) then
+        if floor(gg_srd_fx) == gg_srd_fx and floor(gg_srd_fy) == gg_srd_fy and floor(gg_srd_fw) == gg_srd_fw and floor(gg_srd_fh) == gg_srd_fh then
+          if gg_srd_fx >= 0 - gg_srd_b and gg_srd_fx <= gg_srd_b and gg_srd_fy >= 0 - gg_srd_b and gg_srd_fy <= gg_srd_b then
+            if gg_srd_fw >= 0 and gg_srd_fw <= gg_srd_b and gg_srd_fh >= 0 and gg_srd_fh <= gg_srd_b then
+              give {x: gg_srd_fx, y: gg_srd_fy, width: gg_srd_fw, height: gg_srd_fh}
+            end
+          end
+        end
+      end
+    end
+    let gg_srd_rx = 0
+    let gg_srd_ry = 0
+    let gg_srd_rw = 0
+    let gg_srd_rh = 0
+    if is_list(gg_srd_rect) then
+      let gg_srd_rlen = length of gg_srd_rect
+      if gg_srd_rlen >= 2 then
+        set gg_srd_rx to gg_srd_rect[0]
+        set gg_srd_ry to gg_srd_rect[1]
+      end
+      if gg_srd_rlen >= 4 then
+        set gg_srd_rw to gg_srd_rect[2]
+        set gg_srd_rh to gg_srd_rect[3]
+      end
+    else
+      if is_record(gg_srd_rect) then
+        set gg_srd_rx to gg_srd_rect.x
+        set gg_srd_ry to gg_srd_rect.y
+        set gg_srd_rw to gg_srd_rect.width
+        set gg_srd_rh to gg_srd_rect.height
+      end
+    end
+    // Clamp origin and extent independently into their own bounded domains.
+    // Never shift the origin to chase a wider rect's right edge: that silently
+    // changed the anchor of wide derived rects (e.g. {x: -D, width: 2D}
+    // became [0, D] instead of preserving its -D origin). Wide canonical
+    // derived geometry is preserved by sanitize_derived_rect instead.
+    let gg_srd_sx = sanitize_whole(gg_srd_rx, 0, 0 - gg_srd_b, gg_srd_b)
+    let gg_srd_sy = sanitize_whole(gg_srd_ry, 0, 0 - gg_srd_b, gg_srd_b)
+    let gg_srd_sw = sanitize_whole(gg_srd_rw, 0, 0, gg_srd_b)
+    let gg_srd_sh = sanitize_whole(gg_srd_rh, 0, 0, gg_srd_b)
+    give {x: gg_srd_sx, y: gg_srd_sy, width: gg_srd_sw, height: gg_srd_sh}
+  end
+
+  // Canonical derived rect domain: origins lie in [-D, D] where
+  // D = max_derived_coord(), and right/bottom edges lie in [-D, 2D] (width up
+  // to 3D). Clipping by edges preserves union/offset/containment invariants
+  // and keeps record/list sanitization identical.
+  private to sanitize_mapped_rect(gg_smr_left, gg_smr_top, gg_smr_right, gg_smr_bottom)
+    let gg_smr_bound = max_derived_coord()
+    let gg_smr_max_edge = gg_smr_bound * 2
+    let gg_smr_max_width = gg_smr_bound * 3
+    let gg_smr_x0 = sanitize_whole(gg_smr_left, 0, 0 - 1000000000000, 1000000000000)
+    let gg_smr_y0 = sanitize_whole(gg_smr_top, 0, 0 - 1000000000000, 1000000000000)
+    let gg_smr_r0 = sanitize_whole(gg_smr_right, gg_smr_x0, 0 - 1000000000000, 1000000000000)
+    let gg_smr_b0 = sanitize_whole(gg_smr_bottom, gg_smr_y0, 0 - 1000000000000, 1000000000000)
+    // An origin pushed completely past the positive derived origin bound cannot
+    // be represented without fabricating a phantom rect at the boundary. Drop
+    // it instead of clamping left and right independently.
+    if gg_smr_x0 > gg_smr_bound or gg_smr_y0 > gg_smr_bound then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    if gg_smr_r0 < 0 - gg_smr_bound or gg_smr_b0 < 0 - gg_smr_bound then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    let gg_smr_x = gg_smr_x0
+    if gg_smr_x < 0 - gg_smr_bound then
+      set gg_smr_x to 0 - gg_smr_bound
+    end
+    let gg_smr_y = gg_smr_y0
+    if gg_smr_y < 0 - gg_smr_bound then
+      set gg_smr_y to 0 - gg_smr_bound
+    end
+    let gg_smr_r = gg_smr_r0
+    if gg_smr_r > gg_smr_max_edge then
+      set gg_smr_r to gg_smr_max_edge
+    end
+    let gg_smr_b = gg_smr_b0
+    if gg_smr_b > gg_smr_max_edge then
+      set gg_smr_b to gg_smr_max_edge
+    end
+    if gg_smr_r < gg_smr_x then
+      set gg_smr_r to gg_smr_x
+    end
+    if gg_smr_b < gg_smr_y then
+      set gg_smr_b to gg_smr_y
+    end
+    if gg_smr_r - gg_smr_x > gg_smr_max_width then
+      set gg_smr_r to gg_smr_x + gg_smr_max_width
+    end
+    if gg_smr_b - gg_smr_y > gg_smr_max_width then
+      set gg_smr_b to gg_smr_y + gg_smr_max_width
+    end
+    give {x: gg_smr_x, y: gg_smr_y, width: gg_smr_r - gg_smr_x, height: gg_smr_b - gg_smr_y}
+  end
+
+  // Derived rect algebra accepts origins in [-max_derived_coord(),
+  // max_derived_coord()] and constrains right/bottom edges to
+  // [-max_derived_coord(), 2 * max_derived_coord()] (so widths up to
+  // 3 * max_derived_coord()). Origin and extent are therefore always inside
+  // this single declared edge domain: x + width and y + height never escape
+  // it, so union_rect(r, r), offset_rect(r, 0, 0), intersect_rects(r, r), and
+  // rect_contains_rect(r, r) are exact for every accepted derived rect.
+  private to sanitize_derived_rect(gg_sdr_rect)
+    let gg_sdr_b = max_derived_coord()
+    let gg_sdr_max_edge = gg_sdr_b * 2
+    if is_record(gg_sdr_rect) then
+      let gg_sdr_fx = gg_sdr_rect.x
+      let gg_sdr_fy = gg_sdr_rect.y
+      let gg_sdr_fw = gg_sdr_rect.width
+      let gg_sdr_fh = gg_sdr_rect.height
+      if is_finite_number(gg_sdr_fx) and is_finite_number(gg_sdr_fy) and is_finite_number(gg_sdr_fw) and is_finite_number(gg_sdr_fh) then
+        if floor(gg_sdr_fx) == gg_sdr_fx and floor(gg_sdr_fy) == gg_sdr_fy and floor(gg_sdr_fw) == gg_sdr_fw and floor(gg_sdr_fh) == gg_sdr_fh then
+          if gg_sdr_fx >= 0 - gg_sdr_b and gg_sdr_fx <= gg_sdr_b and gg_sdr_fy >= 0 - gg_sdr_b and gg_sdr_fy <= gg_sdr_b then
+            if gg_sdr_fw >= 0 and gg_sdr_fh >= 0 then
+              if gg_sdr_fx + gg_sdr_fw <= gg_sdr_max_edge and gg_sdr_fy + gg_sdr_fh <= gg_sdr_max_edge then
+                give {x: gg_sdr_fx, y: gg_sdr_fy, width: gg_sdr_fw, height: gg_sdr_fh}
+              end
+            end
+          end
+        end
+      end
+    end
+    let gg_sdr_rx = 0
+    let gg_sdr_ry = 0
+    let gg_sdr_rw = 0
+    let gg_sdr_rh = 0
+    if is_list(gg_sdr_rect) then
+      let gg_sdr_rlen = length of gg_sdr_rect
+      if gg_sdr_rlen >= 2 then
+        set gg_sdr_rx to gg_sdr_rect[0]
+        set gg_sdr_ry to gg_sdr_rect[1]
+      end
+      if gg_sdr_rlen >= 4 then
+        set gg_sdr_rw to gg_sdr_rect[2]
+        set gg_sdr_rh to gg_sdr_rect[3]
+      end
+    else
+      if is_record(gg_sdr_rect) then
+        set gg_sdr_rx to gg_sdr_rect.x
+        set gg_sdr_ry to gg_sdr_rect.y
+        set gg_sdr_rw to gg_sdr_rect.width
+        set gg_sdr_rh to gg_sdr_rect.height
+      end
+    end
+    let gg_sdr_sx = sanitize_whole(gg_sdr_rx, 0, 0 - gg_sdr_b, gg_sdr_b)
+    let gg_sdr_sy = sanitize_whole(gg_sdr_ry, 0, 0 - gg_sdr_b, gg_sdr_b)
+    let gg_sdr_sw = sanitize_whole(gg_sdr_rw, 0, 0, gg_sdr_b * 3)
+    let gg_sdr_sh = sanitize_whole(gg_sdr_rh, 0, 0, gg_sdr_b * 3)
+    give sanitize_mapped_rect(gg_sdr_sx, gg_sdr_sy, gg_sdr_sx + gg_sdr_sw, gg_sdr_sy + gg_sdr_sh)
+  end
+
+  to sanitize_rect(gg_sr_rect)
+    give sanitize_rect_domain(gg_sr_rect, max_coord())
+  end
+
+  to make_rect(gg_mr_x, gg_mr_y, gg_mr_width, gg_mr_height)
+    give sanitize_rect({x: gg_mr_x, y: gg_mr_y, width: gg_mr_width, height: gg_mr_height})
+  end
+
+  to rect(gg_rect_x, gg_rect_y, gg_rect_width, gg_rect_height)
+    give make_rect(gg_rect_x, gg_rect_y, gg_rect_width, gg_rect_height)
+  end
+
+  to rect_is_empty(gg_re_rect)
+    let gg_re_r = sanitize_derived_rect(gg_re_rect)
+    if gg_re_r.width <= 0 or gg_re_r.height <= 0 then
+      give yes
+    end
+    give no
+  end
+
+  // ---------------------------------------------------------------------------
+  // Points, vectors, and point-cloud bounds
+  // ---------------------------------------------------------------------------
+
+  to point_has_coords(gg_phc_p)
+    if is_record(gg_phc_p) then
+      if not (is_finite_number(gg_phc_p.x)) then
+        give no
+      end
+      if not (is_finite_number(gg_phc_p.y)) then
+        give no
+      end
+      give yes
+    end
+    if is_list(gg_phc_p) then
+      if length of gg_phc_p >= 2 then
+        if not (is_finite_number(gg_phc_p[0])) then
+          give no
+        end
+        if not (is_finite_number(gg_phc_p[1])) then
+          give no
+        end
+        give yes
+      end
+    end
+    give no
+  end
+
+  to sanitize_point_domain(gg_spd_p, gg_spd_bound)
+    let gg_spd_rawx = 0
+    let gg_spd_rawy = 0
+    if is_list(gg_spd_p) then
+      if length of gg_spd_p >= 2 then
+        set gg_spd_rawx to gg_spd_p[0]
+        set gg_spd_rawy to gg_spd_p[1]
+      end
+    else
+      if is_record(gg_spd_p) then
+        set gg_spd_rawx to gg_spd_p.x
+        set gg_spd_rawy to gg_spd_p.y
+      end
+    end
+    let gg_spd_b = sanitize_float(gg_spd_bound, max_coord(), 0, 1000000000000)
+    let gg_spd_x = sanitize_float(gg_spd_rawx, 0, 0 - gg_spd_b, gg_spd_b)
+    let gg_spd_y = sanitize_float(gg_spd_rawy, 0, 0 - gg_spd_b, gg_spd_b)
+    give {x: gg_spd_x, y: gg_spd_y}
+  end
+
+  to sanitize_point(gg_sp_p)
+    give sanitize_point_domain(gg_sp_p, max_point_coord())
+  end
+
+  to make_point(gg_mp_x, gg_mp_y)
+    give sanitize_point({x: gg_mp_x, y: gg_mp_y})
+  end
+
+  to point_add(gg_pa_a, gg_pa_b)
+    let gg_pa_va = sanitize_point(gg_pa_a)
+    let gg_pa_vb = sanitize_point(gg_pa_b)
+    give make_point(gg_pa_va.x + gg_pa_vb.x, gg_pa_va.y + gg_pa_vb.y)
+  end
+
+  to point_sub(gg_ps_a, gg_ps_b)
+    let gg_ps_va = sanitize_point(gg_ps_a)
+    let gg_ps_vb = sanitize_point(gg_ps_b)
+    give make_point(gg_ps_va.x - gg_ps_vb.x, gg_ps_va.y - gg_ps_vb.y)
+  end
+
+  to point_scale(gg_psc_p, gg_psc_s)
+    let gg_psc_vp = sanitize_point(gg_psc_p)
+    let gg_psc_vs = sanitize_float(gg_psc_s, 0, 0 - max_coord(), max_coord())
+    give make_point(gg_psc_vp.x * gg_psc_vs, gg_psc_vp.y * gg_psc_vs)
+  end
+
+  to point_dot(gg_pd_a, gg_pd_b)
+    let gg_pd_va = sanitize_point(gg_pd_a)
+    let gg_pd_vb = sanitize_point(gg_pd_b)
+    give gg_pd_va.x * gg_pd_vb.x + gg_pd_va.y * gg_pd_vb.y
+  end
+
+  to point_cross(gg_pc_a, gg_pc_b)
+    let gg_pc_va = sanitize_point(gg_pc_a)
+    let gg_pc_vb = sanitize_point(gg_pc_b)
+    give gg_pc_va.x * gg_pc_vb.y - gg_pc_va.y * gg_pc_vb.x
+  end
+
+  to point_distance_sq(gg_pds_a, gg_pds_b)
+    let gg_pds_va = sanitize_point(gg_pds_a)
+    let gg_pds_vb = sanitize_point(gg_pds_b)
+    let gg_pds_dx = gg_pds_va.x - gg_pds_vb.x
+    let gg_pds_dy = gg_pds_va.y - gg_pds_vb.y
+    give gg_pds_dx * gg_pds_dx + gg_pds_dy * gg_pds_dy
+  end
+
+  to point_distance(gg_pdist_a, gg_pdist_b)
+    give sqrt(point_distance_sq(gg_pdist_a, gg_pdist_b))
+  end
+
+  to point_manhattan(gg_pm_a, gg_pm_b)
+    let gg_pm_va = sanitize_point(gg_pm_a)
+    let gg_pm_vb = sanitize_point(gg_pm_b)
+    give abs(gg_pm_va.x - gg_pm_vb.x) + abs(gg_pm_va.y - gg_pm_vb.y)
+  end
+
+  to point_lerp(gg_pl_a, gg_pl_b, gg_pl_t)
+    let gg_pl_va = sanitize_point(gg_pl_a)
+    let gg_pl_vb = sanitize_point(gg_pl_b)
+    let gg_pl_vt = sanitize_float(gg_pl_t, 0, 0, 1)
+    let gg_pl_x = gg_pl_va.x + (gg_pl_vb.x - gg_pl_va.x) * gg_pl_vt
+    let gg_pl_y = gg_pl_va.y + (gg_pl_vb.y - gg_pl_va.y) * gg_pl_vt
+    give make_point(gg_pl_x, gg_pl_y)
+  end
+
+  to rect_from_points(gg_rfp_a, gg_rfp_b)
+    if not (point_has_coords(gg_rfp_a)) then
+      give make_rect(0, 0, 0, 0)
+    end
+    if not (point_has_coords(gg_rfp_b)) then
+      give make_rect(0, 0, 0, 0)
+    end
+    let gg_rfp_pa = sanitize_point(gg_rfp_a)
+    let gg_rfp_pb = sanitize_point(gg_rfp_b)
+    let gg_rfp_tempx = gg_rfp_pa.x
+    let gg_rfp_tempx2 = gg_rfp_pb.x
+    if gg_rfp_pa.x > gg_rfp_pb.x then
+      set gg_rfp_tempx to gg_rfp_pb.x
+      set gg_rfp_tempx2 to gg_rfp_pa.x
+    end
+    let gg_rfp_tempy = gg_rfp_pa.y
+    let gg_rfp_tempy2 = gg_rfp_pb.y
+    if gg_rfp_pa.y > gg_rfp_pb.y then
+      set gg_rfp_tempy to gg_rfp_pb.y
+      set gg_rfp_tempy2 to gg_rfp_pa.y
+    end
+    let gg_rfp_left = floor(snap_near_whole(gg_rfp_tempx))
+    let gg_rfp_top = floor(snap_near_whole(gg_rfp_tempy))
+    let gg_rfp_right = ceil_whole(gg_rfp_tempx2)
+    let gg_rfp_bottom = ceil_whole(gg_rfp_tempy2)
+    give sanitize_derived_rect({x: gg_rfp_left, y: gg_rfp_top, width: gg_rfp_right - gg_rfp_left, height: gg_rfp_bottom - gg_rfp_top})
+  end
+
+  to point_clamp_rect(gg_pcr_rect, gg_pcr_point)
+    // Use the canonical derived rect domain (origins in [-D, D], edges in
+    // [-D, 2D]) so wide derived rects retain their full extent.
+    let gg_pcr_r = sanitize_derived_rect(gg_pcr_rect)
+    if gg_pcr_r.width <= 0 or gg_pcr_r.height <= 0 then
+      give {x: 0, y: 0}
+    end
+    // Half-open upper bound inside the full derived edge window.
+    let gg_pcr_hi_x = gg_pcr_r.x + gg_pcr_r.width - 1
+    let gg_pcr_hi_y = gg_pcr_r.y + gg_pcr_r.height - 1
+    if not (point_has_coords(gg_pcr_point)) then
+      give {x: gg_pcr_r.x, y: gg_pcr_r.y}
+    end
+    // Public point domain is max_point_coord() == 2 * max_derived_coord(), so
+    // probes inside rects whose right/bottom edges extend past D are preserved.
+    let gg_pcr_p = sanitize_point_domain(gg_pcr_point, max_point_coord())
+    let gg_pcr_x = floor(gg_pcr_p.x)
+    if gg_pcr_x < gg_pcr_r.x then
+      set gg_pcr_x to gg_pcr_r.x
+    end
+    if gg_pcr_x > gg_pcr_hi_x then
+      set gg_pcr_x to gg_pcr_hi_x
+    end
+    let gg_pcr_y = floor(gg_pcr_p.y)
+    if gg_pcr_y < gg_pcr_r.y then
+      set gg_pcr_y to gg_pcr_r.y
+    end
+    if gg_pcr_y > gg_pcr_hi_y then
+      set gg_pcr_y to gg_pcr_hi_y
+    end
+    give {x: gg_pcr_x, y: gg_pcr_y}
+  end
+
+  to points_bounds_info(gg_pbi_points)
+    let gg_pbi_empty = {rect: make_rect(0, 0, 0, 0), truncated: no, processed: 0, total: 0}
+    if not (is_list(gg_pbi_points)) then
+      give gg_pbi_empty
+    end
+    let gg_pbi_total = length of gg_pbi_points
+    let gg_pbi_limit = gg_pbi_total
+    if gg_pbi_limit > max_scene_items() then
+      set gg_pbi_limit to max_scene_items()
+    end
+    let gg_pbi_truncated = no
+    if gg_pbi_total > gg_pbi_limit then
+      set gg_pbi_truncated to yes
+    end
+    let gg_pbi_found = no
+    let gg_pbi_minx = 0
+    let gg_pbi_maxx = 0
+    let gg_pbi_miny = 0
+    let gg_pbi_maxy = 0
+    let gg_pbi_i = 0
+    while gg_pbi_i < gg_pbi_limit
+      let gg_pbi_cand = gg_pbi_points[gg_pbi_i]
+      if point_has_coords(gg_pbi_cand) then
+        let gg_pbi_p = sanitize_point(gg_pbi_cand)
+        if not gg_pbi_found then
+          set gg_pbi_found to yes
+          set gg_pbi_minx to gg_pbi_p.x
+          set gg_pbi_maxx to gg_pbi_p.x
+          set gg_pbi_miny to gg_pbi_p.y
+          set gg_pbi_maxy to gg_pbi_p.y
+        else
+          if gg_pbi_p.x < gg_pbi_minx then
+            set gg_pbi_minx to gg_pbi_p.x
+          end
+          if gg_pbi_p.x > gg_pbi_maxx then
+            set gg_pbi_maxx to gg_pbi_p.x
+          end
+          if gg_pbi_p.y < gg_pbi_miny then
+            set gg_pbi_miny to gg_pbi_p.y
+          end
+          if gg_pbi_p.y > gg_pbi_maxy then
+            set gg_pbi_maxy to gg_pbi_p.y
+          end
+        end
+      end
+      set gg_pbi_i to gg_pbi_i + 1
+    end
+    if not gg_pbi_found then
+      give {rect: make_rect(0, 0, 0, 0), truncated: gg_pbi_truncated, processed: gg_pbi_limit, total: gg_pbi_total}
+    end
+    let gg_pbi_left = floor(snap_near_whole(gg_pbi_minx))
+    let gg_pbi_top = floor(snap_near_whole(gg_pbi_miny))
+    let gg_pbi_right = ceil_whole(gg_pbi_maxx)
+    let gg_pbi_bottom = ceil_whole(gg_pbi_maxy)
+    give {
+      rect: sanitize_derived_rect({x: gg_pbi_left, y: gg_pbi_top, width: gg_pbi_right - gg_pbi_left, height: gg_pbi_bottom - gg_pbi_top}),
+      truncated: gg_pbi_truncated,
+      processed: gg_pbi_limit,
+      total: gg_pbi_total
+    }
+  end
+
+  to points_bounds(gg_pb_points)
+    give points_bounds_info(gg_pb_points).rect
+  end
+
+  // ---------------------------------------------------------------------------
+  // Rectangles (half-open pixel geometry)
+  // ---------------------------------------------------------------------------
+
+  to rect_left(gg_rl_rect)
+    let gg_rl_r = sanitize_derived_rect(gg_rl_rect)
+    give gg_rl_r.x
+  end
+
+  to rect_right(gg_rr_rect)
+    let gg_rr_r = sanitize_derived_rect(gg_rr_rect)
+    give gg_rr_r.x + gg_rr_r.width
+  end
+
+  to rect_top(gg_rt_rect)
+    let gg_rt_r = sanitize_derived_rect(gg_rt_rect)
+    give gg_rt_r.y
+  end
+
+  to rect_bottom(gg_rb_rect)
+    let gg_rb_r = sanitize_derived_rect(gg_rb_rect)
+    give gg_rb_r.y + gg_rb_r.height
+  end
+
+  to rect_center(gg_rc_rect)
+    let gg_rc_r = sanitize_derived_rect(gg_rc_rect)
+    let gg_rc_cx = gg_rc_r.x + gg_rc_r.width / 2
+    let gg_rc_cy = gg_rc_r.y + gg_rc_r.height / 2
+    give sanitize_point_domain({x: gg_rc_cx, y: gg_rc_cy}, max_point_coord())
+  end
+
+  to rect_area(gg_ra_rect)
+    let gg_ra_r = sanitize_derived_rect(gg_ra_rect)
+    give gg_ra_r.width * gg_ra_r.height
+  end
+
+  to rect_perimeter(gg_rp_rect)
+    let gg_rp_r = sanitize_derived_rect(gg_rp_rect)
+    if gg_rp_r.width <= 0 or gg_rp_r.height <= 0 then
+      give 0
+    end
+    give (gg_rp_r.width + gg_rp_r.height) * 2
+  end
+
+  to rect_contains(gg_rcon_rect, gg_rcon_x, gg_rcon_y)
+    if not (is_finite_number(gg_rcon_x)) then
+      give no
+    end
+    if not (is_finite_number(gg_rcon_y)) then
+      give no
+    end
+    let gg_rcon_r = sanitize_derived_rect(gg_rcon_rect)
+    if gg_rcon_r.width <= 0 or gg_rcon_r.height <= 0 then
+      give no
+    end
+    if gg_rcon_x < gg_rcon_r.x then
+      give no
+    end
+    if gg_rcon_y < gg_rcon_r.y then
+      give no
+    end
+    if gg_rcon_x >= gg_rcon_r.x + gg_rcon_r.width then
+      give no
+    end
+    if gg_rcon_y >= gg_rcon_r.y + gg_rcon_r.height then
+      give no
+    end
+    give yes
+  end
+
+  to rect_contains_point(gg_rcp_rect, gg_rcp_point)
+    if is_record(gg_rcp_point) then
+      give rect_contains(gg_rcp_rect, gg_rcp_point.x, gg_rcp_point.y)
+    end
+    if is_list(gg_rcp_point) then
+      if length of gg_rcp_point >= 2 then
+        give rect_contains(gg_rcp_rect, gg_rcp_point[0], gg_rcp_point[1])
+      end
+    end
+    give no
+  end
+
+  to rect_contains_rect(gg_rcr_outer, gg_rcr_inner)
+    let gg_rcr_o = sanitize_derived_rect(gg_rcr_outer)
+    let gg_rcr_i = sanitize_derived_rect(gg_rcr_inner)
+    if gg_rcr_o.width <= 0 or gg_rcr_o.height <= 0 then
+      give no
+    end
+    if gg_rcr_i.width <= 0 or gg_rcr_i.height <= 0 then
+      give no
+    end
+    if gg_rcr_i.x < gg_rcr_o.x then
+      give no
+    end
+    if gg_rcr_i.y < gg_rcr_o.y then
+      give no
+    end
+    if gg_rcr_i.x + gg_rcr_i.width > gg_rcr_o.x + gg_rcr_o.width then
+      give no
+    end
+    if gg_rcr_i.y + gg_rcr_i.height > gg_rcr_o.y + gg_rcr_o.height then
+      give no
+    end
+    give yes
+  end
+
+  to rect_intersects(gg_ri_a, gg_ri_b)
+    let gg_ri_ra = sanitize_derived_rect(gg_ri_a)
+    let gg_ri_rb = sanitize_derived_rect(gg_ri_b)
+    if gg_ri_ra.width <= 0 or gg_ri_ra.height <= 0 then
+      give no
+    end
+    if gg_ri_rb.width <= 0 or gg_ri_rb.height <= 0 then
+      give no
+    end
+    let gg_ri_left = gg_ri_ra.x
+    if gg_ri_rb.x > gg_ri_left then
+      set gg_ri_left to gg_ri_rb.x
+    end
+    let gg_ri_top = gg_ri_ra.y
+    if gg_ri_rb.y > gg_ri_top then
+      set gg_ri_top to gg_ri_rb.y
+    end
+    let gg_ri_right = gg_ri_ra.x + gg_ri_ra.width
+    if gg_ri_rb.x + gg_ri_rb.width < gg_ri_right then
+      set gg_ri_right to gg_ri_rb.x + gg_ri_rb.width
+    end
+    let gg_ri_bottom = gg_ri_ra.y + gg_ri_ra.height
+    if gg_ri_rb.y + gg_ri_rb.height < gg_ri_bottom then
+      set gg_ri_bottom to gg_ri_rb.y + gg_ri_rb.height
+    end
+    if gg_ri_right <= gg_ri_left or gg_ri_bottom <= gg_ri_top then
+      give no
+    end
+    give yes
+  end
+
+  to intersect_rects(gg_ir_a, gg_ir_b)
+    let gg_ir_ra = sanitize_derived_rect(gg_ir_a)
+    let gg_ir_rb = sanitize_derived_rect(gg_ir_b)
+    let gg_ir_left = gg_ir_ra.x
+    if gg_ir_rb.x > gg_ir_left then
+      set gg_ir_left to gg_ir_rb.x
+    end
+    let gg_ir_top = gg_ir_ra.y
+    if gg_ir_rb.y > gg_ir_top then
+      set gg_ir_top to gg_ir_rb.y
+    end
+    let gg_ir_right = gg_ir_ra.x + gg_ir_ra.width
+    if gg_ir_rb.x + gg_ir_rb.width < gg_ir_right then
+      set gg_ir_right to gg_ir_rb.x + gg_ir_rb.width
+    end
+    let gg_ir_bottom = gg_ir_ra.y + gg_ir_ra.height
+    if gg_ir_rb.y + gg_ir_rb.height < gg_ir_bottom then
+      set gg_ir_bottom to gg_ir_rb.y + gg_ir_rb.height
+    end
+    let gg_ir_w = gg_ir_right - gg_ir_left
+    let gg_ir_h = gg_ir_bottom - gg_ir_top
+    if gg_ir_w <= 0 or gg_ir_h <= 0 then
+      give make_rect(0, 0, 0, 0)
+    end
+    give sanitize_derived_rect({x: gg_ir_left, y: gg_ir_top, width: gg_ir_w, height: gg_ir_h})
+  end
+
+  to clip_rect(gg_cr_a, gg_cr_b)
+    give intersect_rects(gg_cr_a, gg_cr_b)
+  end
+
+  to union_rect(gg_ur_a, gg_ur_b)
+    let gg_ur_ra = sanitize_derived_rect(gg_ur_a)
+    let gg_ur_rb = sanitize_derived_rect(gg_ur_b)
+    // Canonicalize degenerate rectangles so union is commutative and ignores
+    // arbitrary origins of zero-area inputs instead of echoing the other side.
+    if gg_ur_ra.width <= 0 or gg_ur_ra.height <= 0 then
+      set gg_ur_ra to make_rect(0, 0, 0, 0)
+    end
+    if gg_ur_rb.width <= 0 or gg_ur_rb.height <= 0 then
+      set gg_ur_rb to make_rect(0, 0, 0, 0)
+    end
+    if gg_ur_ra.width <= 0 or gg_ur_ra.height <= 0 then
+      give gg_ur_rb
+    end
+    if gg_ur_rb.width <= 0 or gg_ur_rb.height <= 0 then
+      give gg_ur_ra
+    end
+    let gg_ur_left = gg_ur_ra.x
+    if gg_ur_rb.x < gg_ur_left then
+      set gg_ur_left to gg_ur_rb.x
+    end
+    let gg_ur_top = gg_ur_ra.y
+    if gg_ur_rb.y < gg_ur_top then
+      set gg_ur_top to gg_ur_rb.y
+    end
+    let gg_ur_right = gg_ur_ra.x + gg_ur_ra.width
+    if gg_ur_rb.x + gg_ur_rb.width > gg_ur_right then
+      set gg_ur_right to gg_ur_rb.x + gg_ur_rb.width
+    end
+    let gg_ur_bottom = gg_ur_ra.y + gg_ur_ra.height
+    if gg_ur_rb.y + gg_ur_rb.height > gg_ur_bottom then
+      set gg_ur_bottom to gg_ur_rb.y + gg_ur_rb.height
+    end
+    // Union spans the combined edges, which can cover up to
+    // 2 * max_derived_coord() inside the derived domain; clip by edges rather
+    // than re-clamping width so the result always contains both operands.
+    give sanitize_mapped_rect(gg_ur_left, gg_ur_top, gg_ur_right, gg_ur_bottom)
+  end
+
+  to union_many_info(gg_umi_rects)
+    let gg_umi_out = make_rect(0, 0, 0, 0)
+    if not (is_list(gg_umi_rects)) then
+      give {rect: gg_umi_out, truncated: no, processed: 0, total: 0}
+    end
+    let gg_umi_total = length of gg_umi_rects
+    let gg_umi_limit = gg_umi_total
+    if gg_umi_limit > max_scene_items() then
+      set gg_umi_limit to max_scene_items()
+    end
+    let gg_umi_truncated = no
+    if gg_umi_total > gg_umi_limit then
+      set gg_umi_truncated to yes
+    end
+    let gg_umi_i = 0
+    while gg_umi_i < gg_umi_limit
+      let gg_umi_item = gg_umi_rects[gg_umi_i]
+      if is_record(gg_umi_item) or is_list(gg_umi_item) then
+        set gg_umi_out to union_rect(gg_umi_out, gg_umi_item)
+      end
+      set gg_umi_i to gg_umi_i + 1
+    end
+    give {rect: gg_umi_out, truncated: gg_umi_truncated, processed: gg_umi_limit, total: gg_umi_total}
+  end
+
+  to union_many(gg_um_rects)
+    give union_many_info(gg_um_rects).rect
+  end
+
+  to rect_intersection_area(gg_ria_a, gg_ria_b)
+    if not (rect_intersects(gg_ria_a, gg_ria_b)) then
+      give 0
+    end
+    give rect_area(intersect_rects(gg_ria_a, gg_ria_b))
+  end
+
+  to rect_equals(gg_req_a, gg_req_b)
+    let gg_req_ra = sanitize_derived_rect(gg_req_a)
+    let gg_req_rb = sanitize_derived_rect(gg_req_b)
+    if gg_req_ra.x != gg_req_rb.x then
+      give no
+    end
+    if gg_req_ra.y != gg_req_rb.y then
+      give no
+    end
+    if gg_req_ra.width != gg_req_rb.width then
+      give no
+    end
+    if gg_req_ra.height != gg_req_rb.height then
+      give no
+    end
+    give yes
+  end
+
+  to offset_rect(gg_or_rect, gg_or_dx, gg_or_dy)
+    let gg_or_r = sanitize_derived_rect(gg_or_rect)
+    // Offsets share the derived coordinate domain with layout_viewport() so
+    // offset_rect(r, view.ox, view.oy) agrees with visible_entry_rect().
+    let gg_or_ox = sanitize_whole(gg_or_dx, 0, 0 - max_derived_coord(), max_derived_coord())
+    let gg_or_oy = sanitize_whole(gg_or_dy, 0, 0 - max_derived_coord(), max_derived_coord())
+    // Clip by edges in the derived domain so an offset rect never extends past
+    // [-max_derived_coord(), max_derived_coord()] and union_rect(rect, offset)
+    // always contains both operands.
+    give sanitize_mapped_rect(gg_or_r.x + gg_or_ox, gg_or_r.y + gg_or_oy, gg_or_r.x + gg_or_ox + gg_or_r.width, gg_or_r.y + gg_or_oy + gg_or_r.height)
+  end
+
+  to rect_offset(gg_ro_rect, gg_ro_dx, gg_ro_dy)
+    give offset_rect(gg_ro_rect, gg_ro_dx, gg_ro_dy)
+  end
+
+  to rect_move(gg_rm_rect, gg_rm_dx, gg_rm_dy)
+    give offset_rect(gg_rm_rect, gg_rm_dx, gg_rm_dy)
+  end
+
+  to rect_resize(gg_rrs_rect, gg_rrs_width, gg_rrs_height)
+    let gg_rrs_r = sanitize_derived_rect(gg_rrs_rect)
+    let gg_rrs_w = sanitize_whole(gg_rrs_width, 0, 0, max_extent())
+    let gg_rrs_h = sanitize_whole(gg_rrs_height, 0, 0, max_extent())
+    give sanitize_derived_rect({x: gg_rrs_r.x, y: gg_rrs_r.y, width: gg_rrs_w, height: gg_rrs_h})
+  end
+
+  // ---------------------------------------------------------------------------
+  // EdgeInsets
+  // ---------------------------------------------------------------------------
+
+  private to pack_insets(gg_pi_top, gg_pi_right, gg_pi_bottom, gg_pi_left)
+    let gg_pi_bound = max_extent()
+    let gg_pi_t = sanitize_whole(gg_pi_top, 0, 0 - gg_pi_bound, gg_pi_bound)
+    let gg_pi_r = sanitize_whole(gg_pi_right, 0, 0 - gg_pi_bound, gg_pi_bound)
+    let gg_pi_b = sanitize_whole(gg_pi_bottom, 0, 0 - gg_pi_bound, gg_pi_bound)
+    let gg_pi_l = sanitize_whole(gg_pi_left, 0, 0 - gg_pi_bound, gg_pi_bound)
+    give {top: gg_pi_t, right: gg_pi_r, bottom: gg_pi_b, left: gg_pi_l}
+  end
+
+  to make_insets(gg_mi_top, gg_mi_right, gg_mi_bottom, gg_mi_left)
+    give pack_insets(gg_mi_top, gg_mi_right, gg_mi_bottom, gg_mi_left)
+  end
+
+  to insets_edges(gg_ie_top, gg_ie_right, gg_ie_bottom, gg_ie_left)
+    give pack_insets(gg_ie_top, gg_ie_right, gg_ie_bottom, gg_ie_left)
+  end
+
+  to insets(gg_ins_all)
+    give pack_insets(gg_ins_all, gg_ins_all, gg_ins_all, gg_ins_all)
+  end
+
+  to insets_xy(gg_ix_horizontal, gg_ix_vertical)
+    give pack_insets(gg_ix_vertical, gg_ix_horizontal, gg_ix_vertical, gg_ix_horizontal)
+  end
+
+  private to pick_number(gg_pn_a, gg_pn_b, gg_pn_c, gg_pn_d, gg_pn_e, gg_pn_fallback)
+    if is_finite_number(gg_pn_a) then
+      give gg_pn_a
+    end
+    if is_finite_number(gg_pn_b) then
+      give gg_pn_b
+    end
+    if is_finite_number(gg_pn_c) then
+      give gg_pn_c
+    end
+    if is_finite_number(gg_pn_d) then
+      give gg_pn_d
+    end
+    if is_finite_number(gg_pn_e) then
+      give gg_pn_e
+    end
+    give gg_pn_fallback
+  end
+
+  to sanitize_insets(gg_si_value)
+    if is_number(gg_si_value) then
+      give pack_insets(gg_si_value, gg_si_value, gg_si_value, gg_si_value)
+    end
+    if is_list(gg_si_value) then
+      let gg_si_n = length of gg_si_value
+      if gg_si_n == 1 then
+        give pack_insets(gg_si_value[0], gg_si_value[0], gg_si_value[0], gg_si_value[0])
+      end
+      if gg_si_n == 2 then
+        give pack_insets(gg_si_value[0], gg_si_value[1], gg_si_value[0], gg_si_value[1])
+      end
+      if gg_si_n == 3 then
+        give pack_insets(gg_si_value[0], gg_si_value[1], gg_si_value[2], gg_si_value[1])
+      end
+      if gg_si_n >= 4 then
+        give pack_insets(gg_si_value[0], gg_si_value[1], gg_si_value[2], gg_si_value[3])
+      end
+      give pack_insets(0, 0, 0, 0)
+    end
+    if is_record(gg_si_value) then
+      let gg_si_top = pick_number(gg_si_value.top, gg_si_value.t, gg_si_value.vertical, gg_si_value.y, gg_si_value.all, 0)
+      let gg_si_right = pick_number(gg_si_value.right, gg_si_value.r, gg_si_value.horizontal, gg_si_value.x, gg_si_value.all, 0)
+      let gg_si_bottom = pick_number(gg_si_value.bottom, gg_si_value.b, gg_si_value.vertical, gg_si_value.y, gg_si_value.all, 0)
+      let gg_si_left = pick_number(gg_si_value.left, gg_si_value.l, gg_si_value.horizontal, gg_si_value.x, gg_si_value.all, 0)
+      give pack_insets(gg_si_top, gg_si_right, gg_si_bottom, gg_si_left)
+    end
+    give pack_insets(0, 0, 0, 0)
+  end
+
+  to insets_negate(gg_in_value)
+    let gg_in_i = sanitize_insets(gg_in_value)
+    give pack_insets(0 - gg_in_i.top, 0 - gg_in_i.right, 0 - gg_in_i.bottom, 0 - gg_in_i.left)
+  end
+
+  to insets_add(gg_ia_a, gg_ia_b)
+    let gg_ia_va = sanitize_insets(gg_ia_a)
+    let gg_ia_vb = sanitize_insets(gg_ia_b)
+    give pack_insets(gg_ia_va.top + gg_ia_vb.top, gg_ia_va.right + gg_ia_vb.right, gg_ia_va.bottom + gg_ia_vb.bottom, gg_ia_va.left + gg_ia_vb.left)
+  end
+
+  to insets_horizontal(gg_ih_value)
+    let gg_ih_i = sanitize_insets(gg_ih_value)
+    give gg_ih_i.left + gg_ih_i.right
+  end
+
+  to insets_vertical(gg_iv_value)
+    let gg_iv_i = sanitize_insets(gg_iv_value)
+    give gg_iv_i.top + gg_iv_i.bottom
+  end
+
+  to insets_is_zero(gg_iz_value)
+    let gg_iz_i = sanitize_insets(gg_iz_value)
+    if gg_iz_i.top != 0 or gg_iz_i.right != 0 or gg_iz_i.bottom != 0 or gg_iz_i.left != 0 then
+      give no
+    end
+    give yes
+  end
+
+  to inset_rect_edges(gg_ire_rect, gg_ire_insets)
+    let gg_ire_r = sanitize_derived_rect(gg_ire_rect)
+    let gg_ire_i = sanitize_insets(gg_ire_insets)
+    let gg_ire_x = gg_ire_r.x + gg_ire_i.left
+    let gg_ire_y = gg_ire_r.y + gg_ire_i.top
+    let gg_ire_w = gg_ire_r.width - gg_ire_i.left - gg_ire_i.right
+    let gg_ire_h = gg_ire_r.height - gg_ire_i.top - gg_ire_i.bottom
+    if gg_ire_w < 0 then
+      set gg_ire_w to 0
+    end
+    if gg_ire_h < 0 then
+      set gg_ire_h to 0
+    end
+    // Negative insets (outsets) can expand a derived-sized rect past one
+    // max_derived_coord() width while keeping all edges inside the domain. Clip
+    // by edges so an outset_rect always contains its input rect.
+    give sanitize_mapped_rect(gg_ire_x, gg_ire_y, gg_ire_x + gg_ire_w, gg_ire_y + gg_ire_h)
+  end
+
+  to inset_rect_xy(gg_irx_rect, gg_irx_dx, gg_irx_dy)
+    give inset_rect_edges(gg_irx_rect, insets_xy(gg_irx_dx, gg_irx_dy))
+  end
+
+  to inset_rect(gg_ir_rect, gg_ir_amount)
+    give inset_rect_edges(gg_ir_rect, insets(gg_ir_amount))
+  end
+
+  to outset_rect(gg_out_rect, gg_out_amount)
+    give inset_rect_edges(gg_out_rect, insets_negate(insets(gg_out_amount)))
+  end
+
+  // ---------------------------------------------------------------------------
+  // 2D affine transforms: x' = a*x + c*y + e, y' = b*x + d*y + f
+  // ---------------------------------------------------------------------------
+
+  private to pack_transform(gg_pt_a, gg_pt_b, gg_pt_c, gg_pt_d, gg_pt_e, gg_pt_f)
+    let gg_pt_bound = max_transform_component()
+    give {
+      a: sanitize_float(gg_pt_a, 1, 0 - gg_pt_bound, gg_pt_bound),
+      b: sanitize_float(gg_pt_b, 0, 0 - gg_pt_bound, gg_pt_bound),
+      c: sanitize_float(gg_pt_c, 0, 0 - gg_pt_bound, gg_pt_bound),
+      d: sanitize_float(gg_pt_d, 1, 0 - gg_pt_bound, gg_pt_bound),
+      e: sanitize_float(gg_pt_e, 0, 0 - gg_pt_bound, gg_pt_bound),
+      f: sanitize_float(gg_pt_f, 0, 0 - gg_pt_bound, gg_pt_bound)
+    }
+  end
+
+  to make_transform(gg_mt_a, gg_mt_b, gg_mt_c, gg_mt_d, gg_mt_e, gg_mt_f)
+    give pack_transform(gg_mt_a, gg_mt_b, gg_mt_c, gg_mt_d, gg_mt_e, gg_mt_f)
+  end
+
+  to sanitize_transform(gg_str_value)
+    if is_list(gg_str_value) then
+      let gg_str_n = length of gg_str_value
+      if gg_str_n >= 6 then
+        give pack_transform(gg_str_value[0], gg_str_value[1], gg_str_value[2], gg_str_value[3], gg_str_value[4], gg_str_value[5])
+      end
+      if gg_str_n >= 4 then
+        give pack_transform(gg_str_value[0], gg_str_value[1], gg_str_value[2], gg_str_value[3], 0, 0)
+      end
+      give pack_transform(1, 0, 0, 1, 0, 0)
+    end
+    if is_record(gg_str_value) then
+      let gg_str_a = 1
+      let gg_str_b = 0
+      let gg_str_c = 0
+      let gg_str_d = 1
+      let gg_str_e = 0
+      let gg_str_f = 0
+      if is_finite_number(gg_str_value.a) then
+        set gg_str_a to gg_str_value.a
+      end
+      if is_finite_number(gg_str_value.b) then
+        set gg_str_b to gg_str_value.b
+      end
+      if is_finite_number(gg_str_value.c) then
+        set gg_str_c to gg_str_value.c
+      end
+      if is_finite_number(gg_str_value.d) then
+        set gg_str_d to gg_str_value.d
+      end
+      if is_finite_number(gg_str_value.e) then
+        set gg_str_e to gg_str_value.e
+      end
+      if is_finite_number(gg_str_value.f) then
+        set gg_str_f to gg_str_value.f
+      end
+      give pack_transform(gg_str_a, gg_str_b, gg_str_c, gg_str_d, gg_str_e, gg_str_f)
+    end
+    give pack_transform(1, 0, 0, 1, 0, 0)
+  end
+
+  to identity_transform()
+    give pack_transform(1, 0, 0, 1, 0, 0)
+  end
+
+  to transform_is_identity(gg_tii_t)
+    let gg_tii_m = sanitize_transform(gg_tii_t)
+    if gg_tii_m.a != 1 or gg_tii_m.b != 0 or gg_tii_m.c != 0 then
+      give no
+    end
+    if gg_tii_m.d != 1 or gg_tii_m.e != 0 or gg_tii_m.f != 0 then
+      give no
+    end
+    give yes
+  end
+
+  to transform_equals(gg_te_a, gg_te_b)
+    let gg_te_ma = sanitize_transform(gg_te_a)
+    let gg_te_mb = sanitize_transform(gg_te_b)
+    if gg_te_ma.a != gg_te_mb.a or gg_te_ma.b != gg_te_mb.b or gg_te_ma.c != gg_te_mb.c then
+      give no
+    end
+    if gg_te_ma.d != gg_te_mb.d or gg_te_ma.e != gg_te_mb.e or gg_te_ma.f != gg_te_mb.f then
+      give no
+    end
+    give yes
+  end
+
+  to transform_translate(gg_tt_tx, gg_tt_ty)
+    let gg_tt_x = sanitize_whole(gg_tt_tx, 0, 0 - max_coord(), max_coord())
+    let gg_tt_y = sanitize_whole(gg_tt_ty, 0, 0 - max_coord(), max_coord())
+    give pack_transform(1, 0, 0, 1, gg_tt_x, gg_tt_y)
+  end
+
+  to transform_scale(gg_ts_sx, gg_ts_sy)
+    let gg_ts_x = sanitize_float(gg_ts_sx, 1, 0 - max_transform_component(), max_transform_component())
+    let gg_ts_y = sanitize_float(gg_ts_sy, 1, 0 - max_transform_component(), max_transform_component())
+    give pack_transform(gg_ts_x, 0, 0, gg_ts_y, 0, 0)
+  end
+
+  to transform_uniform_scale(gg_tus_s)
+    give transform_scale(gg_tus_s, gg_tus_s)
+  end
+
+  to transform_rotate_rad(gg_trr_rad)
+    let gg_trr_tau = 6.283185307179586
+    // Reduce modulo 2π with the native floating-point remainder on finite input.
+    // Unlike pre-clamping to a fixed magnitude (flat spots) or floor-quotient
+    // subtraction (precision loss when floor(x / tau) rounds), fmod computes an
+    // exact remainder of the stored float and always lands in (-2π, 2π).
+    let gg_trr_raw = 0
+    if is_finite_number(gg_trr_rad) then
+      set gg_trr_raw to gg_trr_rad
+    end
+    let gg_trr_r = gg_trr_raw % gg_trr_tau
+    if not (is_finite_number(gg_trr_r)) then
+      set gg_trr_r to 0
+    end
+    if gg_trr_r < 0 then
+      set gg_trr_r to gg_trr_r + gg_trr_tau
+    end
+    if gg_trr_r >= gg_trr_tau then
+      set gg_trr_r to gg_trr_r - gg_trr_tau
+    end
+    if gg_trr_r < 0 then
+      set gg_trr_r to 0
+    end
+    // Canonicalize exact integer-turn products (e.g. 1000000 * tau) whose
+    // stored floating-point value equals round(raw / tau) * tau, so exact
+    // identity checks do not observe sub-ULP sine noise. Never snap arbitrary
+    // small remainders: a genuine non-zero rotation angle must be preserved at
+    // every finite magnitude (no magnitude-scaled tolerance that can flatten
+    // real rotations near 90/180/270 degrees or at huge inputs).
+    let gg_trr_turns = gg_trr_raw / gg_trr_tau
+    if is_finite_number(gg_trr_turns) then
+      let gg_trr_n = round(gg_trr_turns)
+      if gg_trr_n * gg_trr_tau == gg_trr_raw then
+        set gg_trr_r to 0
+      end
+    end
+    let gg_trr_c = cos(gg_trr_r)
+    let gg_trr_s = sin(gg_trr_r)
+    give pack_transform(gg_trr_c, gg_trr_s, 0 - gg_trr_s, gg_trr_c, 0, 0)
+  end
+
+  to transform_rotate_deg(gg_trd_deg)
+    // Normalize modulo 360° on finite input without a pre-clamp flat spot so
+    // e.g. 360000000000090 degrees rotates to 90° rather than collapsing.
+    let gg_trd_d = 0
+    if is_finite_number(gg_trd_deg) then
+      set gg_trd_d to gg_trd_deg
+    end
+    let gg_trd_norm = gg_trd_d % 360
+    if not (is_finite_number(gg_trd_norm)) then
+      set gg_trd_norm to 0
+    end
+    if gg_trd_norm < 0 then
+      set gg_trd_norm to gg_trd_norm + 360
+    end
+    if gg_trd_norm >= 360 then
+      set gg_trd_norm to gg_trd_norm - 360
+    end
+    if gg_trd_norm < 0 then
+      set gg_trd_norm to 0
+    end
+    give transform_rotate_rad(gg_trd_norm * 3.141592653589793 / 180)
+  end
+
+  private to transform_components_in_domain(gg_tcd_a, gg_tcd_b, gg_tcd_c, gg_tcd_d, gg_tcd_e, gg_tcd_f)
+    let gg_tcd_bound = max_transform_component()
+    if not (is_finite_number(gg_tcd_a)) or abs(gg_tcd_a) > gg_tcd_bound then
+      give no
+    end
+    if not (is_finite_number(gg_tcd_b)) or abs(gg_tcd_b) > gg_tcd_bound then
+      give no
+    end
+    if not (is_finite_number(gg_tcd_c)) or abs(gg_tcd_c) > gg_tcd_bound then
+      give no
+    end
+    if not (is_finite_number(gg_tcd_d)) or abs(gg_tcd_d) > gg_tcd_bound then
+      give no
+    end
+    if not (is_finite_number(gg_tcd_e)) or abs(gg_tcd_e) > gg_tcd_bound then
+      give no
+    end
+    if not (is_finite_number(gg_tcd_f)) or abs(gg_tcd_f) > gg_tcd_bound then
+      give no
+    end
+    give yes
+  end
+
+  to transform_multiply_info(gg_tm_left, gg_tm_right)
+    let gg_tm_l = sanitize_transform(gg_tm_left)
+    let gg_tm_r = sanitize_transform(gg_tm_right)
+    let gg_tm_a = gg_tm_l.a * gg_tm_r.a + gg_tm_l.c * gg_tm_r.b
+    let gg_tm_b = gg_tm_l.b * gg_tm_r.a + gg_tm_l.d * gg_tm_r.b
+    let gg_tm_c = gg_tm_l.a * gg_tm_r.c + gg_tm_l.c * gg_tm_r.d
+    let gg_tm_d = gg_tm_l.b * gg_tm_r.c + gg_tm_l.d * gg_tm_r.d
+    let gg_tm_e = gg_tm_l.a * gg_tm_r.e + gg_tm_l.c * gg_tm_r.f + gg_tm_l.e
+    let gg_tm_f = gg_tm_l.b * gg_tm_r.e + gg_tm_l.d * gg_tm_r.f + gg_tm_l.f
+    // Never let pack_transform silently saturate an overflowing composition:
+    // report overflow and reject it (identity transform) instead of returning
+    // a clamped matrix that breaks transform_then/inverse round-trips.
+    if not transform_components_in_domain(gg_tm_a, gg_tm_b, gg_tm_c, gg_tm_d, gg_tm_e, gg_tm_f) then
+      give {ok: no, overflow: yes, transform: identity_transform()}
+    end
+    give {ok: yes, overflow: no, transform: pack_transform(gg_tm_a, gg_tm_b, gg_tm_c, gg_tm_d, gg_tm_e, gg_tm_f)}
+  end
+
+  to transform_multiply(gg_tm_left, gg_tm_right)
+    give transform_multiply_info(gg_tm_left, gg_tm_right).transform
+  end
+
+  to transform_then_info(gg_tni_first, gg_tni_second)
+    give transform_multiply_info(gg_tni_second, gg_tni_first)
+  end
+
+  to transform_then(gg_tn_first, gg_tn_second)
+    give transform_then_info(gg_tn_first, gg_tn_second).transform
+  end
+
+  // Shared point mapping with an explicit input domain. Public point probes use
+  // max_derived_coord(); transformed rect corners can legitimately reach twice
+  // that bound (origin + extent in the derived domain) and are still mapped with
+  // outputs clamped to the derived domain.
+  private to transform_apply_raw(gg_tar_m, gg_tar_p, gg_tar_in_bound)
+    let gg_tar_pt = sanitize_point_domain(gg_tar_p, gg_tar_in_bound)
+    let gg_tar_x = gg_tar_m.a * gg_tar_pt.x + gg_tar_m.c * gg_tar_pt.y + gg_tar_m.e
+    let gg_tar_y = gg_tar_m.b * gg_tar_pt.x + gg_tar_m.d * gg_tar_pt.y + gg_tar_m.f
+    let gg_tar_out_bound = max_derived_coord()
+    give {
+      x: sanitize_float(gg_tar_x, 0, 0 - gg_tar_out_bound, gg_tar_out_bound),
+      y: sanitize_float(gg_tar_y, 0, 0 - gg_tar_out_bound, gg_tar_out_bound)
+    }
+  end
+
+  // Explicit-domain point mapping for inverse/local/world paths: returns
+  // ok=no (with overflow=yes when the probe or mapped coordinate escapes the
+  // derived domain) instead of silently clamping a finite result.
+  private to transform_apply_checked(gg_tac_m, gg_tac_p, gg_tac_in_bound, gg_tac_out_bound)
+    if not (point_has_coords(gg_tac_p)) then
+      give {ok: no, overflow: no, point: make_point(0, 0)}
+    end
+    let gg_tac_rawx = 0
+    let gg_tac_rawy = 0
+    if is_record(gg_tac_p) then
+      set gg_tac_rawx to gg_tac_p.x
+      set gg_tac_rawy to gg_tac_p.y
+    else
+      set gg_tac_rawx to gg_tac_p[0]
+      set gg_tac_rawy to gg_tac_p[1]
+    end
+    if abs(gg_tac_rawx) > gg_tac_in_bound or abs(gg_tac_rawy) > gg_tac_in_bound then
+      give {ok: no, overflow: yes, point: make_point(0, 0)}
+    end
+    let gg_tac_x = gg_tac_m.a * gg_tac_rawx + gg_tac_m.c * gg_tac_rawy + gg_tac_m.e
+    let gg_tac_y = gg_tac_m.b * gg_tac_rawx + gg_tac_m.d * gg_tac_rawy + gg_tac_m.f
+    if not (is_finite_number(gg_tac_x)) or not (is_finite_number(gg_tac_y)) then
+      give {ok: no, overflow: yes, point: make_point(0, 0)}
+    end
+    if abs(gg_tac_x) > gg_tac_out_bound or abs(gg_tac_y) > gg_tac_out_bound then
+      give {ok: no, overflow: yes, point: make_point(0, 0)}
+    end
+    give {ok: yes, overflow: no, point: {x: gg_tac_x, y: gg_tac_y}}
+  end
+
+  to transform_apply(gg_ta_transform, gg_ta_point)
+    let gg_ta_m = sanitize_transform(gg_ta_transform)
+    if not (point_has_coords(gg_ta_point)) then
+      give make_point(0, 0)
+    end
+    give transform_apply_raw(gg_ta_m, gg_ta_point, max_derived_coord())
+  end
+
+  to transform_determinant(gg_td_transform)
+    let gg_td_m = sanitize_transform(gg_td_transform)
+    give gg_td_m.a * gg_td_m.d - gg_td_m.b * gg_td_m.c
+  end
+
+  to transform_invert(gg_ti_transform)
+    let gg_ti_m = sanitize_transform(gg_ti_transform)
+    let gg_ti_det = gg_ti_m.a * gg_ti_m.d - gg_ti_m.b * gg_ti_m.c
+    if not (is_finite_number(gg_ti_det)) then
+      give {invertible: no, transform: identity_transform(), determinant: 0}
+    end
+    let gg_ti_scale = abs(gg_ti_m.a * gg_ti_m.d) + abs(gg_ti_m.b * gg_ti_m.c)
+    if not (is_finite_number(gg_ti_scale)) then
+      give {invertible: no, transform: identity_transform(), determinant: 0}
+    end
+    let gg_ti_eps = 1e-12 * gg_ti_scale
+    if gg_ti_eps < 1e-18 then
+      set gg_ti_eps to 1e-18
+    end
+    if abs(gg_ti_det) <= gg_ti_eps then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    let gg_ti_a = gg_ti_m.d / gg_ti_det
+    let gg_ti_b = (0 - gg_ti_m.b) / gg_ti_det
+    let gg_ti_c = (0 - gg_ti_m.c) / gg_ti_det
+    let gg_ti_d = gg_ti_m.a / gg_ti_det
+    let gg_ti_e = (gg_ti_m.c * gg_ti_m.f - gg_ti_m.d * gg_ti_m.e) / gg_ti_det
+    let gg_ti_f = (gg_ti_m.b * gg_ti_m.e - gg_ti_m.a * gg_ti_m.f) / gg_ti_det
+    let gg_ti_bound = max_transform_component()
+    // Reject inverses that are numerically unstable or overflow the declared
+    // transform domain (e.g. near-zero scale producing huge inverse terms).
+    // Components at the domain limit (such as an exact 1e-6 uniform scale
+    // whose inverse is 1e6) remain valid and are not silently re-clamped.
+    if not (is_finite_number(gg_ti_a)) or abs(gg_ti_a) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_b)) or abs(gg_ti_b) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_c)) or abs(gg_ti_c) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_d)) or abs(gg_ti_d) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_e)) or abs(gg_ti_e) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    if not (is_finite_number(gg_ti_f)) or abs(gg_ti_f) > gg_ti_bound then
+      give {invertible: no, transform: identity_transform(), determinant: gg_ti_det}
+    end
+    give {invertible: yes, transform: pack_transform(gg_ti_a, gg_ti_b, gg_ti_c, gg_ti_d, gg_ti_e, gg_ti_f), determinant: gg_ti_det}
+  end
+
+  to transform_is_invertible(gg_tii_transform)
+    give transform_invert(gg_tii_transform).invertible
+  end
+
+  to transform_inverse_point(gg_tip_transform, gg_tip_point)
+    let gg_tip_inv = transform_invert(gg_tip_transform)
+    if not gg_tip_inv.invertible then
+      give {ok: no, point: make_point(0, 0), invertible: no, overflow: no}
+    end
+    // Never claim ok=yes for malformed or non-finite probe coordinates; an
+    // identity fallback point of {0,0} would silently corrupt round-trips.
+    if not (point_has_coords(gg_tip_point)) then
+      give {ok: no, point: make_point(0, 0), invertible: yes, overflow: no}
+    end
+    let gg_tip_checked = transform_apply_checked(gg_tip_inv.transform, gg_tip_point, max_derived_coord(), max_derived_coord())
+    if not gg_tip_checked.ok then
+      give {ok: no, point: make_point(0, 0), invertible: yes, overflow: gg_tip_checked.overflow}
+    end
+    give {ok: yes, point: gg_tip_checked.point, invertible: yes, overflow: no}
+  end
+
+  to transform_apply_rect(gg_tar_transform, gg_tar_rect)
+    let gg_tar_m = sanitize_transform(gg_tar_transform)
+    let gg_tar_r = sanitize_derived_rect(gg_tar_rect)
+    if gg_tar_r.width <= 0 or gg_tar_r.height <= 0 then
+      give make_rect(0, 0, 0, 0)
+    end
+    if gg_tar_m.a == 1 and gg_tar_m.b == 0 and gg_tar_m.c == 0 and gg_tar_m.d == 1 and gg_tar_m.e == 0 and gg_tar_m.f == 0 then
+      give gg_tar_r
+    end
+    let gg_tar_corner_bound = max_derived_coord() * 2
+    let gg_tar_x0 = sanitize_float(gg_tar_r.x, 0, 0 - gg_tar_corner_bound, gg_tar_corner_bound)
+    let gg_tar_y0 = sanitize_float(gg_tar_r.y, 0, 0 - gg_tar_corner_bound, gg_tar_corner_bound)
+    let gg_tar_x1 = sanitize_float(gg_tar_r.x + gg_tar_r.width, 0, 0 - gg_tar_corner_bound, gg_tar_corner_bound)
+    let gg_tar_y1 = sanitize_float(gg_tar_r.y + gg_tar_r.height, 0, 0 - gg_tar_corner_bound, gg_tar_corner_bound)
+    let gg_tar_p0 = transform_apply_raw(gg_tar_m, {x: gg_tar_x0, y: gg_tar_y0}, gg_tar_corner_bound)
+    let gg_tar_p1 = transform_apply_raw(gg_tar_m, {x: gg_tar_x1, y: gg_tar_y0}, gg_tar_corner_bound)
+    let gg_tar_p2 = transform_apply_raw(gg_tar_m, {x: gg_tar_x1, y: gg_tar_y1}, gg_tar_corner_bound)
+    let gg_tar_p3 = transform_apply_raw(gg_tar_m, {x: gg_tar_x0, y: gg_tar_y1}, gg_tar_corner_bound)
+    let gg_tar_minx = gg_tar_p0.x
+    let gg_tar_maxx = gg_tar_p0.x
+    let gg_tar_miny = gg_tar_p0.y
+    let gg_tar_maxy = gg_tar_p0.y
+    if gg_tar_p1.x < gg_tar_minx then
+      set gg_tar_minx to gg_tar_p1.x
+    end
+    if gg_tar_p1.x > gg_tar_maxx then
+      set gg_tar_maxx to gg_tar_p1.x
+    end
+    if gg_tar_p1.y < gg_tar_miny then
+      set gg_tar_miny to gg_tar_p1.y
+    end
+    if gg_tar_p1.y > gg_tar_maxy then
+      set gg_tar_maxy to gg_tar_p1.y
+    end
+    if gg_tar_p2.x < gg_tar_minx then
+      set gg_tar_minx to gg_tar_p2.x
+    end
+    if gg_tar_p2.x > gg_tar_maxx then
+      set gg_tar_maxx to gg_tar_p2.x
+    end
+    if gg_tar_p2.y < gg_tar_miny then
+      set gg_tar_miny to gg_tar_p2.y
+    end
+    if gg_tar_p2.y > gg_tar_maxy then
+      set gg_tar_maxy to gg_tar_p2.y
+    end
+    if gg_tar_p3.x < gg_tar_minx then
+      set gg_tar_minx to gg_tar_p3.x
+    end
+    if gg_tar_p3.x > gg_tar_maxx then
+      set gg_tar_maxx to gg_tar_p3.x
+    end
+    if gg_tar_p3.y < gg_tar_miny then
+      set gg_tar_miny to gg_tar_p3.y
+    end
+    if gg_tar_p3.y > gg_tar_maxy then
+      set gg_tar_maxy to gg_tar_p3.y
+    end
+    let gg_tar_left = floor(snap_near_whole(gg_tar_minx))
+    let gg_tar_top = floor(snap_near_whole(gg_tar_miny))
+    let gg_tar_right = ceil_whole(gg_tar_maxx)
+    let gg_tar_bottom = ceil_whole(gg_tar_maxy)
+    give sanitize_mapped_rect(gg_tar_left, gg_tar_top, gg_tar_right, gg_tar_bottom)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Hit-boxes
+  // ---------------------------------------------------------------------------
+
+  to make_hitbox(gg_mh_rect, gg_mh_options)
+    let gg_mh_id = ""
+    let gg_mh_enabled = yes
+    let gg_mh_visible = yes
+    let gg_mh_z = 0
+    let gg_mh_transform = {a: 1, b: 0, c: 0, d: 1, e: 0, f: 0}
+    let gg_mh_clip = nothing
+    if is_record(gg_mh_options) then
+      if gg_mh_options.id is not nothing then
+        set gg_mh_id to sanitize_label_value(gg_mh_options.id)
+      end
+      if gg_mh_options.enabled == no or gg_mh_options.disabled == yes then
+        set gg_mh_enabled to no
+      end
+      if gg_mh_options.visible == no or gg_mh_options.hidden == yes then
+        set gg_mh_visible to no
+      end
+      if is_finite_number(gg_mh_options.z) then
+        set gg_mh_z to sanitize_whole(gg_mh_options.z, 0, 0 - max_coord(), max_coord())
+      end
+      if gg_mh_options.transform is not nothing then
+        set gg_mh_transform to sanitize_transform(gg_mh_options.transform)
+      end
+      if gg_mh_options.clip is not nothing then
+        // Clips live in the same world/derived domain as transformed rects and
+        // hit probes, not the narrower input rect domain.
+        set gg_mh_clip to sanitize_derived_rect(gg_mh_options.clip)
+      end
+    end
+    give {
+      id: gg_mh_id,
+      rect: sanitize_rect(gg_mh_rect),
+      transform: gg_mh_transform,
+      clip: gg_mh_clip,
+      enabled: gg_mh_enabled,
+      visible: gg_mh_visible,
+      z: gg_mh_z
+    }
+  end
+
+  to sanitize_hitbox(gg_sh_value)
+    if is_record(gg_sh_value) then
+      // Sanitized scene entries carry their canonical local rect/transform/
+      // clip metadata under `hitbox` plus a derived world `rect`. Preserve the
+      // nested hitbox on re-sanitization instead of reinterpreting the world
+      // rect as an identity-transform local rect.
+      if is_record(gg_sh_value.hitbox) then
+        if gg_sh_value.hitbox.rect is not nothing then
+          give make_hitbox(gg_sh_value.hitbox.rect, gg_sh_value.hitbox)
+        end
+        if gg_sh_value.hitbox.x is not nothing or gg_sh_value.hitbox.y is not nothing or gg_sh_value.hitbox.width is not nothing or gg_sh_value.hitbox.height is not nothing then
+          give make_hitbox(gg_sh_value.hitbox, gg_sh_value.hitbox)
+        end
+      end
+      if gg_sh_value.rect is not nothing then
+        give make_hitbox(gg_sh_value.rect, gg_sh_value)
+      end
+      if gg_sh_value.x is not nothing or gg_sh_value.y is not nothing or gg_sh_value.width is not nothing or gg_sh_value.height is not nothing then
+        give make_hitbox(gg_sh_value, gg_sh_value)
+      end
+    end
+    give make_hitbox(gg_sh_value, {})
+  end
+
+  private to clean_rect_contains(gg_crc_r, gg_crc_x, gg_crc_y)
+    if gg_crc_r.width <= 0 or gg_crc_r.height <= 0 then
+      give no
+    end
+    if gg_crc_x < gg_crc_r.x or gg_crc_y < gg_crc_r.y then
+      give no
+    end
+    if gg_crc_x >= gg_crc_r.x + gg_crc_r.width or gg_crc_y >= gg_crc_r.y + gg_crc_r.height then
+      give no
+    end
+    give yes
+  end
+
+  // Inverse affine maps of exact local corners can land a few ULPs outside the
+  // half-open local rect (e.g. rotation by -123 degrees). Apply a tightly
+  // bounded round-off tolerance only on the transformed inverse path so exact
+  // transformed corners stay hittable while identity half-open edges remain exact.
+  private to clean_rect_contains_eps(gg_cre_r, gg_cre_x, gg_cre_y)
+    if not (is_finite_number(gg_cre_x)) or not (is_finite_number(gg_cre_y)) then
+      give no
+    end
+    // Bound the magnitudes used to scale the round-off tolerance so a hostile
+    // finite probe (e.g. 1e308) cannot overflow the scale computation.
+    let gg_cre_ax = abs(gg_cre_x)
+    if gg_cre_ax > max_derived_coord() then
+      set gg_cre_ax to max_derived_coord()
+    end
+    let gg_cre_ay = abs(gg_cre_y)
+    if gg_cre_ay > max_derived_coord() then
+      set gg_cre_ay to max_derived_coord()
+    end
+    // Conservative round-off envelope: a bounded multiple of binary64 unit
+    // roundoff scaled by the operand magnitudes, capped so near-misses on
+    // small/subpixel hitboxes are never promoted to hits.
+    let gg_cre_eps = 256 * 2.220446049250313e-16 * (1 + gg_cre_ax + gg_cre_ay)
+    if gg_cre_eps > 1e-8 then
+      set gg_cre_eps to 1e-8
+    end
+    if gg_cre_r.width <= 0 or gg_cre_r.height <= 0 then
+      give no
+    end
+    if gg_cre_x + gg_cre_eps < gg_cre_r.x or gg_cre_y + gg_cre_eps < gg_cre_r.y then
+      give no
+    end
+    if gg_cre_x - gg_cre_eps >= gg_cre_r.x + gg_cre_r.width or gg_cre_y - gg_cre_eps >= gg_cre_r.y + gg_cre_r.height then
+      give no
+    end
+    give yes
+  end
+
+  private to clean_rect_nonempty(gg_crn_r)
+    give gg_crn_r.width > 0 and gg_crn_r.height > 0
+  end
+
+  private to clean_intersects(gg_ci_a, gg_ci_b)
+    if gg_ci_a.width <= 0 or gg_ci_a.height <= 0 or gg_ci_b.width <= 0 or gg_ci_b.height <= 0 then
+      give no
+    end
+    let gg_ci_left = gg_ci_a.x
+    if gg_ci_b.x > gg_ci_left then
+      set gg_ci_left to gg_ci_b.x
+    end
+    let gg_ci_top = gg_ci_a.y
+    if gg_ci_b.y > gg_ci_top then
+      set gg_ci_top to gg_ci_b.y
+    end
+    let gg_ci_right = gg_ci_a.x + gg_ci_a.width
+    if gg_ci_b.x + gg_ci_b.width < gg_ci_right then
+      set gg_ci_right to gg_ci_b.x + gg_ci_b.width
+    end
+    let gg_ci_bottom = gg_ci_a.y + gg_ci_a.height
+    if gg_ci_b.y + gg_ci_b.height < gg_ci_bottom then
+      set gg_ci_bottom to gg_ci_b.y + gg_ci_b.height
+    end
+    give gg_ci_right > gg_ci_left and gg_ci_bottom > gg_ci_top
+  end
+
+  private to hitbox_bounds_sanitized(gg_hbs_hb)
+    let gg_hbs_b = gg_hbs_hb.rect
+    let gg_hbs_m = gg_hbs_hb.transform
+    if not (gg_hbs_m.a == 1 and gg_hbs_m.b == 0 and gg_hbs_m.c == 0 and gg_hbs_m.d == 1 and gg_hbs_m.e == 0 and gg_hbs_m.f == 0) then
+      set gg_hbs_b to transform_apply_rect(gg_hbs_m, gg_hbs_b)
+    end
+    if gg_hbs_hb.clip is not nothing then
+      give intersect_rects(gg_hbs_b, gg_hbs_hb.clip)
+    end
+    give gg_hbs_b
+  end
+
+  to hitbox_bounds(gg_hb_bounds_value)
+    give hitbox_bounds_sanitized(sanitize_hitbox(gg_hb_bounds_value))
+  end
+
+  to hitbox_world_rect(gg_hwr_value)
+    give hitbox_bounds(gg_hwr_value)
+  end
+
+  private to hitbox_is_active_sanitized(gg_hias_hb)
+    if gg_hias_hb.enabled == no then
+      give no
+    end
+    if gg_hias_hb.visible == no then
+      give no
+    end
+    if not (clean_rect_nonempty(gg_hias_hb.rect)) then
+      give no
+    end
+    let gg_hias_m = gg_hias_hb.transform
+    if gg_hias_m.a == 1 and gg_hias_m.b == 0 and gg_hias_m.c == 0 and gg_hias_m.d == 1 and gg_hias_m.e == 0 and gg_hias_m.f == 0 then
+      if gg_hias_hb.clip is not nothing then
+        give clean_intersects(gg_hias_hb.rect, gg_hias_hb.clip)
+      end
+      give yes
+    end
+    if not (clean_rect_nonempty(hitbox_bounds_sanitized(gg_hias_hb))) then
+      give no
+    end
+    give transform_is_invertible(gg_hias_m)
+  end
+
+  to hitbox_is_active(gg_hia_value)
+    give hitbox_is_active_sanitized(sanitize_hitbox(gg_hia_value))
+  end
+
+  private to hitbox_contains_sanitized(gg_hcs_hb, gg_hcs_x, gg_hcs_y)
+    if not (is_finite_number(gg_hcs_x)) then
+      give no
+    end
+    if not (is_finite_number(gg_hcs_y)) then
+      give no
+    end
+    if not (hitbox_is_active_sanitized(gg_hcs_hb)) then
+      give no
+    end
+    let gg_hcs_m = gg_hcs_hb.transform
+    let gg_hcs_identity = gg_hcs_m.a == 1 and gg_hcs_m.b == 0 and gg_hcs_m.c == 0 and gg_hcs_m.d == 1 and gg_hcs_m.e == 0 and gg_hcs_m.f == 0
+    // Round-off tolerance applies only to matrices with rotation/shear terms,
+    // where trigonometric values and their inverses can land a few ULPs across
+    // an integer-rounded bounding edge. Pure axis-aligned transforms keep exact
+    // half-open boundary exclusion.
+    let gg_hcs_sheared = gg_hcs_m.b != 0 or gg_hcs_m.c != 0
+    let gg_hcs_world = hitbox_bounds_sanitized(gg_hcs_hb)
+    if gg_hcs_sheared then
+      if not (clean_rect_contains_eps(gg_hcs_world, gg_hcs_x, gg_hcs_y)) then
+        give no
+      end
+    else
+      if not (clean_rect_contains(gg_hcs_world, gg_hcs_x, gg_hcs_y)) then
+        give no
+      end
+    end
+    if gg_hcs_identity then
+      give clean_rect_contains(gg_hcs_hb.rect, gg_hcs_x, gg_hcs_y)
+    end
+    let gg_hcs_inv = transform_invert(gg_hcs_m)
+    if not gg_hcs_inv.invertible then
+      give no
+    end
+    let gg_hcs_checked = transform_apply_checked(gg_hcs_inv.transform, {x: gg_hcs_x, y: gg_hcs_y}, max_derived_coord(), max_derived_coord())
+    if not gg_hcs_checked.ok then
+      give no
+    end
+    let gg_hcs_local = gg_hcs_checked.point
+    if gg_hcs_sheared then
+      give clean_rect_contains_eps(gg_hcs_hb.rect, gg_hcs_local.x, gg_hcs_local.y)
+    end
+    give clean_rect_contains(gg_hcs_hb.rect, gg_hcs_local.x, gg_hcs_local.y)
+  end
+
+  to hitbox_contains(gg_hc_value, gg_hc_x, gg_hc_y)
+    give hitbox_contains_sanitized(sanitize_hitbox(gg_hc_value), gg_hc_x, gg_hc_y)
+  end
+
+  to hitbox_contains_point(gg_hcp_value, gg_hcp_point)
+    if is_record(gg_hcp_point) then
+      give hitbox_contains(gg_hcp_value, gg_hcp_point.x, gg_hcp_point.y)
+    end
+    if is_list(gg_hcp_point) then
+      if length of gg_hcp_point >= 2 then
+        give hitbox_contains(gg_hcp_value, gg_hcp_point[0], gg_hcp_point[1])
+      end
+    end
+    give no
+  end
+
+  to hitbox_local_point(gg_hlp_value, gg_hlp_point)
+    let gg_hlp_hb = sanitize_hitbox(gg_hlp_value)
+    if not (point_has_coords(gg_hlp_point)) then
+      give {ok: no, point: make_point(0, 0), overflow: no}
+    end
+    let gg_hlp_inv = transform_invert(gg_hlp_hb.transform)
+    if not gg_hlp_inv.invertible then
+      give {ok: no, point: make_point(0, 0), overflow: no}
+    end
+    let gg_hlp_checked = transform_apply_checked(gg_hlp_inv.transform, gg_hlp_point, max_derived_coord(), max_derived_coord())
+    if not gg_hlp_checked.ok then
+      give {ok: no, point: make_point(0, 0), overflow: gg_hlp_checked.overflow}
+    end
+    give {ok: yes, point: gg_hlp_checked.point, overflow: no}
+  end
+
+  to hitbox_world_point(gg_hwp_value, gg_hwp_point)
+    let gg_hwp_hb = sanitize_hitbox(gg_hwp_value)
+    if not (point_has_coords(gg_hwp_point)) then
+      give {ok: no, point: make_point(0, 0), overflow: no}
+    end
+    let gg_hwp_checked = transform_apply_checked(gg_hwp_hb.transform, gg_hwp_point, max_derived_coord(), max_derived_coord())
+    if not gg_hwp_checked.ok then
+      give {ok: no, point: make_point(0, 0), overflow: gg_hwp_checked.overflow}
+    end
+    give {ok: yes, point: gg_hwp_checked.point, overflow: no}
+  end
+
+  to hitbox_hit(gg_hh_value, gg_hh_x, gg_hh_y)
+    let gg_hh_hb = sanitize_hitbox(gg_hh_value)
+    let gg_hh_hit = hitbox_contains_sanitized(gg_hh_hb, gg_hh_x, gg_hh_y)
+    let gg_hh_world = hitbox_bounds_sanitized(gg_hh_hb)
+    let gg_hh_local = make_point(0, 0)
+    let gg_hh_invok = no
+    let gg_hh_over = no
+    if is_finite_number(gg_hh_x) and is_finite_number(gg_hh_y) then
+      let gg_hh_inv = transform_invert(gg_hh_hb.transform)
+      if gg_hh_inv.invertible then
+        let gg_hh_checked = transform_apply_checked(gg_hh_inv.transform, {x: gg_hh_x, y: gg_hh_y}, max_derived_coord(), max_derived_coord())
+        if gg_hh_checked.ok then
+          set gg_hh_invok to yes
+          set gg_hh_local to gg_hh_checked.point
+        else
+          set gg_hh_over to gg_hh_checked.overflow
+        end
+      end
+    end
+    give {
+      hit: gg_hh_hit,
+      id: gg_hh_hb.id,
+      hitbox: gg_hh_hb,
+      x: sanitize_float(gg_hh_x, 0, 0 - max_derived_coord(), max_derived_coord()),
+      y: sanitize_float(gg_hh_y, 0, 0 - max_derived_coord(), max_derived_coord()),
+      world_rect: gg_hh_world,
+      local_point: gg_hh_local,
+      inverse_ok: gg_hh_invok,
+      inverse_overflow: gg_hh_over
+    }
+  end
+
+  to hitboxes_bounds_info(gg_hbbi_items)
+    let gg_hbbi_out = make_rect(0, 0, 0, 0)
+    if not (is_list(gg_hbbi_items)) then
+      give {rect: gg_hbbi_out, truncated: no, processed: 0, total: 0}
+    end
+    let gg_hbbi_total = length of gg_hbbi_items
+    let gg_hbbi_limit = gg_hbbi_total
+    if gg_hbbi_limit > max_scene_items() then
+      set gg_hbbi_limit to max_scene_items()
+    end
+    let gg_hbbi_truncated = no
+    if gg_hbbi_total > gg_hbbi_limit then
+      set gg_hbbi_truncated to yes
+    end
+    let gg_hbbi_i = 0
+    while gg_hbbi_i < gg_hbbi_limit
+      let gg_hbbi_hb = sanitize_hitbox(gg_hbbi_items[gg_hbbi_i])
+      if hitbox_is_active_sanitized(gg_hbbi_hb) then
+        set gg_hbbi_out to union_rect(gg_hbbi_out, hitbox_bounds_sanitized(gg_hbbi_hb))
+      end
+      set gg_hbbi_i to gg_hbbi_i + 1
+    end
+    give {rect: gg_hbbi_out, truncated: gg_hbbi_truncated, processed: gg_hbbi_limit, total: gg_hbbi_total}
+  end
+
+  to hitboxes_bounds(gg_hbb_items)
+    give hitboxes_bounds_info(gg_hbb_items).rect
+  end
+
+  to hit_test_hitboxes(gg_hth_items, gg_hth_x, gg_hth_y)
+    let gg_hth_sx = sanitize_float(gg_hth_x, 0, 0 - max_derived_coord(), max_derived_coord())
+    let gg_hth_sy = sanitize_float(gg_hth_y, 0, 0 - max_derived_coord(), max_derived_coord())
+    let gg_hth_empty = {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_sx, y: gg_hth_sy, truncated: no, processed: 0, total: 0}
+    if not (is_list(gg_hth_items)) then
+      give gg_hth_empty
+    end
+    let gg_hth_total = length of gg_hth_items
+    let gg_hth_limit = gg_hth_total
+    if gg_hth_limit > max_hit_visits() then
+      set gg_hth_limit to max_hit_visits()
+    end
+    let gg_hth_truncated = no
+    if gg_hth_total > gg_hth_limit then
+      set gg_hth_truncated to yes
+    end
+    if not (is_finite_number(gg_hth_x)) then
+      give {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_sx, y: gg_hth_sy, truncated: gg_hth_truncated, processed: 0, total: gg_hth_total}
+    end
+    if not (is_finite_number(gg_hth_y)) then
+      give {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_sx, y: gg_hth_sy, truncated: gg_hth_truncated, processed: 0, total: gg_hth_total}
+    end
+    let gg_hth_found = no
+    let gg_hth_best_index = 0 - 1
+    let gg_hth_best_z = 0 - max_coord()
+    let gg_hth_best_hb = nothing
+    let gg_hth_best_hit = nothing
+    let gg_hth_i = 0
+    while gg_hth_i < gg_hth_limit
+      let gg_hth_cand = gg_hth_items[gg_hth_i]
+      let gg_hth_hb = sanitize_hitbox(gg_hth_cand)
+      if hitbox_contains_sanitized(gg_hth_hb, gg_hth_x, gg_hth_y) then
+        let gg_hth_take = no
+        if not gg_hth_found then
+          set gg_hth_take to yes
+        else
+          if gg_hth_hb.z > gg_hth_best_z then
+            set gg_hth_take to yes
+          else
+            if gg_hth_hb.z == gg_hth_best_z and gg_hth_i >= gg_hth_best_index then
+              set gg_hth_take to yes
+            end
+          end
+        end
+        if gg_hth_take then
+          set gg_hth_found to yes
+          set gg_hth_best_index to gg_hth_i
+          set gg_hth_best_z to gg_hth_hb.z
+          set gg_hth_best_hb to gg_hth_hb
+        end
+      end
+      set gg_hth_i to gg_hth_i + 1
+    end
+    if not gg_hth_found then
+      give {found: no, index: 0 - 1, id: "", hitbox: nothing, hit: nothing, x: gg_hth_sx, y: gg_hth_sy, truncated: gg_hth_truncated, processed: gg_hth_limit, total: gg_hth_total}
+    end
+    set gg_hth_best_hit to hitbox_hit(gg_hth_best_hb, gg_hth_x, gg_hth_y)
+    give {
+      found: yes,
+      index: gg_hth_best_index,
+      id: gg_hth_best_hb.id,
+      hitbox: gg_hth_best_hb,
+      hit: gg_hth_best_hit,
+      x: gg_hth_sx,
+      y: gg_hth_sy,
+      truncated: gg_hth_truncated,
+      processed: gg_hth_limit,
+      total: gg_hth_total
+    }
+  end
+
+  // ---------------------------------------------------------------------------
+  // Scenes: normalized render entries and bounds
+  // ---------------------------------------------------------------------------
+
+  to sanitize_scene_info(gg_ssi_items)
+    let gg_ssi_out = []
+    if gg_ssi_items is nothing then
+      give {entries: gg_ssi_out, truncated: no, processed: 0, total: 0}
+    end
+    let gg_ssi_raw = []
+    if is_list(gg_ssi_items) then
+      set gg_ssi_raw to gg_ssi_items
+    else
+      set gg_ssi_raw to [gg_ssi_items]
+    end
+    let gg_ssi_total = length of gg_ssi_raw
+    let gg_ssi_limit = gg_ssi_total
+    if gg_ssi_limit > max_scene_items() then
+      set gg_ssi_limit to max_scene_items()
+    end
+    let gg_ssi_truncated = no
+    if gg_ssi_total > gg_ssi_limit then
+      set gg_ssi_truncated to yes
+    end
+    let gg_ssi_i = 0
+    while gg_ssi_i < gg_ssi_limit
+      let gg_ssi_item = gg_ssi_raw[gg_ssi_i]
+      let gg_ssi_hb = sanitize_hitbox(gg_ssi_item)
+      let gg_ssi_color = ""
+      if is_record(gg_ssi_item) then
+        if is_text(gg_ssi_item.color) then
+          let gg_ssi_cs = sanitize_color(gg_ssi_item.color)
+          if gg_ssi_cs != "" then
+            set gg_ssi_color to gg_ssi_cs
+          end
+        end
+      end
+      let gg_ssi_bounds = hitbox_bounds_sanitized(gg_ssi_hb)
+      set gg_ssi_out to push(gg_ssi_out, {
+        index: gg_ssi_i,
+        id: gg_ssi_hb.id,
+        hitbox: gg_ssi_hb,
+        rect: gg_ssi_bounds,
+        local_rect: gg_ssi_hb.rect,
+        active: hitbox_is_active_sanitized(gg_ssi_hb),
+        color: gg_ssi_color
+      })
+      set gg_ssi_i to gg_ssi_i + 1
+    end
+    give {entries: gg_ssi_out, truncated: gg_ssi_truncated, processed: gg_ssi_limit, total: gg_ssi_total}
+  end
+
+  to sanitize_scene(gg_ss_items)
+    give sanitize_scene_info(gg_ss_items).entries
+  end
+
+  // Single-pass active count + world bounds over already-sanitized scene
+  // entries. Rendering and aggregation must not call sanitize_scene_info a
+  // second/third time: that multiplied worst-case label sanitization work by
+  // the number of aggregation helpers on attacker-controlled capped scenes.
+  private to scene_stats_sanitized(gg_sss_entries)
+    let gg_sss_count = 0
+    let gg_sss_found = no
+    let gg_sss_minx = 0
+    let gg_sss_maxx = 0
+    let gg_sss_miny = 0
+    let gg_sss_maxy = 0
+    let gg_sss_i = 0
+    while gg_sss_i < length of gg_sss_entries
+      let gg_sss_e = gg_sss_entries[gg_sss_i]
+      if is_record(gg_sss_e) then
+        if gg_sss_e.active == yes then
+          set gg_sss_count to gg_sss_count + 1
+          let gg_sss_r = gg_sss_e.rect
+          if is_record(gg_sss_r) then
+            if gg_sss_r.width > 0 and gg_sss_r.height > 0 then
+              if not gg_sss_found then
+                set gg_sss_found to yes
+                set gg_sss_minx to gg_sss_r.x
+                set gg_sss_maxx to gg_sss_r.x + gg_sss_r.width
+                set gg_sss_miny to gg_sss_r.y
+                set gg_sss_maxy to gg_sss_r.y + gg_sss_r.height
+              else
+                if gg_sss_r.x < gg_sss_minx then
+                  set gg_sss_minx to gg_sss_r.x
+                end
+                if gg_sss_r.x + gg_sss_r.width > gg_sss_maxx then
+                  set gg_sss_maxx to gg_sss_r.x + gg_sss_r.width
+                end
+                if gg_sss_r.y < gg_sss_miny then
+                  set gg_sss_miny to gg_sss_r.y
+                end
+                if gg_sss_r.y + gg_sss_r.height > gg_sss_maxy then
+                  set gg_sss_maxy to gg_sss_r.y + gg_sss_r.height
+                end
+              end
+            end
+          end
+        end
+      end
+      set gg_sss_i to gg_sss_i + 1
+    end
+    let gg_sss_bounds = {x: 0, y: 0, width: 0, height: 0}
+    if gg_sss_found then
+      set gg_sss_bounds to sanitize_mapped_rect(gg_sss_minx, gg_sss_miny, gg_sss_maxx, gg_sss_maxy)
+    end
+    give {count: gg_sss_count, bounds: gg_sss_bounds}
+  end
+
+  to count_active_entries_info(gg_caei_entries)
+    let gg_caei_empty = {count: 0, truncated: no, processed: 0, total: 0}
+    if not (is_list(gg_caei_entries)) then
+      give gg_caei_empty
+    end
+    // Always classify entries through the canonical scene pipeline so forged
+    // `active` flags cannot disagree with what render_tui/render_wasm/
+    // render_rbos_fb consider active (disabled, hidden, empty clip, invalid
+    // transform, zero-area rect).
+    let gg_caei_scene = sanitize_scene_info(gg_caei_entries)
+    let gg_caei_stats = scene_stats_sanitized(gg_caei_scene.entries)
+    give {count: gg_caei_stats.count, truncated: gg_caei_scene.truncated, processed: gg_caei_scene.processed, total: gg_caei_scene.total}
+  end
+
+  to count_active_entries(gg_cae_entries)
+    give count_active_entries_info(gg_cae_entries).count
+  end
+
+  to entries_bounds_info(gg_ebi_entries)
+    let gg_ebi_out = make_rect(0, 0, 0, 0)
+    let gg_ebi_empty = {rect: gg_ebi_out, truncated: no, processed: 0, total: 0}
+    if not (is_list(gg_ebi_entries)) then
+      give gg_ebi_empty
+    end
+    // Re-derive active state and world bounds through the same scene pipeline
+    // used by all adapters instead of trusting caller-supplied active/rect.
+    let gg_ebi_scene = sanitize_scene_info(gg_ebi_entries)
+    let gg_ebi_stats = scene_stats_sanitized(gg_ebi_scene.entries)
+    give {rect: gg_ebi_stats.bounds, truncated: gg_ebi_scene.truncated, processed: gg_ebi_scene.processed, total: gg_ebi_scene.total}
+  end
+
+  to entries_bounds(gg_eb_entries)
+    give entries_bounds_info(gg_eb_entries).rect
+  end
+
+  to scene_bounds_info(gg_sbi_items)
+    let gg_sbi_info = sanitize_scene_info(gg_sbi_items)
+    let gg_sbi_stats = scene_stats_sanitized(gg_sbi_info.entries)
+    give {
+      rect: gg_sbi_stats.bounds,
+      truncated: gg_sbi_info.truncated,
+      processed: gg_sbi_info.processed,
+      total: gg_sbi_info.total
+    }
+  end
+
+  to scene_bounds(gg_sb_items)
+    give scene_bounds_info(gg_sb_items).rect
+  end
+
+  // ---------------------------------------------------------------------------
+  // Target adapters: TUI, rbos framebuffer, WASM command stream
+  // ---------------------------------------------------------------------------
+
+  // Shared viewport policy for framebuffer and WASM adapters: both offset scene
+  // geometry by layout origin + padding and intersect with the padded frame.
+  to layout_viewport(gg_lv_layout)
+    let gg_lv_x = 0
+    let gg_lv_y = 0
+    let gg_lv_width = 320
+    let gg_lv_height = 200
+    let gg_lv_pad = 4
+    if is_record(gg_lv_layout) then
+      set gg_lv_x to sanitize_whole(gg_lv_layout.x, gg_lv_x, 0 - max_coord(), max_coord())
+      set gg_lv_y to sanitize_whole(gg_lv_layout.y, gg_lv_y, 0 - max_coord(), max_coord())
+      set gg_lv_width to sanitize_whole(gg_lv_layout.width, gg_lv_width, 0, max_frame_dimension())
+      set gg_lv_height to sanitize_whole(gg_lv_layout.height, gg_lv_height, 0, max_frame_dimension())
+      set gg_lv_pad to sanitize_whole(gg_lv_layout.padding, gg_lv_pad, 0, 64)
+    end
+    let gg_lv_ox = gg_lv_x + gg_lv_pad
+    let gg_lv_oy = gg_lv_y + gg_lv_pad
+    let gg_lv_clip = sanitize_rect_domain({
+      x: gg_lv_ox,
+      y: gg_lv_oy,
+      width: gg_lv_width - gg_lv_pad * 2,
+      height: gg_lv_height - gg_lv_pad * 2
+    }, max_derived_coord())
+    give {ox: gg_lv_ox, oy: gg_lv_oy, clip: gg_lv_clip}
+  end
+
+  // Fast clipping path for views produced by layout_viewport and entries
+  // produced by sanitize_scene_info: both are already whole and bounded, so
+  // the clipped result cannot escape the derived domain.
+  private to visible_entry_rect_clean(gg_verc_view, gg_verc_entry)
+    let gg_verc_r = gg_verc_entry.rect
+    let gg_verc_bound = max_derived_coord()
+    let gg_verc_left = gg_verc_r.x + gg_verc_view.ox
+    let gg_verc_top = gg_verc_r.y + gg_verc_view.oy
+    let gg_verc_right = gg_verc_left + gg_verc_r.width
+    let gg_verc_bottom = gg_verc_top + gg_verc_r.height
+    let gg_verc_clip = gg_verc_view.clip
+    // An empty clip suppresses all content on both frame adapters before any
+    // offset arithmetic, so padded-out or zero-sized frames never emit draws.
+    if gg_verc_clip.width <= 0 or gg_verc_clip.height <= 0 then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    // Intersect with the clip and with the canonical derived edge domain:
+    // origins lie in [-D, D] and right/bottom edges in [-D, 2D] (D =
+    // max_derived_coord()), matching sanitize_derived_rect and
+    // sanitize_mapped_rect. Clipping wide clips at D silently truncated valid
+    // derived clips whose right/bottom edges sit in (D, 2D].
+    let gg_verc_edge_bound = gg_verc_bound * 2
+    let gg_verc_clip_right = gg_verc_clip.x + gg_verc_clip.width
+    if gg_verc_clip_right > gg_verc_edge_bound then
+      set gg_verc_clip_right to gg_verc_edge_bound
+    end
+    let gg_verc_clip_bottom = gg_verc_clip.y + gg_verc_clip.height
+    if gg_verc_clip_bottom > gg_verc_edge_bound then
+      set gg_verc_clip_bottom to gg_verc_edge_bound
+    end
+    if gg_verc_left < gg_verc_clip.x then
+      set gg_verc_left to gg_verc_clip.x
+    end
+    if gg_verc_top < gg_verc_clip.y then
+      set gg_verc_top to gg_verc_clip.y
+    end
+    // Origins pushed completely past the positive derived origin bound cannot
+    // be represented in the canonical derived rect domain; drop them exactly as
+    // sanitize_mapped_rect does instead of emitting an out-of-domain origin.
+    if gg_verc_left > gg_verc_bound or gg_verc_top > gg_verc_bound then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    if gg_verc_left < 0 - gg_verc_bound then
+      set gg_verc_left to 0 - gg_verc_bound
+    end
+    if gg_verc_top < 0 - gg_verc_bound then
+      set gg_verc_top to 0 - gg_verc_bound
+    end
+    if gg_verc_right > gg_verc_clip_right then
+      set gg_verc_right to gg_verc_clip_right
+    end
+    if gg_verc_bottom > gg_verc_clip_bottom then
+      set gg_verc_bottom to gg_verc_clip_bottom
+    end
+    let gg_verc_w = gg_verc_right - gg_verc_left
+    let gg_verc_h = gg_verc_bottom - gg_verc_top
+    if gg_verc_w <= 0 or gg_verc_h <= 0 then
+      give {x: 0, y: 0, width: 0, height: 0}
+    end
+    give {x: gg_verc_left, y: gg_verc_top, width: gg_verc_w, height: gg_verc_h}
+  end
+
+  to visible_entry_rect(gg_ver_view, gg_ver_entry)
+    let gg_ver_raw_rect = nothing
+    let gg_ver_raw_ox = 0
+    let gg_ver_raw_oy = 0
+    let gg_ver_raw_clip = nothing
+    if is_record(gg_ver_entry) then
+      set gg_ver_raw_rect to gg_ver_entry.rect
+    end
+    if is_record(gg_ver_view) then
+      set gg_ver_raw_ox to gg_ver_view.ox
+      set gg_ver_raw_oy to gg_ver_view.oy
+      set gg_ver_raw_clip to gg_ver_view.clip
+    end
+    let gg_ver_r = sanitize_derived_rect(gg_ver_raw_rect)
+    let gg_ver_ox = sanitize_whole(gg_ver_raw_ox, 0, 0 - max_derived_coord(), max_derived_coord())
+    let gg_ver_oy = sanitize_whole(gg_ver_raw_oy, 0, 0 - max_derived_coord(), max_derived_coord())
+    let gg_ver_clip = sanitize_derived_rect(gg_ver_raw_clip)
+    // Shared with both frame adapters: never post-clamp an intersection into
+    // coordinates that lie outside the shifted source rect.
+    give visible_entry_rect_clean({ox: gg_ver_ox, oy: gg_ver_oy, clip: gg_ver_clip}, {rect: gg_ver_r})
+  end
+
+  private to color_or(gg_co_value, gg_co_fallback)
+    if is_text(gg_co_value) then
+      let gg_co_clean = sanitize_color(gg_co_value)
+      if gg_co_clean != "" then
+        give gg_co_clean
+      end
+    end
+    give gg_co_fallback
+  end
+
+  to sanitize_layout(gg_slay_layout)
+    let gg_slay_x = 0
+    let gg_slay_y = 0
+    let gg_slay_width = 320
+    let gg_slay_height = 200
+    let gg_slay_padding = 4
+    let gg_slay_border = 1
+    let gg_slay_max_lines = 32
+    let gg_slay_show_background = yes
+    let gg_slay_show_labels = yes
+    let gg_slay_show_bounds = yes
+    let gg_slay_bg = "#101418"
+    let gg_slay_color = "#2b6cb0"
+    let gg_slay_border_color = "#4a5568"
+    let gg_slay_text_color = "#e6edf3"
+    if is_record(gg_slay_layout) then
+      set gg_slay_x to sanitize_whole(gg_slay_layout.x, gg_slay_x, 0 - max_coord(), max_coord())
+      set gg_slay_y to sanitize_whole(gg_slay_layout.y, gg_slay_y, 0 - max_coord(), max_coord())
+      set gg_slay_width to sanitize_whole(gg_slay_layout.width, gg_slay_width, 0, max_frame_dimension())
+      set gg_slay_height to sanitize_whole(gg_slay_layout.height, gg_slay_height, 0, max_frame_dimension())
+      set gg_slay_padding to sanitize_whole(gg_slay_layout.padding, gg_slay_padding, 0, 64)
+      set gg_slay_border to sanitize_whole(gg_slay_layout.border, gg_slay_border, 0, 8)
+      set gg_slay_max_lines to sanitize_whole(gg_slay_layout.max_lines, gg_slay_max_lines, 0, 256)
+      if gg_slay_layout.show_background == no or gg_slay_layout.background == no then
+        set gg_slay_show_background to no
+      end
+      if gg_slay_layout.show_labels == no or gg_slay_layout.labels == no then
+        set gg_slay_show_labels to no
+      end
+      if gg_slay_layout.show_bounds == no or gg_slay_layout.bounds == no then
+        set gg_slay_show_bounds to no
+      end
+      set gg_slay_bg to color_or(gg_slay_layout.bg, gg_slay_bg)
+      if is_text(gg_slay_layout.background) then
+        set gg_slay_bg to color_or(gg_slay_layout.background, gg_slay_bg)
+      end
+      set gg_slay_color to color_or(gg_slay_layout.color, gg_slay_color)
+      if is_text(gg_slay_layout.rect_color) then
+        set gg_slay_color to color_or(gg_slay_layout.rect_color, gg_slay_color)
+      end
+      set gg_slay_border_color to color_or(gg_slay_layout.border_color, gg_slay_border_color)
+      set gg_slay_text_color to color_or(gg_slay_layout.text_color, gg_slay_text_color)
+    end
+    give {
+      x: gg_slay_x,
+      y: gg_slay_y,
+      width: gg_slay_width,
+      height: gg_slay_height,
+      padding: gg_slay_padding,
+      border: gg_slay_border,
+      max_lines: gg_slay_max_lines,
+      show_background: gg_slay_show_background,
+      show_labels: gg_slay_show_labels,
+      show_bounds: gg_slay_show_bounds,
+      background: gg_slay_bg,
+      color: gg_slay_color,
+      border_color: gg_slay_border_color,
+      text_color: gg_slay_text_color
+    }
+  end
+
+  // TUI summaries describe scene/world rects that may sit in the derived
+  // coordinate domain, so use the same domain as scene bounds and the frame
+  // adapters instead of re-clamping to the input domain.
+  to tui_rect_line(gg_trl_rect)
+    let gg_trl_r = sanitize_derived_rect(gg_trl_rect)
+    give "rect x=" + to_text(gg_trl_r.x) + " y=" + to_text(gg_trl_r.y) + " w=" + to_text(gg_trl_r.width) + " h=" + to_text(gg_trl_r.height)
+  end
+
+  private to rect_token(gg_rtok_rect)
+    let gg_rtok_r = sanitize_derived_rect(gg_rtok_rect)
+    give to_text(gg_rtok_r.x) + "," + to_text(gg_rtok_r.y) + " " + to_text(gg_rtok_r.width) + "x" + to_text(gg_rtok_r.height)
+  end
+
+  to tui_hit_line(gg_thl_result)
+    if not (is_record(gg_thl_result)) then
+      give "hit none"
+    end
+    if gg_thl_result.found == yes then
+      let gg_thl_id = sanitize_label_value(gg_thl_result.id)
+      if gg_thl_id == "" then
+        let gg_thl_index = sanitize_whole(gg_thl_result.index, 0, 0, max_scene_items())
+        set gg_thl_id to "rect" + to_text(gg_thl_index)
+      end
+      let gg_thl_x = sanitize_float(gg_thl_result.x, 0, 0 - max_derived_coord(), max_derived_coord())
+      let gg_thl_y = sanitize_float(gg_thl_result.y, 0, 0 - max_derived_coord(), max_derived_coord())
+      give "hit " + gg_thl_id + " at " + to_text(gg_thl_x) + "," + to_text(gg_thl_y)
+    end
+    give "hit none"
+  end
+
+  to render_tui_info(gg_rtui_items, gg_rtui_layout)
+    let gg_rtui_lay = sanitize_layout(gg_rtui_layout)
+    let gg_rtui_max = gg_rtui_lay.max_lines
+    // Height is a hard row budget just like the framebuffer adapters: a zero
+    // height yields no text and max_lines cannot exceed the available rows.
+    if gg_rtui_lay.height < gg_rtui_max then
+      set gg_rtui_max to gg_rtui_lay.height
+    end
+    if gg_rtui_max <= 0 then
+      let gg_rtui_scene0 = sanitize_scene_info(gg_rtui_items)
+      let gg_rtui_active0 = scene_stats_sanitized(gg_rtui_scene0.entries).count
+      give {text: "", truncated: gg_rtui_scene0.truncated, lines_truncated: gg_rtui_active0 > 0, processed: gg_rtui_scene0.processed, total: gg_rtui_scene0.total, active: gg_rtui_active0}
+    end
+    let gg_rtui_scene = sanitize_scene_info(gg_rtui_items)
+    let gg_rtui_entries = gg_rtui_scene.entries
+    let gg_rtui_stats = scene_stats_sanitized(gg_rtui_entries)
+    let gg_rtui_active = gg_rtui_stats.count
+    // Enforce both the frame width and the global text budget so no layout
+    // setting can amplify a single rendered line past layout width. A zero-width
+    // frame emits no visible lines, matching the frame adapters.
+    let gg_rtui_line_cap = gg_rtui_lay.width
+    if gg_rtui_line_cap <= 0 then
+      give {text: "", truncated: gg_rtui_scene.truncated, lines_truncated: gg_rtui_active > 0, processed: gg_rtui_scene.processed, total: gg_rtui_scene.total, active: gg_rtui_active}
+    end
+    if gg_rtui_line_cap > max_text_length() then
+      set gg_rtui_line_cap to max_text_length()
+    end
+    let gg_rtui_lines = []
+    let gg_rtui_head = "gui_geometry " + to_text(gg_rtui_lay.width) + "x" + to_text(gg_rtui_lay.height) + " items=" + to_text(gg_rtui_active)
+    if gg_rtui_lay.show_bounds then
+      set gg_rtui_head to gg_rtui_head + " bounds=" + rect_token(gg_rtui_stats.bounds)
+    end
+    set gg_rtui_lines to push(gg_rtui_lines, truncate_clean_text(gg_rtui_head, gg_rtui_line_cap))
+    let gg_rtui_budget = gg_rtui_max - 1
+    let gg_rtui_lines_truncated = no
+    if gg_rtui_active == 0 then
+      if gg_rtui_budget > 0 then
+        set gg_rtui_lines to push(gg_rtui_lines, truncate_clean_text("empty", gg_rtui_line_cap))
+      end
+      give {text: join(gg_rtui_lines, "\n"), truncated: gg_rtui_scene.truncated, lines_truncated: no, processed: gg_rtui_scene.processed, total: gg_rtui_scene.total, active: gg_rtui_active}
+    end
+    let gg_rtui_used = 0
+    let gg_rtui_i = 0
+    while gg_rtui_i < length of gg_rtui_entries
+      let gg_rtui_e = gg_rtui_entries[gg_rtui_i]
+      if gg_rtui_e.active then
+        if gg_rtui_used < gg_rtui_budget then
+          let gg_rtui_label = gg_rtui_e.id
+          if gg_rtui_label == "" then
+            set gg_rtui_label to "rect" + to_text(gg_rtui_e.index)
+          end
+          let gg_rtui_line = ""
+          if gg_rtui_lay.show_labels then
+            set gg_rtui_line to gg_rtui_label + " "
+          end
+          set gg_rtui_line to gg_rtui_line + tui_rect_line(gg_rtui_e.rect)
+          set gg_rtui_lines to push(gg_rtui_lines, truncate_clean_text(gg_rtui_line, gg_rtui_line_cap))
+          set gg_rtui_used to gg_rtui_used + 1
+        else
+          set gg_rtui_lines_truncated to yes
+        end
+      end
+      set gg_rtui_i to gg_rtui_i + 1
+    end
+    give {text: join(gg_rtui_lines, "\n"), truncated: gg_rtui_scene.truncated, lines_truncated: gg_rtui_lines_truncated, processed: gg_rtui_scene.processed, total: gg_rtui_scene.total, active: gg_rtui_active}
+  end
+
+  to render_tui(gg_rtui_items, gg_rtui_layout)
+    give render_tui_info(gg_rtui_items, gg_rtui_layout).text
+  end
+
+  to render_rbos_fb(gg_rfb_items, gg_rfb_layout)
+    let gg_rfb_lay = sanitize_layout(gg_rfb_layout)
+    let gg_rfb_scene = sanitize_scene_info(gg_rfb_items)
+    let gg_rfb_entries = gg_rfb_scene.entries
+    let gg_rfb_stats = scene_stats_sanitized(gg_rfb_entries)
+    let gg_rfb_count = gg_rfb_stats.count
+    let gg_rfb_bounds = gg_rfb_stats.bounds
+    let gg_rfb_cmds = []
+    let gg_rfb_view = layout_viewport(gg_rfb_lay)
+    let gg_rfb_clip = gg_rfb_view.clip
+    if gg_rfb_lay.width <= 0 or gg_rfb_lay.height <= 0 or gg_rfb_clip.width <= 0 or gg_rfb_clip.height <= 0 then
+      give {target: "rbos-fb", width: gg_rfb_lay.width, height: gg_rfb_lay.height, x: gg_rfb_lay.x, y: gg_rfb_lay.y, count: gg_rfb_count, bounds: gg_rfb_bounds, commands: gg_rfb_cmds, frame: gg_rfb_clip, truncated: gg_rfb_scene.truncated, processed: gg_rfb_scene.processed, total: gg_rfb_scene.total}
+    end
+    // Every framebuffer primitive (background, border, entries, labels) must
+    // be confined to the same inner clip rect returned as result.frame.
+    let gg_rfb_frame = gg_rfb_clip
+    if gg_rfb_lay.show_background then
+      let gg_rfb_bg = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_lay.width, height: gg_rfb_lay.height}, gg_rfb_clip)
+      if gg_rfb_bg.width > 0 and gg_rfb_bg.height > 0 then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_bg.x, y: gg_rfb_bg.y, width: gg_rfb_bg.width, height: gg_rfb_bg.height, color: gg_rfb_lay.background})
+      end
+    end
+    if gg_rfb_lay.border > 0 then
+      let gg_rfb_b = gg_rfb_lay.border
+      let gg_rfb_top = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_lay.width, height: gg_rfb_b}, gg_rfb_clip)
+      if gg_rfb_top.width > 0 and gg_rfb_top.height > 0 then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_top.x, y: gg_rfb_top.y, width: gg_rfb_top.width, height: gg_rfb_top.height, color: gg_rfb_lay.border_color})
+      end
+      let gg_rfb_bottom_rect = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y + gg_rfb_lay.height - gg_rfb_b, width: gg_rfb_lay.width, height: gg_rfb_b}, gg_rfb_clip)
+      if gg_rfb_bottom_rect.width > 0 and gg_rfb_bottom_rect.height > 0 then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_bottom_rect.x, y: gg_rfb_bottom_rect.y, width: gg_rfb_bottom_rect.width, height: gg_rfb_bottom_rect.height, color: gg_rfb_lay.border_color})
+      end
+      let gg_rfb_left = intersect_rects({x: gg_rfb_lay.x, y: gg_rfb_lay.y, width: gg_rfb_b, height: gg_rfb_lay.height}, gg_rfb_clip)
+      if gg_rfb_left.width > 0 and gg_rfb_left.height > 0 then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_left.x, y: gg_rfb_left.y, width: gg_rfb_left.width, height: gg_rfb_left.height, color: gg_rfb_lay.border_color})
+      end
+      let gg_rfb_right_rect = intersect_rects({x: gg_rfb_lay.x + gg_rfb_lay.width - gg_rfb_b, y: gg_rfb_lay.y, width: gg_rfb_b, height: gg_rfb_lay.height}, gg_rfb_clip)
+      if gg_rfb_right_rect.width > 0 and gg_rfb_right_rect.height > 0 then
+        set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_right_rect.x, y: gg_rfb_right_rect.y, width: gg_rfb_right_rect.width, height: gg_rfb_right_rect.height, color: gg_rfb_lay.border_color})
+      end
+    end
+    let gg_rfb_i = 0
+    while gg_rfb_i < length of gg_rfb_entries
+      let gg_rfb_e = gg_rfb_entries[gg_rfb_i]
+      if gg_rfb_e.active then
+        let gg_rfb_visible = visible_entry_rect_clean(gg_rfb_view, gg_rfb_e)
+        if gg_rfb_visible.width > 0 then
+          let gg_rfb_color = gg_rfb_lay.color
+          if gg_rfb_e.color != "" then
+            set gg_rfb_color to gg_rfb_e.color
+          end
+          set gg_rfb_cmds to push(gg_rfb_cmds, {op: "fill_rect", x: gg_rfb_visible.x, y: gg_rfb_visible.y, width: gg_rfb_visible.width, height: gg_rfb_visible.height, color: gg_rfb_color})
+          if gg_rfb_lay.show_labels then
+            let gg_rfb_label = gg_rfb_e.id
+            if gg_rfb_label == "" then
+              set gg_rfb_label to "rect" + to_text(gg_rfb_e.index)
+            end
+            // Keep label text inside both the label cap and the visible clip width
+            // so clipped entries cannot emit text outside the frame.
+            let gg_rfb_label_cap = max_label_length()
+            if gg_rfb_visible.width < gg_rfb_label_cap then
+              set gg_rfb_label_cap to gg_rfb_visible.width
+            end
+            set gg_rfb_cmds to push(gg_rfb_cmds, {op: "draw_text", x: gg_rfb_visible.x, y: gg_rfb_visible.y, text: truncate_label_text(gg_rfb_label, gg_rfb_label_cap), color: gg_rfb_lay.text_color})
+          end
+        end
+      end
+      set gg_rfb_i to gg_rfb_i + 1
+    end
+    give {target: "rbos-fb", width: gg_rfb_lay.width, height: gg_rfb_lay.height, x: gg_rfb_lay.x, y: gg_rfb_lay.y, count: gg_rfb_count, bounds: gg_rfb_bounds, commands: gg_rfb_cmds, frame: gg_rfb_clip, truncated: gg_rfb_scene.truncated, processed: gg_rfb_scene.processed, total: gg_rfb_scene.total}
+  end
+
+  to fb_frame(gg_ff_items, gg_ff_layout)
+    give render_rbos_fb(gg_ff_items, gg_ff_layout)
+  end
+
+  to render_rbos_fb_info(gg_rfi_items, gg_rfi_layout)
+    let gg_rfi_result = render_rbos_fb(gg_rfi_items, gg_rfi_layout)
+    give {
+      frame: gg_rfi_result.frame,
+      result: gg_rfi_result,
+      envelope: gg_rfi_result,
+      target: gg_rfi_result.target,
+      width: gg_rfi_result.width,
+      height: gg_rfi_result.height,
+      x: gg_rfi_result.x,
+      y: gg_rfi_result.y,
+      truncated: gg_rfi_result.truncated,
+      processed: gg_rfi_result.processed,
+      total: gg_rfi_result.total,
+      count: gg_rfi_result.count,
+      commands: gg_rfi_result.commands,
+      bounds: gg_rfi_result.bounds
+    }
+  end
+
+  to fb_frame_info(gg_ffi_items, gg_ffi_layout)
+    give render_rbos_fb_info(gg_ffi_items, gg_ffi_layout)
+  end
+
+  to render_wasm(gg_rw_items, gg_rw_layout)
+    let gg_rw_lay = sanitize_layout(gg_rw_layout)
+    let gg_rw_scene = sanitize_scene_info(gg_rw_items)
+    let gg_rw_entries = gg_rw_scene.entries
+    let gg_rw_stats = scene_stats_sanitized(gg_rw_entries)
+    let gg_rw_count = gg_rw_stats.count
+    let gg_rw_bounds = gg_rw_stats.bounds
+    let gg_rw_cmds = []
+    let gg_rw_view = layout_viewport(gg_rw_lay)
+    let gg_rw_clip = gg_rw_view.clip
+    if gg_rw_lay.width <= 0 or gg_rw_lay.height <= 0 or gg_rw_clip.width <= 0 or gg_rw_clip.height <= 0 then
+      give {target: "wasm", width: gg_rw_lay.width, height: gg_rw_lay.height, x: gg_rw_lay.x, y: gg_rw_lay.y, count: gg_rw_count, bounds: gg_rw_bounds, commands: gg_rw_cmds, frame: gg_rw_clip, truncated: gg_rw_scene.truncated, processed: gg_rw_scene.processed, total: gg_rw_scene.total}
+    end
+    set gg_rw_cmds to push(gg_rw_cmds, {op: "begin", width: gg_rw_lay.width, height: gg_rw_lay.height, x: gg_rw_lay.x, y: gg_rw_lay.y, count: gg_rw_count, truncated: gg_rw_scene.truncated, processed: gg_rw_scene.processed, total: gg_rw_scene.total})
+    // Track the exact union of emitted rect geometry so the closing `end`
+    // bounds match the command body (the outer result.bounds still reports
+    // the un-clipped scene bounds).
+    let gg_rw_body_bounds = {x: 0, y: 0, width: 0, height: 0}
+    let gg_rw_i = 0
+    while gg_rw_i < length of gg_rw_entries
+      let gg_rw_e = gg_rw_entries[gg_rw_i]
+      if gg_rw_e.active then
+        let gg_rw_visible = visible_entry_rect_clean(gg_rw_view, gg_rw_e)
+        if gg_rw_visible.width > 0 then
+          set gg_rw_body_bounds to union_rect(gg_rw_body_bounds, {x: gg_rw_visible.x, y: gg_rw_visible.y, width: gg_rw_visible.width, height: gg_rw_visible.height})
+          let gg_rw_color = gg_rw_lay.color
+          if gg_rw_e.color != "" then
+            set gg_rw_color to gg_rw_e.color
+          end
+          let gg_rw_cmd = {op: "rect", x: gg_rw_visible.x, y: gg_rw_visible.y, width: gg_rw_visible.width, height: gg_rw_visible.height, color: gg_rw_color, index: gg_rw_e.index}
+          if gg_rw_lay.show_labels then
+            // Match the RBOs label contract: emit label text whenever labels
+            // are enabled (with the same rectN fallback for unnamed entries)
+            // and cap by both max_label_length and visible width.
+            let gg_rw_label = gg_rw_e.id
+            if gg_rw_label == "" then
+              set gg_rw_label to "rect" + to_text(gg_rw_e.index)
+            end
+            let gg_rw_label_cap = max_label_length()
+            if gg_rw_visible.width < gg_rw_label_cap then
+              set gg_rw_label_cap to gg_rw_visible.width
+            end
+            set gg_rw_cmd to {op: "rect", x: gg_rw_visible.x, y: gg_rw_visible.y, width: gg_rw_visible.width, height: gg_rw_visible.height, color: gg_rw_color, index: gg_rw_e.index, id: truncate_label_text(gg_rw_label, gg_rw_label_cap)}
+          end
+          set gg_rw_cmds to push(gg_rw_cmds, gg_rw_cmd)
+        end
+      end
+      set gg_rw_i to gg_rw_i + 1
+    end
+    set gg_rw_cmds to push(gg_rw_cmds, {op: "end", count: gg_rw_count, truncated: gg_rw_scene.truncated, processed: gg_rw_scene.processed, total: gg_rw_scene.total, bounds: gg_rw_body_bounds})
+    give {target: "wasm", width: gg_rw_lay.width, height: gg_rw_lay.height, x: gg_rw_lay.x, y: gg_rw_lay.y, count: gg_rw_count, bounds: gg_rw_bounds, commands: gg_rw_cmds, frame: gg_rw_clip, truncated: gg_rw_scene.truncated, processed: gg_rw_scene.processed, total: gg_rw_scene.total}
+  end
+
+  to render_wasm_info(gg_rwi_items, gg_rwi_layout)
+    let gg_rwi_result = render_wasm(gg_rwi_items, gg_rwi_layout)
+    give {
+      frame: gg_rwi_result.frame,
+      result: gg_rwi_result,
+      envelope: gg_rwi_result,
+      target: gg_rwi_result.target,
+      width: gg_rwi_result.width,
+      height: gg_rwi_result.height,
+      x: gg_rwi_result.x,
+      y: gg_rwi_result.y,
+      truncated: gg_rwi_result.truncated,
+      processed: gg_rwi_result.processed,
+      total: gg_rwi_result.total,
+      count: gg_rwi_result.count,
+      commands: gg_rwi_result.commands,
+      bounds: gg_rwi_result.bounds
+    }
+  end
+
+  to wasm_frame(gg_wf_items, gg_wf_layout)
+    give render_wasm(gg_wf_items, gg_wf_layout)
+  end
+
+  to wasm_frame_info(gg_wfi_items, gg_wfi_layout)
+    give render_wasm_info(gg_wfi_items, gg_wfi_layout)
+  end
+
+  private to sanitize_wasm_command(gg_swc_cmd)
+    if not (is_record(gg_swc_cmd)) then
+      give nothing
+    end
+    if not (is_text(gg_swc_cmd.op)) then
+      give nothing
+    end
+    let gg_swc_op = gg_swc_cmd.op
+    if gg_swc_op == "begin" then
+      give {
+        op: "begin",
+        width: sanitize_whole(gg_swc_cmd.width, 0, 0, max_frame_dimension()),
+        height: sanitize_whole(gg_swc_cmd.height, 0, 0, max_frame_dimension()),
+        x: sanitize_whole(gg_swc_cmd.x, 0, 0 - max_derived_coord(), max_derived_coord()),
+        y: sanitize_whole(gg_swc_cmd.y, 0, 0 - max_derived_coord(), max_derived_coord()),
+        count: sanitize_whole(gg_swc_cmd.count, 0, 0, max_scene_items()),
+        truncated: gg_swc_cmd.truncated == yes,
+        processed: sanitize_whole(gg_swc_cmd.processed, 0, 0, max_scene_items()),
+        total: sanitize_whole(gg_swc_cmd.total, 0, 0, 1000000000000)
+      }
+    end
+    if gg_swc_op == "end" then
+      give {
+        op: "end",
+        count: sanitize_whole(gg_swc_cmd.count, 0, 0, max_scene_items()),
+        truncated: gg_swc_cmd.truncated == yes,
+        processed: sanitize_whole(gg_swc_cmd.processed, 0, 0, max_scene_items()),
+        total: sanitize_whole(gg_swc_cmd.total, 0, 0, 1000000000000),
+        bounds: sanitize_derived_rect(gg_swc_cmd.bounds)
+      }
+    end
+    if gg_swc_op == "rect" then
+      let gg_swc_color = ""
+      if is_text(gg_swc_cmd.color) then
+        set gg_swc_color to sanitize_color(gg_swc_cmd.color)
+      end
+      if gg_swc_color == "" then
+        give nothing
+      end
+      let gg_swc_r = sanitize_derived_rect({x: gg_swc_cmd.x, y: gg_swc_cmd.y, width: gg_swc_cmd.width, height: gg_swc_cmd.height})
+      if gg_swc_r.width <= 0 or gg_swc_r.height <= 0 then
+        give nothing
+      end
+      let gg_swc_idx = sanitize_whole(gg_swc_cmd.index, 0, 0, max_scene_items())
+      if gg_swc_cmd.id is not nothing then
+        give {op: "rect", x: gg_swc_r.x, y: gg_swc_r.y, width: gg_swc_r.width, height: gg_swc_r.height, color: gg_swc_color, index: gg_swc_idx, id: sanitize_label_value(gg_swc_cmd.id)}
+      end
+      give {op: "rect", x: gg_swc_r.x, y: gg_swc_r.y, width: gg_swc_r.width, height: gg_swc_r.height, color: gg_swc_color, index: gg_swc_idx}
+    end
+    if gg_swc_op == "fill_rect" then
+      let gg_swc_color = ""
+      if is_text(gg_swc_cmd.color) then
+        set gg_swc_color to sanitize_color(gg_swc_cmd.color)
+      end
+      if gg_swc_color == "" then
+        give nothing
+      end
+      let gg_swc_r = sanitize_derived_rect({x: gg_swc_cmd.x, y: gg_swc_cmd.y, width: gg_swc_cmd.width, height: gg_swc_cmd.height})
+      if gg_swc_r.width <= 0 or gg_swc_r.height <= 0 then
+        give nothing
+      end
+      give {op: "fill_rect", x: gg_swc_r.x, y: gg_swc_r.y, width: gg_swc_r.width, height: gg_swc_r.height, color: gg_swc_color}
+    end
+    if gg_swc_op == "draw_text" then
+      let gg_swc_color = ""
+      if is_text(gg_swc_cmd.color) then
+        set gg_swc_color to sanitize_color(gg_swc_cmd.color)
+      end
+      if gg_swc_color == "" then
+        give nothing
+      end
+      let gg_swc_text = sanitize_label_value(gg_swc_cmd.text)
+      if gg_swc_text == "" then
+        give nothing
+      end
+      give {
+        op: "draw_text",
+        x: sanitize_whole(gg_swc_cmd.x, 0, 0 - max_derived_coord(), max_derived_coord()),
+        y: sanitize_whole(gg_swc_cmd.y, 0, 0 - max_derived_coord(), max_derived_coord()),
+        text: gg_swc_text,
+        color: gg_swc_color
+      }
+    end
+    give nothing
+  end
+
+  to wasm_commands_info(gg_wci_items, gg_wci_layout)
+    // Bounded, sanitized, copied view of a legacy frame_record with explicit
+    // truncation metadata (processed/total) matching the *_info API family.
+    if gg_wci_layout is nothing then
+      if gg_wci_items is nothing then
+        give {commands: [], truncated: no, processed: 0, total: 0}
+      end
+      if is_record(gg_wci_items) then
+        let gg_wci_raw = gg_wci_items.commands
+        if not (is_list(gg_wci_raw)) then
+          give {commands: [], truncated: no, processed: 0, total: 0}
+        end
+        let gg_wci_total = length of gg_wci_raw
+        let gg_wci_limit = gg_wci_total
+        let gg_wci_cap = max_wasm_commands()
+        if gg_wci_limit > gg_wci_cap then
+          set gg_wci_limit to gg_wci_cap
+        end
+        let gg_wci_truncated = no
+        if gg_wci_total > gg_wci_limit then
+          set gg_wci_truncated to yes
+        end
+        // Detect whether this is a framed WASM stream (begin/end/rect) or a
+        // bare rbos-fb command list (fill_rect/draw_text only). WASM framing
+        // must be strict: one begin first, one end last, no nested or trailing
+        // frame commands, matching begin/end metadata, and at most `count`
+        // rect commands. Malformed framing rejects the whole stream.
+        let gg_wci_has_frame = no
+        let gg_wci_has_rect = no
+        let gg_wci_scan = 0
+        while gg_wci_scan < gg_wci_limit
+          let gg_wci_cand = gg_wci_raw[gg_wci_scan]
+          if is_record(gg_wci_cand) then
+            if is_text(gg_wci_cand.op) then
+              if gg_wci_cand.op == "begin" or gg_wci_cand.op == "end" then
+                set gg_wci_has_frame to yes
+              end
+              if gg_wci_cand.op == "rect" then
+                set gg_wci_has_rect to yes
+              end
+            end
+          end
+          set gg_wci_scan to gg_wci_scan + 1
+        end
+        let gg_wci_out = []
+        if gg_wci_has_frame or gg_wci_has_rect then
+          let gg_wci_valid = yes
+          if gg_wci_limit < 2 then
+            set gg_wci_valid to no
+          end
+          if gg_wci_valid then
+            let gg_wci_first = gg_wci_raw[0]
+            let gg_wci_last = gg_wci_raw[gg_wci_limit - 1]
+            if not (is_record(gg_wci_first)) then
+              set gg_wci_valid to no
+            else
+              if not (is_text(gg_wci_first.op)) then
+                set gg_wci_valid to no
+              else
+                if gg_wci_first.op != "begin" then
+                  set gg_wci_valid to no
+                end
+              end
+            end
+            if not (is_record(gg_wci_last)) then
+              set gg_wci_valid to no
+            else
+              if not (is_text(gg_wci_last.op)) then
+                set gg_wci_valid to no
+              else
+                if gg_wci_last.op != "end" then
+                  set gg_wci_valid to no
+                end
+              end
+            end
+          end
+          if gg_wci_valid then
+            let gg_wci_body_i = 1
+            while gg_wci_body_i < gg_wci_limit - 1
+              let gg_wci_mid = gg_wci_raw[gg_wci_body_i]
+              if is_record(gg_wci_mid) then
+                if is_text(gg_wci_mid.op) then
+                  if gg_wci_mid.op == "begin" or gg_wci_mid.op == "end" then
+                    set gg_wci_valid to no
+                  end
+                end
+              end
+              set gg_wci_body_i to gg_wci_body_i + 1
+            end
+          end
+          if gg_wci_valid then
+            let gg_wci_begin = sanitize_wasm_command(gg_wci_raw[0])
+            let gg_wci_end = sanitize_wasm_command(gg_wci_raw[gg_wci_limit - 1])
+            if gg_wci_begin is nothing or gg_wci_end is nothing then
+              set gg_wci_valid to no
+            else
+              if gg_wci_begin.count != gg_wci_end.count then
+                set gg_wci_valid to no
+              end
+              if gg_wci_begin.truncated != gg_wci_end.truncated then
+                set gg_wci_valid to no
+              end
+              if gg_wci_begin.processed != gg_wci_end.processed then
+                set gg_wci_valid to no
+              end
+              if gg_wci_begin.total != gg_wci_end.total then
+                set gg_wci_valid to no
+              end
+            end
+            if gg_wci_valid then
+              // Scene metadata coherence: processed is bounded by the scene
+              // cap, total >= processed, truncation is exactly total > cap,
+              // and count never exceeds the processed scene entry count.
+              if gg_wci_begin.total < gg_wci_begin.processed then
+                set gg_wci_valid to no
+              end
+              if gg_wci_begin.total <= max_scene_items() then
+                if gg_wci_begin.processed != gg_wci_begin.total then
+                  set gg_wci_valid to no
+                end
+                if gg_wci_begin.truncated then
+                  set gg_wci_valid to no
+                end
+              else
+                if gg_wci_begin.processed != max_scene_items() then
+                  set gg_wci_valid to no
+                end
+                if not gg_wci_begin.truncated then
+                  set gg_wci_valid to no
+                end
+              end
+              if gg_wci_begin.count > gg_wci_begin.processed then
+                set gg_wci_valid to no
+              end
+            end
+            if gg_wci_valid then
+              let gg_wci_body = []
+              let gg_wci_rects = 0
+              let gg_wci_body_bounds = {x: 0, y: 0, width: 0, height: 0}
+              let gg_wci_i = 1
+              while gg_wci_i < gg_wci_limit - 1
+                let gg_wci_clean = sanitize_wasm_command(gg_wci_raw[gg_wci_i])
+                if gg_wci_clean is not nothing then
+                  if gg_wci_clean.op == "rect" or gg_wci_clean.op == "fill_rect" then
+                    if gg_wci_begin.width <= 0 or gg_wci_begin.height <= 0 then
+                      set gg_wci_valid to no
+                    else
+                      if gg_wci_clean.x < gg_wci_begin.x or gg_wci_clean.y < gg_wci_begin.y then
+                        set gg_wci_valid to no
+                      end
+                      if gg_wci_clean.x + gg_wci_clean.width > gg_wci_begin.x + gg_wci_begin.width then
+                        set gg_wci_valid to no
+                      end
+                      if gg_wci_clean.y + gg_wci_clean.height > gg_wci_begin.y + gg_wci_begin.height then
+                        set gg_wci_valid to no
+                      end
+                    end
+                    if gg_wci_clean.op == "rect" then
+                      set gg_wci_rects to gg_wci_rects + 1
+                    end
+                    if gg_wci_valid then
+                      set gg_wci_body_bounds to union_rect(gg_wci_body_bounds, {
+                        x: gg_wci_clean.x,
+                        y: gg_wci_clean.y,
+                        width: gg_wci_clean.width,
+                        height: gg_wci_clean.height
+                      })
+                    end
+                  end
+                  if gg_wci_clean.op == "fill_rect" then
+                    // fill_rect is already included in the shared containment
+                    // branch above; nothing else needed here.
+                  end
+                  if gg_wci_clean.op == "draw_text" then
+                    if gg_wci_begin.width <= 0 or gg_wci_begin.height <= 0 then
+                      set gg_wci_valid to no
+                    else
+                      if gg_wci_clean.x < gg_wci_begin.x or gg_wci_clean.y < gg_wci_begin.y then
+                        set gg_wci_valid to no
+                      end
+                      if gg_wci_clean.x >= gg_wci_begin.x + gg_wci_begin.width then
+                        set gg_wci_valid to no
+                      end
+                      if gg_wci_clean.y >= gg_wci_begin.y + gg_wci_begin.height then
+                        set gg_wci_valid to no
+                      end
+                    end
+                  end
+                  if gg_wci_clean.op != "rect" and gg_wci_clean.op != "fill_rect" and gg_wci_clean.op != "draw_text" then
+                    set gg_wci_valid to no
+                  end
+                  if gg_wci_valid then
+                    set gg_wci_body to push(gg_wci_body, gg_wci_clean)
+                  end
+                end
+                set gg_wci_i to gg_wci_i + 1
+              end
+              if gg_wci_rects > gg_wci_begin.count then
+                set gg_wci_valid to no
+              end
+              if gg_wci_valid then
+                if gg_wci_end.bounds != gg_wci_body_bounds then
+                  set gg_wci_valid to no
+                end
+              end
+              if gg_wci_valid then
+                set gg_wci_out to push(gg_wci_out, gg_wci_begin)
+                let gg_wci_bi = 0
+                while gg_wci_bi < length of gg_wci_body
+                  set gg_wci_out to push(gg_wci_out, gg_wci_body[gg_wci_bi])
+                  set gg_wci_bi to gg_wci_bi + 1
+                end
+                set gg_wci_out to push(gg_wci_out, gg_wci_end)
+              end
+            end
+          end
+        else
+          // Bare framebuffer command lists without begin/end framing carry no
+          // frame or metadata to validate, so reject them rather than emit
+          // unverifiable geometry as a sanitized render stream.
+          set gg_wci_out to []
+        end
+        give {commands: gg_wci_out, truncated: gg_wci_truncated, processed: gg_wci_limit, total: gg_wci_total}
+      end
+    end
+    let gg_wci_rendered = render_wasm(gg_wci_items, gg_wci_layout)
+    give {commands: gg_wci_rendered.commands, truncated: gg_wci_rendered.truncated, processed: gg_wci_rendered.processed, total: gg_wci_rendered.total}
+  end
+
+  to wasm_commands(gg_wc_items, gg_wc_layout)
+    give wasm_commands_info(gg_wc_items, gg_wc_layout).commands
+  end
+end
+

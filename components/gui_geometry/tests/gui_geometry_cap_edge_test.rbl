@@ -1,0 +1,133 @@
+test "exact cap boundary reports no truncation and one-past reports truncation everywhere"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let scene = []
+  let i = 0
+  while i < cap
+    set pts to push(pts, [i, 0])
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set boxes to push(boxes, {x: i, y: 0, width: 1, height: 1, id: "b"})
+    set scene to push(scene, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set i to i + 1
+  end
+  let p = gg.points_bounds_info(pts)
+  expect p.truncated to be no
+  expect p.processed to be cap
+  expect p.total to be cap
+  expect p.rect.width to be (cap - 1)
+  let u = gg.union_many_info(rects)
+  expect u.truncated to be no
+  expect u.processed to be cap
+  expect u.total to be cap
+  expect u.rect.width to be cap
+  let h = gg.hitboxes_bounds_info(boxes)
+  expect h.truncated to be no
+  expect h.processed to be cap
+  expect h.total to be cap
+  expect h.rect.width to be cap
+  let s = gg.sanitize_scene_info(scene)
+  expect s.truncated to be no
+  expect s.processed to be cap
+  expect s.total to be cap
+  expect (length of s.entries) to be cap
+  let c = gg.count_active_entries_info(s.entries)
+  expect c.truncated to be no
+  expect c.count to be cap
+  expect c.processed to be cap
+  expect c.total to be cap
+  let e = gg.entries_bounds_info(s.entries)
+  expect e.truncated to be no
+  expect e.rect.width to be cap
+  expect e.processed to be cap
+  expect e.total to be cap
+  let sb = gg.scene_bounds_info(scene)
+  expect sb.truncated to be no
+  expect sb.rect.width to be cap
+  expect sb.processed to be cap
+  expect sb.total to be cap
+  let over_scene = push(scene, {x: 9999, y: 9999, width: 5, height: 5, id: "late"})
+  let so = gg.sanitize_scene_info(over_scene)
+  expect so.truncated to be yes
+  expect so.processed to be cap
+  expect so.total to be (cap + 1)
+  expect (length of so.entries) to be cap
+  let co = gg.count_active_entries_info(so.entries)
+  expect co.count to be cap
+  expect co.truncated to be no
+  let eo = gg.entries_bounds_info(so.entries)
+  expect eo.rect.width to be cap
+  let sbo = gg.scene_bounds_info(over_scene)
+  expect sbo.truncated to be yes
+  expect sbo.processed to be cap
+  expect sbo.total to be (cap + 1)
+  let tui = gg.render_tui_info(over_scene, {width: 40, height: 20, max_lines: 2, show_bounds: no})
+  expect tui.truncated to be yes
+  expect tui.processed to be cap
+  expect tui.total to be (cap + 1)
+  expect tui.active to be cap
+  let fb = gg.render_rbos_fb_info(over_scene, {width: 40, height: 20, padding: 0, border: 0, show_labels: no, show_background: no})
+  expect fb.truncated to be yes
+  expect fb.processed to be cap
+  expect fb.total to be (cap + 1)
+  let wasm = gg.render_wasm_info(over_scene, {width: 40, height: 20, padding: 0, border: 0, show_labels: no})
+  expect wasm.truncated to be yes
+  expect wasm.processed to be cap
+  expect wasm.total to be (cap + 1)
+  let bad_probe = gg.hit_test_hitboxes(over_scene, "bad", 1)
+  expect bad_probe.found to be no
+  expect bad_probe.truncated to be yes
+  expect bad_probe.processed to be 0
+  expect bad_probe.total to be (cap + 1)
+end
+
+test "nonuniform inverse component limits and rotation wrap at extreme magnitudes"
+  import gui_geometry as gg
+  let at_limit = gg.transform_invert(gg.make_transform(1e-6, 0, 0, 2e-6, 0, 0))
+  expect at_limit.invertible to be yes
+  expect (abs(at_limit.transform.a - 1000000) < 1e-3) to be yes
+  expect (abs(at_limit.transform.d - 500000) < 1e-3) to be yes
+  let past = gg.transform_invert(gg.make_transform(9.9e-7, 0, 0, 1, 0, 0))
+  expect past.invertible to be no
+  expect past.transform to be gg.identity_transform()
+  let huge_deg = 360000180
+  let hp = gg.transform_apply(gg.transform_rotate_deg(huge_deg), [1, 0])
+  expect (abs(hp.x + 1) < 1e-6) to be yes
+  expect (abs(hp.y) < 1e-6) to be yes
+  let neg_huge = 0 - huge_deg
+  let nhp = gg.transform_apply(gg.transform_rotate_deg(neg_huge), [1, 0])
+  expect (abs(nhp.x + 1) < 1e-6) to be yes
+  expect (abs(nhp.y) < 1e-6) to be yes
+end
+
+test "clamp invariant holds at exact derived and half-open boundaries"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let rects = [
+    {x: d - 1, y: 0 - d, width: 1, height: 1},
+    {x: 0 - d, y: d - 1, width: 1, height: 1},
+    {x: 0 - d, y: 0 - d, width: 1, height: 1},
+    {x: d, y: d, width: d, height: d},
+    {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}
+  ]
+  let probes = [
+    [d, d], [0 - d, 0 - d], [d - 1, d - 1], [1e308, 0 - 1e308],
+    [0 - 1e308, 1e308], "x", nothing, [0.5, 0.5]
+  ]
+  let ri = 0
+  while ri < (length of rects)
+    let sr = gg.sanitize_rect_domain(rects[ri], d * 3)
+    let pi = 0
+    while pi < (length of probes)
+      let p = gg.point_clamp_rect(rects[ri], probes[pi])
+      expect p.x to be floor(p.x)
+      expect p.y to be floor(p.y)
+      expect (p.x >= (0 - d) and p.x < (d * 2) and p.y >= (0 - d) and p.y < (d * 2)) to be yes
+      expect gg.rect_contains(gg.offset_rect(rects[ri], 0, 0), p.x, p.y) to be yes
+      set pi to pi + 1
+    end
+    set ri to ri + 1
+  end
+end

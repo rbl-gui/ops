@@ -1,0 +1,279 @@
+test "review round4: sanitize_whole degenerate fractional bounds stay whole with explicit status"
+  import gui_geometry as gg
+  // No integer lies in these fractional intervals; scalar results are always
+  // whole and sanitize_whole_info reports ok:no for the empty integer domain.
+  let pos = gg.sanitize_whole(2.9, 0, 1.2, 1.8)
+  expect (pos == floor(pos)) to be yes
+  expect gg.sanitize_whole_info(2.9, 0, 1.2, 1.8).ok to be no
+  let pos_fb = gg.sanitize_whole("bad", 99, 1.2, 1.8)
+  expect (pos_fb == floor(pos_fb)) to be yes
+  expect gg.sanitize_whole_info("bad", 99, 1.2, 1.8).ok to be no
+  let neg = gg.sanitize_whole(0, 0, -1.8, -1.2)
+  expect (neg == floor(neg)) to be yes
+  expect gg.sanitize_whole_info(0, 0, -1.8, -1.2).ok to be no
+  let extreme = gg.sanitize_whole(1e308, 0, 0.1, 0.9)
+  expect (extreme == floor(extreme)) to be yes
+  expect gg.sanitize_whole_info(1e308, 0, 0.1, 0.9).ok to be no
+  let tiny = gg.sanitize_whole("bad", nothing, 0.5, 0.75)
+  expect (tiny == floor(tiny)) to be yes
+  expect gg.sanitize_whole_info("bad", nothing, 0.5, 0.75).ok to be no
+  // Intervals that contain an integer still return a whole in-bounds value.
+  let whole = gg.sanitize_whole(2.9, 0, 1.2, 2.8)
+  expect whole to be 2
+  expect whole == floor(whole) to be yes
+  let zero = gg.sanitize_whole(2.9, 0, 0, 0.5)
+  expect zero to be 0
+  expect zero == floor(zero) to be yes
+end
+
+test "review round4: active count and entry bounds canonicalize through scene pipeline"
+  import gui_geometry as gg
+  let hostile = [
+    {active: yes, rect: {x: 0, y: 0, width: 10, height: 10}, enabled: no},
+    {active: yes, rect: {x: 20, y: 20, width: 10, height: 10}, visible: no},
+    {active: yes, rect: {x: 30, y: 30, width: 10, height: 10}, transform: gg.transform_scale(0, 1)},
+    {active: yes, rect: {x: 40, y: 40, width: 10, height: 10}, clip: {x: 100, y: 100, width: 10, height: 10}},
+    {active: yes, rect: {x: 50, y: 50, width: 0, height: 10}},
+    {active: yes, rect: {x: 60, y: 60, width: 10, height: 10}},
+    {active: no, rect: {x: 70, y: 70, width: 10, height: 10}},
+    "junk",
+    {x: 80, y: 80, width: 10, height: 10, id: "raw"}
+  ]
+  let count_info = gg.count_active_entries_info(hostile)
+  expect count_info.count to be 3
+  expect count_info.truncated to be no
+  expect count_info.processed to be 9
+  expect count_info.total to be 9
+  let bounds_info = gg.entries_bounds_info(hostile)
+  expect bounds_info.rect to be {x: 60, y: 60, width: 30, height: 30}
+  expect bounds_info.truncated to be no
+  expect bounds_info.processed to be 9
+  expect bounds_info.total to be 9
+  let scene = gg.sanitize_scene_info(hostile)
+  let active = 0
+  let i = 0
+  while i < length of scene.entries
+    if scene.entries[i].active == yes then
+      set active to active + 1
+    end
+    set i to i + 1
+  end
+  expect active to be count_info.count
+  expect gg.count_active_entries_info(scene.entries).count to be count_info.count
+  expect gg.entries_bounds_info(scene.entries).rect to be bounds_info.rect
+  expect gg.scene_bounds(hostile) to be bounds_info.rect
+  let layout = {x: 0, y: 0, width: 200, height: 200, padding: 0, border: 0, show_labels: no, show_background: no}
+  expect gg.render_wasm(hostile, layout).count to be count_info.count
+  expect gg.render_rbos_fb(hostile, layout).count to be count_info.count
+  expect gg.render_tui_info(hostile, {width: 80, height: 20, max_lines: 8}).active to be count_info.count
+end
+
+test "review round4: render _info frame field is consistently the clip rect"
+  import gui_geometry as gg
+  let scene = [
+    {x: 0, y: 0, width: 10, height: 10, id: "a", color: "#112233"},
+    {x: 100, y: 100, width: 10, height: 10, id: "out", color: "#445566"}
+  ]
+  let layout = {x: 10, y: 20, width: 40, height: 30, padding: 4, border: 1, show_labels: yes}
+  let base_w = gg.render_wasm(scene, layout)
+  let base_f = gg.render_rbos_fb(scene, layout)
+  let info_w = gg.render_wasm_info(scene, layout)
+  let info_f = gg.render_rbos_fb_info(scene, layout)
+  expect base_w.frame to be {x: 14, y: 24, width: 32, height: 22}
+  expect base_f.frame to be base_w.frame
+  expect info_w.frame to be base_w.frame
+  expect info_f.frame to be base_f.frame
+  expect info_w.frame.x to be 14
+  expect info_f.frame.y to be 24
+  expect info_w.result to be base_w
+  expect info_f.result to be base_f
+  expect info_w.envelope to be base_w
+  expect info_f.envelope to be base_f
+  expect info_w.commands to be base_w.commands
+  expect info_f.commands to be base_f.commands
+  expect info_w.count to be base_w.count
+  expect info_f.count to be base_f.count
+  expect info_w.bounds to be base_w.bounds
+  expect info_f.bounds to be base_f.bounds
+  expect info_w.width to be base_w.width
+  expect info_f.height to be base_f.height
+  // Padded-out empty frame must suppress commands and still expose zero clip.
+  let empty_layout = {x: 5, y: 6, width: 8, height: 8, padding: 4, border: 2, show_background: yes, show_labels: yes}
+  let empty_w = gg.render_wasm_info(scene, empty_layout)
+  let empty_f = gg.render_rbos_fb_info(scene, empty_layout)
+  expect empty_w.frame to be {x: 9, y: 10, width: 0, height: 0}
+  expect empty_f.frame to be {x: 9, y: 10, width: 0, height: 0}
+  expect empty_w.commands to be []
+  expect empty_f.commands to be []
+  expect empty_w.result.commands to be []
+  expect empty_f.result.commands to be []
+  expect empty_w.count to be 2
+  expect empty_f.count to be 2
+  expect empty_w.processed to be 2
+  expect empty_w.total to be 2
+end
+
+test "review round4: wasm_commands validates sanitizes copies and rejects unknown commands"
+  import gui_geometry as gg
+  import text
+  let valid = gg.render_wasm([{x: 0, y: 0, width: 10, height: 10, id: "a\u001b[31m", color: "#112233"}], {width: 40, height: 30, padding: 2, border: 0, show_labels: yes})
+  expect gg.wasm_commands(valid) to be valid.commands
+  // Forged frame metadata or out-of-frame geometry rejects the whole stream.
+  let hostile_frame = {
+    commands: [
+      {op: "begin", width: 1e308, height: -5, x: 1e308, y: 0 - 1e308, count: 1e308, processed: -4, total: 1e308, truncated: yes},
+      {op: "rect", x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308, color: "#abcdef", index: 1e308, id: "id\u001b[31m\u0000tail"},
+      {op: "end", count: 1e308, truncated: yes, processed: -4, total: 1e308, bounds: {x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308}}
+    ]
+  }
+  expect gg.wasm_commands(hostile_frame) to be []
+  expect (length of hostile_frame.commands) to be 3
+  expect hostile_frame.commands[1].color to be "#abcdef"
+  // A coherent framed stream is sanitized, copied, and stripped of unknown
+  // and invalid body commands without mutating the caller's list.
+  let dirty_frame = {
+    commands: [
+      {op: "begin", width: 100, height: 80, x: -50, y: -40, count: 2, processed: 2, total: 2, truncated: no, extra: "drop"},
+      {op: "rect", x: -50, y: -40, width: 10, height: 10, color: "#abcdef", index: 1e308, id: "id\u001b[31m\u0000tail", extra: "drop"},
+      {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "<script>alert(1)</script>", index: 0},
+      {op: "evil", x: 0, y: 10, width: 5, height: 5, color: "#000000"},
+      "junk",
+      {op: "fill_rect", x: 0, y: 0, width: 10, height: 10, color: "url(x)"},
+      {op: "draw_text", x: -40, y: -30, text: "ok\u001b[31m\u0000", color: "#ff0000"},
+      {op: "end", count: 2, truncated: no, processed: 2, total: 2, bounds: {x: -50, y: -40, width: 10, height: 10}}
+    ]
+  }
+  let out = gg.wasm_commands(dirty_frame)
+  expect (length of out) to be 4
+  expect (length of dirty_frame.commands) to be 8
+  expect dirty_frame.commands[1].color to be "#abcdef"
+  let d = gg.max_derived_coord()
+  let bcmd = out[0]
+  expect bcmd.op to be "begin"
+  expect bcmd.width to be 100
+  expect bcmd.height to be 80
+  expect bcmd.x to be -50
+  expect bcmd.y to be -40
+  expect bcmd.processed to be 2
+  expect bcmd.count to be 2
+  expect bcmd.truncated to be no
+  let rcmd = out[1]
+  expect rcmd.op to be "rect"
+  expect rcmd.color to be "#abcdef"
+  expect rcmd.x to be -50
+  expect rcmd.y to be -40
+  expect rcmd.width to be 10
+  expect rcmd.height to be 10
+  expect rcmd.index to be gg.max_scene_items()
+  expect (text.count(rcmd.id, "\u001b")) to be 0
+  expect (text.count(rcmd.id, "\u0000")) to be 0
+  let tcmd = out[2]
+  expect tcmd.op to be "draw_text"
+  expect (text.count(tcmd.text, "\u001b")) to be 0
+  expect (text.count(tcmd.text, "\u0000")) to be 0
+  let ecmd = out[3]
+  expect ecmd.op to be "end"
+  expect ecmd.bounds to be {x: -50, y: -40, width: 10, height: 10}
+  let mutated = push(out, {op: "evil"})
+  expect (length of mutated) to be 5
+  expect (length of out) to be 4
+  expect gg.wasm_commands(nothing) to be []
+  expect gg.wasm_commands({commands: "bad"}) to be []
+  expect gg.wasm_commands({commands: [{op: "rect", color: "url(x)"}]}) to be []
+end
+
+test "review round4: record and list rect inputs canonicalize identically"
+  import gui_geometry as gg
+  let rec = {x: 1.2, y: -3.7, width: 10.9, height: 5.1}
+  let lst = [1.2, -3.7, 10.9, 5.1]
+  expect gg.sanitize_rect(rec) to be gg.sanitize_rect(lst)
+  expect gg.sanitize_rect_domain(rec, 100) to be gg.sanitize_rect_domain(lst, 100)
+  let hb_rec = gg.make_hitbox(rec, {id: "a", clip: rec})
+  let hb_list = gg.make_hitbox(lst, {id: "a", clip: lst})
+  expect hb_rec to be hb_list
+  expect gg.hitbox_bounds(hb_rec) to be gg.hitbox_bounds(hb_list)
+  expect gg.hitbox_contains(hb_rec, 5, 0) to be gg.hitbox_contains(hb_list, 5, 0)
+  expect gg.sanitize_hitbox({rect: rec, id: "a", clip: rec}) to be hb_rec
+  let scene_rec = gg.sanitize_scene([{rect: rec, id: "a"}])[0]
+  let scene_list = gg.sanitize_scene([{rect: lst, id: "a"}])[0]
+  expect scene_rec.rect to be scene_list.rect
+  expect scene_rec.local_rect to be scene_list.local_rect
+  expect scene_rec.active to be scene_list.active
+  expect gg.sanitize_scene(rec) to be gg.sanitize_scene([rec])
+end
+
+test "review round4: wide derived rect point_clamp_rect stays whole and contained"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let wide = gg.union_rect({x: 0 - d, y: 0 - d, width: 1, height: 1}, {x: d - 1, y: d - 1, width: 1, height: 1})
+  expect wide to be {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}
+  let canonical = gg.sanitize_rect_domain(wide, d * 3)
+  let probes = [
+    [1e308, 0 - 1e308],
+    [0 - 1e308, 1e308],
+    [d, d],
+    [0 - d, 0 - d],
+    [0, 0],
+    [0.5, -0.5],
+    {x: 3.9, y: -3.9},
+    "bad",
+    nothing
+  ]
+  let i = 0
+  while i < length of probes
+    let p = gg.point_clamp_rect(wide, probes[i])
+    expect p.x == floor(p.x) to be yes
+    expect p.y == floor(p.y) to be yes
+    expect gg.rect_contains(wide, p.x, p.y) to be yes
+    expect gg.rect_contains(canonical, p.x, p.y) to be yes
+    expect (abs(p.x) <= d and abs(p.y) <= d) to be yes
+    set i to i + 1
+  end
+  expect gg.point_clamp_rect(wide, [1e308, 1e308]) to be {x: d - 1, y: d - 1}
+end
+
+test "review round4: adapters keep derived rects canonical and whole at extreme layout limits"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let layout = {x: gg.max_coord(), y: 0 - gg.max_coord(), width: 4096, height: 4096, padding: 64, border: 0, show_labels: yes, show_background: no}
+  let scene = [
+    {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2, id: "huge", color: "#112233"},
+    {x: gg.max_coord(), y: 0 - gg.max_coord(), width: 32, height: 32, id: "near", color: "#445566"}
+  ]
+  let view = gg.layout_viewport(layout)
+  let w = gg.render_wasm(scene, layout)
+  let f = gg.render_rbos_fb(scene, layout)
+  expect w.frame to be view.clip
+  expect f.frame to be view.clip
+  expect w.frame to be gg.sanitize_rect_domain(w.frame, d)
+  let wi = 0
+  while wi < length of w.commands
+    let c = w.commands[wi]
+    if c.op == "rect" then
+      expect c.x == floor(c.x) to be yes
+      expect c.y == floor(c.y) to be yes
+      expect c.width == floor(c.width) to be yes
+      expect c.height == floor(c.height) to be yes
+      expect (abs(c.x) <= d and abs(c.y) <= d) to be yes
+      expect (c.x + c.width <= d * 2 and c.y + c.height <= d * 2) to be yes
+      expect c.x >= w.frame.x to be yes
+      expect c.y >= w.frame.y to be yes
+      expect (c.x + c.width <= w.frame.x + w.frame.width) to be yes
+      expect (c.y + c.height <= w.frame.y + w.frame.height) to be yes
+    end
+    set wi to wi + 1
+  end
+  let fi = 0
+  while fi < length of f.commands
+    let c = f.commands[fi]
+    if c.op == "fill_rect" then
+      expect c.x == floor(c.x) to be yes
+      expect c.y == floor(c.y) to be yes
+      expect c.width == floor(c.width) to be yes
+      expect c.height == floor(c.height) to be yes
+      expect (abs(c.x) <= d and abs(c.y) <= d) to be yes
+      expect (c.x + c.width <= d * 2 and c.y + c.height <= d * 2) to be yes
+    end
+    set fi to fi + 1
+  end
+end

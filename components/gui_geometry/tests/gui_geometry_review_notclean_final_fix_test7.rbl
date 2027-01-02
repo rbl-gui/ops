@@ -1,0 +1,148 @@
+test "control chars ansi c1 bidi are stripped from line label and color"
+  import gui_geometry as gg
+  import text
+  let raw = "A\u0000\u0001\u0007\u001b[31mB\u009b2J\u009d0;title\u0007C\u0090Pq\u009cD\u202e\u2028\u2029\u00ad\u200bE"
+  let s = gg.sanitize_line(raw)
+  expect (text.count(s, "\u001b")) to be 0
+  expect (text.count(s, "\u0007")) to be 0
+  expect (text.count(s, "\u009b")) to be 0
+  expect (text.count(s, "\u009d")) to be 0
+  expect (text.count(s, "\u0090")) to be 0
+  expect (text.count(s, "\u202e")) to be 0
+  expect (text.count(s, "\u200b")) to be 0
+  expect (text.count(s, "[31m")) to be 0
+  expect (text.count(s, "title")) to be 0
+  let c = gg.sanitize_color("  \u00a0#abc\u001b]8;;x\u0007 \t")
+  expect (text.count(c, "\u001b")) to be 0
+  expect (text.count(c, "http")) to be 0
+  expect (text.count(c, "  ")) to be 0
+  let hb = gg.make_hitbox({x:0,y:0,width:10,height:10}, {id: raw, color: "#f00\u001b[2K"})
+  let hit = gg.hit_test_hitboxes([hb], 1, 1)
+  let line = gg.tui_hit_line(hit)
+  expect (text.count(line, "\u001b")) to be 0
+  expect (text.count(line, "\u009b")) to be 0
+end
+
+test "point_clamp_rect is inside rect_contains for derived and empty cases"
+  import gui_geometry as gg
+  let r = {x: 10, y: 10, width: 20, height: 10}
+  let p = gg.point_clamp_rect(r, [100, 100])
+  expect gg.rect_contains(r, p.x, p.y) to be yes
+  expect p to be {x: 29, y: 19}
+  let p2 = gg.point_clamp_rect(r, [-5, -5])
+  expect gg.rect_contains(r, p2.x, p2.y) to be yes
+  expect p2 to be {x: 10, y: 10}
+  let r2 = {x: 5, y: 5, width: 1, height: 1}
+  let p3 = gg.point_clamp_rect(r2, [99, 99])
+  expect gg.rect_contains(r2, p3.x, p3.y) to be yes
+  expect p3 to be {x: 5, y: 5}
+  let empty = {x: 5, y: 5, width: 0, height: 10}
+  let p4 = gg.point_clamp_rect(empty, [6, 6])
+  expect p4 to be {x: 0, y: 0}
+  expect gg.rect_contains(empty, p4.x, p4.y) to be no
+end
+
+test "caps are unified and truncation reported across scene/hitboxes/points/union"
+  import gui_geometry as gg
+  expect gg.max_scene_items() to be gg.max_hit_visits()
+  let cap = gg.max_scene_items()
+  let pts = []
+  let rects = []
+  let boxes = []
+  let items = []
+  let i = 0
+  while i < cap + 5
+    set pts to push(pts, [i, 0])
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set boxes to push(boxes, {x: i, y: 0, width: 1, height: 1, id: "b"})
+    set items to push(items, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set i to i + 1
+  end
+  let pi = gg.points_bounds_info(pts)
+  expect pi.truncated to be yes
+  expect pi.processed to be cap
+  expect pi.total to be cap + 5
+  let ui = gg.union_many_info(rects)
+  expect ui.truncated to be yes
+  expect ui.processed to be cap
+  expect ui.total to be cap + 5
+  let hi = gg.hitboxes_bounds_info(boxes)
+  expect hi.truncated to be yes
+  expect hi.processed to be cap
+  let si = gg.sanitize_scene_info(items)
+  expect si.truncated to be yes
+  expect si.processed to be cap
+  let tail = []
+  let j = 0
+  while j < cap
+    set tail to push(tail, {x: 5000, y: 5000, width: 2, height: 2, id: "far"})
+    set j to j + 1
+  end
+  set tail to push(tail, {x: 0, y: 0, width: 10, height: 10, id: "tail"})
+  let hit = gg.hit_test_hitboxes(tail, 1, 1)
+  expect hit.found to be no
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+  expect hit.total to be cap + 1
+end
+
+test "wasm and rbos share clipping offset and truncation parity"
+  import gui_geometry as gg
+  let layout = {x: 5, y: 7, width: 40, height: 30, padding: 4, border: 0, show_labels: yes, show_background: no}
+  let scene = [
+    {x: -100, y: -100, width: 5000, height: 5000, id: "big"},
+    {x: 2, y: 2, width: 8, height: 6, id: "ok"}
+  ]
+  let w = gg.render_wasm_info(scene, layout)
+  let r = gg.render_rbos_fb_info(scene, layout)
+  expect w.frame to be r.frame
+  expect w.truncated to be r.truncated
+  expect w.processed to be r.processed
+  expect w.total to be r.total
+  let i = 0
+  while i < (length of w.commands)
+    let cmd = w.commands[i]
+    if cmd.op == "rect" then
+      expect cmd.x >= w.frame.x to be yes
+      expect cmd.y >= w.frame.y to be yes
+      expect (cmd.x + cmd.width <= w.frame.x + w.frame.width) to be yes
+      expect (cmd.y + cmd.height <= w.frame.y + w.frame.height) to be yes
+    end
+    set i to i + 1
+  end
+  let j = 0
+  while j < (length of r.commands)
+    let cmd = r.commands[j]
+    if cmd.op == "fill_rect" then
+      expect cmd.x >= r.frame.x to be yes
+      expect cmd.y >= r.frame.y to be yes
+      expect (cmd.x + cmd.width <= r.frame.x + r.frame.width) to be yes
+      expect (cmd.y + cmd.height <= r.frame.y + r.frame.height) to be yes
+    end
+    set j to j + 1
+  end
+end
+
+test "rotation outside 360 singular diagonal and inverse overflow guarded"
+  import gui_geometry as gg
+  let a = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  let b = gg.transform_apply(gg.transform_rotate_deg(90), [10, 0])
+  expect (abs(a.x - b.x) < 1e-6) to be yes
+  expect (abs(a.y - b.y) < 1e-6) to be yes
+  let c = gg.transform_apply(gg.transform_rotate_deg(-450), [10, 0])
+  let d = gg.transform_apply(gg.transform_rotate_deg(270), [10, 0])
+  expect (abs(c.x - d.x) < 1e-6) to be yes
+  expect (abs(c.y - d.y) < 1e-6) to be yes
+  let big = gg.transform_apply(gg.transform_rotate_deg(360000000000090), [1, 0])
+  expect (abs(big.y - 1) < 1e-4) to be yes
+  let singular_diag = {a: 1, b: 2, c: 2, d: 4, e: 0, f: 0}
+  expect gg.transform_is_invertible(singular_diag) to be no
+  let inv = gg.transform_invert(singular_diag)
+  expect inv.invertible to be no
+  expect gg.transform_is_invertible({a: 2, b: 0, c: 0, d: 0, e: 0, f: 0}) to be no
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 20, height: 20}, {id: "sing", transform: singular_diag})
+  expect gg.hitbox_is_active(hb) to be no
+  expect gg.hit_test_hitboxes([hb], 5, 5).found to be no
+  let tiny = gg.transform_invert(gg.transform_scale(1e-12, 1))
+  expect tiny.invertible to be no
+end

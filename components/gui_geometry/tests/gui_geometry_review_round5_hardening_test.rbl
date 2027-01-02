@@ -1,0 +1,189 @@
+test "review round5: padded-out default-style frames emit zero commands on both adapters"
+  import gui_geometry as gg
+  let scene = [
+    {x: 0, y: 0, width: 10, height: 10, id: "a", color: "#112233"},
+    {x: 12, y: 12, width: 30, height: 30, id: "b", color: "#445566"}
+  ]
+  // Default border (1) and default background are enabled: a masked layout
+  // must still suppress every command, not just the scene draws.
+  let layouts = [
+    {x: 5, y: 6, width: 8, height: 8, padding: 8},
+    {x: 5, y: 6, width: 8, height: 8, padding: 4, border: 2, show_background: yes},
+    {x: 10, y: 20, width: 0, height: 30, padding: 0},
+    {x: 10, y: 20, width: 30, height: 0, padding: 0}
+  ]
+  let li = 0
+  while li < length of layouts
+    let lay = layouts[li]
+    let view = gg.layout_viewport(lay)
+    let w = gg.render_wasm(scene, lay)
+    let f = gg.render_rbos_fb(scene, lay)
+    let wi = gg.render_wasm_info(scene, lay)
+    let fi = gg.render_rbos_fb_info(scene, lay)
+    expect w.commands to be []
+    expect f.commands to be []
+    expect wi.commands to be []
+    expect fi.commands to be []
+    expect wi.result.commands to be []
+    expect fi.result.commands to be []
+    expect w.frame to be view.clip
+    expect f.frame to be view.clip
+    expect wi.frame to be view.clip
+    expect fi.frame to be view.clip
+    expect (w.frame.width <= 0 or w.frame.height <= 0) to be yes
+    expect w.count to be gg.count_active_entries(scene)
+    expect f.count to be w.count
+    expect wi.count to be w.count
+    expect fi.count to be f.count
+    expect w.bounds to be gg.entries_bounds(scene)
+    expect f.bounds to be w.bounds
+    set li to li + 1
+  end
+end
+
+test "review round5: sanitize_whole fractional bounds stay bounded under hostile fallbacks"
+  import gui_geometry as gg
+  let cases = [
+    [2.9, 0, 1.2, 1.8],
+    ["bad", 1e308, 1.2, 1.8],
+    [nothing, nothing, 0.5, 0.75],
+    [1e308, 0 - 1e308, -1.8, -1.2],
+    [-1e308, 1e308, -0.9, -0.1],
+    [5.5, 99, 5.5, 5.75],
+    [5.5, 99, 5.25, 5.5]
+  ]
+  let i = 0
+  while i < length of cases
+    let c = cases[i]
+    let got = gg.sanitize_whole(c[0], c[1], c[2], c[3])
+    let lo = c[2]
+    let hi = c[3]
+    if lo > hi then
+      let t = lo
+      set lo to hi
+      set hi to t
+    end
+    expect (got == floor(got)) to be yes
+    expect gg.sanitize_whole(got, 0, lo, hi) to be got
+    let int_lo = floor(lo)
+    if int_lo < lo then
+      set int_lo to int_lo + 1
+    end
+    if int_lo <= floor(hi) then
+      expect got >= lo to be yes
+      expect got <= hi to be yes
+      expect gg.sanitize_whole_info(c[0], c[1], c[2], c[3]).ok to be yes
+    else
+      expect gg.sanitize_whole_info(c[0], c[1], c[2], c[3]).ok to be no
+    end
+    set i to i + 1
+  end
+  let no_int = gg.sanitize_whole(2.9, 0, 1.2, 1.8)
+  expect (no_int == floor(no_int)) to be yes
+  expect gg.sanitize_whole_info(2.9, 0, 1.2, 1.8).ok to be no
+  expect gg.sanitize_whole("bad", 99, 1.2, 1.8) to be 1
+  expect gg.sanitize_whole(2.9, 0, 1.2, 2.8) to be 2
+end
+
+test "review round5: forged active and rect flags cannot spoof aggregation metadata"
+  import gui_geometry as gg
+  let spoofed = [
+    {active: yes, rect: {x: 0, y: 0, width: 12, height: 12}, enabled: no},
+    {active: yes, rect: {x: 10, y: 10, width: 12, height: 12}, visible: no},
+    {active: yes, rect: {x: 20, y: 20, width: 12, height: 12}, transform: {a: 0, b: 0, c: 0, d: 0, e: 0, f: 0}},
+    {active: yes, rect: {x: 30, y: 30, width: 12, height: 12}, clip: {x: 900, y: 900, width: 1, height: 1}},
+    {active: yes, rect: {x: 40, y: 40, width: 12, height: 12}, id: "real", color: "#112233"}
+  ]
+  let a = gg.count_active_entries_info(spoofed)
+  let b = gg.entries_bounds_info(spoofed)
+  expect a.count to be 1
+  expect b.rect to be {x: 40, y: 40, width: 12, height: 12}
+  expect a.total to be 5
+  expect b.total to be 5
+  let layout = {x: 0, y: 0, width: 200, height: 200, padding: 0, border: 0, show_labels: no, show_background: no}
+  let w = gg.render_wasm(spoofed, layout)
+  let f = gg.render_rbos_fb(spoofed, layout)
+  expect w.count to be a.count
+  expect f.count to be a.count
+  expect w.bounds to be b.rect
+  expect f.bounds to be b.rect
+  let scene = gg.sanitize_scene_info(spoofed)
+  expect gg.count_active_entries_info(scene.entries) to be a
+  expect gg.entries_bounds_info(scene.entries) to be b
+  expect gg.render_wasm(scene.entries, layout).commands to be w.commands
+  expect gg.render_rbos_fb(scene.entries, layout).commands to be f.commands
+end
+
+test "review round5: wasm_commands legacy path is sanitized copied and idempotent"
+  import gui_geometry as gg
+  import text
+  // Non-coherent metadata and an empty frame height reject the malformed stream.
+  let bad = {commands: [
+    {op: "begin", width: 1e308, height: -1, x: 1e308, y: 0 - 1e308, count: 1, processed: 1e308, total: -1, truncated: yes, extra: "drop"},
+    {op: "rect", x: 0 - 1e308, y: 1e308, width: 1e308, height: 1e308, color: "#abcdef", index: -1, id: "ok\u001b[31m\u0000tail", extra: "drop"},
+    {op: "unknown", color: "#000000"},
+    {op: "end", count: 1, truncated: yes, processed: 1e308, total: -1, bounds: {x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308}}
+  ]}
+  expect gg.wasm_commands(bad) to be []
+  expect (length of bad.commands) to be 4
+  // A coherent framed stream is sanitized, copied, and idempotent.
+  let raw = {commands: [
+    {op: "begin", width: 100, height: 80, x: -20, y: -10, count: 1, processed: 1, total: 1, truncated: no, extra: "drop"},
+    {op: "rect", x: -20, y: -10, width: 20, height: 20, color: "#abcdef", index: -1, id: "ok\u001b[31m\u0000tail", extra: "drop"},
+    {op: "unknown", color: "#000000"},
+    {op: "end", count: 1, truncated: no, processed: 1, total: 1, bounds: {x: -20, y: -10, width: 20, height: 20}}
+  ]}
+  let out = gg.wasm_commands(raw)
+  expect (length of out) to be 3
+  expect (length of raw.commands) to be 4
+  expect raw.commands[0].width to be 100
+  expect raw.commands[1].id to be "ok\u001b[31m\u0000tail"
+  expect gg.wasm_commands({commands: out}) to be out
+  let d = gg.max_derived_coord()
+  expect out[0].width <= gg.max_frame_dimension() to be yes
+  expect out[0].height to be 80
+  expect out[0].count to be 1
+  expect out[0].truncated to be no
+  expect out[1].x to be -20
+  expect out[1].y to be -10
+  expect out[1].width to be 20
+  expect out[1].height to be 20
+  expect out[1].x >= (0 - d) to be yes
+  expect (out[1].x + out[1].width <= d * 2) to be yes
+  expect (out[1].y + out[1].height <= d * 2) to be yes
+  expect (text.count(out[1].id, "\u001b")) to be 0
+  expect (text.count(out[1].id, "\u0000")) to be 0
+  expect out[2].bounds to be {x: -20, y: -10, width: 20, height: 20}
+  let extended = push(raw.commands, {op: "evil", color: "url(x)"})
+  expect (length of extended) to be 5
+  expect (length of out) to be 3
+  expect out[1].color to be "#abcdef"
+end
+
+test "review round5: visible_entry_rect matches adapters on empty and wide derived clips"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let entry = {rect: {x: 0 - d, y: 0 - d, width: d * 2, height: d * 2}}
+  let empty_view = {ox: 0, oy: 0, clip: {x: 4, y: 4, width: 0, height: 0}}
+  expect gg.visible_entry_rect(empty_view, entry) to be {x: 0, y: 0, width: 0, height: 0}
+  let wide_view = {ox: 0, oy: 0, clip: {x: 0 - d, y: 0 - d, width: d, height: d}}
+  let visible = gg.visible_entry_rect(wide_view, entry)
+  expect visible to be {x: 0 - d, y: 0 - d, width: d, height: d}
+  expect gg.sanitize_rect_domain(visible, d) to be visible
+  let layout = {x: 1000000, y: 0 - 1000000, width: 2000, height: 2000, padding: 10, border: 0, show_labels: no, show_background: no}
+  let items = [{x: 0, y: 0, width: 1000, height: 1000, color: "#112233"}]
+  let w = gg.render_wasm(items, layout)
+  let f = gg.render_rbos_fb(items, layout)
+  let scene_entry = gg.sanitize_scene(items)[0]
+  let vis = gg.visible_entry_rect(gg.layout_viewport(layout), scene_entry)
+  expect vis.width > 0 to be yes
+  expect vis.height > 0 to be yes
+  expect w.commands[1].x to be vis.x
+  expect w.commands[1].y to be vis.y
+  expect w.commands[1].width to be vis.width
+  expect w.commands[1].height to be vis.height
+  expect f.commands[0].x to be vis.x
+  expect f.commands[0].y to be vis.y
+  expect f.commands[0].width to be vis.width
+  expect f.commands[0].height to be vis.height
+end

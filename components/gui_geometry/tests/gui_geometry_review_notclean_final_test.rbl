@@ -1,0 +1,224 @@
+test "point_clamp_rect is inside rect_contains for half-open edges"
+  import gui_geometry as gg
+  let r = {x: 10, y: 10, width: 20, height: 10}
+  let p = gg.point_clamp_rect(r, [100, 100])
+  expect p to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p.x, p.y) to be yes
+  expect gg.rect_contains(r, 30, 20) to be no
+  expect gg.rect_contains(r, 30, 10) to be no
+  expect gg.rect_contains(r, 10, 20) to be no
+  let p2 = gg.point_clamp_rect(r, [30, 20])
+  expect p2 to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p2.x, p2.y) to be yes
+  let p3 = gg.point_clamp_rect(r, [-1, -1])
+  expect p3 to be {x: 10, y: 10}
+  expect gg.rect_contains(r, p3.x, p3.y) to be yes
+  let empty = {x: 5, y: 5, width: 0, height: 5}
+  let pe = gg.point_clamp_rect(empty, [5, 5])
+  expect pe to be {x: 0, y: 0}
+end
+
+test "caps are unified and truncation status is exposed at boundaries"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  expect gg.max_hit_visits() to be cap
+
+  let at_cap = []
+  let over_cap = []
+  let i = 0
+  while i < cap
+    set at_cap to push(at_cap, {x: i, y: 0})
+    set over_cap to push(over_cap, {x: i, y: 0})
+    set i to i + 1
+  end
+  set over_cap to push(over_cap, {x: cap, y: 0})
+
+  let p_ok = gg.points_bounds_info(at_cap)
+  expect p_ok.truncated to be no
+  expect p_ok.processed to be cap
+  expect p_ok.total to be cap
+  let p_over = gg.points_bounds_info(over_cap)
+  expect p_over.truncated to be yes
+  expect p_over.processed to be cap
+  expect p_over.total to be (cap + 1)
+  expect p_over.rect.width to be (cap - 1)
+
+  let rects = []
+  let rects2 = []
+  set i to 0
+  while i < cap
+    set rects to push(rects, {x: i, y: 0, width: 1, height: 1})
+    set rects2 to push(rects2, {x: i, y: 0, width: 1, height: 1})
+    set i to i + 1
+  end
+  set rects2 to push(rects2, {x: cap, y: 0, width: 1, height: 1})
+  let u_ok = gg.union_many_info(rects)
+  expect u_ok.truncated to be no
+  expect u_ok.processed to be cap
+  let u_over = gg.union_many_info(rects2)
+  expect u_over.truncated to be yes
+  expect u_over.processed to be cap
+  expect u_over.total to be (cap + 1)
+  expect u_over.rect.width to be cap
+
+  let scene = []
+  let scene2 = []
+  set i to 0
+  while i < cap
+    set scene to push(scene, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set scene2 to push(scene2, {x: i, y: 0, width: 1, height: 1, id: "s"})
+    set i to i + 1
+  end
+  set scene2 to push(scene2, {x: cap, y: 0, width: 1, height: 1, id: "tail"})
+  let s_ok = gg.scene_bounds_info(scene)
+  expect s_ok.truncated to be no
+  expect s_ok.processed to be cap
+  let s_over = gg.scene_bounds_info(scene2)
+  expect s_over.truncated to be yes
+  expect s_over.processed to be cap
+  expect s_over.total to be (cap + 1)
+  expect s_over.rect.width to be cap
+
+  let hbs = []
+  let hbs2 = []
+  set i to 0
+  while i < cap
+    set hbs to push(hbs, gg.make_hitbox({x: i, y: 0, width: 1, height: 1}, {id: "h"}))
+    set hbs2 to push(hbs2, gg.make_hitbox({x: i, y: 0, width: 1, height: 1}, {id: "h"}))
+    set i to i + 1
+  end
+  set hbs2 to push(hbs2, gg.make_hitbox({x: cap, y: 0, width: 1, height: 1}, {id: "tail"}))
+  let hb_ok = gg.hitboxes_bounds_info(hbs)
+  expect hb_ok.truncated to be no
+  let hb_over = gg.hitboxes_bounds_info(hbs2)
+  expect hb_over.truncated to be yes
+  expect hb_over.processed to be cap
+  expect hb_over.total to be (cap + 1)
+  expect hb_over.rect.width to be cap
+
+  let hit_over = gg.hit_test_hitboxes(hbs2, cap, 0)
+  expect hit_over.found to be no
+  expect hit_over.truncated to be yes
+  expect hit_over.processed to be cap
+  expect hit_over.total to be (cap + 1)
+end
+
+test "sanitize_line strips control chars ansi c1 osc and malformed escapes"
+  import gui_geometry as gg
+  import text
+  let payload = "A\u0000\u0001\u0007\u0008\u001b[31mB\u001b]2;title\u0007C\u009b2JD\u009dX\u009cE\u007f\u0085\u2028\u2029\u2066\ufeff\u200b\t\n\rZ"
+  let clean = gg.sanitize_line(payload)
+  expect (text.count(clean, "\u0000")) to be 0
+  expect (text.count(clean, "\u0001")) to be 0
+  expect (text.count(clean, "\u0007")) to be 0
+  expect (text.count(clean, "\u001b")) to be 0
+  expect (text.count(clean, "\n")) to be 0
+  expect (text.count(clean, "\r")) to be 0
+  expect (text.count(clean, "\t")) to be 0
+  expect (text.count(clean, "\u009b")) to be 0
+  expect (text.count(clean, "\u009d")) to be 0
+  expect (text.count(clean, "\u2028")) to be 0
+  expect (text.count(clean, "\u2029")) to be 0
+  expect (text.count(clean, "\u200b")) to be 0
+  expect (text.count(clean, "31m")) to be 0
+  expect (text.count(clean, "title")) to be 0
+  expect (text.count(clean, "2J")) to be 0
+
+  let split_esc = "X\u001b\n[31mY"
+  let clean2 = gg.sanitize_line(split_esc)
+  expect (text.count(clean2, "\u001b")) to be 0
+  expect (text.count(clean2, "31m")) to be 0
+  let nul_esc = "P\u001b\u0000[31mQ"
+  let clean3 = gg.sanitize_line(nul_esc)
+  expect (text.count(clean3, "\u001b")) to be 0
+  expect (text.count(clean3, "31m")) to be 0
+end
+
+test "rotation normalizes beyond 360 and singular diagonal overflow is rejected"
+  import gui_geometry as gg
+  let r90 = gg.transform_apply(gg.transform_rotate_deg(90), [10, 0])
+  let r450 = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  let rneg270 = gg.transform_apply(gg.transform_rotate_deg(-270), [10, 0])
+  let rbig = gg.transform_apply(gg.transform_rotate_deg(360000000090), [10, 0])
+  expect (abs(r450.x - r90.x) < 1e-6) to be yes
+  expect (abs(r450.y - r90.y) < 1e-6) to be yes
+  expect (abs(rneg270.x - r90.x) < 1e-6) to be yes
+  expect (abs(rneg270.y - r90.y) < 1e-6) to be yes
+  expect (abs(rbig.x - r90.x) < 1e-5) to be yes
+  expect (abs(rbig.y - r90.y) < 1e-5) to be yes
+
+  let inv_diag = gg.transform_invert(gg.make_transform(1, 0, 0, 0, 0, 0))
+  expect inv_diag.invertible to be no
+  expect inv_diag.transform to be gg.identity_transform()
+  let inv_diag2 = gg.transform_invert(gg.make_transform(0, 0, 0, 5, 0, 0))
+  expect inv_diag2.invertible to be no
+
+  let inv_tiny = gg.transform_invert(gg.transform_scale(1e-12, 1))
+  expect inv_tiny.invertible to be no
+  let ip = gg.transform_inverse_point(gg.transform_scale(1e-12, 1), [1, 2])
+  expect ip.ok to be no
+  expect ip.point to be {x: 0, y: 0}
+end
+
+test "wasm and rbos share offset clipping and bounds parity"
+  import gui_geometry as gg
+  let items = [
+    {x: 0, y: 0, width: 20, height: 10, id: "ok", color: "#00ff00"},
+    {x: 100, y: 100, width: 20, height: 20, id: "off", color: "#ff0000"},
+    {x: -50, y: -50, width: 200, height: 200, id: "big", color: "#0000ff"}
+  ]
+  let layout = {x: 10, y: 20, width: 40, height: 30, padding: 4, border: 0, show_background: no, show_labels: yes}
+  let fb = gg.render_rbos_fb(items, layout)
+  let wasm = gg.render_wasm(items, layout)
+
+  expect fb.frame to be {x: 14, y: 24, width: 32, height: 22}
+  expect wasm.frame to be fb.frame
+  expect fb.truncated to be no
+  expect wasm.truncated to be no
+  expect fb.processed to be wasm.processed
+  expect fb.total to be wasm.total
+
+  // No FB command should escape frame
+  let i = 0
+  while i < (length of fb.commands)
+    let c = fb.commands[i]
+    if c.op == "fill_rect" then
+      expect (c.x >= fb.frame.x) to be yes
+      expect (c.y >= fb.frame.y) to be yes
+      expect (c.x + c.width <= fb.frame.x + fb.frame.width) to be yes
+      expect (c.y + c.height <= fb.frame.y + fb.frame.height) to be yes
+    end
+    if c.op == "draw_text" then
+      expect (c.x >= fb.frame.x) to be yes
+      expect (c.y >= fb.frame.y) to be yes
+    end
+    set i to i + 1
+  end
+
+  // No WASM rect command should escape frame
+  let j = 0
+  while j < (length of wasm.commands)
+    let wc = wasm.commands[j]
+    if wc.op == "rect" then
+      expect (wc.x >= wasm.frame.x) to be yes
+      expect (wc.y >= wasm.frame.y) to be yes
+      expect (wc.x + wc.width <= wasm.frame.x + wasm.frame.width) to be yes
+      expect (wc.y + wc.height <= wasm.frame.y + wasm.frame.height) to be yes
+      expect (wc.width > 0) to be yes
+      expect (wc.height > 0) to be yes
+    end
+    set j to j + 1
+  end
+
+  // Offscreen-only item should emit no draw commands
+  let off = gg.render_wasm([{x: 1000, y: 1000, width: 10, height: 10, id: "x"}], layout)
+  let saw_rect = no
+  let k = 0
+  while k < (length of off.commands)
+    if off.commands[k].op == "rect" then
+      set saw_rect to yes
+    end
+    set k to k + 1
+  end
+  expect saw_rect to be no
+end

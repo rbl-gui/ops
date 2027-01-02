@@ -1,0 +1,144 @@
+test "full valid framed wasm envelope round-trips through wasm_commands without truncation"
+  import gui_geometry as gg
+  let cap = gg.max_wasm_commands()
+  let scene_cap = gg.max_scene_items()
+  let full = [{op: "begin", width: 4096, height: 4096, x: 0, y: 0, count: scene_cap, truncated: no, processed: scene_cap, total: scene_cap}]
+  let ri = 0
+  while ri < scene_cap
+    set full to push(full, {op: "rect", x: 0, y: 0, width: 1, height: 1, color: "#112233", index: ri})
+    set ri to ri + 1
+  end
+  let ti = 0
+  while length of full < cap - 1
+    set full to push(full, {op: "draw_text", x: 0, y: 0, color: "#112233", text: "t" + to_text(ti)})
+    set ti to ti + 1
+  end
+  set full to push(full, {op: "end", count: scene_cap, truncated: no, processed: scene_cap, total: scene_cap, bounds: {x: 0, y: 0, width: 1, height: 1}})
+  expect (length of full) to be cap
+  let info = gg.wasm_commands_info({commands: full})
+  expect info.truncated to be no
+  expect info.processed to be cap
+  expect info.total to be cap
+  expect (length of info.commands) to be cap
+  expect info.commands to be gg.wasm_commands({commands: full})
+  expect info.commands[0].op to be "begin"
+  expect info.commands[cap - 1].op to be "end"
+  // Extra valid commands past the cap must be reported, not silently lost.
+  let extra = push(full, {op: "draw_text", x: 0, y: 0, color: "#ffffff", text: "overflow1"})
+  set extra to push(extra, {op: "draw_text", x: 0, y: 0, color: "#ffffff", text: "overflow2"})
+  let over = gg.wasm_commands_info({commands: extra})
+  expect over.truncated to be yes
+  expect over.processed to be cap
+  expect over.total to be length of extra
+  expect (length of over.commands) to be cap
+  expect over.commands to be info.commands
+  expect gg.wasm_commands({commands: extra}) to be over.commands
+  // Bare framebuffer streams have no frame or metadata and are rejected.
+  let fb = gg.render_rbos_fb([{x: 0, y: 0, width: 4, height: 4, color: "#112233"}], {width: 20, height: 20})
+  expect (length of fb.commands) > 0 to be yes
+  expect gg.wasm_commands({commands: fb.commands}) to be []
+end
+
+test "every emitted background, border, rect and label stays inside the shared frame clip with concrete colors"
+  import gui_geometry as gg
+  import text
+  let scene = [
+    {x: -20, y: -20, width: 30, height: 30, id: "neg", color: "inherit"},
+    {x: 1, y: 1, width: 10, height: 10, id: "ok", color: "#abcdef"},
+    {x: 4, y: 4, width: 2, height: 2, id: "currentcolor", color: "  \u00a0\u0301  "}
+  ]
+  let layouts = [
+    {x: -15, y: -7, width: 30, height: 25, padding: 3, border: 2, show_labels: yes, show_background: yes, background: "unset", border_color: "currentcolor", text_color: "initial", color: "none"},
+    {x: 1000000, y: -1000000, width: 80, height: 60, padding: 10, border: 3, show_labels: yes, show_background: yes, background: "#010203", border_color: "inherit", color: "#123456"},
+    {x: 0, y: 0, width: 8, height: 8, padding: 8, border: 1, show_labels: yes, show_background: yes}
+  ]
+  let li = 0
+  while li < length of layouts
+    let lay = layouts[li]
+    let fb = gg.render_rbos_fb(scene, lay)
+    let wasm = gg.render_wasm(scene, lay)
+    expect fb.frame to be wasm.frame
+    let ci = 0
+    while ci < length of fb.commands
+      let c = fb.commands[ci]
+      expect (gg.sanitize_color(c.color)) to be c.color
+      expect (c.color != "") to be yes
+      expect (c.x >= fb.frame.x) to be yes
+      expect (c.y >= fb.frame.y) to be yes
+      if c.op == "fill_rect" then
+        expect (c.width > 0 and c.height > 0) to be yes
+        expect (c.x + c.width <= fb.frame.x + fb.frame.width) to be yes
+        expect (c.y + c.height <= fb.frame.y + fb.frame.height) to be yes
+      end
+      if c.op == "draw_text" then
+        expect (text.length(c.text) <= c.x - fb.frame.x + fb.frame.width) to be yes
+        expect (text.count(c.text, "\u00a0")) to be 0
+        expect (text.count(c.text, "\u0301")) to be 0
+      end
+      set ci to ci + 1
+    end
+    let wi = 0
+    while wi < length of wasm.commands
+      let wc = wasm.commands[wi]
+      if wc.op == "rect" then
+        expect (gg.sanitize_color(wc.color)) to be wc.color
+        expect (wc.color != "") to be yes
+        expect (wc.x >= wasm.frame.x) to be yes
+        expect (wc.y >= wasm.frame.y) to be yes
+        expect (wc.x + wc.width <= wasm.frame.x + wasm.frame.width) to be yes
+        expect (wc.y + wc.height <= wasm.frame.y + wasm.frame.height) to be yes
+        if wc.id is not nothing then
+          expect (text.length(wc.id) <= wc.width) to be yes
+        end
+      end
+      set wi to wi + 1
+    end
+    set li to li + 1
+  end
+end
+
+test "canonical label sanitizer keeps hitboxes, scene entries and legacy wasm commands identical"
+  import gui_geometry as gg
+  let comb = "\u00a0\u0301"
+  let samples = ["  spaced  ", comb + "padded" + comb, "in️side", "  " + comb + comb + "  "]
+  let si = 0
+  while si < length of samples
+    let s = samples[si]
+    let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: s})
+    let entries = gg.sanitize_scene([{x: 0, y: 0, width: 10, height: 10, id: s}])
+    let cmds = gg.wasm_commands({commands: [
+      {op: "begin", width: 20, height: 20, count: 1, truncated: no, processed: 1, total: 1},
+      {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#112233", index: 0, id: s},
+      {op: "draw_text", x: 0, y: 0, color: "#112233", text: s},
+      {op: "end", count: 1, truncated: no, processed: 1, total: 1, bounds: {x: 0, y: 0, width: 10, height: 10}}
+    ]})
+    expect hb.id to be entries[0].id
+    expect cmds[1].id to be hb.id
+    if hb.id == "" then
+      expect (length of cmds) to be 3
+    else
+      expect (length of cmds) to be 4
+      expect cmds[2].text to be hb.id
+    end
+    expect gg.wasm_commands({commands: cmds}) to be cmds
+    set si to si + 1
+  end
+end
+
+test "conservative round-off tolerance rejects sub-ULP-scale near misses on transformed boxes"
+  import gui_geometry as gg
+  let base = {x: 0, y: 0, width: 1, height: 1}
+  let angles = [30, 45, 90, 123, 217, 359]
+  let ai = 0
+  while ai < length of angles
+    let rot = gg.transform_rotate_deg(angles[ai])
+    let hb = gg.make_hitbox(base, {transform: rot})
+    let inside = gg.hitbox_world_point(hb, {x: 0.5, y: 0.5}).point
+    expect gg.hitbox_contains(hb, inside.x, inside.y) to be yes
+    let outside_x = gg.hitbox_world_point(hb, {x: 1.000000001, y: 0.5}).point
+    expect gg.hitbox_contains(hb, outside_x.x, outside_x.y) to be no
+    let outside_y = gg.hitbox_world_point(hb, {x: 0.5, y: -0.000000001}).point
+    expect gg.hitbox_contains(hb, outside_y.x, outside_y.y) to be no
+    set ai to ai + 1
+  end
+end

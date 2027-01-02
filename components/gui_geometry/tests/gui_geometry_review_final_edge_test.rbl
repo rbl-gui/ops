@@ -1,0 +1,155 @@
+test "hit_test cap boundary never lets padding hide a later candidate"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let items = []
+  let i = 0
+  while i < cap
+    set items to push(items, gg.make_hitbox({x: 0, y: 0, width: 1, height: 1}, {id: "pad" + to_text(i)}))
+    set i to i + 1
+  end
+  set items to push(items, gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "late"}))
+  let miss = gg.hit_test_hitboxes(items, 5, 5)
+  expect miss.found to be no
+  expect miss.truncated to be yes
+  expect miss.processed to be cap
+  expect miss.total to be (cap + 1)
+  // Exactly at the cap the target is still reachable and not marked truncated.
+  let exact = []
+  let j = 0
+  while j < cap - 1
+    set exact to push(exact, gg.make_hitbox({x: 0, y: 0, width: 1, height: 1}, {id: "pad" + to_text(j)}))
+    set j to j + 1
+  end
+  set exact to push(exact, gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "last"}))
+  let hit = gg.hit_test_hitboxes(exact, 5, 5)
+  expect hit.found to be yes
+  expect hit.index to be (cap - 1)
+  expect hit.id to be "last"
+  expect hit.truncated to be no
+end
+
+test "wasm and rbos clipping parity with negative origins and empty frames"
+  import gui_geometry as gg
+  let scene = [
+    {x: -1000000, y: -1000000, width: 1000000, height: 1000000, id: "huge", color: "\u001b[31m#f00"},
+    {x: 0, y: 0, width: 10, height: 10, id: "tiny\u001b[0m", color: "#0f0"}
+  ]
+  let layout = {x: -40, y: -30, width: 50, height: 40, padding: 5, border: 1, show_labels: yes, show_background: no}
+  let fb = gg.render_rbos_fb(scene, layout)
+  let wasm = gg.render_wasm(scene, layout)
+  expect wasm.frame to be fb.frame
+  expect wasm.truncated to be fb.truncated
+  expect wasm.count to be fb.count
+  let wi = 0
+  while wi < length of wasm.commands
+    let c = wasm.commands[wi]
+    if c.op == "rect" then
+      expect (c.x >= wasm.frame.x) to be yes
+      expect (c.y >= wasm.frame.y) to be yes
+      expect (c.x + c.width <= wasm.frame.x + wasm.frame.width) to be yes
+      expect (c.y + c.height <= wasm.frame.y + wasm.frame.height) to be yes
+      expect (c.width <= gg.max_frame_dimension()) to be yes
+      expect (c.height <= gg.max_frame_dimension()) to be yes
+    end
+    set wi to wi + 1
+  end
+  // Padding larger than the frame collapses the clip and emits no scene draws.
+  let empty_layout = {x: 10, y: 20, width: 6, height: 6, padding: 5, border: 0, show_labels: yes, show_background: no}
+  let efb = gg.render_rbos_fb(scene, empty_layout)
+  let ew = gg.render_wasm(scene, empty_layout)
+  expect efb.frame.width to be 0
+  expect ew.frame.width to be 0
+  expect ew.frame to be efb.frame
+  expect efb.commands to be []
+  expect ew.commands to be []
+  let fi = 0
+  while fi < length of efb.commands
+    expect (efb.commands[fi].op == "fill_rect") to be no
+    set fi to fi + 1
+  end
+  let ej = 0
+  while ej < length of ew.commands
+    expect (ew.commands[ej].op == "rect") to be no
+    set ej to ej + 1
+  end
+end
+
+test "point_clamp_rect invariant holds on derived boundaries and malformed probes"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  let rects = [
+    {x: 0, y: 0, width: 1, height: 1},
+    {x: -d, y: 0 - d, width: 1, height: 1},
+    {x: d - 1, y: d - 1, width: 1, height: 1},
+    {x: -10, y: -20, width: 30, height: 40},
+    {x: 0, y: 0, width: d, height: d}
+  ]
+  let probes = [[99, 99], [-99, -99], [1e308, -1e308], [0.9, 0.1], "bad", nothing]
+  let ri = 0
+  while ri < length of rects
+    let sr = gg.sanitize_rect_domain(rects[ri], d)
+    let pi = 0
+    while pi < length of probes
+      let p = gg.point_clamp_rect(rects[ri], probes[pi])
+      expect p.x to be floor(p.x)
+      expect p.y to be floor(p.y)
+      expect gg.rect_contains(sr, p.x, p.y) to be yes
+      set pi to pi + 1
+    end
+    set ri to ri + 1
+  end
+end
+
+test "control hardening covers layout colors TUI output and label width"
+  import gui_geometry as gg
+  let dirty = "\u001b[31m#ff00aa\u0007\u202e"
+  let hb = {x: 0, y: 0, width: 30, height: 10, id: "id\u001b]0;title\u0007\u0000" + "AB", color: dirty}
+  let layout = {width: 24, height: 4, padding: 0, border: 0, show_labels: yes, show_bounds: no, background: dirty, color: dirty, border_color: dirty, text_color: dirty, max_lines: 4}
+  let tui = gg.render_tui_info([hb], layout)
+  expect (text.index_of(tui.text, "\u001b") is nothing) to be yes
+  expect (text.index_of(tui.text, "\u0000") is nothing) to be yes
+  expect (text.index_of(tui.text, "\u0007") is nothing) to be yes
+  let fb = gg.render_rbos_fb([hb], layout)
+  let wasm = gg.render_wasm([hb], layout)
+  let fi = 0
+  while fi < length of fb.commands
+    let c = fb.commands[fi]
+    expect (text.grapheme_count(c.color) <= gg.max_color_length()) to be yes
+    expect (text.index_of(c.color, "\u001b") is nothing) to be yes
+    if c.op == "draw_text" then
+      expect (text.grapheme_count(c.text) <= 24) to be yes
+      expect (text.grapheme_count(c.text) <= gg.max_label_length()) to be yes
+    end
+    set fi to fi + 1
+  end
+  let wi = 0
+  while wi < length of wasm.commands
+    let c = wasm.commands[wi]
+    if c.op == "rect" then
+      expect (text.grapheme_count(c.color) <= gg.max_color_length()) to be yes
+      expect (text.index_of(c.color, "\u001b") is nothing) to be yes
+      if c.id is not nothing then
+        expect (text.grapheme_count(c.id) <= 24) to be yes
+        expect (text.grapheme_count(c.id) <= gg.max_label_length()) to be yes
+      end
+    end
+    set wi to wi + 1
+  end
+end
+
+test "rotation wrap singular diagonal and inverse overflow are explicit"
+  import gui_geometry as gg
+  let r90 = gg.transform_apply(gg.transform_rotate_deg(90), [10, 0])
+  let r450 = gg.transform_apply(gg.transform_rotate_deg(450), [10, 0])
+  let rneg = gg.transform_apply(gg.transform_rotate_deg(-630), [10, 0])
+  expect (abs(r450.x - r90.x) < 1e-6 and abs(r450.y - r90.y) < 1e-6) to be yes
+  expect (abs(rneg.x - r90.x) < 1e-6 and abs(rneg.y - r90.y) < 1e-6) to be yes
+  let diag_singular = gg.make_transform(1, 1, 1, 1, 0, 0)
+  let hb = gg.make_hitbox({x: 0, y: 0, width: 10, height: 10}, {id: "diag", transform: diag_singular})
+  expect gg.hitbox_is_active(hb) to be no
+  expect gg.hitbox_contains(hb, 5, 5) to be no
+  expect gg.transform_invert(diag_singular).invertible to be no
+  let overflow = gg.transform_invert(gg.make_transform(1e-7, 0, 0, 1, 0, 0))
+  expect overflow.invertible to be no
+  expect overflow.transform to be gg.identity_transform()
+end

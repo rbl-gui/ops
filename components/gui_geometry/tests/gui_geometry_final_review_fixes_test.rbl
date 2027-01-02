@@ -1,0 +1,233 @@
+test "color grammar rejects combining-prefixed hex and excess alpha precision"
+  import gui_geometry as gg
+  let rejected_hex = [
+    "#\u0301abc",
+    "#a\u0301bc",
+    "#ab\u0301c",
+    "#abc\u0301",
+    "#\u030112233",
+    "#112233\u0301",
+    "#12\u030134\u030156"
+  ]
+  let hi = 0
+  while hi < length of rejected_hex
+    expect gg.sanitize_color(rejected_hex[hi]) to be ""
+    set hi to hi + 1
+  end
+  let rejected_alpha = [
+    "rgba(0,0,0,0.1234567)",
+    "rgba(0,0,0,0.999999999999999999999999999999)",
+    "rgba(0,0,0,1.000000000000000000000000000000)",
+    "rgb(0 0 0 / 0.0000001)",
+    "rgb(0 0 0 / 1.00000000000000000000000000001)",
+    "hsl(120 100% 50% / 0.1234567)",
+    "hsla(120,100%,50%,1.00000000000000000000000000001)"
+  ]
+  let ai = 0
+  while ai < length of rejected_alpha
+    expect gg.sanitize_color(rejected_alpha[ai]) to be ""
+    set ai to ai + 1
+  end
+  let accepted = [
+    "#abc",
+    "#abcd",
+    "#112233",
+    "#11223344",
+    "rgba(0,0,0,0.123456)",
+    "rgb(0 0 0 / 0.5)",
+    "hsl(120 100% 50% / 0.25)"
+  ]
+  let oi = 0
+  while oi < length of accepted
+    expect gg.sanitize_color(accepted[oi]) to be accepted[oi]
+    set oi to oi + 1
+  end
+  let item = {x: 0, y: 0, width: 10, height: 10, id: "c", color: "#\u0301abc"}
+  let wf = gg.render_wasm([item], {width: 20, height: 20, padding: 0, border: 0, show_labels: no})
+  expect wf.commands[1].color to be "#2b6cb0"
+end
+
+test "raw probe boundary grapheme clusters are never split by text budgets"
+  import gui_geometry as gg
+  import text
+  let cp_cap = gg.max_text_length() * 8
+  // Build a prefix of 1023 ASCII graphemes followed by a combining cluster
+  // whose raw codepoints cross the probe slice at cp_cap + 1.
+  let prefix_parts = []
+  let pi = 0
+  while pi < gg.max_text_length() - 1
+    set prefix_parts to push(prefix_parts, "a")
+    set pi to pi + 1
+  end
+  let prefix = join(prefix_parts, "")
+  let mark_parts = ["e"]
+  let mi = 0
+  while mi < cp_cap
+    set mark_parts to push(mark_parts, "\u0301")
+    set mi to mi + 1
+  end
+  let giant_cluster = join(mark_parts, "")
+  expect text.grapheme_count(giant_cluster) to be 1
+  let raw = prefix + giant_cluster
+  expect text.length(raw) > (cp_cap + 1) to be yes
+  let bounded = gg.bound_text(raw)
+  expect bounded to be prefix
+  expect text.grapheme_count(bounded) to be gg.max_text_length() - 1
+  expect text.count(bounded, "\u0301") to be 0
+  expect gg.safe_text(raw) to be prefix
+  expect gg.sanitize_line(raw) to be prefix
+  expect gg.truncate_text(raw, 1023) to be prefix
+  expect text.count(gg.truncate_text(raw, 1024), "\u0301") to be 0
+  // Same boundary with a smaller ASCII prefix and the cluster beginning right
+  // across the probe cut still drops the partial cluster whole.
+  let small_parts = []
+  let si = 0
+  while si < 100
+    set small_parts to push(small_parts, "b")
+    set si to si + 1
+  end
+  let small_prefix = join(small_parts, "")
+  let small_out = gg.sanitize_line(small_prefix + giant_cluster)
+  expect small_out to be small_prefix
+  expect text.count(small_out, "\u0301") to be 0
+end
+
+test "transformed rect clipping and overflow at derived edges stay bounded and explicit"
+  import gui_geometry as gg
+  let d = gg.max_derived_coord()
+  // A rect pushed beyond the positive derived edge collapses to empty rather
+  // than fabricating a full-width boundary rectangle.
+  let positive_over = gg.transform_apply_rect(gg.transform_translate(10, 10), {x: d - 10, y: d - 10, width: 10, height: 10})
+  expect gg.rect_is_empty(positive_over) to be yes
+  expect positive_over.width <= d * 3 to be yes
+  expect positive_over.height <= d * 3 to be yes
+  // Negative overflow likewise collapses empty.
+  let negative_over = gg.transform_apply_rect(gg.transform_translate(0 - 10, 0 - 10), {x: 0 - d, y: 0 - d, width: 10, height: 10})
+  expect gg.rect_is_empty(negative_over) to be yes
+  // Large-scale transformed edges clamp to the declared derived edge domain.
+  let scaled_over = gg.transform_apply_rect(gg.transform_scale(1000, 1000), {x: d - 1, y: d - 1, width: 1, height: 1})
+  expect gg.rect_is_empty(scaled_over) to be yes
+  // Rotation at the derived edge remains within the shared domain.
+  let rot = gg.transform_apply_rect(gg.transform_rotate_deg(90), {x: d - 10, y: 0, width: 10, height: 10})
+  expect rot to be {x: 0 - 10, y: d - 10, width: 10, height: 10}
+  // Identity preserves the canonical full derived width 3*D.
+  let full = {x: 0 - d, y: 0 - d, width: d * 3, height: d * 3}
+  expect gg.transform_apply_rect(gg.identity_transform(), full) to be full
+  let hb = gg.make_hitbox({x: gg.max_coord(), y: gg.max_coord(), width: 10, height: 10}, {
+    transform: gg.transform_scale(1000000, 1000000)
+  })
+  let hb_bounds = gg.hitbox_bounds(hb)
+  expect gg.rect_is_empty(hb_bounds) to be yes
+  expect (abs(hb_bounds.x) <= d and abs(hb_bounds.y) <= d) to be yes
+  let clip_hb = gg.make_hitbox({x: gg.max_coord(), y: gg.max_coord(), width: 20, height: 20}, {
+    clip: {x: d - 15, y: d - 15, width: 100, height: 100}
+  })
+  expect gg.rect_is_empty(gg.hitbox_bounds(clip_hb)) to be yes
+  let edge_clip_hb = gg.make_hitbox({x: gg.max_coord(), y: gg.max_coord(), width: 20, height: 20}, {
+    transform: gg.transform_translate(1000000, 1000000),
+    clip: {x: 0, y: 0, width: d, height: d}
+  })
+  let cb = gg.hitbox_bounds(edge_clip_hb)
+  expect cb to be {x: 2000000, y: 2000000, width: 20, height: 20}
+  expect (cb.x + cb.width <= d and cb.y + cb.height <= d) to be yes
+end
+
+test "legacy wasm rejects malformed framing and degenerate draw commands"
+  import gui_geometry as gg
+  let begin0 = {op: "begin", width: 100, height: 80, count: 0, truncated: no, processed: 0, total: 0}
+  let end0 = {op: "end", count: 0, truncated: no, processed: 0, total: 0, bounds: {x: 0, y: 0, width: 10, height: 10}}
+  let rect_ok = {op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#112233", index: 0}
+  let malformed = [
+    [{op: "rect", x: 0, y: 0, width: 10, height: 10, color: "#112233"}],
+    [begin0],
+    [end0],
+    [begin0, end0, rect_ok],
+    [rect_ok, begin0, end0],
+    [begin0, begin0, end0],
+    [begin0, end0, end0],
+    [begin0, {op: "begin", width: 10, height: 10, count: 0, truncated: no, processed: 0, total: 0}, end0],
+    [begin0, {op: "end", count: 1, truncated: no, processed: 0, total: 0, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin0, {op: "end", count: 0, truncated: yes, processed: 0, total: 0, bounds: {x: 0, y: 0, width: 1, height: 1}}],
+    [begin0, rect_ok, end0],
+    [{op: "begin", width: 100, height: 80, count: 0, truncated: no, processed: 0, total: 0}, rect_ok, {op: "end", count: 0, truncated: no, processed: 0, total: 0, bounds: {x: 0, y: 0, width: 1, height: 1}}]
+  ]
+  let mi = 0
+  while mi < length of malformed
+    expect gg.wasm_commands({commands: malformed[mi]}) to be []
+    set mi to mi + 1
+  end
+  // Degenerate rects and empty text are dropped even inside valid framing.
+  let degenerate = {commands: [
+    {op: "begin", width: 100, height: 80, count: 2, truncated: no, processed: 2, total: 2},
+    rect_ok,
+    {op: "rect", x: 5, y: 5, width: 0, height: 10, color: "#112233", index: 1},
+    {op: "rect", x: 5, y: 5, width: 10, height: -1, color: "#112233", index: 1},
+    {op: "fill_rect", x: 0, y: 0, width: 0, height: 5, color: "#445566"},
+    {op: "fill_rect", x: 0, y: 0, width: 5, height: 5, color: "#445566"},
+    {op: "draw_text", x: 0, y: 0, color: "#ff0000", text: "   \u001b[31m  "},
+    {op: "draw_text", x: 0, y: 0, color: "#ff0000", text: "ok"},
+    {op: "end", count: 2, truncated: no, processed: 2, total: 2, bounds: {x: 0, y: 0, width: 10, height: 10}}
+  ]}
+  let out = gg.wasm_commands(degenerate)
+  expect (length of out) to be 5
+  expect out[0].op to be "begin"
+  expect out[1].op to be "rect"
+  expect out[1].width to be 10
+  expect out[2].op to be "fill_rect"
+  expect out[2].width to be 5
+  expect out[3].op to be "draw_text"
+  expect out[3].text to be "ok"
+  expect out[4].op to be "end"
+  expect gg.wasm_commands({commands: out}) to be out
+  // Bare framebuffer streams carry no frame or metadata and are rejected.
+  let bare = gg.wasm_commands({commands: [
+    {op: "fill_rect", x: 0, y: 0, width: 0, height: 2, color: "#112233"},
+    {op: "draw_text", x: 0, y: 0, color: "#112233", text: ""},
+    {op: "fill_rect", x: 0, y: 0, width: 2, height: 2, color: "#112233"}
+  ]})
+  expect bare to be []
+end
+
+test "worst-case capped scene render sanitizes through a single bounded scene pass"
+  import gui_geometry as gg
+  import text
+  let worst = ""
+  let wi = 0
+  while wi < 24
+    set worst to worst + " \u001b[31m"
+    set wi to wi + 1
+  end
+  let items = []
+  let i = 0
+  while i < gg.max_scene_items()
+    set items to push(items, {x: i % 64, y: (i / 64) % 32, width: 2, height: 2, id: worst + to_text(i), color: "#112233"})
+    set i to i + 1
+  end
+  let lay = {x: 0, y: 0, width: 256, height: 128, padding: 0, border: 1, show_labels: yes, show_background: yes}
+  let fb = gg.render_rbos_fb(items, lay)
+  expect fb.processed to be gg.max_scene_items()
+  expect fb.total to be gg.max_scene_items()
+  expect fb.truncated to be no
+  expect fb.count to be gg.max_scene_items()
+  expect (length of fb.commands <= gg.max_wasm_commands()) to be yes
+  let wf = gg.render_wasm(items, lay)
+  expect wf.count to be gg.max_scene_items()
+  expect (length of wf.commands <= gg.max_wasm_commands()) to be yes
+  expect wf.commands[0].op to be "begin"
+  expect wf.commands[(length of wf.commands) - 1].op to be "end"
+  let tui = gg.render_tui_info(items, {width: 80, height: 24, max_lines: 8})
+  expect tui.active to be gg.max_scene_items()
+  expect tui.processed to be gg.max_scene_items()
+  expect tui.lines_truncated to be yes
+  // No escape payload survives into any rendered label/text command.
+  let ci = 0
+  while ci < length of fb.commands
+    let c = fb.commands[ci]
+    if c.op == "draw_text" then
+      expect (text.count(c.text, "\u001b")) to be 0
+      expect (text.length(c.text) <= gg.max_label_length() * 8) to be yes
+    end
+    set ci to ci + 1
+  end
+  expect (text.count(tui.text, "\u001b")) to be 0
+end

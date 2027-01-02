@@ -1,0 +1,222 @@
+test "sanitize_line strips ANSI/control injection and invisible chars"
+  import gui_geometry as gg
+  expect gg.sanitize_line("A\u001b[31mB") to be "A B"
+  expect gg.sanitize_line("A\u001b]0;title\u0007B") to be "A B"
+  expect gg.sanitize_line("A\u009b31mB") to be "A B"
+  expect gg.sanitize_line("A\u0000B\u0007C\u001fD") to be "A B C D"
+  expect gg.sanitize_line("A\u200bB\u2028C\u2029D") to be "A B C D"
+  let injected = gg.sanitize_line("ok\u001b[2J\u001b[Hbad")
+  expect injected to be "ok bad"
+  expect gg.text_width("x\u001b[31my") to be 3
+end
+
+test "point_clamp_rect is always inside rect_contains for non-empty rects"
+  import gui_geometry as gg
+  let r = {x: 10, y: 10, width: 20, height: 10}
+  let p1 = gg.point_clamp_rect(r, [99, 99])
+  expect p1 to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p1.x, p1.y) to be yes
+  let p2 = gg.point_clamp_rect(r, [-99, -99])
+  expect p2 to be {x: 10, y: 10}
+  expect gg.rect_contains(r, p2.x, p2.y) to be yes
+  let p3 = gg.point_clamp_rect(r, [30, 20])
+  expect p3 to be {x: 29, y: 19}
+  expect gg.rect_contains(r, p3.x, p3.y) to be yes
+  let unit = {x: 5, y: 6, width: 1, height: 1}
+  let pu = gg.point_clamp_rect(unit, [100, 100])
+  expect pu to be {x: 5, y: 6}
+  expect gg.rect_contains(unit, pu.x, pu.y) to be yes
+  let empty = {x: 0, y: 0, width: 0, height: 5}
+  let pe = gg.point_clamp_rect(empty, [1, 1])
+  expect pe to be {x: 0, y: 0}
+end
+
+test "rotation normalizes angles outside +-360 and preserves identity"
+  import gui_geometry as gg
+  let id = gg.identity_transform()
+  expect gg.transform_equals(gg.transform_rotate_deg(360), id) to be yes
+  expect gg.transform_equals(gg.transform_rotate_deg(-360), id) to be yes
+  expect gg.transform_equals(gg.transform_rotate_deg(720), id) to be yes
+  expect gg.transform_equals(gg.transform_rotate_deg(-720), id) to be yes
+  let r90 = gg.transform_rotate_deg(90)
+  let r450 = gg.transform_rotate_deg(450)
+  let p1 = gg.transform_apply(r90, [10, 0])
+  let p2 = gg.transform_apply(r450, [10, 0])
+  expect (abs(p1.x - p2.x) < 1e-9) to be yes
+  expect (abs(p1.y - p2.y) < 1e-9) to be yes
+  let rneg270 = gg.transform_rotate_deg(-270)
+  let p3 = gg.transform_apply(rneg270, [10, 0])
+  expect (abs(p3.x - p2.x) < 1e-9) to be yes
+  expect (abs(p3.y - p2.y) < 1e-9) to be yes
+  let big = gg.transform_rotate_deg(360000000000090)
+  let pbig = gg.transform_apply(big, [10, 0])
+  let p90 = gg.transform_apply(r90, [10, 0])
+  expect (abs(pbig.x - p90.x) < 1e-6) to be yes
+  expect (abs(pbig.y - p90.y) < 1e-6) to be yes
+end
+
+test "singular diagonal and inverse overflow are rejected safely"
+  import gui_geometry as gg
+  let singular_x = gg.transform_invert(gg.transform_scale(0, 1))
+  expect singular_x.invertible to be no
+  expect singular_x.transform to be gg.identity_transform()
+  let singular_y = gg.transform_invert(gg.transform_scale(1, 0))
+  expect singular_y.invertible to be no
+  let tiny = gg.make_transform(1e-12, 0, 0, 1e-12, 0, 0)
+  let inv = gg.transform_invert(tiny)
+  expect inv.invertible to be no
+  let huge = gg.make_transform(1e-7, 0, 0, 1, 0, 0)
+  let huge_inv = gg.transform_invert(huge)
+  expect huge_inv.invertible to be no
+  let okm = gg.make_transform(0.001, 0, 0, 0.001, 0, 0)
+  let ok_inv = gg.transform_invert(okm)
+  expect ok_inv.invertible to be yes
+end
+
+test "collection caps are unified and expose truncation status"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let over = cap + 5
+  let pts = []
+  let rects = []
+  let items = []
+  let i = 0
+  while i < over
+    set pts to push(pts, [i, i])
+    set rects to push(rects, {x: i, y: i, width: 1, height: 1})
+    set items to push(items, {x: i, y: i, width: 1, height: 1, id: "r" + to_text(i)})
+    set i to i + 1
+  end
+  let pb = gg.points_bounds_info(pts)
+  expect pb.truncated to be yes
+  expect pb.processed to be cap
+  expect pb.total to be over
+  let um = gg.union_many_info(rects)
+  expect um.truncated to be yes
+  expect um.processed to be cap
+  expect um.total to be over
+  let sc = gg.sanitize_scene_info(items)
+  expect sc.truncated to be yes
+  expect sc.processed to be cap
+  expect sc.total to be over
+  expect (length of sc.entries) to be cap
+  let hb = gg.hitboxes_bounds_info(items)
+  expect hb.truncated to be yes
+  expect hb.processed to be cap
+  expect hb.total to be over
+  let hit = gg.hit_test_hitboxes(items, 0, 0)
+  expect hit.truncated to be yes
+  expect hit.processed to be cap
+  expect hit.total to be over
+  expect hit.found to be yes
+  let at_cap_hit = gg.hit_test_hitboxes(items, cap - 1, cap - 1)
+  expect at_cap_hit.found to be yes
+  let beyond_cap_hit = gg.hit_test_hitboxes(items, cap + 1, cap + 1)
+  expect beyond_cap_hit.found to be no
+  expect beyond_cap_hit.truncated to be yes
+end
+
+test "WASM and RBOs adapters share clipping/offset parity and safe defaults"
+  import gui_geometry as gg
+  let items = [
+    {x: 0, y: 0, width: 20, height: 10, id: "in", color: "#abc"},
+    {x: 5000, y: 5000, width: 1000000, height: 1000000, id: "far", color: "#def"},
+    {x: -50, y: -50, width: 10, height: 10, id: "neg", color: "#123"}
+  ]
+  let layout = {x: 100, y: 50, width: 120, height: 60, padding: 4, border: 1}
+  let fb = gg.render_rbos_fb(items, layout)
+  let wa = gg.render_wasm(items, layout)
+  expect fb.frame to be wa.frame
+  expect fb.bounds to be wa.bounds
+  expect fb.count to be wa.count
+  expect fb.truncated to be wa.truncated
+  expect fb.processed to be wa.processed
+  expect fb.total to be wa.total
+  expect wa.commands[0].op to be "begin"
+  expect wa.commands[0].truncated to be no
+  let last = wa.commands[(length of wa.commands) - 1]
+  expect last.op to be "end"
+  let i = 0
+  while i < length of wa.commands
+    let c = wa.commands[i]
+    if c.op == "rect" then
+      expect (c.x >= fb.frame.x) to be yes
+      expect (c.y >= fb.frame.y) to be yes
+      expect (c.x + c.width <= fb.frame.x + fb.frame.width) to be yes
+      expect (c.y + c.height <= fb.frame.y + fb.frame.height) to be yes
+      expect (c.width > 0) to be yes
+      expect (c.height > 0) to be yes
+    end
+    set i to i + 1
+  end
+  let j = 0
+  while j < length of fb.commands
+    let fc = fb.commands[j]
+    if fc.op == "fill_rect" then
+      expect (fc.x >= gg.sanitize_layout(layout).x) to be yes
+      expect (fc.y >= gg.sanitize_layout(layout).y) to be yes
+      expect (fc.x + fc.width <= gg.sanitize_layout(layout).x + gg.sanitize_layout(layout).width) to be yes
+      expect (fc.y + fc.height <= gg.sanitize_layout(layout).y + gg.sanitize_layout(layout).height) to be yes
+    end
+    if fc.op == "draw_text" then
+      expect (fc.x >= gg.sanitize_layout(layout).x) to be yes
+      expect (fc.y >= gg.sanitize_layout(layout).y) to be yes
+    end
+    set j to j + 1
+  end
+end
+
+test "WASM/RBOs emit nothing for zero or fully-padded frames"
+  import gui_geometry as gg
+  let items = [{x: 0, y: 0, width: 10, height: 10, id: "x"}]
+  let zero = {width: 0, height: 0}
+  let fb0 = gg.render_rbos_fb(items, zero)
+  let wa0 = gg.render_wasm(items, zero)
+  expect fb0.commands to be []
+  expect wa0.commands to be []
+  expect fb0.frame to be wa0.frame
+  let padded = {x: 0, y: 0, width: 10, height: 10, padding: 8}
+  let fb1 = gg.render_rbos_fb(items, padded)
+  let wa1 = gg.render_wasm(items, padded)
+  expect fb1.frame to be wa1.frame
+  expect fb1.frame.width to be 0
+  expect fb1.frame.height to be 0
+  let wi = 0
+  while wi < length of wa1.commands
+    let wc = wa1.commands[wi]
+    expect (wc.op == "rect") to be no
+    set wi to wi + 1
+  end
+  let fi = 0
+  while fi < length of fb1.commands
+    let fc = fb1.commands[fi]
+    if fc.op == "draw_text" then
+      expect no to be yes
+    end
+    set fi to fi + 1
+  end
+end
+
+test "sanitize_scene/union_many honor truncation at cap boundary"
+  import gui_geometry as gg
+  let cap = gg.max_scene_items()
+  let exact = []
+  let i = 0
+  while i < cap
+    set exact to push(exact, {x: i, y: 0, width: 1, height: 1})
+    set i to i + 1
+  end
+  let s_exact = gg.sanitize_scene_info(exact)
+  expect s_exact.truncated to be no
+  expect s_exact.processed to be cap
+  expect s_exact.total to be cap
+  let one_more = push(exact, {x: cap, y: 0, width: 1, height: 1})
+  let s_more = gg.sanitize_scene_info(one_more)
+  expect s_more.truncated to be yes
+  expect s_more.processed to be cap
+  expect s_more.total to be (cap + 1)
+  let u_more = gg.union_many_info(one_more)
+  expect u_more.truncated to be yes
+  expect u_more.processed to be cap
+  expect u_more.total to be (cap + 1)
+end

@@ -1,0 +1,75 @@
+test "color sanitizer rejects out-of-range, overflow, negative, and non-numeric components"
+  import gui_geometry as gg
+  // overflow / huge
+  expect gg.sanitize_color("rgb(999999999999999999999999999999,0,0)") to be ""
+  expect gg.sanitize_color("rgb(0,999999999999999999999999999999,0)") to be ""
+  expect gg.sanitize_color("rgba(0,0,0,999999999999999999999999999999)") to be ""
+  expect gg.sanitize_color("hsl(999999999999999999999999999999,50%,50%)") to be ""
+  // negative
+  expect gg.sanitize_color("rgb(-1,0,0)") to be ""
+  expect gg.sanitize_color("rgb(0,-0,0)") to be ""
+  expect gg.sanitize_color("rgba(0,0,0,-0.1)") to be ""
+  expect gg.sanitize_color("hsl(-1,50%,50%)") to be ""
+  // out of range
+  expect gg.sanitize_color("rgb(256,0,0)") to be ""
+  expect gg.sanitize_color("rgb(0,300,0)") to be ""
+  expect gg.sanitize_color("rgba(0,0,0,2)") to be ""
+  expect gg.sanitize_color("rgba(0,0,0,1.5)") to be ""
+  expect gg.sanitize_color("rgba(0,0,0,101%)") to be ""
+  expect gg.sanitize_color("hsl(361,0%,0%)") to be ""
+  expect gg.sanitize_color("hsl(0,101%,0%)") to be ""
+  expect gg.sanitize_color("hsla(0,0%,0%,2)") to be ""
+  // NaN/Inf-like and malformed numeric tokens
+  expect gg.sanitize_color("rgb(NaN,0,0)") to be ""
+  expect gg.sanitize_color("rgb(Infinity,0,0)") to be ""
+  expect gg.sanitize_color("rgb(inf,0,0)") to be ""
+  expect gg.sanitize_color("rgb(1e2,0,0)") to be ""
+  expect gg.sanitize_color("rgb(1.2.3,0,0)") to be ""
+  expect gg.sanitize_color("rgb(.,0,0)") to be ""
+  expect gg.sanitize_color("rgb(,0,0)") to be ""
+  expect gg.sanitize_color("rgb(0,,0)") to be ""
+  expect gg.sanitize_color("rgb(0,0,)") to be ""
+  expect gg.sanitize_color("rgba(0,0,0,NaN)") to be ""
+  // valid boundaries still accepted
+  expect gg.sanitize_color("rgb(0,0,0)") to be "rgb(0,0,0)"
+  expect gg.sanitize_color("rgb(255,255,255)") to be "rgb(255,255,255)"
+  expect gg.sanitize_color("rgba(0,0,0,0)") to be "rgba(0,0,0,0)"
+  expect gg.sanitize_color("rgba(0,0,0,1)") to be "rgba(0,0,0,1)"
+  expect gg.sanitize_color("rgba(0,0,0,0.5)") to be "rgba(0,0,0,0.5)"
+  expect gg.sanitize_color("rgba(0,0,0,100%)") to be "rgba(0,0,0,100%)"
+  expect gg.sanitize_color("hsl(360,100%,100%)") to be "hsl(360,100%,100%)"
+  expect gg.sanitize_color("hsl(0,0%,0%)") to be "hsl(0,0%,0%)"
+end
+
+test "transform composition reports overflow instead of silent saturation"
+  import gui_geometry as gg
+  let a = gg.transform_translate(1000000, 0)
+  let b = gg.transform_translate(1000000, 0)
+  let info = gg.transform_multiply_info(a, b)
+  expect info.overflow to be yes
+  expect info.ok to be no
+  expect gg.transform_is_identity(info.transform) to be yes
+  // composing two valid translates beyond domain must not silently clamp
+  let composed = gg.transform_multiply(a, b)
+  expect gg.transform_is_identity(composed) to be yes
+  let then_info = gg.transform_then_info(a, b)
+  expect then_info.overflow to be yes
+  expect then_info.ok to be no
+  expect gg.transform_is_identity(gg.transform_then(a, b)) to be yes
+  // scale overflow also rejected
+  let s1 = gg.transform_scale(1000000, 1)
+  let s2 = gg.transform_scale(2, 1)
+  let sinfo = gg.transform_multiply_info(s1, s2)
+  expect sinfo.overflow to be yes
+  expect sinfo.ok to be no
+  expect gg.transform_is_identity(sinfo.transform) to be yes
+  // valid composition still works
+  let t1 = gg.transform_translate(10, 20)
+  let t2 = gg.transform_translate(5, 7)
+  let ok = gg.transform_multiply_info(t1, t2)
+  expect ok.overflow to be no
+  expect ok.ok to be yes
+  let p = gg.transform_apply(ok.transform, {x: 0, y: 0})
+  expect p.x to be 15
+  expect p.y to be 27
+end
