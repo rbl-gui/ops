@@ -1,0 +1,1535 @@
+import text
+
+module gui_animation
+  export max_duration_value
+  export max_value_magnitude
+  export max_keyframes_value
+  export max_tracks_value
+  export finite_or
+  export clamp_real
+  export clamp_int
+  export clamp01
+  export lerp
+  export inverse_lerp
+  export map_range
+  export ease
+  export ease_in_bounce
+  export ease_out_bounce
+  export ease_in_elastic
+  export ease_out_elastic
+  export cubic_bezier
+  export bezier_preset
+  export new_bezier
+  export sample_bezier
+  export pack_tween
+  export normalize_tween
+  export new_tween
+  export with_tween_easing
+  export with_tween_delay
+  export with_tween_duration
+  export reverse_tween
+  export sample_tween
+  export tween_at
+  export tween_between
+  export pack_spring
+  export normalize_spring
+  export new_spring
+  export with_spring_velocity
+  export spring_at
+  export spring_value
+  export spring_progress
+  export spring_settled
+  export spring_step
+  export normalize_keyframe
+  export new_keyframe
+  export new_timeline
+  export sanitize_timeline
+  export with_timeline_loop
+  export with_timeline_duration
+  export sample_timeline
+  export timeline_value
+  export timeline_done
+  export timeline_keyframe_count
+  export safe_text
+  export sanitize_line
+  export spaces
+  export text_width
+  export truncate_text
+  export fit_text
+  export left_pad
+  export normalize_track
+  export new_tween_track
+  export new_spring_track
+  export new_timeline_track
+  export with_track_range
+  export with_track_color
+  export sample_track
+  export normalize_stage
+  export new_stage
+  export with_stage_background
+  export with_stage_track_color
+  export with_stage_text_color
+  export stage_duration
+  export sample_stage
+  export tui_bar
+  export tui_bar_row
+  export tui_stage_rows
+  export render_tui
+  export sanitize_layout
+  export render_rbos_fb
+  export render_wasm
+
+  // ---------------------------------------------------------------------------
+  // Bounds and numeric normalization
+  // ---------------------------------------------------------------------------
+
+  to max_duration_value()
+    give 1000000000
+  end
+
+  to max_value_magnitude()
+    give 1000000000
+  end
+
+  to max_keyframes_value()
+    give 512
+  end
+
+  to max_tracks_value()
+    give 256
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_frame_width_value()
+    give 4096
+  end
+
+  to max_frame_height_value()
+    give 4096
+  end
+
+  to finite_or(value, fallback)
+    if not (is_number(value)) then
+      give fallback
+    end
+    if value != value then
+      give fallback
+    end
+    if value > 1e308 or value < 0 - 1e308 then
+      give fallback
+    end
+    give value
+  end
+
+  to clamp_real(value, fallback, least, most)
+    let safe = finite_or(value, fallback)
+    if safe < least then
+      give least
+    end
+    if safe > most then
+      give most
+    end
+    give safe
+  end
+
+  to clamp_int(value, fallback, least, most)
+    give floor(clamp_real(value, fallback, least, most))
+  end
+
+  to positive_real(value, fallback, least, most)
+    let safe = finite_or(value, fallback)
+    if safe <= 0 then
+      give fallback
+    end
+    give clamp_real(safe, fallback, least, most)
+  end
+
+  to nonnegative_real(value, fallback, least, most)
+    let safe = finite_or(value, fallback)
+    if safe < 0 then
+      give fallback
+    end
+    give clamp_real(safe, fallback, least, most)
+  end
+
+  to clamp01(value)
+    give clamp_real(value, 0, 0, 1)
+  end
+
+  to bounded_result(value, fallback)
+    let safe = finite_or(value, fallback)
+    if safe > 1000000000000 then
+      give 1000000000000
+    end
+    if safe < 0 - 1000000000000 then
+      give 0 - 1000000000000
+    end
+    give safe
+  end
+
+  to lerp(a, b, t)
+    let a_u = clamp_real(a, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let b_u = clamp_real(b, 1, 0 - max_value_magnitude(), max_value_magnitude())
+    let t_u = clamp01(t)
+    give a_u + (b_u - a_u) * t_u
+  end
+
+  to inverse_lerp(a, b, value)
+    let a_u = clamp_real(a, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let b_u = clamp_real(b, 1, 0 - max_value_magnitude(), max_value_magnitude())
+    let v_u = clamp_real(value, a_u, 0 - max_value_magnitude(), max_value_magnitude())
+    let span = b_u - a_u
+    if span == 0 then
+      give 0
+    end
+    give (v_u - a_u) / span
+  end
+
+  to map_range(value, in_min, in_max, out_min, out_max)
+    let a = clamp_real(in_min, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let b = clamp_real(in_max, 1, 0 - max_value_magnitude(), max_value_magnitude())
+    let oa = clamp_real(out_min, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let ob = clamp_real(out_max, 1, 0 - max_value_magnitude(), max_value_magnitude())
+    let v = clamp_real(value, a, 0 - max_value_magnitude(), max_value_magnitude())
+    let span = b - a
+    if span == 0 then
+      give oa
+    end
+    let t = clamp01((v - a) / span)
+    give oa + (ob - oa) * t
+  end
+
+  // ---------------------------------------------------------------------------
+  // Easing functions
+  // ---------------------------------------------------------------------------
+
+  to safe_sqrt(value)
+    if value <= 0 then
+      give 0
+    end
+    give sqrt(value)
+  end
+
+  to ease_out_bounce_raw(p)
+    let n1 = 7.5625
+    let d1 = 2.75
+    let q1 = 1 / d1
+    if p < q1 then
+      give n1 * p * p
+    end
+    let q2 = 2 / d1
+    if p < q2 then
+      let z2 = p - 1.5 / d1
+      give n1 * z2 * z2 + 0.75
+    end
+    let q3 = 2.5 / d1
+    if p < q3 then
+      let z3 = p - 2.25 / d1
+      give n1 * z3 * z3 + 0.9375
+    end
+    let z4 = p - 2.625 / d1
+    give n1 * z4 * z4 + 0.984375
+  end
+
+  to ease_in_bounce_raw(p)
+    give 1 - ease_out_bounce_raw(1 - p)
+  end
+
+  to ease_out_bounce(progress)
+    let p = clamp01(progress)
+    if p <= 0 then
+      give 0
+    end
+    if p >= 1 then
+      give 1
+    end
+    give ease_out_bounce_raw(p)
+  end
+
+  to ease_in_bounce(progress)
+    let p = clamp01(progress)
+    if p <= 0 then
+      give 0
+    end
+    if p >= 1 then
+      give 1
+    end
+    give ease_in_bounce_raw(p)
+  end
+
+  to ease_in_elastic(progress)
+    let p = clamp01(progress)
+    if p <= 0 then
+      give 0
+    end
+    if p >= 1 then
+      give 1
+    end
+    let c4 = 2.0943951023931953
+    let power = 10 * p - 10
+    give 0 - pow(2, power) * sin((p * 10 - 10.75) * c4)
+  end
+
+  to ease_out_elastic(progress)
+    let p = clamp01(progress)
+    if p <= 0 then
+      give 0
+    end
+    if p >= 1 then
+      give 1
+    end
+    let c4 = 2.0943951023931953
+    let power = 0 - 10 * p
+    give pow(2, power) * sin((p * 10 - 0.75) * c4) + 1
+  end
+
+  to ease(name, progress)
+    let id = "linear"
+    if is_text(name) then
+      if text.grapheme_count(name) > 0 then
+        set id to name
+      end
+    end
+    let p = clamp01(progress)
+    if p <= 0 then
+      give 0
+    end
+    if p >= 1 then
+      give 1
+    end
+    if id == "linear" then
+      give p
+    end
+    if id == "smoothstep" then
+      give p * p * (3 - 2 * p)
+    end
+    if id == "smootherstep" then
+      give p * p * p * (p * (p * 6 - 15) + 10)
+    end
+    if id == "ease" then
+      give cubic_bezier(p, 0.25, 0.1, 0.25, 1)
+    end
+    if id == "ease_in" then
+      give cubic_bezier(p, 0.42, 0, 1, 1)
+    end
+    if id == "ease_out" then
+      give cubic_bezier(p, 0, 0, 0.58, 1)
+    end
+    if id == "ease_in_out" then
+      give cubic_bezier(p, 0.42, 0, 0.58, 1)
+    end
+    let p2 = p * p
+    let p3 = p2 * p
+    let p4 = p3 * p
+    let p5 = p4 * p
+    if id == "ease_in_quad" then
+      give p2
+    end
+    if id == "ease_out_quad" then
+      give 1 - (1 - p) * (1 - p)
+    end
+    if id == "ease_in_out_quad" then
+      if p < 0.5 then
+        give 2 * p2
+      end
+      give 1 - (0 - 2 * p + 2) * (0 - 2 * p + 2) / 2
+    end
+    if id == "ease_in_cubic" then
+      give p3
+    end
+    if id == "ease_out_cubic" then
+      let q = 1 - p
+      give 1 - q * q * q
+    end
+    if id == "ease_in_out_cubic" then
+      if p < 0.5 then
+        give 4 * p3
+      end
+      let q = 0 - 2 * p + 2
+      give 1 - q * q * q / 2
+    end
+    if id == "ease_in_quart" then
+      give p4
+    end
+    if id == "ease_out_quart" then
+      let q = 1 - p
+      give 1 - q * q * q * q
+    end
+    if id == "ease_in_out_quart" then
+      if p < 0.5 then
+        give 8 * p4
+      end
+      let q = 0 - 2 * p + 2
+      give 1 - q * q * q * q / 2
+    end
+    if id == "ease_in_quint" then
+      give p5
+    end
+    if id == "ease_out_quint" then
+      let q = 1 - p
+      give 1 - q * q * q * q * q
+    end
+    if id == "ease_in_out_quint" then
+      if p < 0.5 then
+        give 16 * p5
+      end
+      let q = 0 - 2 * p + 2
+      give 1 - q * q * q * q * q / 2
+    end
+    let pi = 3.141592653589793
+    if id == "ease_in_sine" then
+      give 1 - cos(p * pi / 2)
+    end
+    if id == "ease_out_sine" then
+      give sin(p * pi / 2)
+    end
+    if id == "ease_in_out_sine" then
+      give 0 - (cos(pi * p) - 1) / 2
+    end
+    if id == "ease_in_expo" then
+      give pow(2, 10 * p - 10)
+    end
+    if id == "ease_out_expo" then
+      give 1 - pow(2, 0 - 10 * p)
+    end
+    if id == "ease_in_out_expo" then
+      if p < 0.5 then
+        give pow(2, 20 * p - 10) / 2
+      end
+      give (2 - pow(2, 0 - 20 * p + 10)) / 2
+    end
+    if id == "ease_in_circ" then
+      give 1 - safe_sqrt(1 - p * p)
+    end
+    if id == "ease_out_circ" then
+      let q = 1 - p
+      give safe_sqrt(1 - q * q)
+    end
+    if id == "ease_in_out_circ" then
+      if p < 0.5 then
+        let q = 2 * p
+        give (1 - safe_sqrt(1 - q * q)) / 2
+      end
+      let q = 0 - 2 * p + 2
+      give (safe_sqrt(1 - q * q) + 1) / 2
+    end
+    if id == "ease_in_back" then
+      let c1 = 1.70158
+      let c3 = c1 + 1
+      give c3 * p3 - c1 * p2
+    end
+    if id == "ease_out_back" then
+      let c1 = 1.70158
+      let c3 = c1 + 1
+      let q = p - 1
+      give 1 + c3 * q * q * q + c1 * q * q
+    end
+    if id == "ease_in_out_back" then
+      let c1 = 1.70158
+      let c2 = c1 * 1.525
+      if p < 0.5 then
+        let q = 2 * p
+        give (q * q * ((c2 + 1) * q - c2)) / 2
+      end
+      let q = 2 * p - 2
+      give (q * q * ((c2 + 1) * q + c2) + 2) / 2
+    end
+    if id == "ease_in_bounce" then
+      give ease_in_bounce_raw(p)
+    end
+    if id == "ease_out_bounce" then
+      give ease_out_bounce_raw(p)
+    end
+    if id == "ease_in_out_bounce" then
+      if p < 0.5 then
+        give (1 - ease_out_bounce_raw(1 - 2 * p)) / 2
+      end
+      give (1 + ease_out_bounce_raw(2 * p - 1)) / 2
+    end
+    if id == "ease_in_elastic" then
+      give ease_in_elastic(p)
+    end
+    if id == "ease_out_elastic" then
+      give ease_out_elastic(p)
+    end
+    if id == "ease_in_out_elastic" then
+      if p < 0.5 then
+        let q = 2 * p
+        give (0 - pow(2, 20 * q - 10) * sin((20 * q - 11.125) * 1.3962634015954636)) / 2
+      end
+      let q = 2 * p - 1
+      give (pow(2, 0 - 20 * q) * sin((20 * q - 11.125) * 1.3962634015954636)) / 2 + 1
+    end
+    give p
+  end
+
+  // ---------------------------------------------------------------------------
+  // Cubic-Bezier curves
+  // ---------------------------------------------------------------------------
+
+  to bezier_axis(t, p1, p2)
+    let u = 1 - t
+    give 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t
+  end
+
+  to cubic_bezier(progress, x1, y1, x2, y2)
+    let q = clamp01(progress)
+    if q <= 0 then
+      give 0
+    end
+    if q >= 1 then
+      give 1
+    end
+    let cx1 = clamp_real(x1, 0, 0, 1)
+    let cx2 = clamp_real(x2, 1, 0, 1)
+    let cy1 = clamp_real(y1, 0, 0 - 1000, 1000)
+    let cy2 = clamp_real(y2, 1, 0 - 1000, 1000)
+    let lo = 0
+    let hi = 1
+    let i = 0
+    while i < 40
+      let mid = (lo + hi) / 2
+      let xv = bezier_axis(mid, cx1, cx2)
+      if xv < q then
+        set lo to mid
+      else
+        set hi to mid
+      end
+      set i to i + 1
+    end
+    let solved = (lo + hi) / 2
+    give bezier_axis(solved, cy1, cy2)
+  end
+
+  to bezier_preset(name)
+    let id = "linear"
+    if is_text(name) then
+      if text.grapheme_count(name) > 0 then
+        set id to name
+      end
+    end
+    if id == "ease" then
+      give {x1: 0.25, y1: 0.1, x2: 0.25, y2: 1}
+    end
+    if id == "ease_in" then
+      give {x1: 0.42, y1: 0, x2: 1, y2: 1}
+    end
+    if id == "ease_out" then
+      give {x1: 0, y1: 0, x2: 0.58, y2: 1}
+    end
+    if id == "ease_in_out" then
+      give {x1: 0.42, y1: 0, x2: 0.58, y2: 1}
+    end
+    if id == "ease_in_cubic" then
+      give {x1: 0.32, y1: 0, x2: 0.67, y2: 0}
+    end
+    if id == "ease_out_cubic" then
+      give {x1: 0.33, y1: 1, x2: 0.68, y2: 1}
+    end
+    if id == "ease_in_out_cubic" then
+      give {x1: 0.65, y1: 0, x2: 0.35, y2: 1}
+    end
+    give {x1: 0, y1: 0, x2: 1, y2: 1}
+  end
+
+  to new_bezier(x1, y1, x2, y2)
+    give {x1: clamp_real(x1, 0, 0, 1), y1: clamp_real(y1, 0, 0 - 1000, 1000), x2: clamp_real(x2, 1, 0, 1), y2: clamp_real(y2, 1, 0 - 1000, 1000)}
+  end
+
+  to normalize_bezier(curve)
+    if not (is_record(curve)) then
+      give {x1: 0.25, y1: 0.1, x2: 0.25, y2: 1}
+    end
+    give new_bezier(curve.x1, curve.y1, curve.x2, curve.y2)
+  end
+
+  to sample_bezier(curve, progress)
+    let c = normalize_bezier(curve)
+    give cubic_bezier(progress, c.x1, c.y1, c.x2, c.y2)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Tweening
+  // ---------------------------------------------------------------------------
+
+  to normalize_easing_name(value)
+    if not (is_text(value)) then
+      give "linear"
+    end
+    if text.grapheme_count(value) == 0 then
+      give "linear"
+    end
+    give truncate_text(value, 32)
+  end
+
+  to pack_tween(start_value, finish_value, duration, delay, easing)
+    give {start: start_value, finish: finish_value, duration: duration, delay: delay, easing: easing}
+  end
+
+  to normalize_tween(tween)
+    if not (is_record(tween)) then
+      give pack_tween(0, 1, 1, 0, "linear")
+    end
+    let f = clamp_real(tween.start, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let t = clamp_real(tween.finish, 1, 0 - max_value_magnitude(), max_value_magnitude())
+    let d = clamp_real(tween.duration, 1, 0, max_duration_value())
+    let dl = clamp_real(tween.delay, 0, 0, max_duration_value())
+    let es = normalize_easing_name(tween.easing)
+    give pack_tween(f, t, d, dl, es)
+  end
+
+  to new_tween(start_value, finish_value, duration)
+    give normalize_tween(pack_tween(start_value, finish_value, duration, 0, "linear"))
+  end
+
+  to with_tween_easing(tween, easing)
+    let tw = normalize_tween(tween)
+    let es = normalize_easing_name(easing)
+    give pack_tween(tw.start, tw.finish, tw.duration, tw.delay, es)
+  end
+
+  to with_tween_delay(tween, delay)
+    let tw = normalize_tween(tween)
+    let dl = clamp_real(delay, 0, 0, max_duration_value())
+    give pack_tween(tw.start, tw.finish, tw.duration, dl, tw.easing)
+  end
+
+  to with_tween_duration(tween, duration)
+    let tw = normalize_tween(tween)
+    let d = clamp_real(duration, 0, 0, max_duration_value())
+    give pack_tween(tw.start, tw.finish, d, tw.delay, tw.easing)
+  end
+
+  to reverse_tween(tween)
+    let tw = normalize_tween(tween)
+    give pack_tween(tw.finish, tw.start, tw.duration, tw.delay, tw.easing)
+  end
+
+  to sample_tween(tween, elapsed)
+    let tw = normalize_tween(tween)
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    if e < tw.delay then
+      give {value: tw.start, raw: 0, eased: 0, done: no, waiting: yes, active: no, elapsed: e, duration: tw.duration, delay: tw.delay, easing: tw.easing}
+    end
+    let after = e - tw.delay
+    let raw = 0
+    let done = no
+    if tw.duration <= 0 then
+      set raw to 1
+      set done to yes
+    else
+      set raw to clamp01(after / tw.duration)
+      if raw >= 1 then
+        set done to yes
+      end
+    end
+    let eased = ease(tw.easing, raw)
+    let value = lerp(tw.start, tw.finish, eased)
+    let active = no
+    if done == no then
+      set active to yes
+    end
+    give {value: value, raw: raw, eased: eased, done: done, waiting: no, active: active, elapsed: e, duration: tw.duration, delay: tw.delay, easing: tw.easing}
+  end
+
+  to tween_at(tween, elapsed)
+    give sample_tween(tween, elapsed).value
+  end
+
+  to tween_between(start_value, finish_value, progress, easing)
+    let p = clamp01(progress)
+    let es = normalize_easing_name(easing)
+    let e = ease(es, p)
+    give lerp(start_value, finish_value, e)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Spring physics (damped harmonic oscillator, analytic solution)
+  // ---------------------------------------------------------------------------
+
+  to pack_spring(start_value, finish_value, stiffness, damping, mass, initial_velocity)
+    give {start: start_value, finish: finish_value, stiffness: stiffness, damping: damping, mass: mass, initial_velocity: initial_velocity}
+  end
+
+  to normalize_spring(spring)
+    if not (is_record(spring)) then
+      give pack_spring(0, 1, 170, 26, 1, 0)
+    end
+    let f = clamp_real(spring.start, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let t = clamp_real(spring.finish, 1, 0 - max_value_magnitude(), max_value_magnitude())
+    let k = positive_real(spring.stiffness, 170, 0.001, 1000000)
+    let c = nonnegative_real(spring.damping, 26, 0, 1000000)
+    let m = positive_real(spring.mass, 1, 0.001, 1000000)
+    let v = clamp_real(spring.initial_velocity, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    give pack_spring(f, t, k, c, m, v)
+  end
+
+  to new_spring(start_value, finish_value, stiffness, damping, mass)
+    give normalize_spring(pack_spring(start_value, finish_value, stiffness, damping, mass, 0))
+  end
+
+  to with_spring_velocity(spring, initial_velocity)
+    let sp = normalize_spring(spring)
+    let v = clamp_real(initial_velocity, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    give pack_spring(sp.start, sp.finish, sp.stiffness, sp.damping, sp.mass, v)
+  end
+
+  to spring_eval_core(sp, x0, v0, t)
+    if t <= 0 then
+      give {value: x0, velocity: v0}
+    end
+    let k = sp.stiffness
+    let c = sp.damping
+    let m = sp.mass
+    let target = sp.finish
+    let w0 = sqrt(k / m)
+    let root = sqrt(k * m)
+    let zeta = 0
+    if root > 0 then
+      set zeta to c / (2 * root)
+    end
+    let disp = x0 - target
+    if zeta < 0.9999 then
+      let wd2 = 1 - zeta * zeta
+      if wd2 < 0 then
+        set wd2 to 0
+      end
+      let wd = w0 * sqrt(wd2)
+      if wd <= 0 then
+        set wd to w0
+      end
+      let decay = exp(0 - zeta * w0 * t)
+      let angle = wd * t
+      let co = cos(angle)
+      let si = sin(angle)
+      let b = (v0 + zeta * w0 * disp) / wd
+      let osc = disp * co + b * si
+      let value = target + decay * osc
+      let dosc = (0 - disp * wd) * si + b * wd * co
+      let vel = decay * ((0 - zeta * w0) * osc + dosc)
+      give {value: bounded_result(value, target), velocity: bounded_result(vel, 0)}
+    end
+    if zeta <= 1.0001 then
+      let decay = exp(0 - w0 * t)
+      let b = v0 + w0 * disp
+      let bracket = disp + b * t
+      let value = target + decay * bracket
+      let vel = decay * (b - w0 * bracket)
+      give {value: bounded_result(value, target), velocity: bounded_result(vel, 0)}
+    end
+    let s2 = zeta * zeta - 1
+    if s2 < 0 then
+      set s2 to 0
+    end
+    let s = sqrt(s2)
+    let r1 = 0 - w0 / (zeta + s)
+    let r2 = 0 - w0 * (zeta + s)
+    let denom = r1 - r2
+    let coef_a = disp
+    if denom != 0 then
+      set coef_a to (v0 - r2 * disp) / denom
+    end
+    let coef_b = disp - coef_a
+    let e1 = exp(r1 * t)
+    let e2 = exp(r2 * t)
+    let value = target + coef_a * e1 + coef_b * e2
+    let vel = coef_a * r1 * e1 + coef_b * r2 * e2
+    give {value: bounded_result(value, target), velocity: bounded_result(vel, 0)}
+  end
+
+  to spring_tolerance(sp)
+    let span = abs(sp.finish - sp.start)
+    let tol = span * 0.0001
+    if tol < 0.0001 then
+      set tol to 0.0001
+    end
+    give tol
+  end
+
+  to spring_at(spring, elapsed)
+    let sp = normalize_spring(spring)
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    let result = spring_eval_core(sp, sp.start, sp.initial_velocity, e)
+    let span = sp.finish - sp.start
+    let prog = 1
+    if span != 0 then
+      set prog to clamp01((result.value - sp.start) / span)
+    end
+    let tol = spring_tolerance(sp)
+    let vel_tol = tol * 10
+    let settled = no
+    if abs(result.value - sp.finish) <= tol and abs(result.velocity) <= vel_tol then
+      set settled to yes
+    end
+    give {value: result.value, velocity: result.velocity, progress: prog, settled: settled, elapsed: e}
+  end
+
+  to spring_value(spring, elapsed)
+    give spring_at(spring, elapsed).value
+  end
+
+  to spring_progress(spring, elapsed)
+    give spring_at(spring, elapsed).progress
+  end
+
+  to spring_settled(spring, elapsed)
+    give spring_at(spring, elapsed).settled
+  end
+
+  to spring_step(spring, position, velocity, dt)
+    let sp = normalize_spring(spring)
+    let pos = clamp_real(position, sp.start, 0 - 1000000000000, 1000000000000)
+    let vel = clamp_real(velocity, 0, 0 - max_value_magnitude(), max_value_magnitude())
+    let step = clamp_real(dt, 0, 0, 10)
+    let result = spring_eval_core(sp, pos, vel, step)
+    let tol = spring_tolerance(sp)
+    let settled = no
+    if abs(result.value - sp.finish) <= tol and abs(result.velocity) <= tol * 10 then
+      set settled to yes
+    end
+    give {value: result.value, velocity: result.velocity, target: sp.finish, settled: settled}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Keyframe timeline
+  // ---------------------------------------------------------------------------
+
+  to normalize_keyframe(time, value, easing)
+    give {time: clamp_real(time, 0, 0, max_duration_value()), value: clamp_real(value, 0, 0 - max_value_magnitude(), max_value_magnitude()), easing: normalize_easing_name(easing)}
+  end
+
+  to new_keyframe(time, value, easing)
+    give normalize_keyframe(time, value, easing)
+  end
+
+  to insert_keyframe(sorted, item)
+    let out = []
+    let placed = no
+    let i = 0
+    let n = length of sorted
+    while i < n
+      let current = sorted[i]
+      if (not placed) and item.time < current.time then
+        set out to push(out, item)
+        set placed to yes
+      end
+      set out to push(out, current)
+      set i to i + 1
+    end
+    if not placed then
+      set out to push(out, item)
+    end
+    give out
+  end
+
+  to prepare_keyframes(raw, duration, limit_to_duration)
+    let collected = []
+    let max_time = 0
+    if not (is_list(raw)) then
+      give {items: collected, max_time: max_time}
+    end
+    let n = length of raw
+    if n > max_keyframes_value() then
+      set n to max_keyframes_value()
+    end
+    let i = 0
+    while i < n
+      let item = raw[i]
+      if is_record(item) then
+        let tm = clamp_real(item.time, 0, 0, max_duration_value())
+        let val = clamp_real(item.value, 0, 0 - max_value_magnitude(), max_value_magnitude())
+        let es = normalize_easing_name(item.easing)
+        set collected to push(collected, {time: tm, value: val, easing: es})
+        if tm > max_time then
+          set max_time to tm
+        end
+      end
+      set i to i + 1
+    end
+    let bounded = []
+    i = 0
+    while i < length of collected
+      let item = collected[i]
+      let tm = item.time
+      if limit_to_duration and tm > duration then
+        set tm to duration
+      end
+      set bounded to push(bounded, {time: tm, value: item.value, easing: item.easing})
+      set i to i + 1
+    end
+    let sorted = []
+    i = 0
+    while i < length of bounded
+      set sorted to insert_keyframe(sorted, bounded[i])
+      set i to i + 1
+    end
+    give {items: sorted, max_time: max_time}
+  end
+
+  to new_timeline(keyframes, duration)
+    let asked = clamp_real(duration, 0, 0, max_duration_value())
+    let first = prepare_keyframes(keyframes, asked, no)
+    let dur = asked
+    if dur <= 0 then
+      set dur to first.max_time
+    end
+    let second = prepare_keyframes(keyframes, dur, yes)
+    give {keyframes: second.items, duration: dur, loop: no}
+  end
+
+  to sanitize_timeline(timeline)
+    if not (is_record(timeline)) then
+      give {keyframes: [], duration: 0, loop: no}
+    end
+    let asked = clamp_real(timeline.duration, 0, 0, max_duration_value())
+    let first = prepare_keyframes(timeline.keyframes, asked, no)
+    let dur = asked
+    if dur <= 0 then
+      set dur to first.max_time
+    end
+    let second = prepare_keyframes(timeline.keyframes, dur, yes)
+    let looping = no
+    if timeline.loop == yes then
+      set looping to yes
+    end
+    give {keyframes: second.items, duration: dur, loop: looping}
+  end
+
+  to with_timeline_loop(timeline, loop)
+    let tl = sanitize_timeline(timeline)
+    let looping = no
+    if loop == yes then
+      set looping to yes
+    end
+    give {keyframes: tl.keyframes, duration: tl.duration, loop: looping}
+  end
+
+  to with_timeline_duration(timeline, duration)
+    let tl = sanitize_timeline(timeline)
+    let asked = clamp_real(duration, 0, 0, max_duration_value())
+    let first = prepare_keyframes(tl.keyframes, asked, no)
+    let dur = asked
+    if dur <= 0 then
+      set dur to first.max_time
+    end
+    let second = prepare_keyframes(tl.keyframes, dur, yes)
+    give {keyframes: second.items, duration: dur, loop: tl.loop}
+  end
+
+  to sample_timeline(timeline, elapsed)
+    let tl = sanitize_timeline(timeline)
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    let dur = tl.duration
+    let kfs = tl.keyframes
+    let n = length of kfs
+    let looping = tl.loop
+    let local = e
+    let cycle = 0
+    if looping and dur > 0 then
+      set cycle to floor(e / dur)
+      set local to e - cycle * dur
+      if local >= dur then
+        set local to dur
+      end
+    else
+      if e > dur then
+        set local to dur
+      end
+    end
+    let done = no
+    if (not looping) and e >= dur then
+      set done to yes
+    end
+    let raw = 0
+    if dur > 0 then
+      set raw to clamp01(local / dur)
+    end
+    if n == 0 then
+      give {value: 0, raw: raw, eased: raw, time: local, duration: dur, done: done, cycle: cycle, segment: 0, segment_progress: 0, looping: looping}
+    end
+    let first_kf = kfs[0]
+    if local <= first_kf.time then
+      give {value: first_kf.value, raw: raw, eased: 0, time: local, duration: dur, done: done, cycle: cycle, segment: 0, segment_progress: 0, looping: looping}
+    end
+    let last_index = n - 1
+    let last_kf = kfs[last_index]
+    if local >= last_kf.time then
+      give {value: last_kf.value, raw: raw, eased: 1, time: local, duration: dur, done: done, cycle: cycle, segment: last_index, segment_progress: 1, looping: looping}
+    end
+    let seg = 0
+    let found = no
+    let i = 0
+    while i < last_index and not found
+      let a = kfs[i]
+      let b = kfs[i + 1]
+      if local >= a.time and local < b.time then
+        set seg to i
+        set found to yes
+      end
+      set i to i + 1
+    end
+    let from_kf = kfs[seg]
+    let to_kf = kfs[seg + 1]
+    let span = to_kf.time - from_kf.time
+    let seg_raw = 1
+    if span > 0 then
+      set seg_raw to clamp01((local - from_kf.time) / span)
+    end
+    let eased = ease(from_kf.easing, seg_raw)
+    let value = lerp(from_kf.value, to_kf.value, eased)
+    give {value: value, raw: raw, eased: eased, time: local, duration: dur, done: done, cycle: cycle, segment: seg, segment_progress: seg_raw, looping: looping}
+  end
+
+  to timeline_value(timeline, elapsed)
+    give sample_timeline(timeline, elapsed).value
+  end
+
+  to timeline_done(timeline, elapsed)
+    let tl = sanitize_timeline(timeline)
+    if tl.loop then
+      give no
+    end
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    if e >= tl.duration then
+      give yes
+    end
+    give no
+  end
+
+  to timeline_keyframe_count(timeline)
+    let tl = sanitize_timeline(timeline)
+    give length of tl.keyframes
+  end
+
+  // ---------------------------------------------------------------------------
+  // UTF-8 grapheme-safe text helpers
+  // ---------------------------------------------------------------------------
+
+  to safe_text(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give value
+    end
+    if is_number(value) then
+      give to_text(value)
+    end
+    if is_list(value) then
+      give to_text(value)
+    end
+    if is_record(value) then
+      give to_text(value)
+    end
+    let kind = type_of(value)
+    if kind == "yes/no" then
+      give to_text(value)
+    end
+    give ""
+  end
+
+  to sanitize_line(value)
+    let s = safe_text(value)
+    set s to text.replace(s, "\r", " ")
+    set s to text.replace(s, "\n", " ")
+    set s to text.replace(s, "\t", " ")
+    give s
+  end
+
+  to spaces(count)
+    let n = clamp_int(count, 0, 0, max_text_width_value())
+    let out = ""
+    let i = 0
+    while i < n
+      set out to out + " "
+      set i to i + 1
+    end
+    give out
+  end
+
+  to text_width(value)
+    give text.grapheme_count(sanitize_line(value))
+  end
+
+  to truncate_text(value, width)
+    let w = clamp_int(width, 0, 0, max_text_width_value())
+    if w == 0 then
+      give ""
+    end
+    let s = sanitize_line(value)
+    let clusters = text.graphemes(s)
+    let n = length of clusters
+    if n <= w then
+      give s
+    end
+    give join(take(clusters, w), "")
+  end
+
+  to fit_text(value, width)
+    let w = clamp_int(width, 0, 0, max_text_width_value())
+    if w == 0 then
+      give ""
+    end
+    let body = truncate_text(value, w)
+    let used = text.grapheme_count(body)
+    let pad = w - used
+    if pad > 0 then
+      give body + spaces(pad)
+    end
+    give body
+  end
+
+  to left_pad(value, width)
+    let w = clamp_int(width, 0, 0, max_text_width_value())
+    if w == 0 then
+      give ""
+    end
+    let s = truncate_text(value, w)
+    let used = text.grapheme_count(s)
+    let pad = w - used
+    if pad > 0 then
+      give spaces(pad) + s
+    end
+    give s
+  end
+
+  to color_or(value, fallback)
+    if is_text(value) then
+      if text.grapheme_count(value) > 0 then
+        give truncate_text(value, 32)
+      end
+    end
+    give fallback
+  end
+
+  // ---------------------------------------------------------------------------
+  // Animation tracks and stages
+  // ---------------------------------------------------------------------------
+
+  to pack_track(kind, label, tween, spring, timeline, min_value, max_value, color)
+    give {kind: kind, label: label, tween: tween, spring: spring, timeline: timeline, min: min_value, max: max_value, color: color}
+  end
+
+  to collect_tracks(raw)
+    let out = []
+    if not (is_list(raw)) then
+      give out
+    end
+    let n = length of raw
+    if n > max_tracks_value() then
+      set n to max_tracks_value()
+    end
+    let i = 0
+    while i < n
+      set out to push(out, normalize_track(raw[i]))
+      set i to i + 1
+    end
+    give out
+  end
+
+  to normalize_track(track)
+    let kind = "tween"
+    if is_record(track) then
+      if track.kind == "spring" then
+        set kind to "spring"
+      end
+      if track.kind == "timeline" then
+        set kind to "timeline"
+      end
+    end
+    let label = ""
+    let tween = normalize_tween(nothing)
+    let spring = normalize_spring(nothing)
+    let timeline = sanitize_timeline(nothing)
+    let min_value = 0
+    let max_value = 1
+    let color = "#4a90e2"
+    if is_record(track) then
+      set label to truncate_text(sanitize_line(track.label), 64)
+      set min_value to clamp_real(track.min, 0, 0 - max_value_magnitude(), max_value_magnitude())
+      set max_value to clamp_real(track.max, 1, 0 - max_value_magnitude(), max_value_magnitude())
+      set color to color_or(track.color, "#4a90e2")
+      if kind == "spring" then
+        set spring to normalize_spring(track.spring)
+      else
+        if kind == "timeline" then
+          set timeline to sanitize_timeline(track.timeline)
+        else
+          set tween to normalize_tween(track.tween)
+        end
+      end
+    end
+    if max_value <= min_value then
+      set max_value to min_value + 1
+    end
+    give pack_track(kind, label, tween, spring, timeline, min_value, max_value, color)
+  end
+
+  to new_tween_track(label, tween)
+    give normalize_track(pack_track("tween", label, tween, normalize_spring(nothing), sanitize_timeline(nothing), 0, 1, "#4a90e2"))
+  end
+
+  to new_spring_track(label, spring)
+    give normalize_track(pack_track("spring", label, normalize_tween(nothing), spring, sanitize_timeline(nothing), 0, 1, "#4a90e2"))
+  end
+
+  to new_timeline_track(label, timeline)
+    give normalize_track(pack_track("timeline", label, normalize_tween(nothing), normalize_spring(nothing), timeline, 0, 1, "#4a90e2"))
+  end
+
+  to with_track_range(track, min_value, max_value)
+    let tr = normalize_track(track)
+    let lo = clamp_real(min_value, tr.min, 0 - max_value_magnitude(), max_value_magnitude())
+    let hi = clamp_real(max_value, tr.max, 0 - max_value_magnitude(), max_value_magnitude())
+    if hi <= lo then
+      set hi to lo + 1
+    end
+    give pack_track(tr.kind, tr.label, tr.tween, tr.spring, tr.timeline, lo, hi, tr.color)
+  end
+
+  to with_track_color(track, color)
+    let tr = normalize_track(track)
+    give pack_track(tr.kind, tr.label, tr.tween, tr.spring, tr.timeline, tr.min, tr.max, color_or(color, tr.color))
+  end
+
+  to sample_track(track, elapsed)
+    let tr = normalize_track(track)
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    let value = 0
+    let progress = 0
+    let done = no
+    if tr.kind == "spring" then
+      let st = spring_at(tr.spring, e)
+      set value to st.value
+      set progress to st.progress
+      set done to st.settled
+    else
+      if tr.kind == "timeline" then
+        let sm = sample_timeline(tr.timeline, e)
+        set value to sm.value
+        set progress to sm.raw
+        set done to sm.done
+      else
+        let sm = sample_tween(tr.tween, e)
+        set value to sm.value
+        set progress to sm.raw
+        set done to sm.done
+      end
+    end
+    let span = tr.max - tr.min
+    let visual = 0
+    if span != 0 then
+      set visual to clamp01((value - tr.min) / span)
+    end
+    give {kind: tr.kind, label: tr.label, value: value, progress: progress, visual: visual, done: done, min: tr.min, max: tr.max, color: tr.color}
+  end
+
+  to new_stage(tracks)
+    give {tracks: collect_tracks(tracks), background: "#101418", track_color: "#223044", text_color: "#e6edf3"}
+  end
+
+  to normalize_stage(stage)
+    if not (is_record(stage)) then
+      give new_stage([])
+    end
+    give {tracks: collect_tracks(stage.tracks), background: color_or(stage.background, "#101418"), track_color: color_or(stage.track_color, "#223044"), text_color: color_or(stage.text_color, "#e6edf3")}
+  end
+
+  to with_stage_background(stage, color)
+    let st = normalize_stage(stage)
+    give {tracks: st.tracks, background: color_or(color, st.background), track_color: st.track_color, text_color: st.text_color}
+  end
+
+  to with_stage_track_color(stage, color)
+    let st = normalize_stage(stage)
+    give {tracks: st.tracks, background: st.background, track_color: color_or(color, st.track_color), text_color: st.text_color}
+  end
+
+  to with_stage_text_color(stage, color)
+    let st = normalize_stage(stage)
+    give {tracks: st.tracks, background: st.background, track_color: st.track_color, text_color: color_or(color, st.text_color)}
+  end
+
+  to stage_duration(stage)
+    let st = normalize_stage(stage)
+    let max_d = 0
+    let i = 0
+    let tracks = st.tracks
+    while i < length of tracks
+      let tr = tracks[i]
+      let d = 0
+      if tr.kind == "tween" then
+        set d to tr.tween.duration + tr.tween.delay
+      else
+        if tr.kind == "timeline" then
+          set d to tr.timeline.duration
+        end
+      end
+      if d > max_d then
+        set max_d to d
+      end
+      set i to i + 1
+    end
+    give max_d
+  end
+
+  to sample_stage(stage, elapsed)
+    let st = normalize_stage(stage)
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    let samples = []
+    let all_done = yes
+    let i = 0
+    let tracks = st.tracks
+    while i < length of tracks
+      let sample = sample_track(tracks[i], e)
+      if sample.done == no then
+        set all_done to no
+      end
+      set samples to push(samples, sample)
+      set i to i + 1
+    end
+    give {elapsed: e, done: all_done, tracks: samples}
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI rendering
+  // ---------------------------------------------------------------------------
+
+  to tui_bar(visual, width)
+    let v = clamp01(visual)
+    let w = clamp_int(width, 0, 0, max_text_width_value())
+    if w == 0 then
+      give ""
+    end
+    let filled = floor(v * w)
+    if filled < 0 then
+      set filled to 0
+    end
+    if filled > w then
+      set filled to w
+    end
+    let out = ""
+    let i = 0
+    while i < filled
+      set out to out + "#"
+      set i to i + 1
+    end
+    while i < w
+      set out to out + "-"
+      set i to i + 1
+    end
+    give out
+  end
+
+  to tui_bar_row(label, visual, width)
+    let w = clamp_int(width, 0, 0, max_text_width_value())
+    if w == 0 then
+      give ""
+    end
+    let lbl = truncate_text(sanitize_line(label), 64)
+    if w < 10 then
+      give fit_text(lbl, w)
+    end
+    let label_w = 12
+    let third = floor(w / 3)
+    if label_w > third then
+      set label_w to third
+    end
+    if label_w < 1 then
+      set label_w to 1
+    end
+    let bar_w = w - label_w - 6
+    if bar_w < 1 then
+      set bar_w to 1
+    end
+    let v = clamp01(visual)
+    let pct = floor(v * 100 + 0.5)
+    if pct < 0 then
+      set pct to 0
+    end
+    if pct > 100 then
+      set pct to 100
+    end
+    let pct_text = left_pad(to_text(pct) + "%", 4)
+    give fit_text(lbl, label_w) + " " + tui_bar(v, bar_w) + " " + pct_text
+  end
+
+  to tui_track_row(sample, width)
+    give tui_bar_row(sample.label, sample.visual, width)
+  end
+
+  to tui_stage_rows(stage, elapsed, width)
+    let w = clamp_int(width, 0, 0, max_text_width_value())
+    let sampled = sample_stage(stage, elapsed)
+    let rows = []
+    let tracks = sampled.tracks
+    let i = 0
+    while i < length of tracks
+      set rows to push(rows, tui_track_row(tracks[i], w))
+      set i to i + 1
+    end
+    give rows
+  end
+
+  to render_tui(stage, elapsed, width)
+    let rows = tui_stage_rows(stage, elapsed, width)
+    if length of rows == 0 then
+      give ""
+    end
+    give join(rows, "\n")
+  end
+
+  // ---------------------------------------------------------------------------
+  // Framebuffer / WASM command streams
+  // ---------------------------------------------------------------------------
+
+  to sanitize_layout(layout)
+    let source = layout
+    if not (is_record(source)) then
+      set source to {}
+    end
+    let x = clamp_int(source.x, 0, 0 - max_coord_value(), max_coord_value())
+    let y = clamp_int(source.y, 0, 0 - max_coord_value(), max_coord_value())
+    let width = clamp_int(source.width, 320, 0, max_frame_width_value())
+    let height = 0
+    let auto_height = yes
+    let raw_height = source.height
+    if is_number(raw_height) then
+      if raw_height == raw_height and raw_height <= 1e308 and raw_height >= 0 - 1e308 then
+        set auto_height to no
+        set height to clamp_int(raw_height, 0, 0, max_frame_height_value())
+      end
+    end
+    let padding = clamp_int(source.padding, 8, 0, 64)
+    let gap = clamp_int(source.gap, 4, 0, 64)
+    let track_height = clamp_int(source.track_height, 14, 1, 256)
+    let label_width = clamp_int(source.label_width, 96, 0, 1024)
+    let background = color_or(source.background, "#101418")
+    let track_color = color_or(source.track_color, "#223044")
+    let text_color = color_or(source.text_color, "#e6edf3")
+    give {x: x, y: y, width: width, height: height, auto_height: auto_height, padding: padding, gap: gap, track_height: track_height, label_width: label_width, background: background, track_color: track_color, text_color: text_color}
+  end
+
+  to build_frame(target, stage, elapsed, layout)
+    let st = normalize_stage(stage)
+    let e = clamp_real(elapsed, 0, 0, max_duration_value())
+    let sampled = sample_stage(st, e)
+    let tracks = sampled.tracks
+    let n = length of tracks
+    let lay = sanitize_layout(layout)
+    let bg = st.background
+    let tcol = st.track_color
+    let txtcol = st.text_color
+    if is_record(layout) then
+      if is_text(layout.background) then
+        if text.grapheme_count(layout.background) > 0 then
+          set bg to truncate_text(layout.background, 32)
+        end
+      end
+      if is_text(layout.track_color) then
+        if text.grapheme_count(layout.track_color) > 0 then
+          set tcol to truncate_text(layout.track_color, 32)
+        end
+      end
+      if is_text(layout.text_color) then
+        if text.grapheme_count(layout.text_color) > 0 then
+          set txtcol to truncate_text(layout.text_color, 32)
+        end
+      end
+    end
+    let pad = lay.padding
+    let gap = lay.gap
+    let th = lay.track_height
+    let auto_h = pad * 2
+    if n > 0 then
+      set auto_h to pad * 2 + n * th + (n - 1) * gap
+    end
+    let frame_h = lay.height
+    if lay.auto_height then
+      set frame_h to auto_h
+    end
+    if frame_h > max_frame_height_value() then
+      set frame_h to max_frame_height_value()
+    end
+    let frame_w = lay.width
+    let commands = []
+    if frame_w > 0 and frame_h > 0 then
+      set commands to push(commands, {op: "fill_rect", x: lay.x, y: lay.y, width: frame_w, height: frame_h, color: bg})
+      set commands to push(commands, {op: "push_clip", x: lay.x, y: lay.y, width: frame_w, height: frame_h})
+      let content_x = lay.x + pad
+      let content_y = lay.y + pad
+      let content_w = frame_w - pad * 2
+      let content_h = frame_h - pad * 2
+      if content_w > 0 and content_h > 0 then
+        let label_w = lay.label_width
+        if content_w > 24 then
+          let half = floor(content_w / 2)
+          if label_w > half then
+            set label_w to half
+          end
+        else
+          set label_w to 0
+        end
+        if label_w < 0 then
+          set label_w to 0
+        end
+        let bar_x = content_x
+        let bar_w = content_w
+        if label_w > 0 then
+          set bar_x to content_x + label_w + gap
+          set bar_w to content_w - label_w - gap
+          if bar_w < 0 then
+            set bar_w to 0
+          end
+        end
+        let fit_rows = floor((content_h + gap) / (th + gap))
+        if fit_rows < 0 then
+          set fit_rows to 0
+        end
+        let limit = n
+        if fit_rows < limit then
+          set limit to fit_rows
+        end
+        let i = 0
+        while i < limit
+          let tr = tracks[i]
+          let row_y = content_y + i * (th + gap)
+          if label_w > 0 then
+            let label_line = fit_text(tr.label, label_w)
+            if text.grapheme_count(label_line) > 0 then
+              set commands to push(commands, {op: "draw_text", x: content_x, y: row_y, width: label_w, height: th, text: label_line, color: txtcol})
+            end
+          end
+          if bar_w > 0 then
+            set commands to push(commands, {op: "fill_rect", x: bar_x, y: row_y, width: bar_w, height: th, color: tcol})
+            let fill_w = floor(bar_w * tr.visual)
+            if fill_w > 0 then
+              if fill_w > bar_w then
+                set fill_w to bar_w
+              end
+              set commands to push(commands, {op: "fill_rect", x: bar_x, y: row_y, width: fill_w, height: th, color: tr.color})
+            end
+          end
+          set i to i + 1
+        end
+      end
+      set commands to push(commands, {op: "pop_clip"})
+    end
+    give {target: target, width: frame_w, height: frame_h, elapsed: e, duration: stage_duration(st), done: sampled.done, track_count: n, tracks: tracks, commands: commands}
+  end
+
+  to render_rbos_fb(stage, elapsed, layout)
+    give build_frame("rbos-fb", stage, elapsed, layout)
+  end
+
+  to render_wasm(stage, elapsed, layout)
+    give build_frame("wasm", stage, elapsed, layout)
+  end
+end
