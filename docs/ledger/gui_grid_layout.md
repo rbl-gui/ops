@@ -1,0 +1,6 @@
+# gui_grid_layout ledger
+
+| Id | Status | Component | Detail | Repro | Notes |
+|---|---|---|---|---|---|
+| gui-018-record-field-count | `[BLOCKED_BY_CORE]` | gui_grid_layout | The Redblue runtime exposes no atomic record field-count/size primitive. `keys(record)`/`values(record)` materialize unbounded lists before any cap can run, so record-to-text coercion is quarantined to `""` for every record (including small benign records, and records nested in lists) rather than only oversized ones; list coercion remains bounded and does not silently bypass the record block. | `let r = collections.namedtuple(["a"], [1]); let ks = keys(r);` | Redblue `rb` runtime; see `docs/ledger/gui_scroll_list.md`; same upstream gap. |
+| gui-019-display-cell-width | `[BLOCKED_BY_CORE]` | gui_grid_layout | The Redblue runtime exposes no native Unicode display-cell width primitive (wcwidth / East Asian Width / emoji cell width / zero-width combining handling). The component now ships a deterministic pure-Redblue scalar width table and uses display-cell semantics for `text_width`, `truncate_text`, `fit_text`, TUI cell placement, and framebuffer `draw_text` clipping; upstream should still expose a canonical runtime primitive with an updated Unicode table. | `import gui_grid_layout as gl; expect gl.text_width("中") to be 2` | Redblue `rb` runtime `text` module. |

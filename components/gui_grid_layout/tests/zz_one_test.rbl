@@ -1,0 +1,100 @@
+import text
+
+test "framebuffer striping parity across clipped viewports property"
+  import gui_grid_layout as gl
+  let adv_f_style = {background: "#000000", item_background: "#111111", alternate_background: "#222222", border: no}
+  let adv_f_items = []
+  let adv_f_k = 0
+  while adv_f_k < 40
+    let adv_f_id = (adv_f_k * 7) % 43
+    let adv_f_bg = ""
+    if adv_f_k % 5 == 0 then
+      set adv_f_bg to "#abcdef"
+    end
+    let adv_f_x = (adv_f_k * 13) - 40
+    let adv_f_y = (adv_f_k % 4) - 2
+    set adv_f_items to push(adv_f_items, {index: adv_f_id, placed: yes, x: adv_f_x, y: adv_f_y, width: 5 + (adv_f_k % 6), height: 2, label: "", background: adv_f_bg})
+    set adv_f_k to adv_f_k + 1
+  end
+  let adv_f_views = [
+    {x: 0, y: 0, width: 200, height: 20},
+    {x: -50, y: 0, width: 12, height: 2},
+    {x: -20, y: -1, width: 35, height: 3},
+    {x: -5, y: 0, width: 17, height: 4},
+    {x: 1, y: 1, width: 9, height: 1},
+    {x: 25, y: 0, width: 60, height: 5},
+    {x: 100, y: 0, width: 50, height: 5}
+  ]
+  let adv_f_vi = 0
+  while adv_f_vi < length of adv_f_views
+    let adv_f_box = adv_f_views[adv_f_vi]
+    let adv_f_lay = {container: adv_f_box, items: adv_f_items}
+    let adv_f_fb = gl.render_rbos_fb_layout(adv_f_lay, adv_f_style)
+    let adv_f_wasm = gl.render_wasm_layout(adv_f_lay, adv_f_style)
+    // Expected surviving items in input order under sanitize_render_item geometry rules.
+    let adv_f_expected = []
+    let adv_f_j = 0
+    while adv_f_j < length of adv_f_items
+      let adv_f_it = adv_f_items[adv_f_j]
+      let adv_f_l = adv_f_it.x
+      if adv_f_l < adv_f_box.x then
+        set adv_f_l to adv_f_box.x
+      end
+      let adv_f_r = adv_f_it.x + adv_f_it.width
+      if adv_f_r > adv_f_box.x + adv_f_box.width then
+        set adv_f_r to adv_f_box.x + adv_f_box.width
+      end
+      let adv_f_t = adv_f_it.y
+      if adv_f_t < adv_f_box.y then
+        set adv_f_t to adv_f_box.y
+      end
+      let adv_f_b = adv_f_it.y + adv_f_it.height
+      if adv_f_b > adv_f_box.y + adv_f_box.height then
+        set adv_f_b to adv_f_box.y + adv_f_box.height
+      end
+      if adv_f_r > adv_f_l and adv_f_b > adv_f_t and adv_f_it.x < adv_f_box.x + adv_f_box.width and adv_f_it.y < adv_f_box.y + adv_f_box.height and adv_f_it.x + adv_f_it.width > adv_f_box.x and adv_f_it.y + adv_f_it.height > adv_f_box.y then
+        set adv_f_expected to push(adv_f_expected, adv_f_it)
+      end
+      set adv_f_j to adv_f_j + 1
+    end
+    expect adv_f_fb.visible_count to be length of adv_f_expected
+    expect (length of adv_f_fb.commands) to be length of adv_f_expected + 3
+    expect adv_f_wasm.commands to be adv_f_fb.commands
+    let adv_f_ei = 0
+    while adv_f_ei < length of adv_f_expected
+      let adv_f_eit = adv_f_expected[adv_f_ei]
+      let adv_f_cmd = adv_f_fb.commands[adv_f_ei + 2]
+      expect adv_f_cmd.op to be "fill_rect"
+      let adv_f_want_bg = adv_f_eit.background
+      if adv_f_want_bg == "" then
+        if adv_f_eit.index % 2 == 0 then
+          set adv_f_want_bg to "#111111"
+        else
+          set adv_f_want_bg to "#222222"
+        end
+      end
+      expect adv_f_cmd.color to be adv_f_want_bg
+      // Command rect matches item clipped to the viewport.
+      let adv_f_cl = adv_f_eit.x
+      if adv_f_cl < adv_f_box.x then
+        set adv_f_cl to adv_f_box.x
+      end
+      expect adv_f_cmd.x to be adv_f_cl
+      set adv_f_ei to adv_f_ei + 1
+    end
+    set adv_f_vi to adv_f_vi + 1
+  end
+  // Items without explicit index use their original input slot, also viewport-stable.
+  let adv_f_no_id = [
+    {placed: yes, x: -20, y: 0, width: 4, height: 1, label: ""},
+    {placed: yes, x: 0, y: 0, width: 4, height: 1, label: ""},
+    {placed: yes, x: 4, y: 0, width: 4, height: 1, label: ""}
+  ]
+  let adv_f_f1 = gl.render_rbos_fb_layout({container: {x: 0, y: 0, width: 8, height: 1}, items: adv_f_no_id}, adv_f_style)
+  let adv_f_f2 = gl.render_rbos_fb_layout({container: {x: 4, y: 0, width: 4, height: 1}, items: adv_f_no_id}, adv_f_style)
+  // Slot 1 (index 1, odd) and slot 2 (even) keep their identity colors.
+  expect adv_f_f1.commands[2].color to be "#222222"
+  expect adv_f_f1.commands[3].color to be "#111111"
+  expect adv_f_f2.commands[2].color to be "#111111"
+end
+

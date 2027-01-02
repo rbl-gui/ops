@@ -1,0 +1,155 @@
+// gui_tab_bar - Multi-tab strip widget with active selection, closable tabs, dirty markers, and overflow scroll.
+import text
+
+module gui_tab_bar
+    to create(max_width)
+        if not is_number(max_width) then
+            give back {ok: no, error: "max_width must be >= 10"}
+        end
+        if max_width < 10 then
+            give back {ok: no, error: "max_width must be >= 10"}
+        end
+        give back {
+            ok: yes,
+            bar: {max_width: floor(max_width), tabs: [], active_id: nothing, scroll_idx: 0}
+        }
+    end
+
+    to add_tab(bar, id, title, closable, dirty)
+        if not is_record(bar) or not is_text(id) then
+            give back {ok: no, error: "invalid bar or id"}
+        end
+        if length(text.trim(id)) is 0 then
+            give back {ok: no, error: "tab id cannot be empty"}
+        end
+        set _at_i to 0
+        while _at_i < length(bar.tabs)
+            if bar.tabs[_at_i].id is id then
+                give back {ok: no, error: "duplicate tab id: " + id}
+            end
+            set _at_i to _at_i + 1
+        end
+        set _at_next to []
+        set _at_j to 0
+        while _at_j < length(bar.tabs)
+            append("_at_next", bar.tabs[_at_j])
+            set _at_j to _at_j + 1
+        end
+        append("_at_next", {
+            id: id,
+            title: to_text(title),
+            closable: closable is yes,
+            dirty: dirty is yes
+        })
+        set _at_active to bar.active_id
+        if _at_active is nothing then
+            set _at_active to id
+        end
+        give back {
+            ok: yes,
+            bar: {max_width: bar.max_width, tabs: _at_next, active_id: _at_active, scroll_idx: bar.scroll_idx}
+        }
+    end
+
+    to select_tab(bar, id)
+        if not is_record(bar) or not is_text(id) then
+            give back {ok: no, error: "invalid bar or id"}
+        end
+        set _st_found to no
+        set _st_i to 0
+        while _st_i < length(bar.tabs)
+            if bar.tabs[_st_i].id is id then
+                set _st_found to yes
+            end
+            set _st_i to _st_i + 1
+        end
+        if not _st_found then
+            give back {ok: no, error: "tab not found: " + id}
+        end
+        give back {
+            ok: yes,
+            bar: {max_width: bar.max_width, tabs: bar.tabs, active_id: id, scroll_idx: bar.scroll_idx}
+        }
+    end
+
+    to close_tab(bar, id)
+        if not is_record(bar) or not is_text(id) then
+            give back {ok: no, error: "invalid bar or id"}
+        end
+        set _ct_next to []
+        set _ct_closed_idx to -1
+        set _ct_i to 0
+        while _ct_i < length(bar.tabs)
+            set _ct_t to bar.tabs[_ct_i]
+            if _ct_t.id is id then
+                if not _ct_t.closable then
+                    give back {ok: no, error: "tab is pinned/non-closable"}
+                end
+                set _ct_closed_idx to _ct_i
+            else
+                append("_ct_next", _ct_t)
+            end
+            set _ct_i to _ct_i + 1
+        end
+        if _ct_closed_idx < 0 then
+            give back {ok: no, error: "tab not found"}
+        end
+        set _ct_active to bar.active_id
+        if _ct_active is id then
+            if length(_ct_next) is 0 then
+                set _ct_active to nothing
+            else if _ct_closed_idx >= length(_ct_next) then
+                set _ct_active to _ct_next[length(_ct_next) - 1].id
+            else
+                set _ct_active to _ct_next[_ct_closed_idx].id
+            end
+        end
+        set _ct_scroll to bar.scroll_idx
+        if _ct_scroll >= length(_ct_next) then
+            set _ct_scroll to length(_ct_next) - 1
+        end
+        if _ct_scroll < 0 then
+            set _ct_scroll to 0
+        end
+        give back {
+            ok: yes,
+            bar: {max_width: bar.max_width, tabs: _ct_next, active_id: _ct_active, scroll_idx: _ct_scroll}
+        }
+    end
+
+    to layout(bar)
+        if not is_record(bar) then
+            give back {ok: no, error: "invalid bar"}
+        end
+        set _ly_items to []
+        set _ly_x to 0
+        set _ly_overflow to no
+        set _ly_i to bar.scroll_idx
+        while _ly_i < length(bar.tabs)
+            set _ly_t to bar.tabs[_ly_i]
+            set _ly_lbl to _ly_t.title
+            if _ly_t.dirty then
+                set _ly_lbl to _ly_lbl + "*"
+            end
+            if _ly_t.closable then
+                set _ly_lbl to _ly_lbl + " x"
+            end
+            set _ly_w to length(_ly_lbl) + 4
+            if _ly_x + _ly_w <= bar.max_width then
+                append("_ly_items", {
+                    id: _ly_t.id,
+                    label: _ly_lbl,
+                    x: _ly_x,
+                    w: _ly_w,
+                    active: bar.active_id is _ly_t.id
+                })
+                set _ly_x to _ly_x + _ly_w
+            else
+                set _ly_overflow to yes
+                set _ly_i to length(bar.tabs)
+            end
+            set _ly_i to _ly_i + 1
+        end
+        give back {ok: yes, items: _ly_items, overflow: _ly_overflow, used_width: _ly_x}
+    end
+end

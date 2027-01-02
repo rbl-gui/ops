@@ -1,0 +1,5071 @@
+import text
+import bytes
+
+module gui_grid_layout
+  export utf8_decode_at, find_layout_item, safe_target, max_coord, max_extent, max_tracks, max_items, max_span, max_text_width_value, max_text_window_value, max_text_codepoints_per_grapheme, max_text_bytes_per_grapheme, max_placement_work, max_tui_width, max_tui_height, is_finite_number, is_safe_color, is_valid_item_index, clamp_whole, clamp_float, parse_track_text, sanitize_track, sanitize_tracks, sanitize_padding, sanitize_grid, sanitize_item, sanitize_items, sanitize_container, make_grid, make_item, safe_text, sanitize_line, color_or, spaces, fit_text, truncate_text, text_width, resolve_tracks, place_items, layout_grid, item_at_point, item_index_at_point, sanitize_style, tui_lines, tui_lines_info, render_tui, render_rbos_fb_layout, render_rbos_fb, render_wasm_layout, render_wasm, fb_frame, wasm_frame
+
+  // ---------------------------------------------------------------------------
+  // Bounds and normalization helpers
+  // ---------------------------------------------------------------------------
+
+  to max_coord()
+    give 1000000
+  end
+
+  // Largest coordinate a resolved layout item can reach: container origin,
+  // leading padding, plus every track at its maximum size and every gap.
+  to max_layout_coord()
+    give max_coord() + max_padding_value() + max_tracks() * (max_track_value() + max_gap_value())
+  end
+
+  to max_extent()
+    give 1000000
+  end
+
+  to max_tracks()
+    give 64
+  end
+
+  to max_items()
+    give 512
+  end
+
+  to max_span()
+    give 32
+  end
+
+  to max_gap_value()
+    give 65535
+  end
+
+  to max_padding_value()
+    give 65535
+  end
+
+  to max_track_value()
+    give 1000000
+  end
+
+  to max_fr_value()
+    give 10000
+  end
+
+  to max_text_width_value()
+    give 4096
+  end
+
+  // Renderers may need to skip a clipped prefix (up to one text-cap width)
+  // and still materialize the following visible window. Keep that bounded
+  // combined like cap separate from the public 4096-cell text cap.
+  to max_text_window_value()
+    give 8192
+  end
+
+  to max_text_codepoints_per_grapheme()
+    give 8
+  end
+
+  to max_text_bytes_per_grapheme()
+    give 32
+  end
+
+  to max_track_text_length()
+    give 4096
+  end
+
+  to max_text_scan_codepoints()
+    give max_text_width_value() * max_text_codepoints_per_grapheme()
+  end
+
+  to max_tui_width()
+    give 160
+  end
+
+  to max_tui_height()
+    give 64
+  end
+
+  to max_finite_double()
+    give 1.7976931348623157e308
+  end
+
+  to max_placement_work()
+    // Per-item local work cap (candidate probes plus pending-list overlap
+    // checks). Worst-case pending scans on a non-saturated grid exceed this,
+    // while cheap placements on the same grid remain unaffected.
+    give 16384
+  end
+
+  to is_finite_number(value)
+    if not (is_number(value)) then
+      give no
+    end
+    // Reject only NaN and +/-Inf; finite IEEE-754 values up to the exact
+    // max-double must flow through domain clamps instead of falling back.
+    if value != value then
+      give no
+    end
+    let ggl_ifn_max = max_finite_double()
+    if value > ggl_ifn_max then
+      give no
+    end
+    if value < 0 - ggl_ifn_max then
+      give no
+    end
+    give yes
+  end
+
+  to sanitize_clamp_bounds(fallback, least, most)
+    let ggl_scb_least = 0 - max_finite_double()
+    if is_finite_number(least) then
+      set ggl_scb_least to least
+    end
+    let ggl_scb_most = max_finite_double()
+    if is_finite_number(most) then
+      set ggl_scb_most to most
+    end
+    if ggl_scb_least > ggl_scb_most then
+      set ggl_scb_most to ggl_scb_least
+    end
+    let ggl_scb_fb = ggl_scb_least
+    if is_finite_number(fallback) then
+      set ggl_scb_fb to fallback
+      if ggl_scb_fb < ggl_scb_least then
+        set ggl_scb_fb to ggl_scb_least
+      end
+      if ggl_scb_fb > ggl_scb_most then
+        set ggl_scb_fb to ggl_scb_most
+      end
+    end
+    give {fallback: ggl_scb_fb, least: ggl_scb_least, most: ggl_scb_most}
+  end
+
+  to clamp_whole(value, fallback, least, most)
+    let ggl_cw_b = sanitize_clamp_bounds(fallback, least, most)
+    if not (is_finite_number(value)) then
+      give floor(ggl_cw_b.fallback)
+    end
+    if value < ggl_cw_b.least then
+      give floor(ggl_cw_b.least)
+    end
+    if value > ggl_cw_b.most then
+      give floor(ggl_cw_b.most)
+    end
+    give floor(value)
+  end
+
+  to clamp_float(value, fallback, least, most)
+    let ggl_cf_b = sanitize_clamp_bounds(fallback, least, most)
+    if not (is_finite_number(value)) then
+      give ggl_cf_b.fallback
+    end
+    if value < ggl_cf_b.least then
+      give ggl_cf_b.least
+    end
+    if value > ggl_cf_b.most then
+      give ggl_cf_b.most
+    end
+    give value
+  end
+
+  // ---------------------------------------------------------------------------
+  // Track parsing and normalization
+  // ---------------------------------------------------------------------------
+
+  to digit_of_char(ch)
+    if ch == "0" then
+      give 0
+    end
+    if ch == "1" then
+      give 1
+    end
+    if ch == "2" then
+      give 2
+    end
+    if ch == "3" then
+      give 3
+    end
+    if ch == "4" then
+      give 4
+    end
+    if ch == "5" then
+      give 5
+    end
+    if ch == "6" then
+      give 6
+    end
+    if ch == "7" then
+      give 7
+    end
+    if ch == "8" then
+      give 8
+    end
+    if ch == "9" then
+      give 9
+    end
+    give 0 - 1
+  end
+
+  to parse_number_text(value)
+    if not (is_text(value)) then
+      give {ok: no, value: 0}
+    end
+    if length of value > max_track_text_length() then
+      give {ok: no, value: 0}
+    end
+    let ggl_pnum_s = text.trim(value)
+    let ggl_pnum_chars = text.graphemes(ggl_pnum_s)
+    let ggl_pnum_n = length of ggl_pnum_chars
+    if ggl_pnum_n == 0 then
+      give {ok: no, value: 0}
+    end
+    let ggl_pnum_i = 0
+    let ggl_pnum_acc = 0
+    let ggl_pnum_overflow = no
+    let ggl_pnum_frac = 0
+    let ggl_pnum_place = 0.1
+    let ggl_pnum_dotted = no
+    let ggl_pnum_digits = 0
+    let ggl_pnum_valid = yes
+    let ggl_pnum_max = max_finite_double()
+    while ggl_pnum_i < ggl_pnum_n and ggl_pnum_valid
+      let ggl_pnum_ch = ggl_pnum_chars[ggl_pnum_i]
+      if ggl_pnum_ch == "." then
+        if ggl_pnum_dotted then
+          set ggl_pnum_valid to no
+        else
+          set ggl_pnum_dotted to yes
+        end
+      else
+        let ggl_pnum_d = digit_of_char(ggl_pnum_ch)
+        if ggl_pnum_d < 0 then
+          set ggl_pnum_valid to no
+        else
+          set ggl_pnum_digits to ggl_pnum_digits + 1
+          if ggl_pnum_dotted then
+            if ggl_pnum_place > 0 then
+              set ggl_pnum_frac to ggl_pnum_frac + ggl_pnum_d * ggl_pnum_place
+              set ggl_pnum_place to ggl_pnum_place / 10
+            end
+          else
+            if not ggl_pnum_overflow then
+              // Guard BEFORE multiplying: the runtime raises on infinity, and
+              // acc < max/10 guarantees acc*10+d stays finite. >= saturates at
+              // the top ULP boundary so huge literals clamp to max downstream.
+              if ggl_pnum_acc >= ggl_pnum_max / 10 then
+                set ggl_pnum_overflow to yes
+                set ggl_pnum_acc to ggl_pnum_max
+              else
+                set ggl_pnum_acc to ggl_pnum_acc * 10 + ggl_pnum_d
+              end
+            end
+          end
+        end
+      end
+      set ggl_pnum_i to ggl_pnum_i + 1
+    end
+    if not ggl_pnum_valid or ggl_pnum_digits == 0 then
+      give {ok: no, value: 0}
+    end
+    let ggl_pnum_result = ggl_pnum_acc
+    if not ggl_pnum_overflow then
+      set ggl_pnum_result to ggl_pnum_acc + ggl_pnum_frac
+    end
+    if not (is_finite_number(ggl_pnum_result)) then
+      set ggl_pnum_result to ggl_pnum_max
+    end
+    give {ok: yes, value: ggl_pnum_result}
+  end
+
+  to track_fr(value)
+    give {kind: "fr", value: clamp_float(value, 1, 0, max_fr_value()), min: 0}
+  end
+
+  to track_px(value)
+    give {kind: "px", value: clamp_whole(value, 0, 0, max_track_value()), min: 0}
+  end
+
+  to track_auto(minimum)
+    give {kind: "auto", value: 0, min: clamp_whole(minimum, 0, 0, max_track_value())}
+  end
+
+  to parse_track_text(value)
+    if not (is_text(value)) then
+      give track_fr(1)
+    end
+    if length of value > max_track_text_length() then
+      give track_fr(1)
+    end
+    let ggl_ptt_s = text.trim(value)
+    // text.slice indexes by Unicode code point, matching length of.
+    let ggl_ptt_count = length of ggl_ptt_s
+    if ggl_ptt_count == 0 then
+      give track_fr(1)
+    end
+    if ggl_ptt_s == "auto" or ggl_ptt_s == "AUTO" then
+      give track_auto(0)
+    end
+    if text.ends_with(ggl_ptt_s, "fr") then
+      let ggl_ptt_head = text.slice(ggl_ptt_s, 0, ggl_ptt_count - 2)
+      let ggl_ptt_parsed = parse_number_text(ggl_ptt_head)
+      if ggl_ptt_parsed.ok then
+        give track_fr(ggl_ptt_parsed.value)
+      end
+      give track_fr(1)
+    end
+    if text.ends_with(ggl_ptt_s, "px") then
+      let ggl_ptt_head = text.slice(ggl_ptt_s, 0, ggl_ptt_count - 2)
+      let ggl_ptt_parsed = parse_number_text(ggl_ptt_head)
+      if ggl_ptt_parsed.ok then
+        give track_px(ggl_ptt_parsed.value)
+      end
+      give track_px(0)
+    end
+    let ggl_ptt_num = parse_number_text(ggl_ptt_s)
+    if ggl_ptt_num.ok then
+      give track_px(ggl_ptt_num.value)
+    end
+    give track_fr(1)
+  end
+
+  to sanitize_track(track)
+    if is_number(track) then
+      give track_px(track)
+    end
+    if is_text(track) then
+      give parse_track_text(track)
+    end
+    if not (is_record(track)) then
+      give track_fr(1)
+    end
+    let ggl_st_kind = ""
+    if is_text(track.kind) then
+      set ggl_st_kind to track.kind
+    end
+    if ggl_st_kind == "fr" or ggl_st_kind == "fraction" then
+      let ggl_st_v = track.value
+      if is_finite_number(track.fr) then
+        set ggl_st_v to track.fr
+      end
+      give track_fr(ggl_st_v)
+    end
+    if ggl_st_kind == "px" or ggl_st_kind == "fixed" then
+      let ggl_st_v = track.value
+      if is_finite_number(track.px) then
+        set ggl_st_v to track.px
+      end
+      if is_finite_number(track.width) and not is_finite_number(track.px) and not is_finite_number(track.value) then
+        set ggl_st_v to track.width
+      end
+      give track_px(ggl_st_v)
+    end
+    if ggl_st_kind == "auto" or track.auto == yes then
+      give track_auto(track.min)
+    end
+    if is_finite_number(track.fr) then
+      give track_fr(track.fr)
+    end
+    if is_finite_number(track.px) then
+      give track_px(track.px)
+    end
+    if track.auto == yes then
+      give track_auto(track.min)
+    end
+    if is_finite_number(track.value) then
+      give track_px(track.value)
+    end
+    give track_fr(1)
+  end
+
+  to sanitize_tracks(tracks)
+    let ggl_sts_out = []
+    if not (is_list(tracks)) then
+      set ggl_sts_out to push(ggl_sts_out, track_fr(1))
+      give ggl_sts_out
+    end
+    let ggl_sts_len = length of tracks
+    let ggl_sts_limit = ggl_sts_len
+    if ggl_sts_limit > max_tracks() then
+      set ggl_sts_limit to max_tracks()
+    end
+    let ggl_sts_i = 0
+    while ggl_sts_i < ggl_sts_limit
+      set ggl_sts_out to push(ggl_sts_out, sanitize_track(tracks[ggl_sts_i]))
+      set ggl_sts_i to ggl_sts_i + 1
+    end
+    give ggl_sts_out
+  end
+
+  // ---------------------------------------------------------------------------
+  // Padding and grid definition normalization
+  // ---------------------------------------------------------------------------
+
+  to sanitize_padding(padding)
+    let ggl_sp_top = 0
+    let ggl_sp_right = 0
+    let ggl_sp_bottom = 0
+    let ggl_sp_left = 0
+    if is_number(padding) then
+      let ggl_sp_v = clamp_whole(padding, 0, 0, max_padding_value())
+      give {top: ggl_sp_v, right: ggl_sp_v, bottom: ggl_sp_v, left: ggl_sp_v}
+    end
+    if is_record(padding) then
+      let ggl_sp_base = clamp_whole(padding.padding, 0, 0, max_padding_value())
+      set ggl_sp_top to clamp_whole(padding.top, ggl_sp_base, 0, max_padding_value())
+      set ggl_sp_right to clamp_whole(padding.right, ggl_sp_base, 0, max_padding_value())
+      set ggl_sp_bottom to clamp_whole(padding.bottom, ggl_sp_base, 0, max_padding_value())
+      set ggl_sp_left to clamp_whole(padding.left, ggl_sp_base, 0, max_padding_value())
+      give {top: ggl_sp_top, right: ggl_sp_right, bottom: ggl_sp_bottom, left: ggl_sp_left}
+    end
+    if is_list(padding) then
+      let ggl_sp_len = length of padding
+      if ggl_sp_len == 1 then
+        let ggl_sp_v = clamp_whole(padding[0], 0, 0, max_padding_value())
+        give {top: ggl_sp_v, right: ggl_sp_v, bottom: ggl_sp_v, left: ggl_sp_v}
+      end
+      if ggl_sp_len == 2 then
+        let ggl_sp_v = clamp_whole(padding[0], 0, 0, max_padding_value())
+        let ggl_sp_h = clamp_whole(padding[1], 0, 0, max_padding_value())
+        give {top: ggl_sp_v, right: ggl_sp_h, bottom: ggl_sp_v, left: ggl_sp_h}
+      end
+      if ggl_sp_len >= 4 then
+        give {top: clamp_whole(padding[0], 0, 0, max_padding_value()), right: clamp_whole(padding[1], 0, 0, max_padding_value()), bottom: clamp_whole(padding[2], 0, 0, max_padding_value()), left: clamp_whole(padding[3], 0, 0, max_padding_value())}
+      end
+      if ggl_sp_len == 3 then
+        give {top: clamp_whole(padding[0], 0, 0, max_padding_value()), right: clamp_whole(padding[1], 0, 0, max_padding_value()), bottom: clamp_whole(padding[2], 0, 0, max_padding_value()), left: clamp_whole(padding[1], 0, 0, max_padding_value())}
+      end
+    end
+    give {top: ggl_sp_top, right: ggl_sp_right, bottom: ggl_sp_bottom, left: ggl_sp_left}
+  end
+
+  // First finite value from up to three aliases; avoids a malformed primary
+  // field masking a valid fallback.
+  to first_finite3(a, b, c)
+    if is_finite_number(a) then
+      give a
+    end
+    if is_finite_number(b) then
+      give b
+    end
+    if is_finite_number(c) then
+      give c
+    end
+    give nothing
+  end
+
+  // First domain-valid nonnegative alias (gaps, dimensions, coordinates).
+  to first_nonneg3(a, b, c)
+    if is_finite_number(a) then
+      if a >= 0 then
+        give a
+      end
+    end
+    if is_finite_number(b) then
+      if b >= 0 then
+        give b
+      end
+    end
+    if is_finite_number(c) then
+      if c >= 0 then
+        give c
+      end
+    end
+    give nothing
+  end
+
+  // First domain-valid positive alias (spans and positive indices/counts).
+  to first_positive3(a, b, c)
+    if is_finite_number(a) then
+      if a > 0 then
+        give a
+      end
+    end
+    if is_finite_number(b) then
+      if b > 0 then
+        give b
+      end
+    end
+    if is_finite_number(c) then
+      if c > 0 then
+        give c
+      end
+    end
+    give nothing
+  end
+
+  to sanitize_grid(definition)
+    let ggl_sg_src = definition
+    if not (is_record(ggl_sg_src)) then
+      set ggl_sg_src to {}
+    end
+    let ggl_sg_cols_raw = ggl_sg_src.columns
+    if not (is_list(ggl_sg_cols_raw)) then
+      set ggl_sg_cols_raw to ggl_sg_src.cols
+    end
+    let ggl_sg_cols = []
+    if is_list(ggl_sg_cols_raw) then
+      set ggl_sg_cols to []
+      let ggl_sg_cn = length of ggl_sg_cols_raw
+      if ggl_sg_cn > max_tracks() then
+        set ggl_sg_cn to max_tracks()
+      end
+      let ggl_sg_ci = 0
+      while ggl_sg_ci < ggl_sg_cn
+        set ggl_sg_cols to push(ggl_sg_cols, sanitize_track(ggl_sg_cols_raw[ggl_sg_ci]))
+        set ggl_sg_ci to ggl_sg_ci + 1
+      end
+    else
+      set ggl_sg_cols to [track_fr(1)]
+    end
+    let ggl_sg_rows_raw = ggl_sg_src.rows
+    let ggl_sg_rows = []
+    if is_list(ggl_sg_rows_raw) then
+      let ggl_sg_rn = length of ggl_sg_rows_raw
+      if ggl_sg_rn > max_tracks() then
+        set ggl_sg_rn to max_tracks()
+      end
+      let ggl_sg_ri = 0
+      while ggl_sg_ri < ggl_sg_rn
+        set ggl_sg_rows to push(ggl_sg_rows, sanitize_track(ggl_sg_rows_raw[ggl_sg_ri]))
+        set ggl_sg_ri to ggl_sg_ri + 1
+      end
+    else
+      set ggl_sg_rows to [track_auto(0)]
+    end
+    let ggl_sg_gap_raw = ggl_sg_src.gap
+    // Choose the first finite alias so a malformed primary field cannot mask
+    // a valid fallback gap.
+    let ggl_sg_col_gap_raw = first_nonneg3(ggl_sg_src.column_gap, ggl_sg_src.col_gap, ggl_sg_gap_raw)
+    let ggl_sg_row_gap_raw = first_nonneg3(ggl_sg_src.row_gap, ggl_sg_gap_raw, nothing)
+    let ggl_sg_col_gap = clamp_whole(ggl_sg_col_gap_raw, 0, 0, max_gap_value())
+    let ggl_sg_row_gap = clamp_whole(ggl_sg_row_gap_raw, 0, 0, max_gap_value())
+    let ggl_sg_flow = "row"
+    if is_text(ggl_sg_src.flow) then
+      if ggl_sg_src.flow == "column" or ggl_sg_src.flow == "col" then
+        set ggl_sg_flow to "column"
+      end
+    end
+    give {columns: ggl_sg_cols, rows: ggl_sg_rows, column_gap: ggl_sg_col_gap, row_gap: ggl_sg_row_gap, padding: sanitize_padding(ggl_sg_src.padding), flow: ggl_sg_flow}
+  end
+
+  to zero_list(count)
+    let ggl_zl_out = []
+    let ggl_zl_i = 0
+    while ggl_zl_i < count
+      set ggl_zl_out to push(ggl_zl_out, 0)
+      set ggl_zl_i to ggl_zl_i + 1
+    end
+    give ggl_zl_out
+  end
+
+  to make_grid(columns, rows, options)
+    let ggl_mg_opts = options
+    if not (is_record(ggl_mg_opts)) then
+      set ggl_mg_opts to {}
+    end
+    give sanitize_grid({columns: columns, rows: rows, gap: ggl_mg_opts.gap, column_gap: ggl_mg_opts.column_gap, col_gap: ggl_mg_opts.col_gap, row_gap: ggl_mg_opts.row_gap, padding: ggl_mg_opts.padding, flow: ggl_mg_opts.flow})
+  end
+
+  // ---------------------------------------------------------------------------
+  // Item normalization
+  // ---------------------------------------------------------------------------
+
+  // Estimate the serialized size of a nested value before calling to_text.
+  // Iterative traversal (no recursion) with node and depth budgets returns -1
+  // when a structural coercion would allocate or scan without bound.
+  to bounded_text_size(value, budget)
+    let ggl_bts_used = 0
+    let ggl_bts_vals_pending = [value]
+    let ggl_bts_depths = [0]
+    let ggl_bts_cursor = 0
+    let ggl_bts_nodes = 0
+    while ggl_bts_cursor < length of ggl_bts_vals_pending
+      if ggl_bts_nodes >= 4096 then
+        give 0 - 1
+      end
+      set ggl_bts_nodes to ggl_bts_nodes + 1
+      let ggl_bts_cur = ggl_bts_vals_pending[ggl_bts_cursor]
+      let ggl_bts_depth = ggl_bts_depths[ggl_bts_cursor]
+      set ggl_bts_cursor to ggl_bts_cursor + 1
+      if ggl_bts_depth > 4 then
+        give 0 - 1
+      end
+      if ggl_bts_cur is nothing then
+        set ggl_bts_used to ggl_bts_used + 7
+      else
+        if is_text(ggl_bts_cur) then
+          set ggl_bts_used to ggl_bts_used + (length of ggl_bts_cur) + 2
+        else
+          if is_number(ggl_bts_cur) then
+            if not (is_finite_number(ggl_bts_cur)) then
+              give 0 - 1
+            end
+            set ggl_bts_used to ggl_bts_used + (length of to_text(ggl_bts_cur))
+          else
+            if type_of(ggl_bts_cur) == "yes/no" then
+              set ggl_bts_used to ggl_bts_used + 4
+            else
+              if is_list(ggl_bts_cur) then
+                let ggl_bts_n = length of ggl_bts_cur
+                if ggl_bts_n > 512 then
+                  give 0 - 1
+                end
+                set ggl_bts_used to ggl_bts_used + 2
+                let ggl_bts_i = 0
+                while ggl_bts_i < ggl_bts_n
+                  if ggl_bts_i > 0 then
+                    set ggl_bts_used to ggl_bts_used + 2
+                  end
+                  set ggl_bts_vals_pending to push(ggl_bts_vals_pending, ggl_bts_cur[ggl_bts_i])
+                  set ggl_bts_depths to push(ggl_bts_depths, ggl_bts_depth + 1)
+                  set ggl_bts_i to ggl_bts_i + 1
+                end
+              else
+                if is_record(ggl_bts_cur) then
+                  // The runtime has no atomic record field count; keys/values
+                  // would materialize an unbounded list before any limit can
+                  // run. Reject records before allocating (see gui-018 ledger).
+                  give 0 - 1
+                else
+                  give 0 - 1
+                end
+              end
+            end
+          end
+        end
+      end
+      if ggl_bts_used > budget then
+        give 0 - 1
+      end
+      if length of ggl_bts_vals_pending > 4096 then
+        give 0 - 1
+      end
+    end
+    give ggl_bts_used
+  end
+
+  // Coerce arbitrary values to text without emitting controls or unbounded
+  // payloads; all exported string consumers go through sanitize_line.
+  to coerce_text(value)
+    if value is nothing then
+      give ""
+    end
+    if is_text(value) then
+      give value
+    end
+    if is_number(value) then
+      if not (is_finite_number(value)) then
+        give ""
+      end
+      give to_text(value)
+    end
+    // Bound structural stringification before to_text allocates anything.
+    // Records are quarantined to "" until the runtime exposes an atomic
+    // field-count/size primitive (see docs/ledger/gui_grid_layout.md,
+    // gui-018-record-field-count [BLOCKED_BY_CORE]).
+    if is_list(value) then
+      if bounded_text_size(value, 20000) < 0 then
+        give ""
+      end
+      let ggl_ct_s = to_text(value)
+      if (length of ggl_ct_s) > 20000 then
+        give text.slice(ggl_ct_s, 0, 20000)
+      end
+      give ggl_ct_s
+    end
+    let ggl_stext_kind = type_of(value)
+    if ggl_stext_kind == "yes/no" then
+      give to_text(value)
+    end
+    give ""
+  end
+
+  // Scalar lookup for terminal-control, bidi/line-separator, and
+  // noncharacter code points. This is a single O(n) range-filter pass with no
+  // regex engine calls per code point or per grapheme cluster.
+  to is_forbidden_scalar(cp)
+    if cp < 0 then
+      give yes
+    end
+    // Cc controls (C0, DEL, C1).
+    if cp <= 31 then
+      give yes
+    end
+    if cp >= 127 and cp <= 159 then
+      give yes
+    end
+    // UTF-16 surrogates (Cs).
+    if cp >= 55296 and cp <= 57343 then
+      give yes
+    end
+    // Cf / bidi / line-separator / specials (explicit Unicode ranges).
+    if cp == 173 or cp == 847 or cp == 1564 or cp == 1757 or cp == 1807 or cp == 2274 then
+      give yes
+    end
+    // U+0600..U+0605
+    if cp >= 1536 and cp <= 1541 then
+      give yes
+    end
+    // U+061C (ALM, Cf) is 1564 above; U+061D is also Cf in modern Unicode.
+    if cp == 1565 then
+      give yes
+    end
+    // U+0890..U+0891
+    if cp >= 2192 and cp <= 2193 then
+      give yes
+    end
+    // U+08E2 is 2274 above; keep to explicit Cf/default-ignorable controls.
+    // U+115F..U+1160 Hangul fillers (default-ignorable).
+    if cp >= 4447 and cp <= 4448 then
+      give yes
+    end
+    // U+17B4..U+17B5 Khmer inherent vowels.
+    if cp >= 6068 and cp <= 6069 then
+      give yes
+    end
+    // U+180B..U+180F Mongolian format controls (treat full range as default-ignorable for safety).
+    if cp >= 6155 and cp <= 6159 then
+      give yes
+    end
+    // U+200B..U+200F zero-width/bidi/format controls. ZWJ (U+200D) is
+    // re-admitted only between valid emoji components by
+    // sanitize_grapheme_cluster so emoji ZWJ sequences stay intact.
+    if cp >= 8203 and cp <= 8207 then
+      give yes
+    end
+    if cp >= 8232 and cp <= 8238 then
+      give yes
+    end
+    if cp >= 8288 and cp <= 8303 then
+      give yes
+    end
+    // U+110BD, U+110CD
+    if cp == 69821 or cp == 69837 then
+      give yes
+    end
+    // U+13430..U+1345F (Egyptian Hieroglyph Format Controls, including the
+    // Unicode 15.1+ U+13440..U+13455 extensions).
+    if cp >= 78896 and cp <= 78943 then
+      give yes
+    end
+    // U+1BCA0..U+1BCA3 shorthand format controls.
+    if cp >= 113824 and cp <= 113827 then
+      give yes
+    end
+    // U+1D173..U+1D17A musical format controls.
+    if cp >= 119155 and cp <= 119162 then
+      give yes
+    end
+    // Additional modern Cf ranges (Unicode default-ignorable format controls).
+    // U+2066..U+206F bidi isolate/format controls (subset already covered above)
+    // U+2FF0..U+2FFF ideographic description chars are not Cf.
+    // U+FE00..U+FE0F variation selectors (handled below with VS16 exception).
+    // U+FEFF BOM / ZWNBSP.
+    if cp == 12644 or cp == 65279 or cp == 65440 then
+      give yes
+    end
+    // U+FFF9..U+FFFB interlinear annotation controls.
+    if cp >= 65529 and cp <= 65531 then
+      give yes
+    end
+    // Noncharacters in BMP Arabic Presentation Forms-A block tail etc.
+    if cp >= 64976 and cp <= 65007 then
+      give yes
+    end
+    // Specials block controls/noncharacters.
+    if cp >= 65520 and cp <= 65532 then
+      give yes
+    end
+    if cp >= 65534 and cp <= 65535 then
+      give yes
+    end
+    // Variation Selectors (FE00..FE0F): default-ignorable presentation
+    // controls. sanitize_grapheme_cluster re-admits FE0F only in a valid emoji
+    // presentation/keycap cluster where it is semantically required.
+    if cp >= 65024 and cp <= 65039 then
+      give yes
+    end
+    // Variation Selectors Supplement (E0100..E01EF) and tags (E0000..E007F)
+    // plus all other default-ignorable scalars in U+E0000..U+E0FFF.
+    if cp >= 917504 and cp <= 921599 then
+      give yes
+    end
+    // Every supplementary plane's trailing noncharacters U+xFFFE/U+xFFFF.
+    if cp >= 131070 and cp <= 1114111 then
+      if cp % 65536 >= 65534 then
+        give yes
+      end
+    end
+    give no
+  end
+
+  to utf8_decode_at(ggl_ud_bs, ggl_ud_index)
+    let ggl_ud_invalid = {valid: no, cp: -1, step: 1}
+    if not (is_list(ggl_ud_bs)) then
+      give ggl_ud_invalid
+    end
+    if not (is_finite_number(ggl_ud_index)) then
+      give ggl_ud_invalid
+    end
+    if ggl_ud_index != floor(ggl_ud_index) then
+      give ggl_ud_invalid
+    end
+    let ggl_ud_n = length of ggl_ud_bs
+    if ggl_ud_index < 0 or ggl_ud_index >= ggl_ud_n then
+      give ggl_ud_invalid
+    end
+    let ggl_ud_b0 = ggl_ud_bs[ggl_ud_index]
+    if not (is_number(ggl_ud_b0)) then
+      give ggl_ud_invalid
+    end
+    if ggl_ud_b0 != ggl_ud_b0 or ggl_ud_b0 < 0 - 128 or ggl_ud_b0 > 255 then
+      give ggl_ud_invalid
+    end
+    set ggl_ud_b0 to floor(ggl_ud_b0)
+    if ggl_ud_b0 < 0 then
+      set ggl_ud_b0 to ggl_ud_b0 + 256
+    end
+    if ggl_ud_b0 < 128 then
+      give {valid: yes, cp: ggl_ud_b0, step: 1}
+    end
+    if ggl_ud_b0 >= 194 and ggl_ud_b0 <= 223 then
+      if ggl_ud_index + 1 >= ggl_ud_n then
+        give ggl_ud_invalid
+      end
+      let ggl_ud_b1 = ggl_ud_bs[ggl_ud_index + 1]
+      if not (is_number(ggl_ud_b1)) then
+        give ggl_ud_invalid
+      end
+      if ggl_ud_b1 != ggl_ud_b1 or ggl_ud_b1 < 0 - 128 or ggl_ud_b1 > 255 then
+        give ggl_ud_invalid
+      end
+      set ggl_ud_b1 to floor(ggl_ud_b1)
+      if ggl_ud_b1 < 0 then
+        set ggl_ud_b1 to ggl_ud_b1 + 256
+      end
+      if ggl_ud_b1 < 128 or ggl_ud_b1 > 191 then
+        give ggl_ud_invalid
+      end
+      let ggl_ud_cp2 = (ggl_ud_b0 - 192) * 64 + (ggl_ud_b1 - 128)
+      if ggl_ud_cp2 < 128 then
+        give ggl_ud_invalid
+      end
+      give {valid: yes, cp: ggl_ud_cp2, step: 2}
+    end
+    if ggl_ud_b0 >= 224 and ggl_ud_b0 <= 239 then
+      if ggl_ud_index + 2 >= ggl_ud_n then
+        give ggl_ud_invalid
+      end
+      let ggl_ud_b1 = ggl_ud_bs[ggl_ud_index + 1]
+      let ggl_ud_b2 = ggl_ud_bs[ggl_ud_index + 2]
+      if not (is_number(ggl_ud_b1)) then
+        give ggl_ud_invalid
+      end
+      if not (is_number(ggl_ud_b2)) then
+        give ggl_ud_invalid
+      end
+      if ggl_ud_b1 != ggl_ud_b1 or ggl_ud_b1 < 0 - 128 or ggl_ud_b1 > 255 or ggl_ud_b2 != ggl_ud_b2 or ggl_ud_b2 < 0 - 128 or ggl_ud_b2 > 255 then
+        give ggl_ud_invalid
+      end
+      set ggl_ud_b1 to floor(ggl_ud_b1)
+      set ggl_ud_b2 to floor(ggl_ud_b2)
+      if ggl_ud_b1 < 0 then
+        set ggl_ud_b1 to ggl_ud_b1 + 256
+      end
+      if ggl_ud_b2 < 0 then
+        set ggl_ud_b2 to ggl_ud_b2 + 256
+      end
+      if ggl_ud_b0 == 224 then
+        if ggl_ud_b1 < 160 or ggl_ud_b1 > 191 then
+          give ggl_ud_invalid
+        end
+      else
+        if ggl_ud_b0 == 237 then
+          if ggl_ud_b1 < 128 or ggl_ud_b1 > 159 then
+            give ggl_ud_invalid
+          end
+        else
+          if ggl_ud_b1 < 128 or ggl_ud_b1 > 191 then
+            give ggl_ud_invalid
+          end
+        end
+      end
+      if ggl_ud_b2 < 128 or ggl_ud_b2 > 191 then
+        give ggl_ud_invalid
+      end
+      let ggl_ud_cp3 = (ggl_ud_b0 - 224) * 4096 + (ggl_ud_b1 - 128) * 64 + (ggl_ud_b2 - 128)
+      if ggl_ud_cp3 < 2048 or ggl_ud_cp3 > 65535 then
+        give ggl_ud_invalid
+      end
+      if ggl_ud_cp3 >= 55296 and ggl_ud_cp3 <= 57343 then
+        give ggl_ud_invalid
+      end
+      give {valid: yes, cp: ggl_ud_cp3, step: 3}
+    end
+    if ggl_ud_b0 >= 240 and ggl_ud_b0 <= 244 then
+      if ggl_ud_index + 3 >= ggl_ud_n then
+        give ggl_ud_invalid
+      end
+      let ggl_ud_b1 = ggl_ud_bs[ggl_ud_index + 1]
+      let ggl_ud_b2 = ggl_ud_bs[ggl_ud_index + 2]
+      let ggl_ud_b3 = ggl_ud_bs[ggl_ud_index + 3]
+      if not (is_number(ggl_ud_b1)) then
+        give ggl_ud_invalid
+      end
+      if not (is_number(ggl_ud_b2)) then
+        give ggl_ud_invalid
+      end
+      if not (is_number(ggl_ud_b3)) then
+        give ggl_ud_invalid
+      end
+      if ggl_ud_b1 != ggl_ud_b1 or ggl_ud_b1 < 0 - 128 or ggl_ud_b1 > 255 or ggl_ud_b2 != ggl_ud_b2 or ggl_ud_b2 < 0 - 128 or ggl_ud_b2 > 255 or ggl_ud_b3 != ggl_ud_b3 or ggl_ud_b3 < 0 - 128 or ggl_ud_b3 > 255 then
+        give ggl_ud_invalid
+      end
+      set ggl_ud_b1 to floor(ggl_ud_b1)
+      set ggl_ud_b2 to floor(ggl_ud_b2)
+      set ggl_ud_b3 to floor(ggl_ud_b3)
+      if ggl_ud_b1 < 0 then
+        set ggl_ud_b1 to ggl_ud_b1 + 256
+      end
+      if ggl_ud_b2 < 0 then
+        set ggl_ud_b2 to ggl_ud_b2 + 256
+      end
+      if ggl_ud_b3 < 0 then
+        set ggl_ud_b3 to ggl_ud_b3 + 256
+      end
+      if ggl_ud_b0 == 240 then
+        if ggl_ud_b1 < 144 or ggl_ud_b1 > 191 then
+          give ggl_ud_invalid
+        end
+      else
+        if ggl_ud_b0 == 244 then
+          if ggl_ud_b1 < 128 or ggl_ud_b1 > 143 then
+            give ggl_ud_invalid
+          end
+        else
+          if ggl_ud_b1 < 128 or ggl_ud_b1 > 191 then
+            give ggl_ud_invalid
+          end
+        end
+      end
+      if ggl_ud_b2 < 128 or ggl_ud_b2 > 191 or ggl_ud_b3 < 128 or ggl_ud_b3 > 191 then
+        give ggl_ud_invalid
+      end
+      let ggl_ud_cp4 = (ggl_ud_b0 - 240) * 262144 + (ggl_ud_b1 - 128) * 4096 + (ggl_ud_b2 - 128) * 64 + (ggl_ud_b3 - 128)
+      if ggl_ud_cp4 < 65536 or ggl_ud_cp4 > 1114111 then
+        give ggl_ud_invalid
+      end
+      give {valid: yes, cp: ggl_ud_cp4, step: 4}
+    end
+    give ggl_ud_invalid
+  end
+
+  // One scalar decode pass over UTF-8 bytes; printable ASCII skips the decoder.
+  to text_has_forbidden_scalar(value)
+    if not (is_text(value)) then
+      give no
+    end
+    let ggl_thf_bs = bytes.from_text(value)
+    if not (is_list(ggl_thf_bs)) then
+      give yes
+    end
+    let ggl_thf_n = length of ggl_thf_bs
+    let ggl_thf_i = 0
+    while ggl_thf_i < ggl_thf_n
+      let ggl_thf_b = ggl_thf_bs[ggl_thf_i]
+      if not (is_number(ggl_thf_b)) then
+        give yes
+      end
+      if ggl_thf_b != ggl_thf_b or ggl_thf_b < 0 - 128 or ggl_thf_b > 255 then
+        give yes
+      end
+      set ggl_thf_b to floor(ggl_thf_b)
+      if ggl_thf_b < 0 then
+        set ggl_thf_b to ggl_thf_b + 256
+      end
+      if ggl_thf_b >= 32 and ggl_thf_b <= 126 then
+        set ggl_thf_i to ggl_thf_i + 1
+      else
+        let ggl_thf_dec = utf8_decode_at(ggl_thf_bs, ggl_thf_i)
+        if ggl_thf_dec.valid == no then
+          give yes
+        end
+        if is_forbidden_scalar(ggl_thf_dec.cp) then
+          give yes
+        end
+        set ggl_thf_i to ggl_thf_i + ggl_thf_dec.step
+      end
+    end
+    give no
+  end
+
+  // Emoji-presentation-capable bases for VS16 (U+FE0F). Restricting VS16
+  // preservation to these bases keeps text-presentation variation selectors
+  // sanitized out while preserving real emoji/keycap clusters.
+  to is_emoji_vs16_base(cp)
+    if cp == 35 or cp == 42 then
+      give yes
+    end
+    if cp >= 48 and cp <= 57 then
+      give yes
+    end
+    if cp == 169 or cp == 174 then
+      give yes
+    end
+    if cp == 8252 or cp == 8265 or cp == 8482 or cp == 8505 then
+      give yes
+    end
+    if cp >= 8596 and cp <= 8618 then
+      give yes
+    end
+    if cp >= 8986 and cp <= 9210 then
+      give yes
+    end
+    if cp == 9410 then
+      give yes
+    end
+    if cp >= 9642 and cp <= 10175 then
+      give yes
+    end
+    if cp >= 10548 and cp <= 11093 then
+      give yes
+    end
+    if cp == 12336 or cp == 12349 or cp == 12951 or cp == 12953 then
+      give yes
+    end
+    if cp >= 126976 and cp <= 129791 then
+      give yes
+    end
+    give no
+  end
+
+  to is_emoji_zwj_scalar(cp)
+    if is_emoji_vs16_base(cp) then
+      give yes
+    end
+    if cp >= 127462 and cp <= 127490 then
+      give yes
+    end
+    give no
+  end
+
+  // Decode UTF-8 bytes once into scalar spans (code point + byte start/step).
+  // Invalid/truncated/surrogate bytes are skipped without advancing or
+  // corrupting later spans; sanitizers rebuild output from kept byte slices.
+  to decode_scalar_spans(ggl_dss_bs)
+    let ggl_dss_out = []
+    if not (is_list(ggl_dss_bs)) then
+      give ggl_dss_out
+    end
+    let ggl_dss_n = length of ggl_dss_bs
+    let ggl_dss_i = 0
+    while ggl_dss_i < ggl_dss_n
+      let ggl_dss_dec = utf8_decode_at(ggl_dss_bs, ggl_dss_i)
+      if ggl_dss_dec.valid == yes then
+        set ggl_dss_out to push(ggl_dss_out, {cp: ggl_dss_dec.cp, start: ggl_dss_i, step: ggl_dss_dec.step})
+        set ggl_dss_i to ggl_dss_i + ggl_dss_dec.step
+      else
+        set ggl_dss_i to ggl_dss_i + 1
+      end
+    end
+    give ggl_dss_out
+  end
+
+  // Strip forbidden scalars from a single grapheme cluster using decoded
+  // scalar byte spans. Output bytes are rebuilt only from validated scalar
+  // slices, so malformed UTF-8 cannot desynchronize subsequent characters.
+  // Valid emoji ZWJ/VS16/keycap/RI clusters are preserved intact.
+  to sanitize_grapheme_cluster(value)
+    let ggl_sgc_bs = bytes.from_text(value)
+    if not (is_list(ggl_sgc_bs)) then
+      give " "
+    end
+    let ggl_sgc_scalars = decode_scalar_spans(ggl_sgc_bs)
+    let ggl_sgc_n = length of ggl_sgc_scalars
+    if ggl_sgc_n <= 0 then
+      give " "
+    end
+    let ggl_sgc_out_bs = []
+    let ggl_sgc_any_safe = no
+    let ggl_sgc_allow_vs16 = is_emoji_vs16_base(ggl_sgc_scalars[0].cp)
+    let ggl_sgc_i = 0
+    while ggl_sgc_i < ggl_sgc_n
+      let ggl_sgc_cp = ggl_sgc_scalars[ggl_sgc_i].cp
+      let ggl_sgc_keep = no
+      if ggl_sgc_cp == 8205 then
+        // Preserve ZWJ only when it joins emoji components on both sides.
+        // Skip an optional preceding VS16 (e.g. rainbow flag / heart ZWJ
+        // sequences) when locating the left emoji component.
+        let ggl_sgc_prev_i = ggl_sgc_i - 1
+        let ggl_sgc_vs_scan = yes
+        while ggl_sgc_prev_i >= 0 and ggl_sgc_vs_scan
+          if ggl_sgc_scalars[ggl_sgc_prev_i].cp == 65039 then
+            set ggl_sgc_prev_i to ggl_sgc_prev_i - 1
+          else
+            set ggl_sgc_vs_scan to no
+          end
+        end
+        if ggl_sgc_prev_i >= 0 and ggl_sgc_i + 1 < ggl_sgc_n then
+          if is_emoji_zwj_scalar(ggl_sgc_scalars[ggl_sgc_prev_i].cp) and is_emoji_zwj_scalar(ggl_sgc_scalars[ggl_sgc_i + 1].cp) then
+            set ggl_sgc_keep to yes
+          end
+        end
+      else
+        set ggl_sgc_keep to not (is_forbidden_scalar(ggl_sgc_cp))
+        if ggl_sgc_cp == 65039 and ggl_sgc_allow_vs16 then
+          set ggl_sgc_keep to yes
+        end
+      end
+      if ggl_sgc_keep then
+        let ggl_sgc_span = ggl_sgc_scalars[ggl_sgc_i]
+        let ggl_sgc_k = ggl_sgc_span.start
+        let ggl_sgc_k_end = ggl_sgc_span.start + ggl_sgc_span.step
+        while ggl_sgc_k < ggl_sgc_k_end
+          set ggl_sgc_out_bs to push(ggl_sgc_out_bs, ggl_sgc_bs[ggl_sgc_k])
+          set ggl_sgc_k to ggl_sgc_k + 1
+        end
+        set ggl_sgc_any_safe to yes
+      end
+      set ggl_sgc_i to ggl_sgc_i + 1
+    end
+    if not ggl_sgc_any_safe then
+      give " "
+    end
+    if length of ggl_sgc_out_bs <= 0 then
+      give " "
+    end
+    give bytes.text(ggl_sgc_out_bs)
+  end
+
+  // Cap a single grapheme cluster to at most max_text_codepoints_per_grapheme
+  // scalars and max_text_bytes_per_grapheme bytes. Legitimate emoji ZWJ/keycap
+  // clusters fit comfortably; pathological combining-mark clusters cannot
+  // amplify per-item renderer work past this bound.
+  to cap_grapheme_cluster(value)
+    if not (is_text(value)) then
+      give ""
+    end
+    if length of value <= max_text_codepoints_per_grapheme() then
+      give value
+    end
+    let ggl_cgc_bs = bytes.from_text(value)
+    if not (is_list(ggl_cgc_bs)) then
+      give ""
+    end
+    let ggl_cgc_n = length of ggl_cgc_bs
+    let ggl_cgc_out = []
+    let ggl_cgc_i = 0
+    let ggl_cgc_cps = 0
+    let ggl_cgc_bytes = 0
+    let ggl_cgc_done = no
+    while ggl_cgc_i < ggl_cgc_n and not ggl_cgc_done and ggl_cgc_cps < max_text_codepoints_per_grapheme()
+      let ggl_cgc_dec = utf8_decode_at(ggl_cgc_bs, ggl_cgc_i)
+      if ggl_cgc_dec.valid == no then
+        set ggl_cgc_i to ggl_cgc_i + 1
+      else
+        if ggl_cgc_bytes + ggl_cgc_dec.step > max_text_bytes_per_grapheme() then
+          set ggl_cgc_done to yes
+        else
+          let ggl_cgc_k = 0
+          while ggl_cgc_k < ggl_cgc_dec.step
+            set ggl_cgc_out to push(ggl_cgc_out, ggl_cgc_bs[ggl_cgc_i + ggl_cgc_k])
+            set ggl_cgc_k to ggl_cgc_k + 1
+          end
+          set ggl_cgc_bytes to ggl_cgc_bytes + ggl_cgc_dec.step
+          set ggl_cgc_cps to ggl_cgc_cps + 1
+          set ggl_cgc_i to ggl_cgc_i + ggl_cgc_dec.step
+        end
+      end
+    end
+    if length of ggl_cgc_out == 0 then
+      give " "
+    end
+    give bytes.text(ggl_cgc_out)
+  end
+
+  to cap_grapheme_clusters_text(value)
+    if not (is_text(value)) then
+      give ""
+    end
+    if length of value == 0 then
+      give ""
+    end
+    let ggl_cgct_chars = text.graphemes(value)
+    let ggl_cgct_out = []
+    let ggl_cgct_i = 0
+    while ggl_cgct_i < length of ggl_cgct_chars
+      set ggl_cgct_out to push(ggl_cgct_out, cap_grapheme_cluster(ggl_cgct_chars[ggl_cgct_i]))
+      set ggl_cgct_i to ggl_cgct_i + 1
+    end
+    give join(ggl_cgct_out, "")
+  end
+
+  // Return the longest prefix of value with at most limit graphemes without
+  // building an interpreter-level list of every grapheme in the input.
+  // Every returned cluster is also capped in code points/bytes.
+  to grapheme_prefix(value, limit)
+    let ggl_gp_count = text.grapheme_count(value)
+    if ggl_gp_count <= limit then
+      if length of value <= ggl_gp_count * max_text_codepoints_per_grapheme() then
+        give value
+      end
+      give cap_grapheme_clusters_text(value)
+    end
+    let ggl_gp_lo = limit
+    let ggl_gp_hi = length of value
+    while ggl_gp_lo < ggl_gp_hi
+      let ggl_gp_mid = floor((ggl_gp_lo + ggl_gp_hi + 1) / 2)
+      if text.grapheme_count(text.slice(value, 0, ggl_gp_mid)) <= limit then
+        set ggl_gp_lo to ggl_gp_mid
+      else
+        set ggl_gp_hi to ggl_gp_mid - 1
+      end
+    end
+    let ggl_gp_prefix = text.slice(value, 0, ggl_gp_lo)
+    let ggl_gp_pcount = text.grapheme_count(ggl_gp_prefix)
+    if length of ggl_gp_prefix <= ggl_gp_pcount * max_text_codepoints_per_grapheme() then
+      give ggl_gp_prefix
+    end
+    give cap_grapheme_clusters_text(ggl_gp_prefix)
+  end
+
+  // Bound input before segmentation so no caller can force unbounded grapheme
+  // work. The initial window (4 code points per grapheme + slack) covers normal
+  // text; only pathological combining-mark clusters trigger growth, still capped
+  // at 20000 code points.
+  to bounded_input_slice(value, cap)
+    let ggl_bis_limit = clamp_whole(cap, 0, 0, max_text_width_value())
+    let ggl_bis_slice = ggl_bis_limit * 4 + 64
+    if ggl_bis_slice > max_text_scan_codepoints() then
+      set ggl_bis_slice to max_text_scan_codepoints()
+    end
+    let ggl_bis_s = coerce_text(value)
+    let ggl_bis_len = length of ggl_bis_s
+    if ggl_bis_len <= ggl_bis_slice then
+      give ggl_bis_s
+    end
+    let ggl_bis_enough = text.grapheme_count(text.slice(ggl_bis_s, 0, ggl_bis_slice)) >= ggl_bis_limit
+    // Grow monotonically toward min(length, max_text_scan_codepoints()). Never shrink the window
+    // back to len(s) after overshooting it or the loop can stop making progress.
+    while not ggl_bis_enough and ggl_bis_slice < ggl_bis_len and ggl_bis_slice < max_text_scan_codepoints()
+      let ggl_bis_next = ggl_bis_slice * 4
+      if ggl_bis_next > max_text_scan_codepoints() then
+        set ggl_bis_next to max_text_scan_codepoints()
+      end
+      if ggl_bis_next > ggl_bis_len then
+        set ggl_bis_next to ggl_bis_len
+      end
+      if ggl_bis_next <= ggl_bis_slice then
+        give text.slice(ggl_bis_s, 0, ggl_bis_slice)
+      end
+      set ggl_bis_slice to ggl_bis_next
+      set ggl_bis_enough to text.grapheme_count(text.slice(ggl_bis_s, 0, ggl_bis_slice)) >= ggl_bis_limit
+    end
+    give text.slice(ggl_bis_s, 0, ggl_bis_slice)
+  end
+
+  // Single-pass sanitization shared by every text-consuming API. Caps input
+  // size before segmentation so no caller can force unbounded grapheme work.
+  // Sanitize one grapheme cluster in bounded work and cap its code points/bytes.
+  // Forbidden scalars are stripped BEFORE applying the code-point cap so a
+  // prefix of controls inside one cluster cannot consume the output budget and
+  // hide valid characters that follow inside the same cluster. Pre-capping the
+  // cluster slice to 64 code points keeps decode_scalar_spans work bounded.
+  to clean_cluster_bounded(raw_cluster)
+    if not (is_text(raw_cluster)) then
+      give ""
+    end
+    let ggl_ccb_slice = raw_cluster
+    if length of raw_cluster > 64 then
+      set ggl_ccb_slice to text.slice(raw_cluster, 0, 64)
+    end
+    if text_has_forbidden_scalar(ggl_ccb_slice) then
+      set ggl_ccb_slice to sanitize_grapheme_cluster(ggl_ccb_slice)
+    end
+    give cap_grapheme_cluster(ggl_ccb_slice)
+  end
+
+  to clean_graphemes(value, cap)
+    let ggl_cg_limit = clamp_whole(cap, 0, 0, max_text_width_value())
+    let ggl_cg_s = bounded_input_slice(value, ggl_cg_limit)
+    // Fast path: one scalar decode scan before paying per-grapheme work.
+    if not (text_has_forbidden_scalar(ggl_cg_s)) then
+      give text.graphemes(grapheme_prefix(ggl_cg_s, ggl_cg_limit))
+    end
+    let ggl_cg_chars = text.graphemes(ggl_cg_s)
+    let ggl_cg_n = length of ggl_cg_chars
+    if ggl_cg_n > ggl_cg_limit then
+      set ggl_cg_n to ggl_cg_limit
+    end
+    let ggl_cg_dirty = text_has_forbidden_scalar(ggl_cg_s)
+    let ggl_cg_out = []
+    let ggl_cg_i = 0
+    while ggl_cg_i < ggl_cg_n
+      if ggl_cg_dirty then
+        set ggl_cg_out to push(ggl_cg_out, clean_cluster_bounded(ggl_cg_chars[ggl_cg_i]))
+      else
+        set ggl_cg_out to push(ggl_cg_out, cap_grapheme_cluster(ggl_cg_chars[ggl_cg_i]))
+      end
+      set ggl_cg_i to ggl_cg_i + 1
+    end
+    // Substitutions/removals can make previously separate clusters merge with
+    // a following combining mark (e.g. "a\u200b\u0301" -> "a \u0301"). Always
+    // re-segment the joined result so the returned list length matches the
+    // joined string's grapheme count, even when the post-clean count <= cap.
+    let ggl_cg_joined = join(ggl_cg_out, "")
+    give text.graphemes(grapheme_prefix(ggl_cg_joined, ggl_cg_limit))
+  end
+
+  to chars_cover_cells(chars, cells)
+    let ggl_ccc_used = 0
+    let ggl_ccc_i = 0
+    let ggl_ccc_n = length of chars
+    while ggl_ccc_i < ggl_ccc_n and ggl_ccc_used < cells
+      set ggl_ccc_used to ggl_ccc_used + grapheme_display_width(cap_grapheme_cluster(chars[ggl_ccc_i]))
+      set ggl_ccc_i to ggl_ccc_i + 1
+    end
+    give ggl_ccc_used >= cells
+  end
+
+  to cell_prefix_chars(chars, cells)
+    let ggl_cpc_out = []
+    if not (is_list(chars)) then
+      give ggl_cpc_out
+    end
+    let ggl_cpc_limit = clamp_whole(cells, 0, 0, max_text_window_value())
+    if ggl_cpc_limit <= 0 then
+      give ggl_cpc_out
+    end
+    let ggl_cpc_used = 0
+    let ggl_cpc_i = 0
+    let ggl_cpc_n = length of chars
+    while ggl_cpc_i < ggl_cpc_n and ggl_cpc_used < ggl_cpc_limit
+      let ggl_cpc_ch = cap_grapheme_cluster(chars[ggl_cpc_i])
+      set ggl_cpc_out to push(ggl_cpc_out, ggl_cpc_ch)
+      set ggl_cpc_used to ggl_cpc_used + grapheme_display_width(ggl_cpc_ch)
+      set ggl_cpc_i to ggl_cpc_i + 1
+    end
+    give ggl_cpc_out
+  end
+
+  // Display-cell bounded cleaning for rendering/windowing APIs. Scans the input
+  // in bounded 32768-code-point windows and advances by whole graphemes so no
+  // hard code-point cliff can drop visible ASCII behind a long zero-width or
+  // combining-mark prefix, and no cluster is split across window boundaries.
+  // Total scanned code points are bounded by a fixed scan budget.
+  to clean_graphemes_cells(value, cells)
+    let ggl_cgcells_limit = clamp_whole(cells, 0, 0, max_text_window_value())
+    if ggl_cgcells_limit <= 0 then
+      give []
+    end
+    let ggl_cgcells_s = coerce_text(value)
+    let ggl_cgcells_n = length of ggl_cgcells_s
+    let ggl_cgcells_out = []
+    if ggl_cgcells_n == 0 then
+      give ggl_cgcells_out
+    end
+    let ggl_cgcells_win = ggl_cgcells_limit * 8 + 256
+    if ggl_cgcells_win < 1024 then
+      set ggl_cgcells_win to 1024
+    end
+    if ggl_cgcells_win > max_text_scan_codepoints() then
+      set ggl_cgcells_win to max_text_scan_codepoints()
+    end
+    let ggl_cgcells_budget = max_text_scan_codepoints() * 16
+    let ggl_cgcells_pos = 0
+    let ggl_cgcells_used = 0
+    let ggl_cgcells_cps = 0
+    let ggl_cgcells_cpcap = max_text_scan_codepoints()
+    while ggl_cgcells_pos < ggl_cgcells_n and ggl_cgcells_used < ggl_cgcells_limit and ggl_cgcells_budget > 0 and ggl_cgcells_cps <= ggl_cgcells_cpcap
+      let ggl_cgcells_end = ggl_cgcells_pos + ggl_cgcells_win
+      if ggl_cgcells_end > ggl_cgcells_n then
+        set ggl_cgcells_end to ggl_cgcells_n
+      end
+      if ggl_cgcells_end - ggl_cgcells_pos > ggl_cgcells_budget then
+        set ggl_cgcells_end to ggl_cgcells_pos + ggl_cgcells_budget
+      end
+      // text.slice(text, start, length) takes a length, not an end offset.
+      let ggl_cgcells_slice = text.slice(ggl_cgcells_s, ggl_cgcells_pos, ggl_cgcells_end - ggl_cgcells_pos)
+      let ggl_cgcells_raw = text.graphemes(ggl_cgcells_slice)
+      let ggl_cgcells_rcn = length of ggl_cgcells_raw
+      // Hold back the final grapheme of multi-grapheme non-final windows so a
+      // cluster continuing past the window edge is re-segmented with the next
+      // window. Single-cluster windows are emitted (capped per cluster) and
+      // advanced past in full so a large base+marks cluster never drops its base.
+      let ggl_cgcells_emit_n = ggl_cgcells_rcn
+      if ggl_cgcells_end < ggl_cgcells_n and ggl_cgcells_rcn > 1 then
+        set ggl_cgcells_emit_n to ggl_cgcells_rcn - 1
+      end
+      let ggl_cgcells_dirty = text_has_forbidden_scalar(ggl_cgcells_slice)
+      let ggl_cgcells_ci = 0
+      let ggl_cgcells_consumed = 0
+      while ggl_cgcells_ci < ggl_cgcells_emit_n and ggl_cgcells_used < ggl_cgcells_limit and ggl_cgcells_cps <= ggl_cgcells_cpcap
+        let ggl_cgcells_raw_ch = ggl_cgcells_raw[ggl_cgcells_ci]
+        set ggl_cgcells_consumed to ggl_cgcells_consumed + (length of ggl_cgcells_raw_ch)
+        let ggl_cgcells_ch = ""
+        if ggl_cgcells_dirty then
+          set ggl_cgcells_ch to clean_cluster_bounded(ggl_cgcells_raw_ch)
+        else
+          set ggl_cgcells_ch to cap_grapheme_cluster(ggl_cgcells_raw_ch)
+        end
+        set ggl_cgcells_out to push(ggl_cgcells_out, ggl_cgcells_ch)
+        set ggl_cgcells_cps to ggl_cgcells_cps + (length of ggl_cgcells_ch)
+        set ggl_cgcells_used to ggl_cgcells_used + grapheme_display_width(ggl_cgcells_ch)
+        set ggl_cgcells_ci to ggl_cgcells_ci + 1
+      end
+      set ggl_cgcells_budget to ggl_cgcells_budget - (length of ggl_cgcells_slice)
+      if ggl_cgcells_consumed <= 0 then
+        set ggl_cgcells_pos to ggl_cgcells_end
+      else
+        set ggl_cgcells_pos to ggl_cgcells_pos + ggl_cgcells_consumed
+      end
+    end
+    // Re-segment the joined cleaned clusters so substitutions/merges (such as
+    // a control-turned-space absorbing a following combining mark) form one
+    // display-width unit before windowing or width measurement.
+    let ggl_cgcells_joined = join(ggl_cgcells_out, "")
+    give cell_prefix_chars(text.graphemes(ggl_cgcells_joined), ggl_cgcells_limit)
+  end
+
+  to sanitize_line(value)
+    let ggl_sl_limit = max_text_width_value()
+    let ggl_sl_s = bounded_input_slice(value, ggl_sl_limit)
+    // Fast path avoids building a grapheme list just to join it back together.
+    if not (text_has_forbidden_scalar(ggl_sl_s)) then
+      give grapheme_prefix(ggl_sl_s, ggl_sl_limit)
+    end
+    give join(clean_graphemes(ggl_sl_s, ggl_sl_limit), "")
+  end
+
+  to safe_text(value)
+    give sanitize_line(value)
+  end
+
+  to is_hex_color_digit(ch)
+    if ch == "0" or ch == "1" or ch == "2" or ch == "3" or ch == "4" then
+      give yes
+    end
+    if ch == "5" or ch == "6" or ch == "7" or ch == "8" or ch == "9" then
+      give yes
+    end
+    if ch == "a" or ch == "b" or ch == "c" or ch == "d" or ch == "e" or ch == "f" then
+      give yes
+    end
+    if ch == "A" or ch == "B" or ch == "C" or ch == "D" or ch == "E" or ch == "F" then
+      give yes
+    end
+    give no
+  end
+
+  to is_safe_color(value)
+    if not (is_text(value)) then
+      give no
+    end
+    if length of value > 9 then
+      give no
+    end
+    let ggl_sc_chars = text.graphemes(value)
+    let ggl_sc_n = length of ggl_sc_chars
+    if ggl_sc_n != 4 and ggl_sc_n != 5 and ggl_sc_n != 7 and ggl_sc_n != 9 then
+      give no
+    end
+    if ggl_sc_chars[0] != "#" then
+      give no
+    end
+    let ggl_sc_i = 1
+    while ggl_sc_i < ggl_sc_n
+      if not (is_hex_color_digit(ggl_sc_chars[ggl_sc_i])) then
+        give no
+      end
+      set ggl_sc_i to ggl_sc_i + 1
+    end
+    give yes
+  end
+
+  to color_or(value, fallback)
+    if is_safe_color(value) then
+      give value
+    end
+    if is_safe_color(fallback) then
+      give fallback
+    end
+    give ""
+  end
+
+  to spaces(count)
+    let ggl_spc_n = clamp_whole(count, 0, 0, max_text_width_value())
+    if ggl_spc_n <= 0 then
+      give ""
+    end
+    if ggl_spc_n == 1 then
+      give " "
+    end
+    // Exponential doubling avoids quadratic string concatenation for wide padding.
+    let ggl_spc_out = "  "
+    while (length of ggl_spc_out) < ggl_spc_n
+      set ggl_spc_out to ggl_spc_out + ggl_spc_out
+    end
+    give text.slice(ggl_spc_out, 0, ggl_spc_n)
+  end
+
+  // Deterministic terminal display-cell width for a Unicode scalar. This is
+  // the pure-Redblue fallback for the missing runtime wcwidth primitive
+  // (see gui-019-display-cell-width); it handles combining marks as zero
+  // width and East Asian wide/fullwidth/emoji scalars as two cells.
+  to scalar_display_width(cp)
+    if not (is_finite_number(cp)) then
+      give 0
+    end
+    set cp to floor(cp)
+    if cp < 0 or cp <= 31 then
+      give 0
+    end
+    if cp >= 127 and cp <= 159 then
+      give 0
+    end
+    if cp >= 55296 and cp <= 57343 then
+      give 0
+    end
+    if cp >= 173 and cp <= 173 then
+      give 0
+    end
+    if cp >= 768 and cp <= 879 then
+      give 0
+    end
+    if cp >= 1155 and cp <= 1161 then
+      give 0
+    end
+    if cp >= 1425 and cp <= 1469 then
+      give 0
+    end
+    if cp >= 1471 and cp <= 1471 then
+      give 0
+    end
+    if cp >= 1473 and cp <= 1474 then
+      give 0
+    end
+    if cp >= 1476 and cp <= 1477 then
+      give 0
+    end
+    if cp >= 1479 and cp <= 1479 then
+      give 0
+    end
+    if cp >= 1536 and cp <= 1541 then
+      give 0
+    end
+    if cp >= 1552 and cp <= 1562 then
+      give 0
+    end
+    if cp >= 1564 and cp <= 1564 then
+      give 0
+    end
+    if cp >= 1611 and cp <= 1631 then
+      give 0
+    end
+    if cp >= 1648 and cp <= 1648 then
+      give 0
+    end
+    if cp >= 1750 and cp <= 1757 then
+      give 0
+    end
+    if cp >= 1759 and cp <= 1764 then
+      give 0
+    end
+    if cp >= 1767 and cp <= 1768 then
+      give 0
+    end
+    if cp >= 1770 and cp <= 1773 then
+      give 0
+    end
+    if cp >= 1807 and cp <= 1807 then
+      give 0
+    end
+    if cp >= 1809 and cp <= 1809 then
+      give 0
+    end
+    if cp >= 1840 and cp <= 1866 then
+      give 0
+    end
+    if cp >= 1958 and cp <= 1968 then
+      give 0
+    end
+    if cp >= 2027 and cp <= 2035 then
+      give 0
+    end
+    if cp >= 2045 and cp <= 2045 then
+      give 0
+    end
+    if cp >= 2070 and cp <= 2073 then
+      give 0
+    end
+    if cp >= 2075 and cp <= 2083 then
+      give 0
+    end
+    if cp >= 2085 and cp <= 2087 then
+      give 0
+    end
+    if cp >= 2089 and cp <= 2093 then
+      give 0
+    end
+    if cp >= 2137 and cp <= 2139 then
+      give 0
+    end
+    if cp >= 2192 and cp <= 2193 then
+      give 0
+    end
+    if cp >= 2199 and cp <= 2207 then
+      give 0
+    end
+    if cp >= 2250 and cp <= 2306 then
+      give 0
+    end
+    if cp >= 2362 and cp <= 2362 then
+      give 0
+    end
+    if cp >= 2364 and cp <= 2364 then
+      give 0
+    end
+    if cp >= 2369 and cp <= 2376 then
+      give 0
+    end
+    if cp >= 2381 and cp <= 2381 then
+      give 0
+    end
+    if cp >= 2385 and cp <= 2391 then
+      give 0
+    end
+    if cp >= 2402 and cp <= 2403 then
+      give 0
+    end
+    if cp >= 2433 and cp <= 2433 then
+      give 0
+    end
+    if cp >= 2492 and cp <= 2492 then
+      give 0
+    end
+    if cp >= 2497 and cp <= 2500 then
+      give 0
+    end
+    if cp >= 2509 and cp <= 2509 then
+      give 0
+    end
+    if cp >= 2530 and cp <= 2531 then
+      give 0
+    end
+    if cp >= 2558 and cp <= 2558 then
+      give 0
+    end
+    if cp >= 2561 and cp <= 2562 then
+      give 0
+    end
+    if cp >= 2620 and cp <= 2620 then
+      give 0
+    end
+    if cp >= 2625 and cp <= 2626 then
+      give 0
+    end
+    if cp >= 2631 and cp <= 2632 then
+      give 0
+    end
+    if cp >= 2635 and cp <= 2637 then
+      give 0
+    end
+    if cp >= 2641 and cp <= 2641 then
+      give 0
+    end
+    if cp >= 2672 and cp <= 2673 then
+      give 0
+    end
+    if cp >= 2677 and cp <= 2677 then
+      give 0
+    end
+    if cp >= 2689 and cp <= 2690 then
+      give 0
+    end
+    if cp >= 2748 and cp <= 2748 then
+      give 0
+    end
+    if cp >= 2753 and cp <= 2757 then
+      give 0
+    end
+    if cp >= 2759 and cp <= 2760 then
+      give 0
+    end
+    if cp >= 2765 and cp <= 2765 then
+      give 0
+    end
+    if cp >= 2786 and cp <= 2787 then
+      give 0
+    end
+    if cp >= 2810 and cp <= 2815 then
+      give 0
+    end
+    if cp >= 2817 and cp <= 2817 then
+      give 0
+    end
+    if cp >= 2876 and cp <= 2876 then
+      give 0
+    end
+    if cp >= 2879 and cp <= 2879 then
+      give 0
+    end
+    if cp >= 2881 and cp <= 2884 then
+      give 0
+    end
+    if cp >= 2893 and cp <= 2893 then
+      give 0
+    end
+    if cp >= 2901 and cp <= 2902 then
+      give 0
+    end
+    if cp >= 2914 and cp <= 2915 then
+      give 0
+    end
+    if cp >= 2946 and cp <= 2946 then
+      give 0
+    end
+    if cp >= 3008 and cp <= 3008 then
+      give 0
+    end
+    if cp >= 3021 and cp <= 3021 then
+      give 0
+    end
+    if cp >= 3072 and cp <= 3072 then
+      give 0
+    end
+    if cp >= 3076 and cp <= 3076 then
+      give 0
+    end
+    if cp >= 3132 and cp <= 3132 then
+      give 0
+    end
+    if cp >= 3134 and cp <= 3136 then
+      give 0
+    end
+    if cp >= 3142 and cp <= 3144 then
+      give 0
+    end
+    if cp >= 3146 and cp <= 3149 then
+      give 0
+    end
+    if cp >= 3157 and cp <= 3158 then
+      give 0
+    end
+    if cp >= 3170 and cp <= 3171 then
+      give 0
+    end
+    if cp >= 3201 and cp <= 3201 then
+      give 0
+    end
+    if cp >= 3260 and cp <= 3260 then
+      give 0
+    end
+    if cp >= 3263 and cp <= 3263 then
+      give 0
+    end
+    if cp >= 3270 and cp <= 3270 then
+      give 0
+    end
+    if cp >= 3276 and cp <= 3277 then
+      give 0
+    end
+    if cp >= 3298 and cp <= 3299 then
+      give 0
+    end
+    if cp >= 3328 and cp <= 3329 then
+      give 0
+    end
+    if cp >= 3387 and cp <= 3388 then
+      give 0
+    end
+    if cp >= 3393 and cp <= 3396 then
+      give 0
+    end
+    if cp >= 3405 and cp <= 3405 then
+      give 0
+    end
+    if cp >= 3426 and cp <= 3427 then
+      give 0
+    end
+    if cp >= 3457 and cp <= 3457 then
+      give 0
+    end
+    if cp >= 3530 and cp <= 3530 then
+      give 0
+    end
+    if cp >= 3538 and cp <= 3540 then
+      give 0
+    end
+    if cp >= 3542 and cp <= 3542 then
+      give 0
+    end
+    if cp >= 3633 and cp <= 3633 then
+      give 0
+    end
+    if cp >= 3636 and cp <= 3642 then
+      give 0
+    end
+    if cp >= 3655 and cp <= 3662 then
+      give 0
+    end
+    if cp >= 3761 and cp <= 3761 then
+      give 0
+    end
+    if cp >= 3764 and cp <= 3772 then
+      give 0
+    end
+    if cp >= 3784 and cp <= 3790 then
+      give 0
+    end
+    if cp >= 3864 and cp <= 3865 then
+      give 0
+    end
+    if cp >= 3893 and cp <= 3893 then
+      give 0
+    end
+    if cp >= 3895 and cp <= 3895 then
+      give 0
+    end
+    if cp >= 3897 and cp <= 3897 then
+      give 0
+    end
+    if cp >= 3953 and cp <= 3966 then
+      give 0
+    end
+    if cp >= 3968 and cp <= 3972 then
+      give 0
+    end
+    if cp >= 3974 and cp <= 3975 then
+      give 0
+    end
+    if cp >= 3981 and cp <= 3991 then
+      give 0
+    end
+    if cp >= 3993 and cp <= 4028 then
+      give 0
+    end
+    if cp >= 4038 and cp <= 4038 then
+      give 0
+    end
+    if cp >= 4141 and cp <= 4144 then
+      give 0
+    end
+    if cp >= 4146 and cp <= 4151 then
+      give 0
+    end
+    if cp >= 4153 and cp <= 4154 then
+      give 0
+    end
+    if cp >= 4157 and cp <= 4158 then
+      give 0
+    end
+    if cp >= 4184 and cp <= 4185 then
+      give 0
+    end
+    if cp >= 4190 and cp <= 4192 then
+      give 0
+    end
+    if cp >= 4209 and cp <= 4212 then
+      give 0
+    end
+    if cp >= 4226 and cp <= 4226 then
+      give 0
+    end
+    if cp >= 4229 and cp <= 4230 then
+      give 0
+    end
+    if cp >= 4237 and cp <= 4237 then
+      give 0
+    end
+    if cp >= 4253 and cp <= 4253 then
+      give 0
+    end
+    if cp >= 4352 and cp <= 4447 then
+      give 2
+    end
+    if cp >= 4448 and cp <= 4607 then
+      give 0
+    end
+    if cp >= 4957 and cp <= 4959 then
+      give 0
+    end
+    if cp >= 5906 and cp <= 5908 then
+      give 0
+    end
+    if cp >= 5938 and cp <= 5939 then
+      give 0
+    end
+    if cp >= 5970 and cp <= 5971 then
+      give 0
+    end
+    if cp >= 6002 and cp <= 6003 then
+      give 0
+    end
+    if cp >= 6068 and cp <= 6069 then
+      give 0
+    end
+    if cp >= 6071 and cp <= 6077 then
+      give 0
+    end
+    if cp >= 6086 and cp <= 6086 then
+      give 0
+    end
+    if cp >= 6089 and cp <= 6099 then
+      give 0
+    end
+    if cp >= 6109 and cp <= 6109 then
+      give 0
+    end
+    if cp >= 6155 and cp <= 6159 then
+      give 0
+    end
+    if cp >= 6277 and cp <= 6278 then
+      give 0
+    end
+    if cp >= 6313 and cp <= 6313 then
+      give 0
+    end
+    if cp >= 6432 and cp <= 6434 then
+      give 0
+    end
+    if cp >= 6439 and cp <= 6440 then
+      give 0
+    end
+    if cp >= 6450 and cp <= 6450 then
+      give 0
+    end
+    if cp >= 6457 and cp <= 6459 then
+      give 0
+    end
+    if cp >= 6679 and cp <= 6680 then
+      give 0
+    end
+    if cp >= 6683 and cp <= 6683 then
+      give 0
+    end
+    if cp >= 6742 and cp <= 6742 then
+      give 0
+    end
+    if cp >= 6744 and cp <= 6750 then
+      give 0
+    end
+    if cp >= 6752 and cp <= 6752 then
+      give 0
+    end
+    if cp >= 6754 and cp <= 6754 then
+      give 0
+    end
+    if cp >= 6757 and cp <= 6764 then
+      give 0
+    end
+    if cp >= 6771 and cp <= 6780 then
+      give 0
+    end
+    if cp >= 6783 and cp <= 6783 then
+      give 0
+    end
+    if cp >= 6832 and cp <= 6862 then
+      give 0
+    end
+    if cp >= 6912 and cp <= 6915 then
+      give 0
+    end
+    if cp >= 6964 and cp <= 6964 then
+      give 0
+    end
+    if cp >= 6966 and cp <= 6970 then
+      give 0
+    end
+    if cp >= 6972 and cp <= 6972 then
+      give 0
+    end
+    if cp >= 6978 and cp <= 6978 then
+      give 0
+    end
+    if cp >= 7019 and cp <= 7027 then
+      give 0
+    end
+    if cp >= 7040 and cp <= 7041 then
+      give 0
+    end
+    if cp >= 7074 and cp <= 7077 then
+      give 0
+    end
+    if cp >= 7080 and cp <= 7081 then
+      give 0
+    end
+    if cp >= 7083 and cp <= 7085 then
+      give 0
+    end
+    if cp >= 7142 and cp <= 7142 then
+      give 0
+    end
+    if cp >= 7144 and cp <= 7145 then
+      give 0
+    end
+    if cp >= 7149 and cp <= 7149 then
+      give 0
+    end
+    if cp >= 7151 and cp <= 7153 then
+      give 0
+    end
+    if cp >= 7212 and cp <= 7219 then
+      give 0
+    end
+    if cp >= 7222 and cp <= 7223 then
+      give 0
+    end
+    if cp >= 7376 and cp <= 7378 then
+      give 0
+    end
+    if cp >= 7380 and cp <= 7392 then
+      give 0
+    end
+    if cp >= 7394 and cp <= 7400 then
+      give 0
+    end
+    if cp >= 7405 and cp <= 7405 then
+      give 0
+    end
+    if cp >= 7412 and cp <= 7412 then
+      give 0
+    end
+    if cp >= 7416 and cp <= 7417 then
+      give 0
+    end
+    if cp >= 7616 and cp <= 7679 then
+      give 0
+    end
+    if cp >= 8203 and cp <= 8207 then
+      give 0
+    end
+    if cp >= 8232 and cp <= 8238 then
+      give 0
+    end
+    if cp >= 8288 and cp <= 8292 then
+      give 0
+    end
+    if cp >= 8294 and cp <= 8303 then
+      give 0
+    end
+    if cp >= 8400 and cp <= 8432 then
+      give 0
+    end
+    if cp >= 8986 and cp <= 8987 then
+      give 2
+    end
+    if cp >= 9001 and cp <= 9002 then
+      give 2
+    end
+    if cp >= 9193 and cp <= 9196 then
+      give 2
+    end
+    if cp >= 9200 and cp <= 9200 then
+      give 2
+    end
+    if cp >= 9203 and cp <= 9203 then
+      give 2
+    end
+    if cp >= 9725 and cp <= 9726 then
+      give 2
+    end
+    if cp >= 9748 and cp <= 9749 then
+      give 2
+    end
+    if cp >= 9776 and cp <= 9783 then
+      give 2
+    end
+    if cp >= 9800 and cp <= 9811 then
+      give 2
+    end
+    if cp >= 9855 and cp <= 9855 then
+      give 2
+    end
+    if cp >= 9866 and cp <= 9871 then
+      give 2
+    end
+    if cp >= 9875 and cp <= 9875 then
+      give 2
+    end
+    if cp >= 9889 and cp <= 9889 then
+      give 2
+    end
+    if cp >= 9898 and cp <= 9899 then
+      give 2
+    end
+    if cp >= 9917 and cp <= 9918 then
+      give 2
+    end
+    if cp >= 9924 and cp <= 9925 then
+      give 2
+    end
+    if cp >= 9934 and cp <= 9934 then
+      give 2
+    end
+    if cp >= 9940 and cp <= 9940 then
+      give 2
+    end
+    if cp >= 9962 and cp <= 9962 then
+      give 2
+    end
+    if cp >= 9970 and cp <= 9971 then
+      give 2
+    end
+    if cp >= 9973 and cp <= 9973 then
+      give 2
+    end
+    if cp >= 9978 and cp <= 9978 then
+      give 2
+    end
+    if cp >= 9981 and cp <= 9981 then
+      give 2
+    end
+    if cp >= 9989 and cp <= 9989 then
+      give 2
+    end
+    if cp >= 9994 and cp <= 9995 then
+      give 2
+    end
+    if cp >= 10024 and cp <= 10024 then
+      give 2
+    end
+    if cp >= 10060 and cp <= 10060 then
+      give 2
+    end
+    if cp >= 10062 and cp <= 10062 then
+      give 2
+    end
+    if cp >= 10067 and cp <= 10069 then
+      give 2
+    end
+    if cp >= 10071 and cp <= 10071 then
+      give 2
+    end
+    if cp >= 10133 and cp <= 10135 then
+      give 2
+    end
+    if cp >= 10160 and cp <= 10160 then
+      give 2
+    end
+    if cp >= 10175 and cp <= 10175 then
+      give 2
+    end
+    if cp >= 11035 and cp <= 11036 then
+      give 2
+    end
+    if cp >= 11088 and cp <= 11088 then
+      give 2
+    end
+    if cp >= 11093 and cp <= 11093 then
+      give 2
+    end
+    if cp >= 11503 and cp <= 11505 then
+      give 0
+    end
+    if cp >= 11647 and cp <= 11647 then
+      give 0
+    end
+    if cp >= 11744 and cp <= 11775 then
+      give 0
+    end
+    if cp >= 11904 and cp <= 11929 then
+      give 2
+    end
+    if cp >= 11931 and cp <= 12019 then
+      give 2
+    end
+    if cp >= 12032 and cp <= 12245 then
+      give 2
+    end
+    if cp >= 12272 and cp <= 12329 then
+      give 2
+    end
+    if cp >= 12330 and cp <= 12333 then
+      give 0
+    end
+    if cp >= 12334 and cp <= 12350 then
+      give 2
+    end
+    if cp >= 12353 and cp <= 12438 then
+      give 2
+    end
+    if cp >= 12441 and cp <= 12442 then
+      give 0
+    end
+    if cp >= 12443 and cp <= 12543 then
+      give 2
+    end
+    if cp >= 12549 and cp <= 12591 then
+      give 2
+    end
+    if cp >= 12593 and cp <= 12686 then
+      give 2
+    end
+    if cp >= 12688 and cp <= 12773 then
+      give 2
+    end
+    if cp >= 12783 and cp <= 12830 then
+      give 2
+    end
+    if cp >= 12832 and cp <= 12871 then
+      give 2
+    end
+    if cp >= 12880 and cp <= 42124 then
+      give 2
+    end
+    if cp >= 42128 and cp <= 42182 then
+      give 2
+    end
+    if cp >= 42607 and cp <= 42610 then
+      give 0
+    end
+    if cp >= 42612 and cp <= 42621 then
+      give 0
+    end
+    if cp >= 42654 and cp <= 42655 then
+      give 0
+    end
+    if cp >= 42736 and cp <= 42737 then
+      give 0
+    end
+    if cp >= 43010 and cp <= 43010 then
+      give 0
+    end
+    if cp >= 43014 and cp <= 43014 then
+      give 0
+    end
+    if cp >= 43019 and cp <= 43019 then
+      give 0
+    end
+    if cp >= 43045 and cp <= 43046 then
+      give 0
+    end
+    if cp >= 43052 and cp <= 43052 then
+      give 0
+    end
+    if cp >= 43204 and cp <= 43205 then
+      give 0
+    end
+    if cp >= 43232 and cp <= 43249 then
+      give 0
+    end
+    if cp >= 43263 and cp <= 43263 then
+      give 0
+    end
+    if cp >= 43302 and cp <= 43309 then
+      give 0
+    end
+    if cp >= 43335 and cp <= 43345 then
+      give 0
+    end
+    if cp >= 43360 and cp <= 43388 then
+      give 2
+    end
+    if cp >= 43392 and cp <= 43394 then
+      give 0
+    end
+    if cp >= 43443 and cp <= 43443 then
+      give 0
+    end
+    if cp >= 43446 and cp <= 43449 then
+      give 0
+    end
+    if cp >= 43452 and cp <= 43453 then
+      give 0
+    end
+    if cp >= 43493 and cp <= 43493 then
+      give 0
+    end
+    if cp >= 43561 and cp <= 43566 then
+      give 0
+    end
+    if cp >= 43569 and cp <= 43570 then
+      give 0
+    end
+    if cp >= 43573 and cp <= 43574 then
+      give 0
+    end
+    if cp >= 43587 and cp <= 43587 then
+      give 0
+    end
+    if cp >= 43596 and cp <= 43596 then
+      give 0
+    end
+    if cp >= 43644 and cp <= 43644 then
+      give 0
+    end
+    if cp >= 43696 and cp <= 43696 then
+      give 0
+    end
+    if cp >= 43698 and cp <= 43700 then
+      give 0
+    end
+    if cp >= 43703 and cp <= 43704 then
+      give 0
+    end
+    if cp >= 43710 and cp <= 43711 then
+      give 0
+    end
+    if cp >= 43713 and cp <= 43713 then
+      give 0
+    end
+    if cp >= 43756 and cp <= 43757 then
+      give 0
+    end
+    if cp >= 43766 and cp <= 43766 then
+      give 0
+    end
+    if cp >= 44005 and cp <= 44005 then
+      give 0
+    end
+    if cp >= 44008 and cp <= 44008 then
+      give 0
+    end
+    if cp >= 44013 and cp <= 44013 then
+      give 0
+    end
+    if cp >= 44032 and cp <= 55203 then
+      give 2
+    end
+    if cp >= 63744 and cp <= 64255 then
+      give 2
+    end
+    if cp >= 64286 and cp <= 64286 then
+      give 0
+    end
+    if cp >= 65024 and cp <= 65039 then
+      give 0
+    end
+    if cp >= 65040 and cp <= 65049 then
+      give 2
+    end
+    if cp >= 65056 and cp <= 65071 then
+      give 0
+    end
+    if cp >= 65072 and cp <= 65106 then
+      give 2
+    end
+    if cp >= 65108 and cp <= 65126 then
+      give 2
+    end
+    if cp >= 65128 and cp <= 65131 then
+      give 2
+    end
+    if cp >= 65279 and cp <= 65279 then
+      give 0
+    end
+    if cp >= 65281 and cp <= 65376 then
+      give 2
+    end
+    if cp >= 65504 and cp <= 65510 then
+      give 2
+    end
+    if cp >= 65529 and cp <= 65531 then
+      give 0
+    end
+    if cp >= 66045 and cp <= 66045 then
+      give 0
+    end
+    if cp >= 66272 and cp <= 66272 then
+      give 0
+    end
+    if cp >= 66422 and cp <= 66426 then
+      give 0
+    end
+    if cp >= 68097 and cp <= 68099 then
+      give 0
+    end
+    if cp >= 68101 and cp <= 68102 then
+      give 0
+    end
+    if cp >= 68108 and cp <= 68111 then
+      give 0
+    end
+    if cp >= 68152 and cp <= 68154 then
+      give 0
+    end
+    if cp >= 68159 and cp <= 68159 then
+      give 0
+    end
+    if cp >= 68325 and cp <= 68326 then
+      give 0
+    end
+    if cp >= 68900 and cp <= 68903 then
+      give 0
+    end
+    if cp >= 68969 and cp <= 68973 then
+      give 0
+    end
+    if cp >= 69291 and cp <= 69292 then
+      give 0
+    end
+    if cp >= 69372 and cp <= 69375 then
+      give 0
+    end
+    if cp >= 69446 and cp <= 69456 then
+      give 0
+    end
+    if cp >= 69506 and cp <= 69509 then
+      give 0
+    end
+    if cp >= 69633 and cp <= 69633 then
+      give 0
+    end
+    if cp >= 69688 and cp <= 69702 then
+      give 0
+    end
+    if cp >= 69744 and cp <= 69744 then
+      give 0
+    end
+    if cp >= 69747 and cp <= 69748 then
+      give 0
+    end
+    if cp >= 69759 and cp <= 69761 then
+      give 0
+    end
+    if cp >= 69811 and cp <= 69814 then
+      give 0
+    end
+    if cp >= 69817 and cp <= 69818 then
+      give 0
+    end
+    if cp >= 69821 and cp <= 69821 then
+      give 0
+    end
+    if cp >= 69826 and cp <= 69826 then
+      give 0
+    end
+    if cp >= 69837 and cp <= 69837 then
+      give 0
+    end
+    if cp >= 69888 and cp <= 69890 then
+      give 0
+    end
+    if cp >= 69927 and cp <= 69931 then
+      give 0
+    end
+    if cp >= 69933 and cp <= 69940 then
+      give 0
+    end
+    if cp >= 70003 and cp <= 70003 then
+      give 0
+    end
+    if cp >= 70016 and cp <= 70017 then
+      give 0
+    end
+    if cp >= 70070 and cp <= 70078 then
+      give 0
+    end
+    if cp >= 70089 and cp <= 70092 then
+      give 0
+    end
+    if cp >= 70095 and cp <= 70095 then
+      give 0
+    end
+    if cp >= 70191 and cp <= 70193 then
+      give 0
+    end
+    if cp >= 70196 and cp <= 70196 then
+      give 0
+    end
+    if cp >= 70198 and cp <= 70199 then
+      give 0
+    end
+    if cp >= 70206 and cp <= 70206 then
+      give 0
+    end
+    if cp >= 70209 and cp <= 70209 then
+      give 0
+    end
+    if cp >= 70367 and cp <= 70367 then
+      give 0
+    end
+    if cp >= 70371 and cp <= 70378 then
+      give 0
+    end
+    if cp >= 70400 and cp <= 70401 then
+      give 0
+    end
+    if cp >= 70459 and cp <= 70460 then
+      give 0
+    end
+    if cp >= 70464 and cp <= 70464 then
+      give 0
+    end
+    if cp >= 70502 and cp <= 70508 then
+      give 0
+    end
+    if cp >= 70512 and cp <= 70516 then
+      give 0
+    end
+    if cp >= 70587 and cp <= 70592 then
+      give 0
+    end
+    if cp >= 70606 and cp <= 70606 then
+      give 0
+    end
+    if cp >= 70608 and cp <= 70608 then
+      give 0
+    end
+    if cp >= 70610 and cp <= 70610 then
+      give 0
+    end
+    if cp >= 70625 and cp <= 70626 then
+      give 0
+    end
+    if cp >= 70712 and cp <= 70719 then
+      give 0
+    end
+    if cp >= 70722 and cp <= 70724 then
+      give 0
+    end
+    if cp >= 70726 and cp <= 70726 then
+      give 0
+    end
+    if cp >= 70750 and cp <= 70750 then
+      give 0
+    end
+    if cp >= 70835 and cp <= 70840 then
+      give 0
+    end
+    if cp >= 70842 and cp <= 70842 then
+      give 0
+    end
+    if cp >= 70847 and cp <= 70848 then
+      give 0
+    end
+    if cp >= 70850 and cp <= 70851 then
+      give 0
+    end
+    if cp >= 71090 and cp <= 71093 then
+      give 0
+    end
+    if cp >= 71100 and cp <= 71101 then
+      give 0
+    end
+    if cp >= 71103 and cp <= 71104 then
+      give 0
+    end
+    if cp >= 71132 and cp <= 71133 then
+      give 0
+    end
+    if cp >= 71219 and cp <= 71226 then
+      give 0
+    end
+    if cp >= 71229 and cp <= 71229 then
+      give 0
+    end
+    if cp >= 71231 and cp <= 71232 then
+      give 0
+    end
+    if cp >= 71339 and cp <= 71339 then
+      give 0
+    end
+    if cp >= 71341 and cp <= 71341 then
+      give 0
+    end
+    if cp >= 71344 and cp <= 71349 then
+      give 0
+    end
+    if cp >= 71351 and cp <= 71351 then
+      give 0
+    end
+    if cp >= 71453 and cp <= 71453 then
+      give 0
+    end
+    if cp >= 71455 and cp <= 71455 then
+      give 0
+    end
+    if cp >= 71458 and cp <= 71461 then
+      give 0
+    end
+    if cp >= 71463 and cp <= 71467 then
+      give 0
+    end
+    if cp >= 71727 and cp <= 71735 then
+      give 0
+    end
+    if cp >= 71737 and cp <= 71738 then
+      give 0
+    end
+    if cp >= 71995 and cp <= 71996 then
+      give 0
+    end
+    if cp >= 71998 and cp <= 71998 then
+      give 0
+    end
+    if cp >= 72003 and cp <= 72003 then
+      give 0
+    end
+    if cp >= 72148 and cp <= 72151 then
+      give 0
+    end
+    if cp >= 72154 and cp <= 72155 then
+      give 0
+    end
+    if cp >= 72160 and cp <= 72160 then
+      give 0
+    end
+    if cp >= 72193 and cp <= 72202 then
+      give 0
+    end
+    if cp >= 72243 and cp <= 72248 then
+      give 0
+    end
+    if cp >= 72251 and cp <= 72254 then
+      give 0
+    end
+    if cp >= 72263 and cp <= 72263 then
+      give 0
+    end
+    if cp >= 72273 and cp <= 72278 then
+      give 0
+    end
+    if cp >= 72281 and cp <= 72283 then
+      give 0
+    end
+    if cp >= 72330 and cp <= 72342 then
+      give 0
+    end
+    if cp >= 72344 and cp <= 72345 then
+      give 0
+    end
+    if cp >= 72752 and cp <= 72758 then
+      give 0
+    end
+    if cp >= 72760 and cp <= 72765 then
+      give 0
+    end
+    if cp >= 72767 and cp <= 72767 then
+      give 0
+    end
+    if cp >= 72850 and cp <= 72871 then
+      give 0
+    end
+    if cp >= 72874 and cp <= 72880 then
+      give 0
+    end
+    if cp >= 72882 and cp <= 72883 then
+      give 0
+    end
+    if cp >= 72885 and cp <= 72886 then
+      give 0
+    end
+    if cp >= 73009 and cp <= 73014 then
+      give 0
+    end
+    if cp >= 73018 and cp <= 73018 then
+      give 0
+    end
+    if cp >= 73020 and cp <= 73021 then
+      give 0
+    end
+    if cp >= 73023 and cp <= 73029 then
+      give 0
+    end
+    if cp >= 73031 and cp <= 73031 then
+      give 0
+    end
+    if cp >= 73104 and cp <= 73105 then
+      give 0
+    end
+    if cp >= 73109 and cp <= 73109 then
+      give 0
+    end
+    if cp >= 73111 and cp <= 73111 then
+      give 0
+    end
+    if cp >= 73459 and cp <= 73460 then
+      give 0
+    end
+    if cp >= 73472 and cp <= 73473 then
+      give 0
+    end
+    if cp >= 73526 and cp <= 73530 then
+      give 0
+    end
+    if cp >= 73536 and cp <= 73536 then
+      give 0
+    end
+    if cp >= 73538 and cp <= 73538 then
+      give 0
+    end
+    if cp >= 73562 and cp <= 73562 then
+      give 0
+    end
+    if cp >= 78896 and cp <= 78912 then
+      give 0
+    end
+    if cp >= 78919 and cp <= 78933 then
+      give 0
+    end
+    if cp >= 90398 and cp <= 90409 then
+      give 0
+    end
+    if cp >= 90413 and cp <= 90415 then
+      give 0
+    end
+    if cp >= 92912 and cp <= 92916 then
+      give 0
+    end
+    if cp >= 92976 and cp <= 92982 then
+      give 0
+    end
+    if cp >= 94031 and cp <= 94031 then
+      give 0
+    end
+    if cp >= 94095 and cp <= 94098 then
+      give 0
+    end
+    if cp >= 94176 and cp <= 94179 then
+      give 2
+    end
+    if cp >= 94180 and cp <= 94180 then
+      give 0
+    end
+    if cp >= 94192 and cp <= 94193 then
+      give 2
+    end
+    if cp >= 94208 and cp <= 100343 then
+      give 2
+    end
+    if cp >= 100352 and cp <= 101589 then
+      give 2
+    end
+    if cp >= 101631 and cp <= 101640 then
+      give 2
+    end
+    if cp >= 110576 and cp <= 110579 then
+      give 2
+    end
+    if cp >= 110581 and cp <= 110587 then
+      give 2
+    end
+    if cp >= 110589 and cp <= 110590 then
+      give 2
+    end
+    if cp >= 110592 and cp <= 110882 then
+      give 2
+    end
+    if cp >= 110898 and cp <= 110898 then
+      give 2
+    end
+    if cp >= 110928 and cp <= 110930 then
+      give 2
+    end
+    if cp >= 110933 and cp <= 110933 then
+      give 2
+    end
+    if cp >= 110948 and cp <= 110951 then
+      give 2
+    end
+    if cp >= 110960 and cp <= 111355 then
+      give 2
+    end
+    if cp >= 113821 and cp <= 113822 then
+      give 0
+    end
+    if cp >= 113824 and cp <= 113827 then
+      give 0
+    end
+    if cp >= 118528 and cp <= 118573 then
+      give 0
+    end
+    if cp >= 118576 and cp <= 118598 then
+      give 0
+    end
+    if cp >= 119143 and cp <= 119145 then
+      give 0
+    end
+    if cp >= 119155 and cp <= 119170 then
+      give 0
+    end
+    if cp >= 119173 and cp <= 119179 then
+      give 0
+    end
+    if cp >= 119210 and cp <= 119213 then
+      give 0
+    end
+    if cp >= 119362 and cp <= 119364 then
+      give 0
+    end
+    if cp >= 119552 and cp <= 119638 then
+      give 2
+    end
+    if cp >= 119648 and cp <= 119670 then
+      give 2
+    end
+    if cp >= 121344 and cp <= 121398 then
+      give 0
+    end
+    if cp >= 121403 and cp <= 121452 then
+      give 0
+    end
+    if cp >= 121461 and cp <= 121461 then
+      give 0
+    end
+    if cp >= 121476 and cp <= 121476 then
+      give 0
+    end
+    if cp >= 121499 and cp <= 121503 then
+      give 0
+    end
+    if cp >= 121505 and cp <= 121519 then
+      give 0
+    end
+    if cp >= 122880 and cp <= 122886 then
+      give 0
+    end
+    if cp >= 122888 and cp <= 122904 then
+      give 0
+    end
+    if cp >= 122907 and cp <= 122913 then
+      give 0
+    end
+    if cp >= 122915 and cp <= 122916 then
+      give 0
+    end
+    if cp >= 122918 and cp <= 122922 then
+      give 0
+    end
+    if cp >= 123023 and cp <= 123023 then
+      give 0
+    end
+    if cp >= 123184 and cp <= 123190 then
+      give 0
+    end
+    if cp >= 123566 and cp <= 123566 then
+      give 0
+    end
+    if cp >= 123628 and cp <= 123631 then
+      give 0
+    end
+    if cp >= 124140 and cp <= 124143 then
+      give 0
+    end
+    if cp >= 124398 and cp <= 124399 then
+      give 0
+    end
+    if cp >= 125136 and cp <= 125142 then
+      give 0
+    end
+    if cp >= 125252 and cp <= 125258 then
+      give 0
+    end
+    if cp >= 126980 and cp <= 126980 then
+      give 2
+    end
+    if cp >= 127183 and cp <= 127183 then
+      give 2
+    end
+    if cp >= 127374 and cp <= 127374 then
+      give 2
+    end
+    if cp >= 127377 and cp <= 127386 then
+      give 2
+    end
+    if cp >= 127462 and cp <= 127490 then
+      give 2
+    end
+    if cp >= 127504 and cp <= 127547 then
+      give 2
+    end
+    if cp >= 127552 and cp <= 127560 then
+      give 2
+    end
+    if cp >= 127568 and cp <= 127569 then
+      give 2
+    end
+    if cp >= 127584 and cp <= 127589 then
+      give 2
+    end
+    if cp >= 127744 and cp <= 127776 then
+      give 2
+    end
+    if cp >= 127789 and cp <= 127797 then
+      give 2
+    end
+    if cp >= 127799 and cp <= 127868 then
+      give 2
+    end
+    if cp >= 127870 and cp <= 127891 then
+      give 2
+    end
+    if cp >= 127904 and cp <= 127946 then
+      give 2
+    end
+    if cp >= 127951 and cp <= 127955 then
+      give 2
+    end
+    if cp >= 127968 and cp <= 127984 then
+      give 2
+    end
+    if cp >= 127988 and cp <= 127988 then
+      give 2
+    end
+    if cp >= 127992 and cp <= 128062 then
+      give 2
+    end
+    if cp >= 128064 and cp <= 128064 then
+      give 2
+    end
+    if cp >= 128066 and cp <= 128252 then
+      give 2
+    end
+    if cp >= 128255 and cp <= 128317 then
+      give 2
+    end
+    if cp >= 128331 and cp <= 128334 then
+      give 2
+    end
+    if cp >= 128336 and cp <= 128359 then
+      give 2
+    end
+    if cp >= 128378 and cp <= 128378 then
+      give 2
+    end
+    if cp >= 128405 and cp <= 128406 then
+      give 2
+    end
+    if cp >= 128420 and cp <= 128420 then
+      give 2
+    end
+    if cp >= 128507 and cp <= 128591 then
+      give 2
+    end
+    if cp >= 128640 and cp <= 128709 then
+      give 2
+    end
+    if cp >= 128716 and cp <= 128716 then
+      give 2
+    end
+    if cp >= 128720 and cp <= 128722 then
+      give 2
+    end
+    if cp >= 128725 and cp <= 128727 then
+      give 2
+    end
+    if cp >= 128732 and cp <= 128735 then
+      give 2
+    end
+    if cp >= 128747 and cp <= 128748 then
+      give 2
+    end
+    if cp >= 128756 and cp <= 128764 then
+      give 2
+    end
+    if cp >= 128992 and cp <= 129003 then
+      give 2
+    end
+    if cp >= 129008 and cp <= 129008 then
+      give 2
+    end
+    if cp >= 129292 and cp <= 129338 then
+      give 2
+    end
+    if cp >= 129340 and cp <= 129349 then
+      give 2
+    end
+    if cp >= 129351 and cp <= 129535 then
+      give 2
+    end
+    if cp >= 129648 and cp <= 129660 then
+      give 2
+    end
+    if cp >= 129664 and cp <= 129673 then
+      give 2
+    end
+    if cp >= 129679 and cp <= 129734 then
+      give 2
+    end
+    if cp >= 129742 and cp <= 129756 then
+      give 2
+    end
+    if cp >= 129759 and cp <= 129769 then
+      give 2
+    end
+    if cp >= 129776 and cp <= 129784 then
+      give 2
+    end
+    if cp >= 131072 and cp <= 196605 then
+      give 2
+    end
+    if cp >= 196608 and cp <= 262141 then
+      give 2
+    end
+    if cp >= 917505 and cp <= 917505 then
+      give 0
+    end
+    if cp >= 917536 and cp <= 917631 then
+      give 0
+    end
+    if cp >= 917760 and cp <= 917999 then
+      give 0
+    end
+    give 1
+  end
+
+  to grapheme_display_width(value)
+    if not (is_text(value)) then
+      give 0
+    end
+    let ggl_gdw_value = value
+    if length of value > max_text_codepoints_per_grapheme() then
+      set ggl_gdw_value to cap_grapheme_cluster(value)
+    end
+    let ggl_gdw_bs = bytes.from_text(ggl_gdw_value)
+    if not (is_list(ggl_gdw_bs)) then
+      give 0
+    end
+    let ggl_gdw_n = length of ggl_gdw_bs
+    if ggl_gdw_n <= 0 then
+      give 0
+    end
+    if ggl_gdw_n == 1 then
+      let ggl_gdw_b = ggl_gdw_bs[0]
+      if is_number(ggl_gdw_b) and ggl_gdw_b >= 32 and ggl_gdw_b <= 126 then
+        give 1
+      end
+    end
+    let ggl_gdw_i = 0
+    let ggl_gdw_w = 0
+    let ggl_gdw_vs16 = no
+    let ggl_gdw_keycap = no
+    while ggl_gdw_i < ggl_gdw_n
+      let ggl_gdw_dec = utf8_decode_at(ggl_gdw_bs, ggl_gdw_i)
+      if ggl_gdw_dec.valid == no then
+        set ggl_gdw_i to ggl_gdw_i + 1
+      else
+        if ggl_gdw_dec.cp == 65039 then
+          set ggl_gdw_vs16 to yes
+        end
+        if ggl_gdw_dec.cp == 8419 then
+          set ggl_gdw_keycap to yes
+        end
+        let ggl_gdw_cw = scalar_display_width(ggl_gdw_dec.cp)
+        if ggl_gdw_cw > ggl_gdw_w then
+          set ggl_gdw_w to ggl_gdw_cw
+        end
+        set ggl_gdw_i to ggl_gdw_i + ggl_gdw_dec.step
+      end
+    end
+    // VS16 emoji presentation and U+20E3 keycap sequences render as a
+    // two-cell emoji even when the base scalar is text-default width 1.
+    if ggl_gdw_w > 0 and ggl_gdw_vs16 then
+      give 2
+    end
+    if ggl_gdw_w > 0 and ggl_gdw_keycap then
+      give 2
+    end
+    give ggl_gdw_w
+  end
+
+  to chars_display_width(chars)
+    let ggl_cdw_total = 0
+    if not (is_list(chars)) then
+      give 0
+    end
+    let ggl_cdw_i = 0
+    let ggl_cdw_n = length of chars
+    while ggl_cdw_i < ggl_cdw_n
+      set ggl_cdw_total to ggl_cdw_total + grapheme_display_width(chars[ggl_cdw_i])
+      set ggl_cdw_i to ggl_cdw_i + 1
+    end
+    give ggl_cdw_total
+  end
+
+  // Window a sanitized grapheme list by display cells. start is a cell offset;
+  // if it lands inside a wide cluster, the exposed half becomes a space and
+  // the cluster itself is not re-emitted. pad controls whether the result is
+  // blank-filled to exactly width cells.
+  to width_window(chars, start, width, pad)
+    let ggl_ww_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_ww_w == 0 or not (is_list(chars)) then
+      give ""
+    end
+    let ggl_ww_start = clamp_whole(start, 0, 0, max_text_window_value())
+    let ggl_ww_out = []
+    let ggl_ww_used = 0
+    let ggl_ww_col = 0
+    let ggl_ww_i = 0
+    let ggl_ww_n = length of chars
+    let ggl_ww_stop = no
+    while ggl_ww_i < ggl_ww_n and not ggl_ww_stop
+      let ggl_ww_ch = chars[ggl_ww_i]
+      let ggl_ww_cw = grapheme_display_width(ggl_ww_ch)
+      if ggl_ww_cw > 0 then
+        let ggl_ww_next = ggl_ww_col + ggl_ww_cw
+        if ggl_ww_next > ggl_ww_start then
+          if ggl_ww_col < ggl_ww_start then
+            let ggl_ww_overlap = ggl_ww_next - ggl_ww_start
+            if ggl_ww_overlap > ggl_ww_w - ggl_ww_used then
+              set ggl_ww_overlap to ggl_ww_w - ggl_ww_used
+            end
+            let ggl_ww_k = 0
+            while ggl_ww_k < ggl_ww_overlap
+              set ggl_ww_out to push(ggl_ww_out, " ")
+              set ggl_ww_used to ggl_ww_used + 1
+              set ggl_ww_k to ggl_ww_k + 1
+            end
+          else
+            if ggl_ww_used + ggl_ww_cw <= ggl_ww_w then
+              set ggl_ww_out to push(ggl_ww_out, ggl_ww_ch)
+              set ggl_ww_used to ggl_ww_used + ggl_ww_cw
+            else
+              set ggl_ww_stop to yes
+            end
+          end
+        end
+        set ggl_ww_col to ggl_ww_next
+      end
+      set ggl_ww_i to ggl_ww_i + 1
+    end
+    if pad then
+      while ggl_ww_used < ggl_ww_w
+        set ggl_ww_out to push(ggl_ww_out, " ")
+        set ggl_ww_used to ggl_ww_used + 1
+      end
+    end
+    give join(ggl_ww_out, "")
+  end
+
+  to text_width(value)
+    give chars_display_width(clean_graphemes_cells(value, max_text_width_value()))
+  end
+
+  to truncate_text(value, width)
+    let ggl_trunc_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_trunc_w == 0 then
+      give ""
+    end
+    let ggl_trunc_chars = clean_graphemes_cells(value, max_text_width_value())
+    give width_window(ggl_trunc_chars, 0, ggl_trunc_w, no)
+  end
+
+  to fit_text(value, width)
+    let ggl_fit_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_fit_w == 0 then
+      give ""
+    end
+    let ggl_fit_chars = clean_graphemes_cells(value, max_text_width_value())
+    give width_window(ggl_fit_chars, 0, ggl_fit_w, yes)
+  end
+
+  // Fit already-sanitized grapheme arrays without re-segmenting the source.
+  to fit_chars(chars, width)
+    let ggl_fc_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_fc_w == 0 then
+      give ""
+    end
+    give width_window(chars, 0, ggl_fc_w, yes)
+  end
+
+  to fit_chars_slice(chars, start, width)
+    let ggl_fcs_w = clamp_whole(width, 0, 0, max_text_width_value())
+    if ggl_fcs_w == 0 then
+      give ""
+    end
+    let ggl_fcs_start = clamp_whole(start, 0, 0, max_text_window_value())
+    give width_window(chars, ggl_fcs_start, ggl_fcs_w, yes)
+  end
+
+  to sanitize_auto_index(value, limit)
+    if limit <= 0 then
+      give nothing
+    end
+    if not (is_finite_number(value)) then
+      give nothing
+    end
+    if value < 0 then
+      give nothing
+    end
+    give clamp_whole(value, 0, 0, limit - 1)
+  end
+
+  to sanitize_item(item, fallback_index)
+    let ggl_si_src = item
+    if not (is_record(ggl_si_src)) then
+      set ggl_si_src to {}
+    end
+    // Never accept an unvalidated fallback or caller index: exported callers
+    // can supply non-finite, fractional, negative, or oversized values. Only
+    // is_valid_item_index values are preserved; everything else uses the
+    // positional fallback so malformed indices cannot reserve slots.
+    let ggl_si_fallback = 0
+    if is_valid_item_index(fallback_index) then
+      set ggl_si_fallback to floor(fallback_index)
+    end
+    let ggl_si_col_raw = first_nonneg3(ggl_si_src.col, ggl_si_src.column, nothing)
+    let ggl_si_row_raw = ggl_si_src.row
+    let ggl_si_col = nothing
+    let ggl_si_row = nothing
+    if is_finite_number(ggl_si_col_raw) then
+      if ggl_si_col_raw >= 0 then
+        set ggl_si_col to clamp_whole(ggl_si_col_raw, 0, 0, max_coord())
+      end
+    end
+    if is_finite_number(ggl_si_row_raw) then
+      if ggl_si_row_raw >= 0 then
+        set ggl_si_row to clamp_whole(ggl_si_row_raw, 0, 0, max_coord())
+      end
+    end
+    let ggl_si_cs_raw = first_positive3(ggl_si_src.col_span, ggl_si_src.colspan, nothing)
+    let ggl_si_rs_raw = first_positive3(ggl_si_src.row_span, ggl_si_src.rowspan, nothing)
+    let ggl_si_cs = clamp_whole(ggl_si_cs_raw, 1, 1, max_span())
+    let ggl_si_rs = clamp_whole(ggl_si_rs_raw, 1, 1, max_span())
+    let ggl_si_label_raw = ggl_si_src.label
+    if ggl_si_label_raw is nothing then
+      set ggl_si_label_raw to ggl_si_src.text
+    end
+    let ggl_si_label = sanitize_line(ggl_si_label_raw)
+    let ggl_si_cw_raw = first_nonneg3(ggl_si_src.content_width, ggl_si_src.preferred_width, ggl_si_src.min_width)
+    let ggl_si_ch_raw = first_nonneg3(ggl_si_src.content_height, ggl_si_src.preferred_height, ggl_si_src.min_height)
+    let ggl_si_index = ggl_si_fallback
+    if is_valid_item_index(ggl_si_src.index) then
+      set ggl_si_index to floor(ggl_si_src.index)
+    end
+    let ggl_si_bg = color_or(ggl_si_src.background, "")
+    let ggl_si_fg = color_or(ggl_si_src.color, "")
+    give {index: ggl_si_index, col: ggl_si_col, row: ggl_si_row, col_span: ggl_si_cs, row_span: ggl_si_rs, label: ggl_si_label, background: ggl_si_bg, color: ggl_si_fg, content_width: clamp_whole(ggl_si_cw_raw, 0, 0, max_extent()), content_height: clamp_whole(ggl_si_ch_raw, 0, 0, max_extent())}
+  end
+
+  // Dense bounded bitset over item indices [0, max_items() * 16]. Byte-level
+  // reads/writes make membership O(1) and marking O(1) in the fixed bound,
+  // eliminating adversarial linear membership scans during canonicalization.
+  to new_index_bits()
+    give bytes.create(max_items() * 16 + 1)
+  end
+
+  to index_bit_set(bits, index)
+    let ggl_ibs_i = clamp_whole(index, 0 - 1, 0 - 1, max_items() * 16)
+    if ggl_ibs_i < 0 then
+      give no
+    end
+    give bytes.read_u8(bits, ggl_ibs_i) != 0
+  end
+
+  to mark_index_bit(bits, index)
+    let ggl_mib_i = clamp_whole(index, 0 - 1, 0 - 1, max_items() * 16)
+    if ggl_mib_i < 0 then
+      give bits
+    end
+    give bytes.write_u8(bits, ggl_mib_i, 1)
+  end
+
+  // First unused slot in [start, limit] then [0, start-1] using dense bitsets.
+  // Monotone starts let the cursor skip the already-full prefix once, keeping
+  // canonicalization linear in the item count even under adversarial collisions.
+  to next_free_slot(taken_bits, reserved_bits, start, limit, cursor)
+    let ggl_nfs_cur = cursor
+    if ggl_nfs_cur < start then
+      set ggl_nfs_cur to start
+    end
+    while ggl_nfs_cur <= limit
+      if not (index_bit_set(taken_bits, ggl_nfs_cur)) and not (index_bit_set(reserved_bits, ggl_nfs_cur)) then
+        give {slot: ggl_nfs_cur, cursor: ggl_nfs_cur + 1}
+      end
+      set ggl_nfs_cur to ggl_nfs_cur + 1
+    end
+    let ggl_nfs_j = 0
+    while ggl_nfs_j < start
+      if not (index_bit_set(taken_bits, ggl_nfs_j)) and not (index_bit_set(reserved_bits, ggl_nfs_j)) then
+        give {slot: ggl_nfs_j, cursor: ggl_nfs_j + 1}
+      end
+      set ggl_nfs_j to ggl_nfs_j + 1
+    end
+    give {slot: nothing, cursor: ggl_nfs_cur}
+  end
+
+  to sanitize_items(items)
+    let ggl_sis_out = []
+    if not (is_list(items)) then
+      give ggl_sis_out
+    end
+    let ggl_sis_len = length of items
+    if ggl_sis_len > max_items() then
+      set ggl_sis_len to max_items()
+    end
+    let ggl_sis_limit = max_items() * 16
+    // Reserve every caller-supplied index first so remapping a duplicate can
+    // never steal an index that a later item legitimately owns. Omitted or
+    // malformed indices use positional fallbacks and must not reserve slots.
+    let ggl_sis_reserved = new_index_bits()
+    let ggl_sis_i = 0
+    while ggl_sis_i < ggl_sis_len
+      let ggl_sis_it = sanitize_item(items[ggl_sis_i], ggl_sis_i)
+      set ggl_sis_out to push(ggl_sis_out, ggl_sis_it)
+      if is_record(items[ggl_sis_i]) then
+        if is_valid_item_index(items[ggl_sis_i].index) then
+          set ggl_sis_reserved to mark_index_bit(ggl_sis_reserved, ggl_sis_it.index)
+        end
+      end
+      set ggl_sis_i to ggl_sis_i + 1
+    end
+    let ggl_sis_taken = new_index_bits()
+    let ggl_sis_cursor = 0
+    let ggl_sis_final = []
+    set ggl_sis_i to 0
+    while ggl_sis_i < length of ggl_sis_out
+      let ggl_sis_it = ggl_sis_out[ggl_sis_i]
+      let ggl_sis_idx = ggl_sis_it.index
+      let ggl_sis_supplied = no
+      if is_record(items[ggl_sis_i]) then
+        if is_valid_item_index(items[ggl_sis_i].index) then
+          set ggl_sis_supplied to yes
+        end
+      end
+      let ggl_sis_conflict = index_bit_set(ggl_sis_taken, ggl_sis_idx)
+      if not ggl_sis_supplied then
+        if index_bit_set(ggl_sis_reserved, ggl_sis_idx) then
+          set ggl_sis_conflict to yes
+        end
+      end
+      if ggl_sis_conflict then
+        let ggl_sis_next = next_free_slot(ggl_sis_taken, ggl_sis_reserved, ggl_sis_i, ggl_sis_limit, ggl_sis_cursor)
+        set ggl_sis_cursor to ggl_sis_next.cursor
+        if ggl_sis_next.slot is not nothing then
+          set ggl_sis_it.index to ggl_sis_next.slot
+          set ggl_sis_idx to ggl_sis_next.slot
+        end
+      end
+      if not (index_bit_set(ggl_sis_taken, ggl_sis_idx)) then
+        set ggl_sis_taken to mark_index_bit(ggl_sis_taken, ggl_sis_idx)
+      end
+      set ggl_sis_final to push(ggl_sis_final, ggl_sis_it)
+      set ggl_sis_i to ggl_sis_i + 1
+    end
+    give ggl_sis_final
+  end
+
+  to make_item(col, row, col_span, row_span, options)
+    let ggl_mi_opts = options
+    if not (is_record(ggl_mi_opts)) then
+      set ggl_mi_opts to {}
+    end
+    let ggl_mi_cs = col_span
+    let ggl_mi_rs = row_span
+    let ggl_mi_opt_cs = first_positive3(ggl_mi_opts.col_span, ggl_mi_opts.colspan, nothing)
+    let ggl_mi_opt_rs = first_positive3(ggl_mi_opts.row_span, ggl_mi_opts.rowspan, nothing)
+    // Options aliases fill in when the positional span is omitted, invalid,
+    // or left at the default 1; an explicit broader positional span wins.
+    if ggl_mi_opt_cs is not nothing then
+      if not (is_finite_number(ggl_mi_cs)) then
+        set ggl_mi_cs to ggl_mi_opt_cs
+      else
+        if ggl_mi_cs <= 1 then
+          set ggl_mi_cs to ggl_mi_opt_cs
+        end
+      end
+    end
+    if ggl_mi_opt_rs is not nothing then
+      if not (is_finite_number(ggl_mi_rs)) then
+        set ggl_mi_rs to ggl_mi_opt_rs
+      else
+        if ggl_mi_rs <= 1 then
+          set ggl_mi_rs to ggl_mi_opt_rs
+        end
+      end
+    end
+    // Forward both canonical and alias span names so sanitize_item and any
+    // caller-facing alias contract remains honored regardless of which name
+    // was used.
+    give sanitize_item({col: col, row: row, col_span: ggl_mi_cs, row_span: ggl_mi_rs, colspan: ggl_mi_cs, rowspan: ggl_mi_rs, label: ggl_mi_opts.label, text: ggl_mi_opts.text, background: ggl_mi_opts.background, color: ggl_mi_opts.color, content_width: ggl_mi_opts.content_width, content_height: ggl_mi_opts.content_height, preferred_width: ggl_mi_opts.preferred_width, preferred_height: ggl_mi_opts.preferred_height, min_width: ggl_mi_opts.min_width, min_height: ggl_mi_opts.min_height, index: ggl_mi_opts.index}, 0)
+  end
+
+  to sanitize_container(container)
+    let ggl_sc_x = 0
+    let ggl_sc_y = 0
+    let ggl_sc_w = 0
+    let ggl_sc_h = 0
+    if is_list(container) then
+      let ggl_sc_len = length of container
+      if ggl_sc_len >= 2 then
+        set ggl_sc_x to container[0]
+        set ggl_sc_y to container[1]
+      end
+      if ggl_sc_len >= 4 then
+        set ggl_sc_w to container[2]
+        set ggl_sc_h to container[3]
+      end
+    else
+      if is_record(container) then
+        set ggl_sc_x to container.x
+        set ggl_sc_y to container.y
+        set ggl_sc_w to container.width
+        set ggl_sc_h to container.height
+      end
+    end
+    give {x: clamp_whole(ggl_sc_x, 0, 0 - max_coord(), max_coord()), y: clamp_whole(ggl_sc_y, 0, 0 - max_coord(), max_coord()), width: clamp_whole(ggl_sc_w, 0, 0, max_extent()), height: clamp_whole(ggl_sc_h, 0, 0, max_extent())}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Track resolution
+  // ---------------------------------------------------------------------------
+
+  to intrinsic_at(values, index)
+    if not (is_list(values)) then
+      give 0
+    end
+    if not (is_finite_number(index)) then
+      give 0
+    end
+    let ggl_ia_idx = floor(index)
+    if ggl_ia_idx < 0 or ggl_ia_idx >= length of values then
+      give 0
+    end
+    give clamp_whole(values[ggl_ia_idx], 0, 0, max_extent())
+  end
+
+  to resolve_tracks(tracks, available, gap, intrinsic)
+    let ggl_rt_tracks = sanitize_tracks(tracks)
+    let ggl_rt_n = length of ggl_rt_tracks
+    let ggl_rt_gap = clamp_whole(gap, 0, 0, max_gap_value())
+    if ggl_rt_n == 0 then
+      give {sizes: [], offsets: [], total: 0, gap: ggl_rt_gap}
+    end
+    let ggl_rt_avail = clamp_whole(available, 0, 0, max_extent())
+    let ggl_rt_gaps = ggl_rt_gap * (ggl_rt_n - 1)
+    let ggl_rt_usable = ggl_rt_avail - ggl_rt_gaps
+    if ggl_rt_usable < 0 then
+      set ggl_rt_usable to 0
+    end
+    let ggl_rt_sizes = []
+    let ggl_rt_fixed_sum = 0
+    let ggl_rt_total_fr = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_t = ggl_rt_tracks[ggl_rt_i]
+      let ggl_rt_size = 0
+      if ggl_rt_t.kind == "px" then
+        set ggl_rt_size to ggl_rt_t.value
+      else
+        if ggl_rt_t.kind == "auto" then
+          let ggl_rt_intr = intrinsic_at(intrinsic, ggl_rt_i)
+          if ggl_rt_t.min > ggl_rt_intr then
+            set ggl_rt_intr to ggl_rt_t.min
+          end
+          set ggl_rt_size to ggl_rt_intr
+        else
+          if ggl_rt_t.kind == "fr" then
+            if ggl_rt_t.value > 0 then
+              set ggl_rt_total_fr to ggl_rt_total_fr + ggl_rt_t.value
+            end
+          end
+        end
+      end
+      set ggl_rt_size to clamp_whole(ggl_rt_size, 0, 0, max_extent())
+      set ggl_rt_sizes to push(ggl_rt_sizes, ggl_rt_size)
+      set ggl_rt_fixed_sum to ggl_rt_fixed_sum + ggl_rt_size
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    let ggl_rt_remaining = ggl_rt_usable - ggl_rt_fixed_sum
+    if ggl_rt_remaining < 0 then
+      set ggl_rt_remaining to 0
+    end
+    let ggl_rt_final = []
+    let ggl_rt_used_fr = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_t = ggl_rt_tracks[ggl_rt_i]
+      let ggl_rt_size = ggl_rt_sizes[ggl_rt_i]
+      if ggl_rt_t.kind == "fr" and ggl_rt_total_fr > 0 and ggl_rt_remaining > 0 then
+        if ggl_rt_t.value > 0 then
+          set ggl_rt_size to floor((ggl_rt_remaining * ggl_rt_t.value) / ggl_rt_total_fr)
+          set ggl_rt_used_fr to ggl_rt_used_fr + ggl_rt_size
+        end
+      end
+      set ggl_rt_final to push(ggl_rt_final, ggl_rt_size)
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    let ggl_rt_leftover = ggl_rt_remaining - ggl_rt_used_fr
+    if ggl_rt_leftover < 0 then
+      set ggl_rt_leftover to 0
+    end
+    if ggl_rt_leftover > ggl_rt_n then
+      set ggl_rt_leftover to ggl_rt_n
+    end
+    let ggl_rt_sizes2 = []
+    let ggl_rt_extra = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_t = ggl_rt_tracks[ggl_rt_i]
+      let ggl_rt_size = ggl_rt_final[ggl_rt_i]
+      if ggl_rt_t.kind == "fr" and ggl_rt_t.value > 0 and ggl_rt_extra < ggl_rt_leftover then
+        set ggl_rt_size to ggl_rt_size + 1
+        set ggl_rt_extra to ggl_rt_extra + 1
+      end
+      set ggl_rt_sizes2 to push(ggl_rt_sizes2, ggl_rt_size)
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    let ggl_rt_offsets = []
+    let ggl_rt_pos = 0
+    let ggl_rt_total = 0
+    let ggl_rt_i = 0
+    while ggl_rt_i < ggl_rt_n
+      let ggl_rt_size = ggl_rt_sizes2[ggl_rt_i]
+      set ggl_rt_offsets to push(ggl_rt_offsets, ggl_rt_pos)
+      set ggl_rt_total to ggl_rt_total + ggl_rt_size
+      set ggl_rt_pos to ggl_rt_pos + ggl_rt_size + ggl_rt_gap
+      set ggl_rt_i to ggl_rt_i + 1
+    end
+    if ggl_rt_n > 1 then
+      set ggl_rt_total to ggl_rt_total + ggl_rt_gap * (ggl_rt_n - 1)
+    end
+    give {sizes: ggl_rt_sizes2, offsets: ggl_rt_offsets, total: ggl_rt_total, gap: ggl_rt_gap}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Placement and occupancy
+  // ---------------------------------------------------------------------------
+
+  // Bounded numeric occupancy grid plus a 2D prefix-sum table: every
+  // rectangle-free query is O(1) (four list reads) and placement never uses
+  // dense matrix multiplication or a globally poisoning work budget.
+  to replace_list_at(values, index, value)
+    give chain(take(values, index), [value], skip(values, index + 1))
+  end
+
+  to item_placement(item, col, row, cs, rs)
+    give {index: item.index, col: col, row: row, col_span: cs, row_span: rs, label: item.label, background: item.background, color: item.color, content_width: item.content_width, content_height: item.content_height, placed: yes, overflow: no}
+  end
+
+  to overflow_placement(item)
+    give {index: item.index, col: 0 - 1, row: 0 - 1, col_span: item.col_span, row_span: item.row_span, label: item.label, background: item.background, color: item.color, content_width: item.content_width, content_height: item.content_height, placed: no, overflow: yes}
+  end
+
+  to span_for(desired, start, limit)
+    let ggl_sf_left = limit - start
+    if ggl_sf_left < 1 then
+      give 0
+    end
+    if desired < 1 then
+      give 1
+    end
+    if desired > ggl_sf_left then
+      give ggl_sf_left
+    end
+    give desired
+  end
+
+  to build_occupancy_grid(rows, cols)
+    let ggl_bog_rows = []
+    let ggl_bog_r = 0
+    while ggl_bog_r < rows
+      let ggl_bog_row = []
+      let ggl_bog_c = 0
+      while ggl_bog_c < cols
+        set ggl_bog_row to push(ggl_bog_row, 0)
+        set ggl_bog_c to ggl_bog_c + 1
+      end
+      set ggl_bog_rows to push(ggl_bog_rows, ggl_bog_row)
+      set ggl_bog_r to ggl_bog_r + 1
+    end
+    give ggl_bog_rows
+  end
+
+  to mark_occupied_grid(occ, col, row, cs, rs)
+    let ggl_mog_added = 0
+    let ggl_mog_rows = length of occ
+    let ggl_mog_r = row
+    let ggl_mog_rend = row + rs
+    if ggl_mog_rend > ggl_mog_rows then
+      set ggl_mog_rend to ggl_mog_rows
+    end
+    while ggl_mog_r < ggl_mog_rend
+      let ggl_mog_row = occ[ggl_mog_r]
+      let ggl_mog_next = []
+      let ggl_mog_c = 0
+      let ggl_mog_cols = length of ggl_mog_row
+      while ggl_mog_c < ggl_mog_cols
+        if ggl_mog_c >= col and ggl_mog_c < col + cs then
+          if ggl_mog_row[ggl_mog_c] == 0 then
+            set ggl_mog_added to ggl_mog_added + 1
+          end
+          set ggl_mog_next to push(ggl_mog_next, 1)
+        else
+          set ggl_mog_next to push(ggl_mog_next, ggl_mog_row[ggl_mog_c])
+        end
+        set ggl_mog_c to ggl_mog_c + 1
+      end
+      set occ to replace_list_at(occ, ggl_mog_r, ggl_mog_next)
+      set ggl_mog_r to ggl_mog_r + 1
+    end
+    give {occ: occ, added: ggl_mog_added}
+  end
+
+  to placement_rect_free(prefix, pending, col, row, cs, rs)
+    if not (occupancy_prefix_free(prefix, col, row, cs, rs)) then
+      give {free: no, extra: 0}
+    end
+    let ggl_prf_i = 0
+    let ggl_prf_n = length of pending
+    let ggl_prf_checks = 0
+    while ggl_prf_i < ggl_prf_n
+      set ggl_prf_checks to ggl_prf_checks + 1
+      let ggl_prf_p = pending[ggl_prf_i]
+      if col < ggl_prf_p.col + ggl_prf_p.cs and col + cs > ggl_prf_p.col and row < ggl_prf_p.row + ggl_prf_p.rs and row + rs > ggl_prf_p.row then
+        give {free: no, extra: ggl_prf_checks}
+      end
+      set ggl_prf_i to ggl_prf_i + 1
+    end
+    give {free: yes, extra: ggl_prf_checks}
+  end
+
+  // prefix[r][c] = occupied cells in rows [0, r) and columns [0, c).
+  to build_occupancy_prefix(occ, rows, cols)
+    let ggl_bop_prefix = []
+    let ggl_bop_prev = []
+    let ggl_bop_z = 0
+    while ggl_bop_z <= cols
+      set ggl_bop_prev to push(ggl_bop_prev, 0)
+      set ggl_bop_z to ggl_bop_z + 1
+    end
+    set ggl_bop_prefix to push(ggl_bop_prefix, ggl_bop_prev)
+    let ggl_bop_r = 0
+    while ggl_bop_r < rows
+      let ggl_bop_occrow = occ[ggl_bop_r]
+      let ggl_bop_cur = [0]
+      let ggl_bop_rowsum = 0
+      let ggl_bop_c = 0
+      while ggl_bop_c < cols
+        set ggl_bop_rowsum to ggl_bop_rowsum + ggl_bop_occrow[ggl_bop_c]
+        set ggl_bop_cur to push(ggl_bop_cur, ggl_bop_rowsum + ggl_bop_prev[ggl_bop_c + 1])
+        set ggl_bop_c to ggl_bop_c + 1
+      end
+      set ggl_bop_prefix to push(ggl_bop_prefix, ggl_bop_cur)
+      set ggl_bop_prev to ggl_bop_cur
+      set ggl_bop_r to ggl_bop_r + 1
+    end
+    give ggl_bop_prefix
+  end
+
+  to occupancy_prefix_free(prefix, col, row, cs, rs)
+    if cs <= 0 or rs <= 0 then
+      give no
+    end
+    let ggl_opf_r1 = row + rs
+    let ggl_opf_c1 = col + cs
+    let ggl_opf_sum = prefix[ggl_opf_r1][ggl_opf_c1] - prefix[row][ggl_opf_c1] - prefix[ggl_opf_r1][col] + prefix[row][col]
+    give ggl_opf_sum == 0
+  end
+
+  to place_sanitized_items(items, columns, rows, flow)
+    let ggl_pi_items = items
+    let ggl_pi_cols = clamp_whole(columns, 0, 0, max_tracks())
+    let ggl_pi_rows = clamp_whole(rows, 0, 0, max_tracks())
+    if ggl_pi_cols == 0 or ggl_pi_rows == 0 then
+      let ggl_pi_empty = []
+      let ggl_pi_i = 0
+      while ggl_pi_i < length of ggl_pi_items
+        set ggl_pi_empty to push(ggl_pi_empty, overflow_placement(ggl_pi_items[ggl_pi_i]))
+        set ggl_pi_i to ggl_pi_i + 1
+      end
+      give {items: ggl_pi_empty, work: 0, budget_hit: no}
+    end
+    let ggl_pi_col_flow = no
+    if flow == "column" or flow == "col" then
+      set ggl_pi_col_flow to yes
+    end
+    let ggl_pi_occ = build_occupancy_grid(ggl_pi_rows, ggl_pi_cols)
+    let ggl_pi_occupied_total = 0
+    let ggl_pi_explicit = []
+    let ggl_pi_i = 0
+    while ggl_pi_i < length of ggl_pi_items
+      let ggl_pi_item = ggl_pi_items[ggl_pi_i]
+      if is_number(ggl_pi_item.col) and is_number(ggl_pi_item.row) then
+        let ggl_pi_craw = ggl_pi_item.col
+        let ggl_pi_rraw = ggl_pi_item.row
+        // Explicit out-of-range coordinates must overflow rather than being
+        // clamped onto border cells where they could overlap and hijack hits.
+        if ggl_pi_craw < 0 or ggl_pi_craw >= ggl_pi_cols or ggl_pi_rraw < 0 or ggl_pi_rraw >= ggl_pi_rows then
+          set ggl_pi_explicit to push(ggl_pi_explicit, overflow_placement(ggl_pi_item))
+        else
+          let ggl_pi_c = floor(ggl_pi_craw)
+          let ggl_pi_r = floor(ggl_pi_rraw)
+          let ggl_pi_cs = span_for(ggl_pi_item.col_span, ggl_pi_c, ggl_pi_cols)
+          let ggl_pi_rs = span_for(ggl_pi_item.row_span, ggl_pi_r, ggl_pi_rows)
+          set ggl_pi_explicit to push(ggl_pi_explicit, item_placement(ggl_pi_item, ggl_pi_c, ggl_pi_r, ggl_pi_cs, ggl_pi_rs))
+          let ggl_pi_mark = mark_occupied_grid(ggl_pi_occ, ggl_pi_c, ggl_pi_r, ggl_pi_cs, ggl_pi_rs)
+          set ggl_pi_occ to ggl_pi_mark.occ
+          set ggl_pi_occupied_total to ggl_pi_occupied_total + ggl_pi_mark.added
+        end
+      end
+      set ggl_pi_i to ggl_pi_i + 1
+    end
+    let ggl_pi_prefix = build_occupancy_prefix(ggl_pi_occ, ggl_pi_rows, ggl_pi_cols)
+    let ggl_pi_pending = []
+    let ggl_pi_flush_every = 32
+    let ggl_pi_result = []
+    let ggl_pi_cur_c = 0
+    let ggl_pi_cur_r = 0
+    let ggl_pi_explicit_pos = 0
+    let ggl_pi_work_used = 0
+    let ggl_pi_budget_hit = no
+    // Per-item local work bound: exhausting one item can only reject that
+    // item and never poisons later cheap placements on the same grid.
+    let ggl_pi_item_cap = max_placement_work()
+    let ggl_pi_i = 0
+    while ggl_pi_i < length of ggl_pi_items
+      let ggl_pi_item = ggl_pi_items[ggl_pi_i]
+      let ggl_pi_has_col = is_number(ggl_pi_item.col)
+      let ggl_pi_has_row = is_number(ggl_pi_item.row)
+      if ggl_pi_has_col and ggl_pi_has_row then
+        let ggl_pi_found = nothing
+        if ggl_pi_explicit_pos < length of ggl_pi_explicit then
+          set ggl_pi_found to ggl_pi_explicit[ggl_pi_explicit_pos]
+        end
+        set ggl_pi_explicit_pos to ggl_pi_explicit_pos + 1
+        if ggl_pi_found is nothing then
+          set ggl_pi_found to overflow_placement(ggl_pi_item)
+        end
+        set ggl_pi_result to push(ggl_pi_result, ggl_pi_found)
+      else
+        let ggl_pi_cs0 = ggl_pi_item.col_span
+        let ggl_pi_rs0 = ggl_pi_item.row_span
+        let ggl_pi_found_c = 0 - 1
+        let ggl_pi_found_r = 0 - 1
+        let ggl_pi_found_cs = 1
+        let ggl_pi_found_rs = 1
+        let ggl_pi_did_fit = no
+        let ggl_pi_local_work = 0
+        let ggl_pi_local_hit = no
+        let ggl_pi_col_oor = no
+        let ggl_pi_row_oor = no
+        if ggl_pi_has_col then
+          if ggl_pi_item.col < 0 or ggl_pi_item.col >= ggl_pi_cols then
+            set ggl_pi_col_oor to yes
+          end
+        end
+        if ggl_pi_has_row then
+          if ggl_pi_item.row < 0 or ggl_pi_item.row >= ggl_pi_rows then
+            set ggl_pi_row_oor to yes
+          end
+        end
+        if ggl_pi_col_oor or ggl_pi_row_oor then
+          set ggl_pi_did_fit to no
+        else
+          if ggl_pi_occupied_total >= ggl_pi_cols * ggl_pi_rows then
+            set ggl_pi_did_fit to no
+          else
+          // Grid-clamp desired auto spans once; candidates near a trailing
+          // edge are rejected and wrap instead of silently shrinking spans.
+          let ggl_pi_des_cs = ggl_pi_cs0
+          if ggl_pi_des_cs > ggl_pi_cols then
+            set ggl_pi_des_cs to ggl_pi_cols
+          end
+          let ggl_pi_des_rs = ggl_pi_rs0
+          if ggl_pi_des_rs > ggl_pi_rows then
+            set ggl_pi_des_rs to ggl_pi_rows
+          end
+          if ggl_pi_has_col then
+            let ggl_pi_c = floor(ggl_pi_item.col)
+            if ggl_pi_c + ggl_pi_des_cs <= ggl_pi_cols then
+              let ggl_pi_cw = ggl_pi_des_cs
+              let ggl_pi_r = 0
+              while ggl_pi_r < ggl_pi_rows and not ggl_pi_did_fit and not ggl_pi_local_hit
+                if ggl_pi_local_work >= ggl_pi_item_cap then
+                  set ggl_pi_local_hit to yes
+                else
+                  set ggl_pi_local_work to ggl_pi_local_work + 1
+                  set ggl_pi_work_used to ggl_pi_work_used + 1
+                  if ggl_pi_r + ggl_pi_des_rs <= ggl_pi_rows then
+                    let ggl_pi_rs = ggl_pi_des_rs
+                    let ggl_pi_probe = placement_rect_free(ggl_pi_prefix, ggl_pi_pending, ggl_pi_c, ggl_pi_r, ggl_pi_cw, ggl_pi_rs)
+                    set ggl_pi_local_work to ggl_pi_local_work + ggl_pi_probe.extra
+                    set ggl_pi_work_used to ggl_pi_work_used + ggl_pi_probe.extra
+                    if ggl_pi_probe.free then
+                      set ggl_pi_did_fit to yes
+                      set ggl_pi_found_c to ggl_pi_c
+                      set ggl_pi_found_r to ggl_pi_r
+                      set ggl_pi_found_cs to ggl_pi_cw
+                      set ggl_pi_found_rs to ggl_pi_rs
+                    else
+                      set ggl_pi_r to ggl_pi_r + 1
+                    end
+                  else
+                    set ggl_pi_r to ggl_pi_r + 1
+                  end
+                end
+              end
+            end
+          else
+            if ggl_pi_has_row then
+              let ggl_pi_r = floor(ggl_pi_item.row)
+              if ggl_pi_r + ggl_pi_des_rs <= ggl_pi_rows then
+                let ggl_pi_rh = ggl_pi_des_rs
+                let ggl_pi_c = 0
+                while ggl_pi_c < ggl_pi_cols and not ggl_pi_did_fit and not ggl_pi_local_hit
+                  if ggl_pi_local_work >= ggl_pi_item_cap then
+                    set ggl_pi_local_hit to yes
+                  else
+                    set ggl_pi_local_work to ggl_pi_local_work + 1
+                    set ggl_pi_work_used to ggl_pi_work_used + 1
+                    if ggl_pi_c + ggl_pi_des_cs <= ggl_pi_cols then
+                      let ggl_pi_cs = ggl_pi_des_cs
+                      let ggl_pi_probe = placement_rect_free(ggl_pi_prefix, ggl_pi_pending, ggl_pi_c, ggl_pi_r, ggl_pi_cs, ggl_pi_rh)
+                      set ggl_pi_local_work to ggl_pi_local_work + ggl_pi_probe.extra
+                      set ggl_pi_work_used to ggl_pi_work_used + ggl_pi_probe.extra
+                      if ggl_pi_probe.free then
+                        set ggl_pi_did_fit to yes
+                        set ggl_pi_found_c to ggl_pi_c
+                        set ggl_pi_found_r to ggl_pi_r
+                        set ggl_pi_found_cs to ggl_pi_cs
+                        set ggl_pi_found_rs to ggl_pi_rh
+                      else
+                        set ggl_pi_c to ggl_pi_c + 1
+                      end
+                    else
+                      set ggl_pi_c to ggl_pi_c + 1
+                    end
+                  end
+                end
+              end
+            else
+              let ggl_pi_total = ggl_pi_cols * ggl_pi_rows
+              let ggl_pi_step = 0
+              let ggl_pi_wr = ggl_pi_cur_r
+              let ggl_pi_wc = ggl_pi_cur_c
+              while ggl_pi_step < ggl_pi_total and not ggl_pi_did_fit and not ggl_pi_local_hit
+                if ggl_pi_local_work >= ggl_pi_item_cap then
+                  set ggl_pi_local_hit to yes
+                else
+                  set ggl_pi_local_work to ggl_pi_local_work + 1
+                  set ggl_pi_work_used to ggl_pi_work_used + 1
+                  if ggl_pi_wc + ggl_pi_des_cs <= ggl_pi_cols and ggl_pi_wr + ggl_pi_des_rs <= ggl_pi_rows then
+                    let ggl_pi_cs = ggl_pi_des_cs
+                    let ggl_pi_rs = ggl_pi_des_rs
+                    let ggl_pi_probe = placement_rect_free(ggl_pi_prefix, ggl_pi_pending, ggl_pi_wc, ggl_pi_wr, ggl_pi_cs, ggl_pi_rs)
+                    set ggl_pi_local_work to ggl_pi_local_work + ggl_pi_probe.extra
+                    set ggl_pi_work_used to ggl_pi_work_used + ggl_pi_probe.extra
+                    if ggl_pi_probe.free then
+                      set ggl_pi_did_fit to yes
+                      set ggl_pi_found_c to ggl_pi_wc
+                      set ggl_pi_found_r to ggl_pi_wr
+                      set ggl_pi_found_cs to ggl_pi_cs
+                      set ggl_pi_found_rs to ggl_pi_rs
+                    else
+                      if ggl_pi_col_flow then
+                        set ggl_pi_wr to ggl_pi_wr + 1
+                        if ggl_pi_wr >= ggl_pi_rows then
+                          set ggl_pi_wr to 0
+                          set ggl_pi_wc to ggl_pi_wc + 1
+                          if ggl_pi_wc >= ggl_pi_cols then
+                            set ggl_pi_wc to 0
+                          end
+                        end
+                      else
+                        set ggl_pi_wc to ggl_pi_wc + 1
+                        if ggl_pi_wc >= ggl_pi_cols then
+                          set ggl_pi_wc to 0
+                          set ggl_pi_wr to ggl_pi_wr + 1
+                          if ggl_pi_wr >= ggl_pi_rows then
+                            set ggl_pi_wr to 0
+                          end
+                        end
+                      end
+                      set ggl_pi_step to ggl_pi_step + 1
+                    end
+                  else
+                    if ggl_pi_col_flow then
+                      set ggl_pi_wr to ggl_pi_wr + 1
+                      if ggl_pi_wr >= ggl_pi_rows then
+                        set ggl_pi_wr to 0
+                        set ggl_pi_wc to ggl_pi_wc + 1
+                        if ggl_pi_wc >= ggl_pi_cols then
+                          set ggl_pi_wc to 0
+                        end
+                      end
+                    else
+                      set ggl_pi_wc to ggl_pi_wc + 1
+                      if ggl_pi_wc >= ggl_pi_cols then
+                        set ggl_pi_wc to 0
+                        set ggl_pi_wr to ggl_pi_wr + 1
+                        if ggl_pi_wr >= ggl_pi_rows then
+                          set ggl_pi_wr to 0
+                        end
+                      end
+                    end
+                    set ggl_pi_step to ggl_pi_step + 1
+                  end
+                end
+              end
+            end
+          end
+        end
+          end
+        if ggl_pi_local_hit then
+          set ggl_pi_budget_hit to yes
+        end
+        if ggl_pi_did_fit then
+          set ggl_pi_result to push(ggl_pi_result, item_placement(ggl_pi_item, ggl_pi_found_c, ggl_pi_found_r, ggl_pi_found_cs, ggl_pi_found_rs))
+          let ggl_pi_mark2 = mark_occupied_grid(ggl_pi_occ, ggl_pi_found_c, ggl_pi_found_r, ggl_pi_found_cs, ggl_pi_found_rs)
+          set ggl_pi_occ to ggl_pi_mark2.occ
+          set ggl_pi_occupied_total to ggl_pi_occupied_total + ggl_pi_mark2.added
+          set ggl_pi_pending to push(ggl_pi_pending, {col: ggl_pi_found_c, row: ggl_pi_found_r, cs: ggl_pi_found_cs, rs: ggl_pi_found_rs})
+          if length of ggl_pi_pending >= ggl_pi_flush_every then
+            set ggl_pi_prefix to build_occupancy_prefix(ggl_pi_occ, ggl_pi_rows, ggl_pi_cols)
+            set ggl_pi_pending to []
+          end
+          if not (ggl_pi_has_col or ggl_pi_has_row) then
+            if ggl_pi_col_flow then
+              set ggl_pi_cur_c to ggl_pi_found_c
+              set ggl_pi_cur_r to ggl_pi_found_r + ggl_pi_found_rs
+              if ggl_pi_cur_r >= ggl_pi_rows then
+                set ggl_pi_cur_r to 0
+                set ggl_pi_cur_c to ggl_pi_found_c + 1
+                if ggl_pi_cur_c >= ggl_pi_cols then
+                  set ggl_pi_cur_c to 0
+                end
+              end
+            else
+              set ggl_pi_cur_r to ggl_pi_found_r
+              set ggl_pi_cur_c to ggl_pi_found_c + ggl_pi_found_cs
+              if ggl_pi_cur_c >= ggl_pi_cols then
+                set ggl_pi_cur_c to 0
+                set ggl_pi_cur_r to ggl_pi_found_r + 1
+                if ggl_pi_cur_r >= ggl_pi_rows then
+                  set ggl_pi_cur_r to 0
+                end
+              end
+            end
+          end
+        else
+          set ggl_pi_result to push(ggl_pi_result, overflow_placement(ggl_pi_item))
+        end
+      end
+      set ggl_pi_i to ggl_pi_i + 1
+    end
+    give {items: ggl_pi_result, work: ggl_pi_work_used, budget_hit: ggl_pi_budget_hit}
+  end
+
+  to place_items(items, columns, rows, flow)
+    give place_sanitized_items(sanitize_items(items), columns, rows, flow).items
+  end
+
+  // ---------------------------------------------------------------------------
+  // Grid layout engine
+  // ---------------------------------------------------------------------------
+
+  to set_max_at(values, index, value)
+    let ggl_sma_out = []
+    let ggl_sma_i = 0
+    while ggl_sma_i < length of values
+      let ggl_sma_v = values[ggl_sma_i]
+      if ggl_sma_i == index and value > ggl_sma_v then
+        set ggl_sma_v to value
+      end
+      set ggl_sma_out to push(ggl_sma_out, ggl_sma_v)
+      set ggl_sma_i to ggl_sma_i + 1
+    end
+    give ggl_sma_out
+  end
+
+  to intrinsic_desc_before(a, b)
+    if a.acount != b.acount then
+      give a.acount < b.acount
+    end
+    if a.start != b.start then
+      give a.start < b.start
+    end
+    if a.span != b.span then
+      give a.span < b.span
+    end
+    if a.req != b.req then
+      give a.req < b.req
+    end
+    if a.avail != b.avail then
+      give a.avail < b.avail
+    end
+    if a.gaps != b.gaps then
+      give a.gaps < b.gaps
+    end
+    if a.nonauto != b.nonauto then
+      give a.nonauto < b.nonauto
+    end
+    let ggl_idb_i = 0
+    while ggl_idb_i < length of a.autos and ggl_idb_i < length of b.autos
+      if a.autos[ggl_idb_i] != b.autos[ggl_idb_i] then
+        give a.autos[ggl_idb_i] < b.autos[ggl_idb_i]
+      end
+      set ggl_idb_i to ggl_idb_i + 1
+    end
+    give no
+  end
+
+  // Joint intrinsic sizing: collect every span constraint first, sort them in
+  // a canonical order independent of input item order (single-track items
+  // first, then start/span/request), then water-fill. Single-track constraints
+  // establish track floors before larger spans distribute remaining demand, so
+  // reordering overlapping items cannot change the resulting track sizes.
+  to build_intrinsics(tracks, placements, axis, gap)
+    let ggl_bi_out = []
+    let ggl_bi_i = 0
+    while ggl_bi_i < length of tracks
+      let ggl_bi_t = tracks[ggl_bi_i]
+      if ggl_bi_t.kind == "auto" then
+        set ggl_bi_out to push(ggl_bi_out, ggl_bi_t.min)
+      else
+        set ggl_bi_out to push(ggl_bi_out, 0)
+      end
+      set ggl_bi_i to ggl_bi_i + 1
+    end
+    let ggl_bi_descs = []
+    let ggl_bi_pi = 0
+    while ggl_bi_pi < length of placements
+      let ggl_bi_p = placements[ggl_bi_pi]
+      if not ggl_bi_p.overflow then
+        let ggl_bi_start = ggl_bi_p.col
+        let ggl_bi_span = ggl_bi_p.col_span
+        let ggl_bi_req = ggl_bi_p.content_width
+        if axis == "y" then
+          set ggl_bi_start to ggl_bi_p.row
+          set ggl_bi_span to ggl_bi_p.row_span
+          set ggl_bi_req to ggl_bi_p.content_height
+        end
+        if ggl_bi_req > 0 then
+          let ggl_bi_seen = 0
+          let ggl_bi_nonauto = 0
+          let ggl_bi_autos = []
+          let ggl_bi_k = 0
+          while ggl_bi_k < ggl_bi_span
+            let ggl_bi_idx = ggl_bi_start + ggl_bi_k
+            if ggl_bi_idx >= 0 and ggl_bi_idx < length of tracks then
+              set ggl_bi_seen to ggl_bi_seen + 1
+              let ggl_bi_track = tracks[ggl_bi_idx]
+              if ggl_bi_track.kind == "auto" then
+                set ggl_bi_autos to push(ggl_bi_autos, ggl_bi_idx)
+              else
+                let ggl_bi_base = 0
+                if ggl_bi_track.kind == "px" then
+                  set ggl_bi_base to clamp_whole(ggl_bi_track.value, 0, 0, max_extent())
+                else
+                  set ggl_bi_base to clamp_whole(ggl_bi_track.min, 0, 0, max_extent())
+                end
+                set ggl_bi_nonauto to ggl_bi_nonauto + ggl_bi_base
+              end
+            end
+            set ggl_bi_k to ggl_bi_k + 1
+          end
+          if length of ggl_bi_autos > 0 then
+            let ggl_bi_gaps = 0
+            if ggl_bi_seen > 1 then
+              set ggl_bi_gaps to clamp_whole(gap, 0, 0, max_gap_value()) * (ggl_bi_seen - 1)
+            end
+            let ggl_bi_avail = ggl_bi_req - ggl_bi_gaps - ggl_bi_nonauto
+            if ggl_bi_avail < 0 then
+              set ggl_bi_avail to 0
+            end
+            set ggl_bi_descs to push(ggl_bi_descs, {acount: length of ggl_bi_autos, start: ggl_bi_start, span: ggl_bi_span, req: ggl_bi_req, avail: ggl_bi_avail, gaps: ggl_bi_gaps, nonauto: ggl_bi_nonauto, autos: ggl_bi_autos})
+          end
+        end
+      end
+      set ggl_bi_pi to ggl_bi_pi + 1
+    end
+    // Insertion sort by canonical descriptor key.
+    let ggl_bi_sorted = []
+    let ggl_bi_di = 0
+    while ggl_bi_di < length of ggl_bi_descs
+      let ggl_bi_cur = ggl_bi_descs[ggl_bi_di]
+      let ggl_bi_next = []
+      let ggl_bi_ins = no
+      let ggl_bi_si = 0
+      while ggl_bi_si < length of ggl_bi_sorted
+        if not ggl_bi_ins and intrinsic_desc_before(ggl_bi_cur, ggl_bi_sorted[ggl_bi_si]) then
+          set ggl_bi_next to push(ggl_bi_next, ggl_bi_cur)
+          set ggl_bi_ins to yes
+        end
+        set ggl_bi_next to push(ggl_bi_next, ggl_bi_sorted[ggl_bi_si])
+        set ggl_bi_si to ggl_bi_si + 1
+      end
+      if not ggl_bi_ins then
+        set ggl_bi_next to push(ggl_bi_next, ggl_bi_cur)
+      end
+      set ggl_bi_sorted to ggl_bi_next
+      set ggl_bi_di to ggl_bi_di + 1
+    end
+    let ggl_bi_idx_d = 0
+    while ggl_bi_idx_d < length of ggl_bi_sorted
+      let ggl_bi_d = ggl_bi_sorted[ggl_bi_idx_d]
+      let ggl_bi_rem = ggl_bi_d.avail
+      let ggl_bi_autos = ggl_bi_d.autos
+      while length of ggl_bi_autos > 0
+        let ggl_bi_n = length of ggl_bi_autos
+        let ggl_bi_share = floor(ggl_bi_rem / ggl_bi_n)
+        set ggl_bi_share to clamp_whole(ggl_bi_share, 0, 0, max_extent())
+        let ggl_bi_next_a = []
+        let ggl_bi_satisfied = 0
+        let ggl_bi_j = 0
+        while ggl_bi_j < ggl_bi_n
+          let ggl_bi_idx = ggl_bi_autos[ggl_bi_j]
+          let ggl_bi_base = ggl_bi_out[ggl_bi_idx]
+          if ggl_bi_base > ggl_bi_share then
+            set ggl_bi_satisfied to ggl_bi_satisfied + 1
+            set ggl_bi_rem to ggl_bi_rem - ggl_bi_base
+          else
+            set ggl_bi_next_a to push(ggl_bi_next_a, ggl_bi_idx)
+          end
+          set ggl_bi_j to ggl_bi_j + 1
+        end
+        if ggl_bi_satisfied == 0 then
+          let ggl_bi_remainder = ggl_bi_rem - ggl_bi_share * ggl_bi_n
+          if ggl_bi_remainder < 0 then
+            set ggl_bi_remainder to 0
+          end
+          if ggl_bi_remainder > ggl_bi_n then
+            set ggl_bi_remainder to ggl_bi_n
+          end
+          let ggl_bi_j = 0
+          while ggl_bi_j < ggl_bi_n
+            let ggl_bi_idx = ggl_bi_autos[ggl_bi_j]
+            let ggl_bi_value = ggl_bi_share
+            if ggl_bi_j < ggl_bi_remainder then
+              set ggl_bi_value to ggl_bi_share + 1
+            end
+            if ggl_bi_value > max_extent() then
+              set ggl_bi_value to max_extent()
+            end
+            set ggl_bi_out to set_max_at(ggl_bi_out, ggl_bi_idx, ggl_bi_value)
+            set ggl_bi_j to ggl_bi_j + 1
+          end
+          set ggl_bi_autos to []
+        else
+          if ggl_bi_rem < 0 then
+            set ggl_bi_rem to 0
+          end
+          set ggl_bi_autos to ggl_bi_next_a
+        end
+      end
+      set ggl_bi_idx_d to ggl_bi_idx_d + 1
+    end
+    give ggl_bi_out
+  end
+
+  to sum_track_span(resolved, start, span, gap)
+    if start < 0 or span < 1 then
+      give 0
+    end
+    let ggl_sts_sizes = resolved.sizes
+    let ggl_sts_n = length of ggl_sts_sizes
+    if start >= ggl_sts_n then
+      give 0
+    end
+    let ggl_sts_total = 0
+    let ggl_sts_used = 0
+    let ggl_sts_i = start
+    while ggl_sts_i < ggl_sts_n and ggl_sts_used < span
+      set ggl_sts_total to ggl_sts_total + ggl_sts_sizes[ggl_sts_i]
+      set ggl_sts_used to ggl_sts_used + 1
+      set ggl_sts_i to ggl_sts_i + 1
+    end
+    if ggl_sts_used > 1 then
+      set ggl_sts_total to ggl_sts_total + gap * (ggl_sts_used - 1)
+    end
+    if ggl_sts_total < 0 then
+      give 0
+    end
+    give ggl_sts_total
+  end
+
+  to layout_grid(container, definition, items)
+    let ggl_lg_box = sanitize_container(container)
+    let ggl_lg_grid = sanitize_grid(definition)
+    let ggl_lg_items = sanitize_items(items)
+    let ggl_lg_pad = ggl_lg_grid.padding
+    let ggl_lg_cx = ggl_lg_box.x + ggl_lg_pad.left
+    let ggl_lg_cy = ggl_lg_box.y + ggl_lg_pad.top
+    let ggl_lg_cw = ggl_lg_box.width - ggl_lg_pad.left - ggl_lg_pad.right
+    let ggl_lg_ch = ggl_lg_box.height - ggl_lg_pad.top - ggl_lg_pad.bottom
+    if ggl_lg_cw < 0 then
+      set ggl_lg_cw to 0
+    end
+    if ggl_lg_ch < 0 then
+      set ggl_lg_ch to 0
+    end
+    let ggl_lg_cols = ggl_lg_grid.columns
+    let ggl_lg_rows = ggl_lg_grid.rows
+    let ggl_lg_ncols = length of ggl_lg_cols
+    let ggl_lg_nrows = length of ggl_lg_rows
+    let ggl_lg_placed = place_sanitized_items(ggl_lg_items, ggl_lg_ncols, ggl_lg_nrows, ggl_lg_grid.flow)
+    let ggl_lg_placements = ggl_lg_placed.items
+    let ggl_lg_intr_x = build_intrinsics(ggl_lg_cols, ggl_lg_placements, "x", ggl_lg_grid.column_gap)
+    let ggl_lg_intr_y = build_intrinsics(ggl_lg_rows, ggl_lg_placements, "y", ggl_lg_grid.row_gap)
+    let ggl_lg_col_res = resolve_tracks(ggl_lg_cols, ggl_lg_cw, ggl_lg_grid.column_gap, ggl_lg_intr_x)
+    let ggl_lg_row_res = resolve_tracks(ggl_lg_rows, ggl_lg_ch, ggl_lg_grid.row_gap, ggl_lg_intr_y)
+    let ggl_lg_out_items = []
+    let ggl_lg_item_indices = []
+    let ggl_lg_placed_count = 0
+    let ggl_lg_i = 0
+    while ggl_lg_i < length of ggl_lg_placements
+      let ggl_lg_p = ggl_lg_placements[ggl_lg_i]
+      let ggl_lg_x = ggl_lg_cx
+      let ggl_lg_y = ggl_lg_cy
+      let ggl_lg_w = 0
+      let ggl_lg_h = 0
+      if ggl_lg_p.placed then
+        if ggl_lg_p.col >= 0 and ggl_lg_p.col < length of ggl_lg_col_res.offsets then
+          set ggl_lg_x to clamp_whole(ggl_lg_cx + ggl_lg_col_res.offsets[ggl_lg_p.col], 0, 0 - max_layout_coord(), max_layout_coord())
+        end
+        if ggl_lg_p.row >= 0 and ggl_lg_p.row < length of ggl_lg_row_res.offsets then
+          set ggl_lg_y to clamp_whole(ggl_lg_cy + ggl_lg_row_res.offsets[ggl_lg_p.row], 0, 0 - max_layout_coord(), max_layout_coord())
+        end
+        set ggl_lg_w to clamp_whole(sum_track_span(ggl_lg_col_res, ggl_lg_p.col, ggl_lg_p.col_span, ggl_lg_col_res.gap), 0, 0, max_extent())
+        set ggl_lg_h to clamp_whole(sum_track_span(ggl_lg_row_res, ggl_lg_p.row, ggl_lg_p.row_span, ggl_lg_row_res.gap), 0, 0, max_extent())
+        set ggl_lg_placed_count to ggl_lg_placed_count + 1
+      end
+      set ggl_lg_out_items to push(ggl_lg_out_items, {index: ggl_lg_p.index, col: ggl_lg_p.col, row: ggl_lg_p.row, col_span: ggl_lg_p.col_span, row_span: ggl_lg_p.row_span, x: ggl_lg_x, y: ggl_lg_y, width: ggl_lg_w, height: ggl_lg_h, label: ggl_lg_p.label, background: ggl_lg_p.background, color: ggl_lg_p.color, placed: ggl_lg_p.placed, overflow: ggl_lg_p.overflow})
+      set ggl_lg_item_indices to push(ggl_lg_item_indices, ggl_lg_p.index)
+      set ggl_lg_i to ggl_lg_i + 1
+    end
+    let ggl_lg_col_out = {count: ggl_lg_ncols, tracks: ggl_lg_cols, sizes: ggl_lg_col_res.sizes, offsets: ggl_lg_col_res.offsets, total: ggl_lg_col_res.total, gap: ggl_lg_col_res.gap}
+    let ggl_lg_row_out = {count: ggl_lg_nrows, tracks: ggl_lg_rows, sizes: ggl_lg_row_res.sizes, offsets: ggl_lg_row_res.offsets, total: ggl_lg_row_res.total, gap: ggl_lg_row_res.gap}
+    give {container: ggl_lg_box, content: {x: ggl_lg_cx, y: ggl_lg_cy, width: ggl_lg_cw, height: ggl_lg_ch}, columns: ggl_lg_col_out, rows: ggl_lg_row_out, items: ggl_lg_out_items, item_indices: ggl_lg_item_indices, count: length of ggl_lg_out_items, placed_count: ggl_lg_placed_count, flow: ggl_lg_grid.flow, placement_work: ggl_lg_placed.work, placement_budget_hit: ggl_lg_placed.budget_hit}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Hit testing
+  // ---------------------------------------------------------------------------
+
+  to is_valid_item_index(value)
+    if not (is_finite_number(value)) then
+      give no
+    end
+    if value != floor(value) then
+      give no
+    end
+    if value < 0 or value > max_items() * 16 then
+      give no
+    end
+    give yes
+  end
+
+  to layout_item_rect(item)
+    if not (is_record(item)) then
+      give nothing
+    end
+    if not (item.placed == yes) then
+      give nothing
+    end
+    if not (is_finite_number(item.x)) or not (is_finite_number(item.y)) then
+      give nothing
+    end
+    if not (is_finite_number(item.width)) or not (is_finite_number(item.height)) then
+      give nothing
+    end
+    let ggl_lir_w = clamp_whole(item.width, 0, 0, max_extent())
+    let ggl_lir_h = clamp_whole(item.height, 0, 0, max_extent())
+    if ggl_lir_w <= 0 or ggl_lir_h <= 0 then
+      give nothing
+    end
+    give {x: clamp_whole(item.x, 0, 0 - max_layout_coord(), max_layout_coord()), y: clamp_whole(item.y, 0, 0 - max_layout_coord(), max_layout_coord()), width: ggl_lir_w, height: ggl_lir_h}
+  end
+
+  // Intersect a validated item rectangle with the layout container viewport.
+  to hit_rect_in_container(item, box)
+    let ggl_hrc_rect = layout_item_rect(item)
+    if ggl_hrc_rect is nothing then
+      give nothing
+    end
+    if ggl_hrc_rect.width <= 0 or ggl_hrc_rect.height <= 0 then
+      give nothing
+    end
+    let ggl_hrc_left = ggl_hrc_rect.x
+    if ggl_hrc_left < box.x then
+      set ggl_hrc_left to box.x
+    end
+    let ggl_hrc_top = ggl_hrc_rect.y
+    if ggl_hrc_top < box.y then
+      set ggl_hrc_top to box.y
+    end
+    let ggl_hrc_right = ggl_hrc_rect.x + ggl_hrc_rect.width
+    let ggl_hrc_box_right = box.x + box.width
+    if ggl_hrc_right > ggl_hrc_box_right then
+      set ggl_hrc_right to ggl_hrc_box_right
+    end
+    let ggl_hrc_bottom = ggl_hrc_rect.y + ggl_hrc_rect.height
+    let ggl_hrc_box_bottom = box.y + box.height
+    if ggl_hrc_bottom > ggl_hrc_box_bottom then
+      set ggl_hrc_bottom to ggl_hrc_box_bottom
+    end
+    if ggl_hrc_right <= ggl_hrc_left or ggl_hrc_bottom <= ggl_hrc_top then
+      give nothing
+    end
+    give {x: ggl_hrc_left, y: ggl_hrc_top, width: ggl_hrc_right - ggl_hrc_left, height: ggl_hrc_bottom - ggl_hrc_top}
+  end
+
+  // Deterministically assign unique indices to forged layouts too, preserving
+  // every caller-supplied unique index and skipping records with invalid ones.
+  // Uses bounded numeric lists instead of 8193-character bitmaps/slices.
+  to layout_item_entries(items)
+    let ggl_lie_limit = max_items() * 16
+    let ggl_lie_n = length of items
+    if ggl_lie_n > max_items() then
+      set ggl_lie_n to max_items()
+    end
+    let ggl_lie_reserved = new_index_bits()
+    let ggl_lie_i = 0
+    while ggl_lie_i < ggl_lie_n
+      let ggl_lie_it = items[ggl_lie_i]
+      if is_record(ggl_lie_it) then
+        if is_valid_item_index(ggl_lie_it.index) then
+          let ggl_lie_raw = floor(ggl_lie_it.index)
+          set ggl_lie_reserved to mark_index_bit(ggl_lie_reserved, ggl_lie_raw)
+        end
+      end
+      set ggl_lie_i to ggl_lie_i + 1
+    end
+    let ggl_lie_taken = new_index_bits()
+    let ggl_lie_cursor = 0
+    let ggl_lie_out = []
+    set ggl_lie_i to 0
+    while ggl_lie_i < ggl_lie_n
+      let ggl_lie_it = items[ggl_lie_i]
+      if is_record(ggl_lie_it) then
+        // Every renderable record receives a unique internal identity; items
+        // with missing/out-of-range indices use positional fallback slots while
+        // valid caller indices are preserved whenever they do not collide.
+        let ggl_lie_idx = ggl_lie_i
+        let ggl_lie_supplied = no
+        if is_valid_item_index(ggl_lie_it.index) then
+          set ggl_lie_idx to floor(ggl_lie_it.index)
+          set ggl_lie_supplied to yes
+        end
+        let ggl_lie_conflict = index_bit_set(ggl_lie_taken, ggl_lie_idx)
+        if not ggl_lie_supplied then
+          if index_bit_set(ggl_lie_reserved, ggl_lie_idx) then
+            set ggl_lie_conflict to yes
+          end
+        end
+        if ggl_lie_conflict then
+          let ggl_lie_next = next_free_slot(ggl_lie_taken, ggl_lie_reserved, ggl_lie_i, ggl_lie_limit, ggl_lie_cursor)
+          set ggl_lie_cursor to ggl_lie_next.cursor
+          if ggl_lie_next.slot is not nothing then
+            set ggl_lie_idx to ggl_lie_next.slot
+          end
+        end
+        if not (index_bit_set(ggl_lie_taken, ggl_lie_idx)) then
+          set ggl_lie_taken to mark_index_bit(ggl_lie_taken, ggl_lie_idx)
+          set ggl_lie_out to push(ggl_lie_out, {item: ggl_lie_it, index: ggl_lie_idx})
+        else
+          let ggl_lie_next2 = next_free_slot(ggl_lie_taken, ggl_lie_reserved, 0, ggl_lie_limit, 0)
+          if ggl_lie_next2.slot is not nothing then
+            set ggl_lie_taken to mark_index_bit(ggl_lie_taken, ggl_lie_next2.slot)
+            set ggl_lie_out to push(ggl_lie_out, {item: ggl_lie_it, index: ggl_lie_next2.slot})
+          end
+        end
+      end
+      set ggl_lie_i to ggl_lie_i + 1
+    end
+    give ggl_lie_out
+  end
+
+  // Use per-layout cached canonical indices when available (layout_grid emits
+  // item_indices once at creation); only forged layouts fall back to numeric
+  // canonicalization.
+  to layout_entries_cached(layout, items)
+    let ggl_lec_n = length of items
+    if ggl_lec_n > max_items() then
+      set ggl_lec_n to max_items()
+    end
+    let ggl_lec_cached_ok = no
+    if is_record(layout) then
+      if is_list(layout.item_indices) then
+        set ggl_lec_cached_ok to yes
+      end
+    end
+    if ggl_lec_cached_ok then
+      let ggl_lec_cached = layout.item_indices
+      if length of ggl_lec_cached == ggl_lec_n then
+        let ggl_lec_ok = yes
+        let ggl_lec_out = []
+        let ggl_lec_seen = new_index_bits()
+        let ggl_lec_i = 0
+        while ggl_lec_i < ggl_lec_n and ggl_lec_ok
+          let ggl_lec_it = items[ggl_lec_i]
+          if is_record(ggl_lec_it) then
+            if is_valid_item_index(ggl_lec_cached[ggl_lec_i]) and is_valid_item_index(ggl_lec_it.index) then
+              let ggl_lec_idx = floor(ggl_lec_cached[ggl_lec_i])
+              if ggl_lec_idx == floor(ggl_lec_it.index) then
+                if index_bit_set(ggl_lec_seen, ggl_lec_idx) then
+                  // Forged duplicate cached identities must fail closed.
+                  set ggl_lec_ok to no
+                else
+                  set ggl_lec_seen to mark_index_bit(ggl_lec_seen, ggl_lec_idx)
+                  set ggl_lec_out to push(ggl_lec_out, {item: ggl_lec_it, index: ggl_lec_idx})
+                end
+              else
+                set ggl_lec_ok to no
+              end
+            else
+              set ggl_lec_ok to no
+            end
+          else
+            set ggl_lec_ok to no
+          end
+          set ggl_lec_i to ggl_lec_i + 1
+        end
+        if ggl_lec_ok then
+          give ggl_lec_out
+        end
+      end
+    end
+    give layout_item_entries(items)
+  end
+
+  to item_index_at_point(layout, x, y)
+    if not (is_record(layout)) then
+      give nothing
+    end
+    if not (is_finite_number(x)) or not (is_finite_number(y)) then
+      give nothing
+    end
+    let ggl_iip_items = layout.items
+    if not (is_list(ggl_iip_items)) then
+      give nothing
+    end
+    let ggl_iip_box = sanitize_container(layout.container)
+    if ggl_iip_box.width <= 0 or ggl_iip_box.height <= 0 then
+      give nothing
+    end
+    if x < ggl_iip_box.x or x >= ggl_iip_box.x + ggl_iip_box.width or y < ggl_iip_box.y or y >= ggl_iip_box.y + ggl_iip_box.height then
+      give nothing
+    end
+    let ggl_iip_entries = layout_entries_cached(layout, ggl_iip_items)
+    let ggl_iip_i = (length of ggl_iip_entries) - 1
+    while ggl_iip_i >= 0
+      let ggl_iip_entry = ggl_iip_entries[ggl_iip_i]
+      let ggl_iip_rect = hit_rect_in_container(ggl_iip_entry.item, ggl_iip_box)
+      if ggl_iip_rect is not nothing then
+        if x >= ggl_iip_rect.x and x < ggl_iip_rect.x + ggl_iip_rect.width and y >= ggl_iip_rect.y and y < ggl_iip_rect.y + ggl_iip_rect.height then
+          give ggl_iip_entry.index
+        end
+      end
+      set ggl_iip_i to ggl_iip_i - 1
+    end
+    give nothing
+  end
+
+  to normalized_layout_item(raw)
+    let ggl_nli_col = nothing
+    if is_finite_number(raw.col) then
+      set ggl_nli_col to clamp_whole(raw.col, 0 - max_tracks(), 0 - max_tracks(), max_tracks())
+    end
+    let ggl_nli_row = nothing
+    if is_finite_number(raw.row) then
+      set ggl_nli_row to clamp_whole(raw.row, 0 - max_tracks(), 0 - max_tracks(), max_tracks())
+    end
+    let ggl_nli_x = clamp_whole(raw.x, 0, 0 - max_layout_coord(), max_layout_coord())
+    let ggl_nli_y = clamp_whole(raw.y, 0, 0 - max_layout_coord(), max_layout_coord())
+    let ggl_nli_w = clamp_whole(raw.width, 0, 0, max_extent())
+    let ggl_nli_h = clamp_whole(raw.height, 0, 0, max_extent())
+    let ggl_nli_overflow = no
+    if raw.overflow == yes then
+      set ggl_nli_overflow to yes
+    end
+    let ggl_nli_placed = no
+    if raw.placed == yes then
+      set ggl_nli_placed to yes
+    end
+    let ggl_nli_index = 0
+    if is_valid_item_index(raw.index) then
+      set ggl_nli_index to raw.index
+    end
+    give {index: ggl_nli_index, col: ggl_nli_col, row: ggl_nli_row, col_span: clamp_whole(raw.col_span, 1, 1, max_span()), row_span: clamp_whole(raw.row_span, 1, 1, max_span()), x: ggl_nli_x, y: ggl_nli_y, width: ggl_nli_w, height: ggl_nli_h, label: sanitize_line(raw.label), background: color_or(raw.background, ""), color: color_or(raw.color, ""), placed: ggl_nli_placed, overflow: ggl_nli_overflow}
+  end
+
+  to normalized_hit_item(raw, rect)
+    let ggl_nhi_out = normalized_layout_item(raw)
+    set ggl_nhi_out.x to rect.x
+    set ggl_nhi_out.y to rect.y
+    set ggl_nhi_out.width to rect.width
+    set ggl_nhi_out.height to rect.height
+    give ggl_nhi_out
+  end
+
+  to find_layout_item(layout, index)
+    if not (is_record(layout)) then
+      give nothing
+    end
+    if not (is_valid_item_index(index)) then
+      give nothing
+    end
+    let ggl_fli_items = layout.items
+    if not (is_list(ggl_fli_items)) then
+      give nothing
+    end
+    let ggl_fli_entries = layout_entries_cached(layout, ggl_fli_items)
+    let ggl_fli_i = 0
+    while ggl_fli_i < length of ggl_fli_entries
+      let ggl_fli_entry = ggl_fli_entries[ggl_fli_i]
+      if ggl_fli_entry.index == index then
+        let ggl_fli_norm = normalized_layout_item(ggl_fli_entry.item)
+        set ggl_fli_norm.index to ggl_fli_entry.index
+        give ggl_fli_norm
+      end
+      set ggl_fli_i to ggl_fli_i + 1
+    end
+    give nothing
+  end
+
+  to item_at_point(layout, x, y)
+    if not (is_record(layout)) then
+      give nothing
+    end
+    if not (is_finite_number(x)) or not (is_finite_number(y)) then
+      give nothing
+    end
+    let ggl_iap_items = layout.items
+    if not (is_list(ggl_iap_items)) then
+      give nothing
+    end
+    let ggl_iap_box = sanitize_container(layout.container)
+    if ggl_iap_box.width <= 0 or ggl_iap_box.height <= 0 then
+      give nothing
+    end
+    if x < ggl_iap_box.x or x >= ggl_iap_box.x + ggl_iap_box.width or y < ggl_iap_box.y or y >= ggl_iap_box.y + ggl_iap_box.height then
+      give nothing
+    end
+    let ggl_iap_entries = layout_entries_cached(layout, ggl_iap_items)
+    let ggl_iap_i = (length of ggl_iap_entries) - 1
+    while ggl_iap_i >= 0
+      let ggl_iap_entry = ggl_iap_entries[ggl_iap_i]
+      let ggl_iap_rect = hit_rect_in_container(ggl_iap_entry.item, ggl_iap_box)
+      if ggl_iap_rect is not nothing then
+        if x >= ggl_iap_rect.x and x < ggl_iap_rect.x + ggl_iap_rect.width and y >= ggl_iap_rect.y and y < ggl_iap_rect.y + ggl_iap_rect.height then
+          let ggl_iap_hit = normalized_hit_item(ggl_iap_entry.item, ggl_iap_rect)
+          set ggl_iap_hit.index to ggl_iap_entry.index
+          give ggl_iap_hit
+        end
+      end
+      set ggl_iap_i to ggl_iap_i - 1
+    end
+    give nothing
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI / framebuffer / WASM rendering
+  // ---------------------------------------------------------------------------
+
+  to sanitize_style(style)
+    let ggl_ss_src = style
+    if not (is_record(ggl_ss_src)) then
+      set ggl_ss_src to {}
+    end
+    let ggl_ss_border = no
+    if ggl_ss_src.border == yes then
+      set ggl_ss_border to yes
+    end
+    if is_finite_number(ggl_ss_src.border_width) then
+      if ggl_ss_src.border_width > 0 then
+        set ggl_ss_border to yes
+      end
+    end
+    give {background: color_or(ggl_ss_src.background, "#101418"), item_background: color_or(ggl_ss_src.item_background, "#1b2430"), alternate_background: color_or(ggl_ss_src.alternate_background, "#222d3a"), text_color: color_or(ggl_ss_src.text_color, "#e6edf3"), border_color: color_or(ggl_ss_src.border_color, "#4a5568"), border: ggl_ss_border, text_padding: clamp_whole(ggl_ss_src.text_padding, 0, 0, 64)}
+  end
+
+  // Shared cross-target text-box normalization used by TUI, rbos-fb, and WASM:
+  // text is inset from the original item rect by text_padding + border on all
+  // four sides, clipped to the visible item and frame rect, and anchored at
+  // the text box top (top-clipped text is omitted, never shifted downward).
+  to sanitize_render_item(raw, box, style)
+    if not (is_record(raw)) then
+      give nothing
+    end
+    if not (raw.placed == yes) then
+      give nothing
+    end
+    if not (is_finite_number(raw.x)) or not (is_finite_number(raw.y)) then
+      give nothing
+    end
+    if not (is_finite_number(raw.width)) or not (is_finite_number(raw.height)) then
+      give nothing
+    end
+    let ggl_sri_w = floor(raw.width)
+    let ggl_sri_h = floor(raw.height)
+    if ggl_sri_w <= 0 or ggl_sri_h <= 0 then
+      give nothing
+    end
+    let ggl_sri_x = clamp_whole(floor(raw.x), 0, 0 - max_layout_coord(), max_layout_coord())
+    let ggl_sri_y = clamp_whole(floor(raw.y), 0, 0 - max_layout_coord(), max_layout_coord())
+    let ggl_sri_frame_left = box.x
+    let ggl_sri_frame_top = box.y
+    let ggl_sri_frame_right = box.x + box.width
+    let ggl_sri_frame_bottom = box.y + box.height
+    if ggl_sri_x >= ggl_sri_frame_right then
+      give nothing
+    end
+    if ggl_sri_y >= ggl_sri_frame_bottom then
+      give nothing
+    end
+    if ggl_sri_x + ggl_sri_w <= ggl_sri_frame_left then
+      give nothing
+    end
+    if ggl_sri_y + ggl_sri_h <= ggl_sri_frame_top then
+      give nothing
+    end
+    let ggl_sri_left = ggl_sri_x
+    if ggl_sri_left < ggl_sri_frame_left then
+      set ggl_sri_left to ggl_sri_frame_left
+    end
+    let ggl_sri_top = ggl_sri_y
+    if ggl_sri_top < ggl_sri_frame_top then
+      set ggl_sri_top to ggl_sri_frame_top
+    end
+    let ggl_sri_right = ggl_sri_x + ggl_sri_w
+    if ggl_sri_right > ggl_sri_frame_right then
+      set ggl_sri_right to ggl_sri_frame_right
+    end
+    let ggl_sri_bottom = ggl_sri_y + ggl_sri_h
+    if ggl_sri_bottom > ggl_sri_frame_bottom then
+      set ggl_sri_bottom to ggl_sri_frame_bottom
+    end
+    if ggl_sri_right <= ggl_sri_left or ggl_sri_bottom <= ggl_sri_top then
+      give nothing
+    end
+    let ggl_sri_w2 = ggl_sri_right - ggl_sri_left
+    let ggl_sri_h2 = ggl_sri_bottom - ggl_sri_top
+    let ggl_sri_inset = style.text_padding
+    if style.border then
+      set ggl_sri_inset to ggl_sri_inset + 1
+    end
+    let ggl_sri_text_left = ggl_sri_x + ggl_sri_inset
+    let ggl_sri_text_right = ggl_sri_x + ggl_sri_w - ggl_sri_inset
+    let ggl_sri_text_top = ggl_sri_y + ggl_sri_inset
+    let ggl_sri_text_bottom = ggl_sri_y + ggl_sri_h - ggl_sri_inset
+    let ggl_sri_draw_left = ggl_sri_text_left
+    if ggl_sri_draw_left < ggl_sri_left then
+      set ggl_sri_draw_left to ggl_sri_left
+    end
+    let ggl_sri_draw_right = ggl_sri_text_right
+    if ggl_sri_draw_right > ggl_sri_right then
+      set ggl_sri_draw_right to ggl_sri_right
+    end
+    let ggl_sri_draw_top = ggl_sri_text_top
+    let ggl_sri_draw_bottom = ggl_sri_text_bottom
+    if ggl_sri_draw_bottom > ggl_sri_bottom then
+      set ggl_sri_draw_bottom to ggl_sri_bottom
+    end
+    let ggl_sri_draw_w = ggl_sri_draw_right - ggl_sri_draw_left
+    let ggl_sri_draw_h = ggl_sri_draw_bottom - ggl_sri_draw_top
+    let ggl_sri_has_text = yes
+    if ggl_sri_draw_w <= 0 or ggl_sri_draw_h <= 0 then
+      set ggl_sri_has_text to no
+    end
+    // Top-clipped text is omitted (never shifted downward) to keep a single
+    // cross-target contract for TUI, fb, and wasm.
+    if ggl_sri_draw_top < ggl_sri_top or ggl_sri_draw_top < ggl_sri_frame_top then
+      set ggl_sri_has_text to no
+    end
+    if ggl_sri_draw_top != ggl_sri_text_top then
+      set ggl_sri_has_text to no
+    end
+    let ggl_sri_skip = 0
+    if ggl_sri_has_text then
+      let ggl_sri_skip_raw = ggl_sri_draw_left - ggl_sri_text_left
+      if ggl_sri_skip_raw < 0 then
+        set ggl_sri_skip_raw to 0
+      end
+      // Bounded horizontal clip window: items whose left-clipped skip exceeds
+      // the combined window cap are dropped (same as before) to avoid
+      // unbounded materialization. Skip+visible width is capped to 8192.
+      if ggl_sri_skip_raw > max_text_window_value() then
+        give nothing
+      end
+      set ggl_sri_skip to ggl_sri_skip_raw
+    end
+    let ggl_sri_chars = []
+    if ggl_sri_has_text then
+      let ggl_sri_draw_w_cap = clamp_whole(ggl_sri_draw_w, 0, 0, max_text_window_value())
+      let ggl_sri_cap = ggl_sri_skip + ggl_sri_draw_w_cap
+      if ggl_sri_cap > max_text_window_value() then
+        set ggl_sri_cap to max_text_window_value()
+      end
+      if ggl_sri_cap <= ggl_sri_skip then
+        set ggl_sri_has_text to no
+      else
+        set ggl_sri_chars to clean_graphemes_cells(raw.label, ggl_sri_cap)
+      end
+    end
+    give {x: ggl_sri_left, y: ggl_sri_top, width: ggl_sri_w2, height: ggl_sri_h2, orig_x: ggl_sri_x, orig_y: ggl_sri_y, orig_width: ggl_sri_w, orig_height: ggl_sri_h, text_left: ggl_sri_text_left, text_right: ggl_sri_text_right, text_x: ggl_sri_draw_left, text_y: ggl_sri_draw_top, text_width: ggl_sri_draw_w, text_height: ggl_sri_draw_h, text_start: ggl_sri_skip, has_text: ggl_sri_has_text, chars: ggl_sri_chars}
+  end
+
+  to sanitize_tui_item(raw, box, style)
+    let ggl_sti_item = sanitize_render_item(raw, box, style)
+    if ggl_sti_item is nothing then
+      give nothing
+    end
+    if not ggl_sti_item.has_text then
+      give nothing
+    end
+    if length of ggl_sti_item.chars == 0 then
+      give nothing
+    end
+    // rx is the unclipped text-box start relative to the viewport (may be
+    // negative for left-clipped items); lo/hi bound the visible text box.
+    let ggl_sti_rx = ggl_sti_item.text_left - box.x
+    let ggl_sti_ry = ggl_sti_item.text_y - box.y
+    let ggl_sti_lo = ggl_sti_item.text_x - box.x
+    let ggl_sti_hi = ggl_sti_item.text_x + ggl_sti_item.text_width - box.x
+    give {rx: ggl_sti_rx, ry: ggl_sti_ry, lo: ggl_sti_lo, hi: ggl_sti_hi, width: ggl_sti_item.text_width, height: ggl_sti_item.text_height, chars: ggl_sti_item.chars}
+  end
+
+  to tui_lines_info(layout, options)
+    let ggl_tl_lines = []
+    let ggl_tl_req_w = 0
+    let ggl_tl_req_h = 0
+    let ggl_tl_truncated_w = no
+    let ggl_tl_truncated_h = no
+    if not (is_record(layout)) then
+      give {lines: ggl_tl_lines, width: 0, height: 0, requested_width: 0, requested_height: 0, max_width: max_tui_width(), max_height: max_tui_height(), truncated: no, truncated_width: no, truncated_height: no}
+    end
+    if layout.container is nothing then
+      give {lines: ggl_tl_lines, width: 0, height: 0, requested_width: 0, requested_height: 0, max_width: max_tui_width(), max_height: max_tui_height(), truncated: no, truncated_width: no, truncated_height: no}
+    end
+    if not (is_record(layout.container)) and not (is_list(layout.container)) then
+      give {lines: ggl_tl_lines, width: 0, height: 0, requested_width: 0, requested_height: 0, max_width: max_tui_width(), max_height: max_tui_height(), truncated: no, truncated_width: no, truncated_height: no}
+    end
+    let ggl_tl_box = sanitize_container(layout.container)
+    let ggl_tl_opts = options
+    if not (is_record(ggl_tl_opts)) then
+      set ggl_tl_opts to {}
+    end
+    let ggl_tl_style = sanitize_style(ggl_tl_opts)
+    set ggl_tl_req_w to ggl_tl_box.width
+    set ggl_tl_req_h to ggl_tl_box.height
+    let ggl_tl_w = clamp_whole(ggl_tl_req_w, 0, 0, max_tui_width())
+    let ggl_tl_h = clamp_whole(ggl_tl_req_h, 0, 0, max_tui_height())
+    if ggl_tl_req_w > ggl_tl_w then
+      set ggl_tl_truncated_w to yes
+    end
+    if ggl_tl_req_h > ggl_tl_h then
+      set ggl_tl_truncated_h to yes
+    end
+    if ggl_tl_w <= 0 or ggl_tl_h <= 0 then
+      let ggl_tl_zero_truncated = no
+      if ggl_tl_truncated_w or ggl_tl_truncated_h then
+        set ggl_tl_zero_truncated to yes
+      end
+      give {lines: ggl_tl_lines, width: ggl_tl_w, height: ggl_tl_h, requested_width: ggl_tl_req_w, requested_height: ggl_tl_req_h, max_width: max_tui_width(), max_height: max_tui_height(), truncated: ggl_tl_zero_truncated, truncated_width: ggl_tl_truncated_w, truncated_height: ggl_tl_truncated_h}
+    end
+    let ggl_tl_raw_items = layout.items
+    let ggl_tl_items = []
+    if is_list(ggl_tl_raw_items) then
+      let ggl_tl_rn = length of ggl_tl_raw_items
+      if ggl_tl_rn > max_items() then
+        set ggl_tl_rn to max_items()
+      end
+      let ggl_tl_ri = 0
+      while ggl_tl_ri < ggl_tl_rn
+        let ggl_tl_norm = sanitize_tui_item(ggl_tl_raw_items[ggl_tl_ri], ggl_tl_box, ggl_tl_style)
+        if ggl_tl_norm is not nothing then
+          if ggl_tl_norm.ry >= 0 and ggl_tl_norm.ry < ggl_tl_h and ggl_tl_norm.lo < ggl_tl_w and ggl_tl_norm.hi > 0 then
+            set ggl_tl_items to push(ggl_tl_items, ggl_tl_norm)
+          end
+        end
+        set ggl_tl_ri to ggl_tl_ri + 1
+      end
+    end
+    let ggl_tl_row = 0
+    while ggl_tl_row < ggl_tl_h
+      let ggl_tl_row_items = []
+      let ggl_tl_ii = 0
+      while ggl_tl_ii < length of ggl_tl_items
+        let ggl_tl_it = ggl_tl_items[ggl_tl_ii]
+        if ggl_tl_it.ry == ggl_tl_row then
+          set ggl_tl_row_items to push(ggl_tl_row_items, ggl_tl_it)
+        end
+        set ggl_tl_ii to ggl_tl_ii + 1
+      end
+      // Paint top-most first into display cells; a wide cluster occupies two
+      // columns as one output grapheme, and its second column is an empty
+      // continuation marker so joined rows keep the exact viewport cell width.
+      let ggl_tl_cells = []
+      let ggl_tl_covered = []
+      let ggl_tl_ci = 0
+      while ggl_tl_ci < ggl_tl_w
+        set ggl_tl_cells to push(ggl_tl_cells, " ")
+        set ggl_tl_covered to push(ggl_tl_covered, no)
+        set ggl_tl_ci to ggl_tl_ci + 1
+      end
+      let ggl_tl_uncovered = ggl_tl_w
+      let ggl_tl_j = (length of ggl_tl_row_items) - 1
+      while ggl_tl_j >= 0 and ggl_tl_uncovered > 0
+        let ggl_tl_it = ggl_tl_row_items[ggl_tl_j]
+        let ggl_tl_start = ggl_tl_it.rx
+        let ggl_tl_lo = ggl_tl_it.lo
+        if ggl_tl_lo < 0 then
+          set ggl_tl_lo to 0
+        end
+        let ggl_tl_hi = ggl_tl_it.hi
+        if ggl_tl_hi > ggl_tl_w then
+          set ggl_tl_hi to ggl_tl_w
+        end
+        let ggl_tl_col = ggl_tl_start
+        let ggl_tl_ci = 0
+        let ggl_tl_chars = ggl_tl_it.chars
+        while ggl_tl_ci < length of ggl_tl_chars and ggl_tl_col < ggl_tl_hi and ggl_tl_uncovered > 0
+          let ggl_tl_ch = ggl_tl_chars[ggl_tl_ci]
+          let ggl_tl_cw = grapheme_display_width(ggl_tl_ch)
+          if ggl_tl_cw <= 0 then
+            // Zero-width cluster consumes no terminal cell.
+          else
+            let ggl_tl_c2 = ggl_tl_col + ggl_tl_cw
+            if ggl_tl_col >= ggl_tl_lo and ggl_tl_c2 <= ggl_tl_hi then
+              let ggl_tl_free = yes
+              let ggl_tl_k = ggl_tl_col
+              while ggl_tl_k < ggl_tl_c2
+                if ggl_tl_covered[ggl_tl_k] then
+                  set ggl_tl_free to no
+                end
+                set ggl_tl_k to ggl_tl_k + 1
+              end
+              if ggl_tl_free then
+                set ggl_tl_cells to replace_list_at(ggl_tl_cells, ggl_tl_col, ggl_tl_ch)
+                let ggl_tl_k = ggl_tl_col + 1
+                while ggl_tl_k < ggl_tl_c2
+                  set ggl_tl_cells to replace_list_at(ggl_tl_cells, ggl_tl_k, "")
+                  set ggl_tl_k to ggl_tl_k + 1
+                end
+                let ggl_tl_k = ggl_tl_col
+                while ggl_tl_k < ggl_tl_c2
+                  set ggl_tl_covered to replace_list_at(ggl_tl_covered, ggl_tl_k, yes)
+                  set ggl_tl_uncovered to ggl_tl_uncovered - 1
+                  set ggl_tl_k to ggl_tl_k + 1
+                end
+              end
+            end
+            set ggl_tl_col to ggl_tl_c2
+          end
+          set ggl_tl_ci to ggl_tl_ci + 1
+        end
+        set ggl_tl_j to ggl_tl_j - 1
+      end
+      set ggl_tl_lines to push(ggl_tl_lines, join(ggl_tl_cells, ""))
+      set ggl_tl_row to ggl_tl_row + 1
+    end
+    let ggl_tl_truncated = no
+    if ggl_tl_truncated_w or ggl_tl_truncated_h then
+      set ggl_tl_truncated to yes
+    end
+    give {lines: ggl_tl_lines, width: ggl_tl_w, height: ggl_tl_h, requested_width: ggl_tl_req_w, requested_height: ggl_tl_req_h, max_width: max_tui_width(), max_height: max_tui_height(), truncated: ggl_tl_truncated, truncated_width: ggl_tl_truncated_w, truncated_height: ggl_tl_truncated_h}
+  end
+
+  to tui_lines(layout, options)
+    give tui_lines_info(layout, options).lines
+  end
+
+  to render_tui(layout, options)
+    let ggl_rt_lines = tui_lines(layout, options)
+    if length of ggl_rt_lines == 0 then
+      give ""
+    end
+    give join(ggl_rt_lines, "\n")
+  end
+
+  to sanitize_frame_item(raw, box, style, fallback_identity)
+    let ggl_sfi_item = sanitize_render_item(raw, box, style)
+    if ggl_sfi_item is nothing then
+      give nothing
+    end
+    let ggl_sfi_identity = fallback_identity
+    if is_valid_item_index(raw.index) then
+      set ggl_sfi_identity to floor(raw.index)
+    end
+    give {identity: ggl_sfi_identity, x: ggl_sfi_item.x, y: ggl_sfi_item.y, width: ggl_sfi_item.width, height: ggl_sfi_item.height, orig_x: ggl_sfi_item.orig_x, orig_y: ggl_sfi_item.orig_y, orig_width: ggl_sfi_item.orig_width, orig_height: ggl_sfi_item.orig_height, text_x: ggl_sfi_item.text_x, text_y: ggl_sfi_item.text_y, text_width: ggl_sfi_item.text_width, text_height: ggl_sfi_item.text_height, text_start: ggl_sfi_item.text_start, chars: ggl_sfi_item.chars, background: color_or(raw.background, ""), color: color_or(raw.color, "")}
+  end
+
+  // Clip a single framebuffer rectangle to the frame viewport; nothing means
+  // the rectangle lies wholly outside and emits no command.
+  to clip_frame_rect(x, y, width, height, box)
+    if width <= 0 or height <= 0 then
+      give nothing
+    end
+    let ggl_cfr_left = x
+    let ggl_cfr_top = y
+    let ggl_cfr_right = x + width
+    let ggl_cfr_bottom = y + height
+    let ggl_cfr_box_right = box.x + box.width
+    let ggl_cfr_box_bottom = box.y + box.height
+    if ggl_cfr_left < box.x then
+      set ggl_cfr_left to box.x
+    end
+    if ggl_cfr_top < box.y then
+      set ggl_cfr_top to box.y
+    end
+    if ggl_cfr_right > ggl_cfr_box_right then
+      set ggl_cfr_right to ggl_cfr_box_right
+    end
+    if ggl_cfr_bottom > ggl_cfr_box_bottom then
+      set ggl_cfr_bottom to ggl_cfr_box_bottom
+    end
+    if ggl_cfr_right <= ggl_cfr_left or ggl_cfr_bottom <= ggl_cfr_top then
+      give nothing
+    end
+    give {x: ggl_cfr_left, y: ggl_cfr_top, width: ggl_cfr_right - ggl_cfr_left, height: ggl_cfr_bottom - ggl_cfr_top}
+  end
+
+  to safe_target(value)
+    give truncate_text(value, 64)
+  end
+
+  to build_frame(target, layout, style)
+    let ggl_bf_target = safe_target(target)
+    let ggl_bf_style = sanitize_style(style)
+    let ggl_bf_commands = []
+    if not (is_record(layout)) then
+      give {target: ggl_bf_target, width: 0, height: 0, item_count: 0, placed_count: 0, visible_count: 0, commands: ggl_bf_commands}
+    end
+    let ggl_bf_box = sanitize_container(layout.container)
+    let ggl_bf_w = clamp_whole(ggl_bf_box.width, 0, 0, max_extent())
+    let ggl_bf_h = clamp_whole(ggl_bf_box.height, 0, 0, max_extent())
+    // Frame metadata contract:
+    //   item_count    = total layout item entries considered (capped at max_items)
+    //   placed_count  = entries whose sanitized placement flag is placed == yes
+    //   visible_count = entries with valid finite geometry that survive clipping
+    //                   and therefore render (offstage/overflow items are not lost)
+    let ggl_bf_raw_items = layout.items
+    let ggl_bf_count = 0
+    let ggl_bf_placed = 0
+    let ggl_bf_visible = 0
+    let ggl_bf_items = []
+    if is_list(ggl_bf_raw_items) then
+      let ggl_bf_rn = length of ggl_bf_raw_items
+      if ggl_bf_rn > max_items() then
+        set ggl_bf_rn to max_items()
+      end
+      set ggl_bf_count to ggl_bf_rn
+      let ggl_bf_ri = 0
+      while ggl_bf_ri < ggl_bf_rn
+        let ggl_bf_raw = ggl_bf_raw_items[ggl_bf_ri]
+        if is_record(ggl_bf_raw) then
+          if ggl_bf_raw.placed == yes then
+            set ggl_bf_placed to ggl_bf_placed + 1
+          end
+        end
+        let ggl_bf_norm = sanitize_frame_item(ggl_bf_raw, ggl_bf_box, ggl_bf_style, ggl_bf_ri)
+        if ggl_bf_norm is not nothing then
+          set ggl_bf_items to push(ggl_bf_items, ggl_bf_norm)
+        end
+        set ggl_bf_ri to ggl_bf_ri + 1
+      end
+    end
+    set ggl_bf_visible to length of ggl_bf_items
+    if ggl_bf_w <= 0 or ggl_bf_h <= 0 then
+      give {target: ggl_bf_target, width: ggl_bf_w, height: ggl_bf_h, item_count: ggl_bf_count, placed_count: ggl_bf_placed, visible_count: ggl_bf_visible, commands: ggl_bf_commands}
+    end
+    let ggl_bf_x = ggl_bf_box.x
+    let ggl_bf_y = ggl_bf_box.y
+    set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_x, y: ggl_bf_y, width: ggl_bf_w, height: ggl_bf_h, color: ggl_bf_style.background})
+    set ggl_bf_commands to push(ggl_bf_commands, {op: "push_clip", x: ggl_bf_x, y: ggl_bf_y, width: ggl_bf_w, height: ggl_bf_h})
+    let ggl_bf_i = 0
+    while ggl_bf_i < length of ggl_bf_items
+      let ggl_bf_it = ggl_bf_items[ggl_bf_i]
+      let ggl_bf_bg = ggl_bf_it.background
+      if ggl_bf_bg == "" then
+        set ggl_bf_bg to ggl_bf_style.item_background
+        if ggl_bf_it.identity % 2 != 0 then
+          set ggl_bf_bg to ggl_bf_style.alternate_background
+        end
+      end
+      set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_it.x, y: ggl_bf_it.y, width: ggl_bf_it.width, height: ggl_bf_it.height, color: ggl_bf_bg})
+      // Borders are derived from the original (unclipped) item geometry, then
+      // each edge is clipped to the frame independently. A border edge that
+      // lies outside the viewport is omitted rather than relocated onto the
+      // clipping boundary.
+      if ggl_bf_style.border and ggl_bf_it.orig_width >= 2 and ggl_bf_it.orig_height >= 2 then
+        let ggl_bf_bc = ggl_bf_style.border_color
+        let ggl_bf_edge_top = clip_frame_rect(ggl_bf_it.orig_x, ggl_bf_it.orig_y, ggl_bf_it.orig_width, 1, ggl_bf_box)
+        if ggl_bf_edge_top is not nothing then
+          set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_edge_top.x, y: ggl_bf_edge_top.y, width: ggl_bf_edge_top.width, height: ggl_bf_edge_top.height, color: ggl_bf_bc})
+        end
+        let ggl_bf_edge_bottom = clip_frame_rect(ggl_bf_it.orig_x, ggl_bf_it.orig_y + ggl_bf_it.orig_height - 1, ggl_bf_it.orig_width, 1, ggl_bf_box)
+        if ggl_bf_edge_bottom is not nothing then
+          set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_edge_bottom.x, y: ggl_bf_edge_bottom.y, width: ggl_bf_edge_bottom.width, height: ggl_bf_edge_bottom.height, color: ggl_bf_bc})
+        end
+        if ggl_bf_it.orig_height > 2 then
+          let ggl_bf_edge_left = clip_frame_rect(ggl_bf_it.orig_x, ggl_bf_it.orig_y + 1, 1, ggl_bf_it.orig_height - 2, ggl_bf_box)
+          if ggl_bf_edge_left is not nothing then
+            set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_edge_left.x, y: ggl_bf_edge_left.y, width: ggl_bf_edge_left.width, height: ggl_bf_edge_left.height, color: ggl_bf_bc})
+          end
+          let ggl_bf_edge_right = clip_frame_rect(ggl_bf_it.orig_x + ggl_bf_it.orig_width - 1, ggl_bf_it.orig_y + 1, 1, ggl_bf_it.orig_height - 2, ggl_bf_box)
+          if ggl_bf_edge_right is not nothing then
+            set ggl_bf_commands to push(ggl_bf_commands, {op: "fill_rect", x: ggl_bf_edge_right.x, y: ggl_bf_edge_right.y, width: ggl_bf_edge_right.width, height: ggl_bf_edge_right.height, color: ggl_bf_bc})
+          end
+        end
+      end
+      let ggl_bf_draw_w = clamp_whole(ggl_bf_it.text_width, 0, 0, max_text_width_value())
+      let ggl_bf_draw_h = clamp_whole(ggl_bf_it.text_height, 0, 0, max_extent())
+      if ggl_bf_draw_w > 0 and ggl_bf_draw_h > 0 then
+        if length of ggl_bf_it.chars > 0 then
+          let ggl_bf_fg = ggl_bf_it.color
+          if ggl_bf_fg == "" then
+            set ggl_bf_fg to ggl_bf_style.text_color
+          end
+          set ggl_bf_commands to push(ggl_bf_commands, {op: "draw_text", x: ggl_bf_it.text_x, y: ggl_bf_it.text_y, width: ggl_bf_draw_w, height: ggl_bf_draw_h, text: fit_chars_slice(ggl_bf_it.chars, ggl_bf_it.text_start, ggl_bf_draw_w), color: ggl_bf_fg})
+        end
+      end
+      set ggl_bf_i to ggl_bf_i + 1
+    end
+    set ggl_bf_commands to push(ggl_bf_commands, {op: "pop_clip"})
+    give {target: ggl_bf_target, width: ggl_bf_w, height: ggl_bf_h, item_count: ggl_bf_count, placed_count: ggl_bf_placed, visible_count: ggl_bf_visible, commands: ggl_bf_commands}
+  end
+
+  to render_rbos_fb_layout(layout, style)
+    give build_frame("rbos-fb", layout, style)
+  end
+
+  to render_rbos_fb(container, definition, items, style)
+    give build_frame("rbos-fb", layout_grid(container, definition, items), style)
+  end
+
+  to render_wasm_layout(layout, style)
+    give build_frame("wasm", layout, style)
+  end
+
+  to render_wasm(container, definition, items, style)
+    give build_frame("wasm", layout_grid(container, definition, items), style)
+  end
+
+  to fb_frame(container, definition, items, style)
+    give render_rbos_fb(container, definition, items, style)
+  end
+
+  to wasm_frame(container, definition, items, style)
+    give render_wasm(container, definition, items, style)
+  end
+end
+
+// Standalone module smoke checks so `rb test src/gui_grid_layout.rbl` also runs
+// directly; importing this file does not execute test blocks.
+test "gui_grid_layout module track and placement self-check"
+  import gui_grid_layout as gl
+  let t = gl.resolve_tracks([100, "1fr", "1fr"], 300, 10, [])
+  expect t.sizes to be [100, 90, 90]
+  expect t.offsets to be [0, 110, 210]
+  expect t.total to be 300
+  let lay = gl.layout_grid({x: 0, y: 0, width: 40, height: 20}, {columns: [20, 20], rows: [10, 10]}, [
+    {label: "a"},
+    {label: "b"},
+    {label: "c"}
+  ])
+  expect lay.placed_count to be 3
+  expect lay.items[2].col to be 0
+  expect lay.items[2].row to be 1
+end
+
+test "gui_grid_layout module render and sanitization self-check"
+  import gui_grid_layout as gl
+  expect gl.sanitize_line("A\u001b[31mB") to be "A [31mB"
+  expect gl.sanitize_line("A\u001b[31mB\u202eC") to be "A [31mB C"
+  expect (gl.text_width("a" + "\u001b[31m" + "b") <= 4096) to be yes
+  expect gl.color_or("red", "#abc") to be "#abc"
+  expect gl.color_or("\u001b[31m", "#abc") to be "#abc"
+  let dup = gl.sanitize_items([{index: 7, label: "one"}, {index: 7, label: "two"}])
+  expect (dup[0].index != dup[1].index) to be yes
+  expect dup[0].label to be "one"
+  expect dup[1].label to be "two"
+  let f = gl.render_rbos_fb({x: 0, y: 0, width: 8, height: 2}, {columns: [8], rows: [2]}, [{label: "hi"}], {})
+  expect f.target to be "rbos-fb"
+  expect f.commands[3].op to be "draw_text"
+  expect (f.commands[3].width <= 4096) to be yes
+  expect gl.render_tui(gl.layout_grid({x: 0, y: 0, width: 4, height: 1}, {columns: [4], rows: [1]}, [{label: "ok"}]), {}) to be "ok  "
+end

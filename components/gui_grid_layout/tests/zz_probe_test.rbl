@@ -1,0 +1,433 @@
+import text
+
+test "adversarial utf8_decode_at indices and byte payloads fuzz"
+  import gui_grid_layout as gl
+  let adv_u_bytes = [226, 130, 172, 65]
+  let adv_u_invalid_idx = ["NaN", "nan", "inf", "-inf", "Infinity", "0", "1", "", nothing, yes, no, [], [0], {}, {index: 0}, 0.25, 1.5, -0.5, 2.999, 3.5, 1e308, -1e308, 9007199254740993, -9007199254740993, -1, -100, 4, 5, 1000]
+  let adv_u_expected_invalid = {valid: no, cp: -1, step: 1}
+  let adv_u_ii = 0
+  while adv_u_ii < length of adv_u_invalid_idx
+    let adv_u_dec = gl.utf8_decode_at(adv_u_bytes, adv_u_invalid_idx[adv_u_ii])
+    expect adv_u_dec to be adv_u_expected_invalid
+    set adv_u_ii to adv_u_ii + 1
+  end
+  // Negative zero is integer zero and decodes the first byte safely.
+  let adv_u_negzero = gl.utf8_decode_at(adv_u_bytes, 0 - 0.0)
+  expect adv_u_negzero.valid to be yes
+  expect adv_u_negzero.cp to be 8364
+  let adv_u_bad_lists = [nothing, "abc", 65, {}, yes, [], [nothing], ["65"], [yes], [{}], [256], [-129], [1e308], [-1e308], [65, "x", 66], [65, 130, nothing]]
+  set adv_u_ii to 0
+  while adv_u_ii < length of adv_u_bad_lists
+    let adv_u_bd = gl.utf8_decode_at(adv_u_bad_lists[adv_u_ii], 0)
+    expect adv_u_bd.valid to be no
+    expect adv_u_bd.cp to be -1
+    set adv_u_ii to adv_u_ii + 1
+  end
+  // Non-number bytes inside multi-byte sequences must be rejected cleanly.
+  expect gl.utf8_decode_at([226, "130", 172], 0).valid to be no
+  expect gl.utf8_decode_at([226, 130, {}], 0).valid to be no
+  expect gl.utf8_decode_at([240, 159, yes, 130], 0).valid to be no
+  // Deterministic LCG fuzz over random byte lists and hostile indices.
+  let adv_u_seed = 1234567
+  let adv_u_pool = ["NaN", nothing, 0.5, -1, 4, 5, 1e308, -1e308, {}, "2"]
+  let adv_u_t = 0
+  while adv_u_t < 300
+    set adv_u_seed to (adv_u_seed * 1103515245 + 12345) % 2147483648
+    if adv_u_seed < 0 then
+      set adv_u_seed to 0 - adv_u_seed
+    end
+    let adv_u_list = []
+    let adv_u_k = 0
+    let adv_u_len = adv_u_seed % 9
+    while adv_u_k < adv_u_len
+      set adv_u_seed to (adv_u_seed * 1103515245 + 12345) % 2147483648
+      if adv_u_seed < 0 then
+        set adv_u_seed to 0 - adv_u_seed
+      end
+      set adv_u_list to push(adv_u_list, (adv_u_seed % 600) - 100)
+      set adv_u_k to adv_u_k + 1
+    end
+    let adv_u_idx = adv_u_t
+    if adv_u_t % 2 == 0 then
+      set adv_u_idx to adv_u_pool[adv_u_seed % (length of adv_u_pool)]
+    else
+      set adv_u_idx to (adv_u_seed % 30) - 10 + 0.25
+    end
+    let adv_u_out = gl.utf8_decode_at(adv_u_list, adv_u_idx)
+    if adv_u_out.valid then
+      expect gl.is_finite_number(adv_u_out.cp) to be yes
+      expect adv_u_out.cp >= 0 to be yes
+      expect adv_u_out.cp <= 1114111 to be yes
+      expect (adv_u_out.cp < 55296 or adv_u_out.cp > 57343) to be yes
+      expect adv_u_out.step >= 1 to be yes
+      expect adv_u_out.step <= 4 to be yes
+    else
+      expect adv_u_out to be adv_u_expected_invalid
+    end
+    set adv_u_t to adv_u_t + 1
+  end
+end
+
+test "numeric literal overflow saturation boundaries and fuzz"
+  import gui_grid_layout as gl
+  let adv_d_nines_parts = []
+  let adv_d_zeros_parts = []
+  let adv_d_k = 0
+  while adv_d_k < 4100
+    set adv_d_nines_parts to push(adv_d_nines_parts, "9")
+    set adv_d_k to adv_d_k + 1
+  end
+  set adv_d_k to 0
+  while adv_d_k < 800
+    set adv_d_zeros_parts to push(adv_d_zeros_parts, "0")
+    set adv_d_k to adv_d_k + 1
+  end
+  let adv_d_nines_str = join(adv_d_nines_parts, "")
+  let adv_d_zeros_str = join(adv_d_zeros_parts, "")
+  let adv_n_lengths = [307, 308, 309, 310, 320, 1024, 4000]
+  let adv_n_li = 0
+  while adv_n_li < length of adv_n_lengths
+    let adv_n_d = text.slice(adv_d_nines_str, 0, adv_n_lengths[adv_n_li])
+    let adv_n_px = gl.sanitize_track(adv_n_d + "px")
+    expect adv_n_px.kind to be "px"
+    expect adv_n_px.value to be 1000000
+    let adv_n_bare = gl.sanitize_track(adv_n_d)
+    expect adv_n_bare.kind to be "px"
+    expect adv_n_bare.value to be 1000000
+    let adv_n_fr = gl.sanitize_track(adv_n_d + "fr")
+    expect adv_n_fr.kind to be "fr"
+    expect adv_n_fr.value to be 10000
+    let adv_n_res = gl.resolve_tracks([adv_n_d + "px", "1fr"], 500, 0, [])
+    expect adv_n_res.sizes[0] to be 1000000
+    expect adv_n_res.total to be 1000000
+    set adv_n_li to adv_n_li + 1
+  end
+  // Exact/above max-double decimal boundaries never produce Inf or runtime faults.
+  expect gl.sanitize_track("17976931348623157" + text.slice(adv_d_zeros_str, 0, 292) + "px").value to be 1000000
+  expect gl.sanitize_track("17976931348623159" + text.slice(adv_d_zeros_str, 0, 292) + "px").value to be 1000000
+  expect gl.sanitize_track("17976931348623150" + text.slice(adv_d_zeros_str, 0, 292) + "px").value to be 1000000
+  // Leading zeros must not saturate small numbers; fractional underflow stays finite.
+  expect gl.sanitize_track(text.slice(adv_d_zeros_str, 0, 500) + "5px").value to be 5
+  expect gl.sanitize_track(text.slice(adv_d_zeros_str, 0, 500) + "2.5fr").value to be 2.5
+  let adv_n_tiny = gl.sanitize_track("0." + text.slice(adv_d_zeros_str, 0, 350) + "1fr")
+  expect gl.is_finite_number(adv_n_tiny.value) to be yes
+  expect adv_n_tiny.value >= 0 to be yes
+  let adv_n_jt = gl.parse_track_text(text.slice(adv_d_nines_str, 0, 400) + "abc")
+  expect gl.is_finite_number(adv_n_jt.value) to be yes
+  expect gl.sanitize_track(text.slice(adv_d_nines_str, 0, 4080) + "px").value to be 1000000
+  // Property/fuzz malformed track strings stay finite and bounded.
+  let adv_n_alpha = ["0", "9", ".", "p", "x", "f", "r", "a", "u", "t", "-", " ", "e"]
+  let adv_n_seed = 424242
+  let adv_n_it = 0
+  while adv_n_it < 250
+    set adv_n_seed to (adv_n_seed * 1103515245 + 12345) % 2147483648
+    if adv_n_seed < 0 then
+      set adv_n_seed to 0 - adv_n_seed
+    end
+    let adv_n_s = ""
+    let adv_n_sl = adv_n_seed % 48
+    let adv_n_j = 0
+    while adv_n_j < adv_n_sl
+      set adv_n_seed to (adv_n_seed * 1103515245 + 12345) % 2147483648
+      if adv_n_seed < 0 then
+        set adv_n_seed to 0 - adv_n_seed
+      end
+      set adv_n_s to adv_n_s + adv_n_alpha[adv_n_seed % length of adv_n_alpha]
+      set adv_n_j to adv_n_j + 1
+    end
+    if adv_n_it % 5 == 0 then
+      set adv_n_s to text.slice(adv_d_nines_str, 0, 320 + (adv_n_seed % 100)) + adv_n_s
+    end
+    let adv_n_t = gl.sanitize_track(adv_n_s)
+    expect gl.is_finite_number(adv_n_t.value) to be yes
+    expect gl.is_finite_number(adv_n_t.min) to be yes
+    expect adv_n_t.value >= 0 to be yes
+    expect adv_n_t.value <= 1000000 to be yes
+    expect (adv_n_t.kind == "px" or adv_n_t.kind == "fr" or adv_n_t.kind == "auto") to be yes
+    set adv_n_it to adv_n_it + 1
+  end
+  expect gl.sanitize_track({fr: 1e308}).value to be 10000
+  expect gl.sanitize_track({px: 1e308}).value to be 1000000
+end
+
+test "cluster amplification and zero-width cliff resistance across targets"
+  import gui_grid_layout as gl
+  import bytes
+  import time
+  let adv_c_marks_pow = "\u0301"
+  while (length of adv_c_marks_pow) < 65536
+    set adv_c_marks_pow to adv_c_marks_pow + adv_c_marks_pow
+  end
+  let adv_c_marks40k = text.slice(adv_c_marks_pow, 0, 40000)
+  let adv_c_marks20k = text.slice(adv_c_marks_pow, 0, 20000)
+  let adv_c_marks8k = text.slice(adv_c_marks_pow, 0, 8000)
+  // Exceeds both the old 20,000 cliff and the 32,768 single-window scan size.
+  expect gl.truncate_text(adv_c_marks40k + "abc", 3) to be "abc"
+  expect gl.fit_text(adv_c_marks40k + "abc", 4) to be "abc "
+  expect gl.text_width(adv_c_marks40k + "abc") to be 3
+  // Base + huge combining run must keep its base AND following ASCII.
+  let adv_c_bigbase = "a" + adv_c_marks40k + "bc"
+  expect gl.text_width(adv_c_bigbase) to be 3
+  let adv_c_trunc_base = gl.truncate_text(adv_c_bigbase, 3)
+  expect text.contains(adv_c_trunc_base, "a") to be yes
+  expect text.contains(adv_c_trunc_base, "bc") to be yes
+  let adv_c_sl = gl.sanitize_line("a" + adv_c_marks20k + "xyz")
+  expect text.grapheme_count(adv_c_sl) <= 4096 to be yes
+  expect text.contains(adv_c_sl, "xyz") to be yes
+  let adv_c_sl_chars = text.graphemes(adv_c_sl)
+  let adv_c_si = 0
+  while adv_c_si < length of adv_c_sl_chars
+    expect (length of adv_c_sl_chars[adv_c_si]) <= gl.max_text_codepoints_per_grapheme() to be yes
+    expect (length of bytes.from_text(adv_c_sl_chars[adv_c_si])) <= gl.max_text_bytes_per_grapheme() to be yes
+    set adv_c_si to adv_c_si + 1
+  end
+  // Forbidden controls leading inside a cluster must not consume the 8-code-point
+  // budget and hide the valid character that follows in the same cluster.
+  let adv_c_dirty = gl.sanitize_line("\u200b\u200b\u200b\u200b\u200b\u200b\u200b\u200b\u0301abc")
+  expect text.contains(adv_c_dirty, "abc") to be yes
+  // Renderer amplification across all 512 items stays bounded and preserves text.
+  let adv_c_prefix = adv_c_marks8k
+  let adv_c_items = []
+  let adv_c_k = 0
+  while adv_c_k < 512
+    set adv_c_items to push(adv_c_items, {index: adv_c_k, placed: yes, x: (adv_c_k % 16) * 10, y: floor(adv_c_k / 16), width: 10, height: 1, label: adv_c_prefix + "ok"})
+    set adv_c_k to adv_c_k + 1
+  end
+  let adv_c_lay = {container: {x: 0, y: 0, width: 160, height: 32}, items: adv_c_items}
+  let adv_c_t0 = time.monotonic_ns()
+  let adv_c_tui = gl.tui_lines(adv_c_lay, {})
+  let adv_c_fb = gl.render_rbos_fb_layout(adv_c_lay, {})
+  let adv_c_ms = floor((time.monotonic_ns() - adv_c_t0) / 1000000)
+  expect adv_c_ms < 60000 to be yes
+  expect (length of adv_c_tui) to be 32
+  let adv_c_ri = 0
+  while adv_c_ri < length of adv_c_tui
+    expect gl.text_width(adv_c_tui[adv_c_ri]) to be 160
+    expect (length of adv_c_tui[adv_c_ri]) <= 160 * gl.max_text_codepoints_per_grapheme() to be yes
+    set adv_c_ri to adv_c_ri + 1
+  end
+  expect adv_c_fb.visible_count to be 512
+  let adv_c_ci = 0
+  let adv_c_draws = 0
+  while adv_c_ci < length of adv_c_fb.commands
+    let adv_c_cmd = adv_c_fb.commands[adv_c_ci]
+    if adv_c_cmd.op == "draw_text" then
+      set adv_c_draws to adv_c_draws + 1
+      expect gl.text_width(adv_c_cmd.text) to be adv_c_cmd.width
+      expect (length of adv_c_cmd.text) <= 4096 to be yes
+      expect text.grapheme_count(adv_c_cmd.text) <= adv_c_cmd.width to be yes
+    end
+    set adv_c_ci to adv_c_ci + 1
+  end
+  expect adv_c_draws to be 512
+end
+
+test "framebuffer striping parity across clipped viewports property"
+  import gui_grid_layout as gl
+  let adv_f_style = {background: "#000000", item_background: "#111111", alternate_background: "#222222", border: no}
+  let adv_f_items = []
+  let adv_f_k = 0
+  while adv_f_k < 40
+    let adv_f_id = (adv_f_k * 7) % 43
+    let adv_f_bg = ""
+    if adv_f_k % 5 == 0 then
+      set adv_f_bg to "#abcdef"
+    end
+    let adv_f_x = (adv_f_k * 13) - 40
+    let adv_f_y = (adv_f_k % 4) - 2
+    set adv_f_items to push(adv_f_items, {index: adv_f_id, placed: yes, x: adv_f_x, y: adv_f_y, width: 5 + (adv_f_k % 6), height: 2, label: "", background: adv_f_bg})
+    set adv_f_k to adv_f_k + 1
+  end
+  let adv_f_views = [
+    {x: 0, y: 0, width: 200, height: 20},
+    {x: -50, y: 0, width: 12, height: 2},
+    {x: -20, y: -1, width: 35, height: 3},
+    {x: -5, y: 0, width: 17, height: 4},
+    {x: 1, y: 1, width: 9, height: 1},
+    {x: 25, y: 0, width: 60, height: 5},
+    {x: 100, y: 0, width: 50, height: 5}
+  ]
+  let adv_f_vi = 0
+  while adv_f_vi < length of adv_f_views
+    let adv_f_box = adv_f_views[adv_f_vi]
+    let adv_f_lay = {container: adv_f_box, items: adv_f_items}
+    let adv_f_fb = gl.render_rbos_fb_layout(adv_f_lay, adv_f_style)
+    let adv_f_wasm = gl.render_wasm_layout(adv_f_lay, adv_f_style)
+    // Expected surviving items in input order under sanitize_render_item geometry rules.
+    let adv_f_expected = []
+    let adv_f_j = 0
+    while adv_f_j < length of adv_f_items
+      let adv_f_it = adv_f_items[adv_f_j]
+      let adv_f_l = adv_f_it.x
+      if adv_f_l < adv_f_box.x then
+        set adv_f_l to adv_f_box.x
+      end
+      let adv_f_r = adv_f_it.x + adv_f_it.width
+      if adv_f_r > adv_f_box.x + adv_f_box.width then
+        set adv_f_r to adv_f_box.x + adv_f_box.width
+      end
+      let adv_f_t = adv_f_it.y
+      if adv_f_t < adv_f_box.y then
+        set adv_f_t to adv_f_box.y
+      end
+      let adv_f_b = adv_f_it.y + adv_f_it.height
+      if adv_f_b > adv_f_box.y + adv_f_box.height then
+        set adv_f_b to adv_f_box.y + adv_f_box.height
+      end
+      if adv_f_r > adv_f_l and adv_f_b > adv_f_t and adv_f_it.x < adv_f_box.x + adv_f_box.width and adv_f_it.y < adv_f_box.y + adv_f_box.height and adv_f_it.x + adv_f_it.width > adv_f_box.x and adv_f_it.y + adv_f_it.height > adv_f_box.y then
+        set adv_f_expected to push(adv_f_expected, adv_f_it)
+      end
+      set adv_f_j to adv_f_j + 1
+    end
+    expect adv_f_fb.visible_count to be length of adv_f_expected
+    expect (length of adv_f_fb.commands) to be ((length of adv_f_expected) + 3)
+    expect adv_f_wasm.commands to be adv_f_fb.commands
+    let adv_f_ei = 0
+    while adv_f_ei < length of adv_f_expected
+      let adv_f_eit = adv_f_expected[adv_f_ei]
+      let adv_f_cmd = adv_f_fb.commands[adv_f_ei + 2]
+      expect adv_f_cmd.op to be "fill_rect"
+      let adv_f_want_bg = adv_f_eit.background
+      if adv_f_want_bg == "" then
+        if adv_f_eit.index % 2 == 0 then
+          set adv_f_want_bg to "#111111"
+        else
+          set adv_f_want_bg to "#222222"
+        end
+      end
+      expect adv_f_cmd.color to be adv_f_want_bg
+      // Command rect matches item clipped to the viewport.
+      let adv_f_cl = adv_f_eit.x
+      if adv_f_cl < adv_f_box.x then
+        set adv_f_cl to adv_f_box.x
+      end
+      expect adv_f_cmd.x to be adv_f_cl
+      set adv_f_ei to adv_f_ei + 1
+    end
+    set adv_f_vi to adv_f_vi + 1
+  end
+  // Items without explicit index use their original input slot, also viewport-stable.
+  let adv_f_no_id = [
+    {placed: yes, x: -20, y: 0, width: 4, height: 1, label: ""},
+    {placed: yes, x: 0, y: 0, width: 4, height: 1, label: ""},
+    {placed: yes, x: 4, y: 0, width: 4, height: 1, label: ""}
+  ]
+  let adv_f_f1 = gl.render_rbos_fb_layout({container: {x: 0, y: 0, width: 8, height: 1}, items: adv_f_no_id}, adv_f_style)
+  let adv_f_f2 = gl.render_rbos_fb_layout({container: {x: 4, y: 0, width: 4, height: 1}, items: adv_f_no_id}, adv_f_style)
+  // Slot 1 (index 1, odd) and slot 2 (even) keep their identity colors.
+  expect adv_f_f1.commands[2].color to be "#222222"
+  expect adv_f_f1.commands[3].color to be "#111111"
+  expect adv_f_f2.commands[2].color to be "#111111"
+end
+
+test "exported primitives survive malformed and extreme numeric fuzz"
+  import gui_grid_layout as gl
+  let adv_x_pool = [nothing, yes, no, "", "0", "NaN", "inf", "abc", [], [0], {}, {x: "bad"}, 0.5, -0.5, 1.5, -1, 0, 1, 1e308, -1e308, 9007199254740993, -9007199254740993]
+  let adv_x_lay = gl.layout_grid({x: 0, y: 0, width: 20, height: 4}, {columns: [10, 10], rows: [2, 2]}, [{index: 3, label: "a"}, {label: "b"}])
+  let adv_x_pi = 0
+  while adv_x_pi < length of adv_x_pool
+    let adv_x_v = adv_x_pool[adv_x_pi]
+    // Malformed bounds and fallbacks can never trigger type faults or non-finite results.
+    let adv_x_cw = gl.clamp_whole(adv_x_v, adv_x_v, adv_x_v, adv_x_v)
+    expect gl.is_finite_number(adv_x_cw) to be yes
+    expect (adv_x_cw == floor(adv_x_cw)) to be yes
+    let adv_x_cf = gl.clamp_float(adv_x_v, adv_x_v, adv_x_v, adv_x_v)
+    expect gl.is_finite_number(adv_x_cf) to be yes
+    let adv_x_cw2 = gl.clamp_whole(adv_x_v, "bad", nothing, [])
+    expect gl.is_finite_number(adv_x_cw2) to be yes
+    expect gl.is_finite_number(gl.clamp_float("x", {}, [], "bad")) to be yes
+    let adv_x_sp = gl.spaces(adv_x_v)
+    expect is_text(adv_x_sp) to be yes
+    expect (length of adv_x_sp) <= 4096 to be yes
+    expect gl.text_width(gl.truncate_text(adv_x_v, adv_x_v)) <= 4096 to be yes
+    expect gl.text_width(gl.fit_text(adv_x_v, adv_x_v)) to be gl.clamp_whole(adv_x_v, 0, 0, 4096)
+    let adv_x_fli = gl.find_layout_item(adv_x_lay, adv_x_v)
+    if adv_x_fli is not nothing then
+      expect gl.is_valid_item_index(adv_x_fli.index) to be yes
+    end
+    if not gl.is_valid_item_index(adv_x_v) then
+      expect adv_x_fli is nothing to be yes
+    end
+    let adv_x_iap = gl.item_at_point(adv_x_lay, adv_x_v, adv_x_v)
+    if adv_x_iap is not nothing then
+      expect gl.is_finite_number(adv_x_iap.x) to be yes
+      expect gl.is_finite_number(adv_x_iap.width) to be yes
+    end
+    let adv_x_iip = gl.item_index_at_point(adv_x_lay, adv_x_v, adv_x_v)
+    if adv_x_iip is not nothing then
+      expect gl.is_valid_item_index(adv_x_iip) to be yes
+    end
+    let adv_x_rt = gl.resolve_tracks([adv_x_v, "1fr", "auto"], adv_x_v, adv_x_v, [adv_x_v])
+    expect gl.is_finite_number(adv_x_rt.total) to be yes
+    expect adv_x_rt.total >= 0 to be yes
+    let adv_x_pi_r = gl.place_items([{col: adv_x_v, row: adv_x_v, col_span: adv_x_v, row_span: adv_x_v, index: adv_x_v}], adv_x_v, adv_x_v, adv_x_v)
+    expect (length of adv_x_pi_r) <= 512 to be yes
+    let adv_x_lg = gl.layout_grid({x: adv_x_v, y: adv_x_v, width: adv_x_v, height: adv_x_v}, {columns: [adv_x_v], rows: [adv_x_v], gap: adv_x_v, padding: adv_x_v}, [{col: adv_x_v, row: adv_x_v, index: adv_x_v, label: adv_x_v}])
+    expect (length of adv_x_lg.items) <= 512 to be yes
+    expect (is_record(adv_x_lg.columns) or is_list(adv_x_lg.columns)) to be yes
+    expect gl.is_finite_number(adv_x_lg.container.width) to be yes
+    let adv_x_si = gl.sanitize_item(adv_x_v, adv_x_v)
+    expect gl.is_valid_item_index(adv_x_si.index) to be yes
+    let adv_x_spad = gl.sanitize_padding(adv_x_v)
+    expect gl.is_finite_number(adv_x_spad.top) to be yes
+    expect adv_x_spad.top >= 0 to be yes
+    expect adv_x_spad.top <= 65535 to be yes
+    expect (gl.is_safe_color(adv_x_v) == yes or gl.is_safe_color(adv_x_v) == no) to be yes
+    let adv_x_co = gl.color_or(adv_x_v, adv_x_v)
+    expect is_text(adv_x_co) to be yes
+    expect (length of adv_x_co) <= 9 to be yes
+    expect gl.text_width(gl.safe_target(adv_x_v)) <= 64 to be yes
+    let adv_x_dec = gl.utf8_decode_at([adv_x_v, adv_x_v, adv_x_v, adv_x_v], 0)
+    expect (adv_x_dec.valid == yes or adv_x_dec.valid == no) to be yes
+    set adv_x_pi to adv_x_pi + 1
+  end
+  // Pairwise index/coordinate combinations for hit-testing and decode.
+  let adv_x_qi = 0
+  while adv_x_qi < length of adv_x_pool
+    let adv_x_w = adv_x_pool[(adv_x_qi * 7 + 3) % length of adv_x_pool]
+    let adv_x_v = adv_x_pool[adv_x_qi]
+    let adv_x_hit = gl.item_at_point(adv_x_lay, adv_x_v, adv_x_w)
+    if adv_x_hit is not nothing then
+      expect gl.is_valid_item_index(adv_x_hit.index) to be yes
+    end
+    let adv_x_d = gl.utf8_decode_at([adv_x_v, adv_x_w, 128, 65], adv_x_w)
+    expect (adv_x_d.valid == yes or adv_x_d.valid == no) to be yes
+    set adv_x_qi to adv_x_qi + 1
+  end
+end
+
+test "TUI sizing explicit limit boundary metadata contract"
+  import gui_grid_layout as gl
+  let adv_t_exact = gl.tui_lines_info({container: {x: 0, y: 0, width: 160, height: 64}, items: []}, {})
+  expect adv_t_exact.truncated to be no
+  expect adv_t_exact.truncated_width to be no
+  expect adv_t_exact.truncated_height to be no
+  expect adv_t_exact.requested_width to be 160
+  expect adv_t_exact.requested_height to be 64
+  expect adv_t_exact.width to be 160
+  expect adv_t_exact.height to be 64
+  expect (length of adv_t_exact.lines) to be 64
+  let adv_t_w = gl.tui_lines_info({container: {x: 0, y: 0, width: 161, height: 64}, items: []}, {})
+  expect adv_t_w.truncated to be yes
+  expect adv_t_w.truncated_width to be yes
+  expect adv_t_w.truncated_height to be no
+  expect adv_t_w.requested_width to be 161
+  let adv_t_h = gl.tui_lines_info({container: {x: 0, y: 0, width: 160, height: 65}, items: []}, {})
+  expect adv_t_h.truncated to be yes
+  expect adv_t_h.truncated_width to be no
+  expect adv_t_h.truncated_height to be yes
+  expect adv_t_h.requested_height to be 65
+  // Oversized numeric container dimensions saturate to max_extent in sanitize_container
+  // and are still explicitly reported as truncated by TUI metadata.
+  let adv_t_huge = gl.tui_lines_info({container: {x: 0, y: 0, width: 1e308, height: 1e308}, items: []}, {})
+  expect adv_t_huge.width to be gl.max_tui_width()
+  expect adv_t_huge.height to be gl.max_tui_height()
+  expect adv_t_huge.truncated to be yes
+  expect adv_t_huge.requested_width == 1000000 to be yes
+  // Non-numeric and zero/negative sizes never produce malformed line grids.
+  let adv_t_bad = gl.tui_lines_info({container: {x: 0, y: 0, width: "abc", height: -10}, items: []}, {})
+  expect adv_t_bad.lines to be []
+  expect adv_t_bad.truncated to be no
+  expect adv_t_bad.width to be 0
+  expect adv_t_bad.height to be 0
+end
