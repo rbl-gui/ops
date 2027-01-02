@@ -1,0 +1,147 @@
+// Review/hardening regressions for gui-014 (self-blit, aliasing, mutation, hostile inputs).
+
+test "self-blit and overlapping aliasing are deterministic"
+  import gui_rbos_fb as fb
+  let base = fb.clear_dirty(fb.new_framebuffer_with(4, 3, {background: "#000000ff"}))
+  let p = fb.fb_set_pixel(base, 0, 0, "#ff0000ff")
+  set p to fb.fb_set_pixel(p, 1, 0, "#00ff00ff")
+  set p to fb.fb_set_pixel(p, 2, 0, "#0000ffff")
+  set p to fb.fb_set_pixel(p, 3, 0, "#ffffffff")
+  // Blit row 0 over row 1 and row 2 using the same framebuffer as source.
+  let copied = fb.fb_blit_region_replace(p, p, 0, 0, 4, 1, 0, 1)
+  expect fb.fb_get_pixel(copied, 0, 1) to be fb.fb_get_pixel(p, 0, 0)
+  expect fb.fb_get_pixel(copied, 1, 1) to be fb.fb_get_pixel(p, 1, 0)
+  expect fb.fb_get_pixel(copied, 2, 1) to be fb.fb_get_pixel(p, 2, 0)
+  expect fb.fb_get_pixel(copied, 3, 1) to be fb.fb_get_pixel(p, 3, 0)
+  // Source snapshot semantics: original row 1 was black before blit.
+  expect fb.fb_get_pixel(p, 0, 1) to be fb.pack_rgba(0, 0, 0, 255)
+
+  // Overlapping self-copy region (scroll-like) should read from original snapshot.
+  let scroll = fb.fb_blit_region_replace(copied, copied, 0, 0, 4, 2, 0, 1)
+  expect fb.fb_get_pixel(scroll, 0, 1) to be fb.fb_get_pixel(copied, 0, 0)
+  expect fb.fb_get_pixel(scroll, 0, 2) to be fb.fb_get_pixel(copied, 0, 1)
+  // Original unchanged.
+  expect fb.fb_get_pixel(copied, 0, 2) to be fb.pack_rgba(0, 0, 0, 255)
+end
+
+test "input mutation and aliasing do not corrupt sanitized framebuffers"
+  import gui_rbos_fb as fb
+  let pixels = [fb.pack_rgba(1, 2, 3, 255), fb.pack_rgba(4, 5, 6, 255), fb.pack_rgba(7, 8, 9, 255), fb.pack_rgba(10, 11, 12, 255)]
+  let dirty = [{x: 0, y: 0, width: 1, height: 1}]
+  let clip = {x: 0, y: 0, width: 2, height: 2}
+  let frame = fb.sanitize_framebuffer({width: 2, height: 2, format: "rgba", pixels: pixels, clip: clip, dirty_rects: dirty})
+  // Rebind original names to different values (aliasing/rebinding must not affect sanitized frame).
+  set pixels to [0, 0, 0, 0]
+  set dirty to [{x: 9, y: 9, width: 9, height: 9}]
+  set clip to {x: 99, y: 99, width: 1, height: 1}
+  expect fb.fb_get_pixel(frame, 0, 0) to be fb.pack_rgba(1, 2, 3, 255)
+  expect fb.fb_get_pixel(frame, 1, 1) to be fb.pack_rgba(10, 11, 12, 255)
+  expect frame.dirty_rects to be [{x: 0, y: 0, width: 1, height: 1}]
+  expect frame.clip to be {x: 0, y: 0, width: 2, height: 2}
+
+  // Extracted pixels are an independent snapshot.
+  let got = fb.extract_rect_pixels(frame, {x: 0, y: 0, width: 2, height: 2})
+  expect got[0] to be fb.pack_rgba(1, 2, 3, 255)
+  set got to [999, 999, 999, 999]
+  expect fb.fb_get_pixel(frame, 0, 0) to be fb.pack_rgba(1, 2, 3, 255)
+end
+
+test "hostile and degenerate numeric/color/rect inputs are safe"
+  import gui_rbos_fb as fb
+  let base = fb.clear_dirty(fb.new_framebuffer(2, 2))
+  // Extreme/invalid numeric and typed inputs: no crash, deterministic fallback.
+  expect fb.sanitize_u32(0 - 1) to be 0
+  expect fb.sanitize_u32(999999999999) to be 4294967295
+  expect fb.clamp_whole(1e308, 0, 0, 10) to be 10
+  expect fb.clamp_whole(0 - 1e308, 0, 0, 10) to be 0
+  expect fb.sanitize_float(1e308, 0, 0, 10) to be 10
+  expect fb.sanitize_float(0 - 1e308, 0, 0, 10) to be 0
+  expect fb.is_finite_number("nan") to be no
+  expect fb.is_finite_number(nothing) to be no
+  expect fb.is_finite_number(yes) to be no
+
+  expect fb.fb_set_pixel(base, "x", 0, "#ff0000ff").pixels to be base.pixels
+  expect fb.fb_set_pixel(base, 0, nothing, "#ff0000ff").pixels to be base.pixels
+  expect fb.fb_set_pixel(base, 1e308, 0, "#ff0000ff").pixels to be base.pixels
+  // Bad rect coords sanitize to defaults (0) — deterministic, no crash.
+  let bad_rect = fb.fb_fill_rect(base, {x: "bad", y: 0, width: 1, height: 1}, "#ff0000ff")
+  expect fb.fb_get_pixel(bad_rect, 0, 0) to be fb.pack_rgba(255, 0, 0, 255)
+  expect fb.fb_get_pixel(bad_rect, 1, 0) to be 0
+  // Huge width is clamped (not crashing) and write is clipped to bounds.
+  let huge = fb.fb_fill_rect(base, {x: 0, y: 0, width: 1e308, height: 1}, "#00ff00ff")
+  expect fb.fb_get_pixel(huge, 0, 0) to be fb.pack_rgba(0, 255, 0, 255)
+  expect fb.fb_get_pixel(huge, 1, 0) to be fb.pack_rgba(0, 255, 0, 255)
+  expect fb.fb_get_pixel(huge, 0, 1) to be 0
+  // Out-of-range source coords / bad offsets are safe no-ops.
+  expect fb.fb_blit_region(base, base, 1e308, 0, 1, 1, 0, 0).pixels to be base.pixels
+  expect fb.fb_blit_dirty(base, base, "bad", 0).pixels to be base.pixels
+
+  expect fb.pack_color("not-a-color", "rgba", 7) to be 7
+  expect fb.pack_color(nothing, "rgba", 7) to be 7
+  expect fb.pack_color(yes, "rgba", 7) to be 7
+  expect fb.sanitize_rect({x: "nan", y: nothing, width: 0 - 1, height: 1}) to be {x: 0, y: 0, width: 0, height: 1}
+  expect fb.sanitize_framebuffer({width: 1e308, height: nothing, pixels: [1, 2]}).width to be 4096
+  expect fb.sanitize_framebuffer({width: 1e308, height: nothing, pixels: [1, 2]}).height to be 0
+end
+
+test "zero-size, negative, and out-of-bounds operations are no-ops where required"
+  import gui_rbos_fb as fb
+  let base = fb.clear_dirty(fb.new_framebuffer_with(3, 2, {background: "#112233ff"}))
+  let px = base.pixels
+  expect fb.fb_fill_rect(base, {x: 0, y: 0, width: 0, height: 2}, "#ff0000ff").pixels to be px
+  expect fb.fb_fill_rect(base, {x: 0, y: 0, width: 2, height: 0}, "#ff0000ff").pixels to be px
+  expect fb.fb_fill_rect(base, {x: -5, y: -5, width: 2, height: 2}, "#ff0000ff").pixels to be px
+  expect fb.fb_fill_rect(base, {x: 9, y: 9, width: 2, height: 2}, "#ff0000ff").pixels to be px
+  expect fb.fb_blit_region(base, fb.new_framebuffer(0, 0), 0, 0, 1, 1, 0, 0).pixels to be px
+  expect fb.fb_blit_region(base, base, 0, 0, 0, 1, 0, 0).pixels to be px
+  expect fb.fb_blit_region(base, base, 0, 0, 1, 0, 0, 0).pixels to be px
+  expect fb.fb_blit_region(base, base, -5, -5, 2, 2, 0, 0).pixels to be px
+  expect fb.fb_copy_rect(base, base, 0, 0, -1, 1, 0, 0).pixels to be px
+  expect fb.fb_set_pixel(base, -1, 0, "#ff0000ff").pixels to be px
+  expect fb.fb_set_pixel(base, 0, -1, "#ff0000ff").pixels to be px
+  expect fb.fb_set_pixel(base, 3, 0, "#ff0000ff").pixels to be px
+  expect fb.fb_set_pixel(base, 0, 2, "#ff0000ff").pixels to be px
+end
+
+test "malformed blit geometry is rejected and round_div/fallback sanitizers clamp"
+  import gui_rbos_fb as fb
+  let dst = fb.clear_dirty(fb.new_framebuffer_with(4, 3, {background: "#001122ff", dirty: no}))
+  let src = fb.clear_dirty(fb.new_framebuffer_with(2, 2, {background: "#ff0000ff", dirty: no}))
+  let base = dst.pixels
+  // Malformed source coords/sizes must not copy origin pixels.
+  expect fb.fb_blit_region_mode(dst, src, "x", 0, 2, 2, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, 0, "x", 2, 2, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, 0, 0, "x", 2, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, 0, 0, 2, "x", 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, nothing, 0, 2, 2, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, 0, nothing, 2, 2, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, 0, 0, nothing, 2, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, 0, 0, 2, nothing, 0, 0, "replace").pixels to be base
+  expect fb.fb_blit_region_mode(dst, src, yes, 0, 2, 2, 0, 0, "replace").pixels to be base
+  // Negative finite coords are valid (clipped) - not malformed.
+  let clipped_neg = fb.fb_blit_region_mode(dst, src, 0 - 1, 0, 2, 2, 0, 0, "replace")
+  // src x=-1 clips to visible src x=0 at dest x=1; dest x=0 stays background.
+  expect fb.fb_get_pixel(clipped_neg, 0, 0) to be fb.pack_rgba(0, 17, 34, 255)
+  expect fb.fb_get_pixel(clipped_neg, 1, 0) to be fb.pack_rgba(255, 0, 0, 255)
+  // Valid call still copies.
+  let ok = fb.fb_blit_region_mode(dst, src, 0, 0, 1, 1, 2, 1, "replace")
+  expect fb.fb_get_pixel(ok, 2, 1) to be fb.pack_rgba(255, 0, 0, 255)
+
+  // round_div clamps/validates finite positive inputs.
+  expect fb.round_div(1, 2) to be 1
+  expect fb.round_div(1, 3) to be 0
+  expect fb.round_div(5, 2) to be 3
+  expect fb.round_div("x", 2) to be 0
+  expect fb.round_div(2, "x") to be 0
+  expect fb.round_div(0 - 1, 2) to be 0
+  expect fb.round_div(2, 0 - 1) to be 0
+  expect fb.round_div(1e308, 1) to be 1000000000000
+  expect fb.round_div(10, 1e308) to be 0
+
+  // Fallbacks must be clamped to range.
+  expect fb.clamp_whole("bad", 999, 0, 10) to be 10
+  expect fb.clamp_whole("bad", 0 - 9, 0, 10) to be 0
+  expect fb.sanitize_float("bad", 999, 0, 10) to be 10
+  expect fb.sanitize_float("bad", 0 - 9, 0, 10) to be 0
+  expect fb.clamp_whole("bad", "bad", 0, 10) to be 0
+end
