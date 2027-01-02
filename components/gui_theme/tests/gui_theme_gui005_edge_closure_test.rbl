@@ -1,0 +1,60 @@
+test "gui-005 edge closure: malformed colors, transparent adapters, and numeric guards"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+
+  // Non-text and control-wrapped values never crash exported color helpers.
+  expect gt.tui_color_code(nothing, no) to be ""
+  expect gt.tui_color_code(["#ffffff"], yes) to be ""
+  expect gt.hex_to_rgb([255, 255, 255]).valid to be no
+  expect gt.hex_to_rgb({hex: "#ffffff"}).valid to be no
+  expect gt.sanitize_color("  #AbCdEf  ") to be "#abcdef"
+  expect gt.sanitize_color("\u001b#ffffff") to be ""
+  expect gt.sanitize_color("#ff\u0000ff") to be ""
+  expect gt.is_transparent("\u001bTr\u0007ansparent") to be no
+  expect gt.is_transparent(text.pad("", 20000, "A")) to be no
+
+  // Transparent text/background leaves only metadata in a WASM frame.
+  let ws = gt.render_wasm(dark, {color: "TrAnSpArEnT", background: "NoNe", padding: 0}, {width: 20, height: 10, text: "secret"})
+  expect (length of ws.commands) to be 1
+  expect ws.commands[0].op to be "theme"
+  let fb = gt.render_rbos_fb(dark, {color: "NoNe", background: "#111111", border_width: 0, padding: 0}, {width: 20, height: 10, text: "secret"})
+  expect (length of fb.commands) to be 1
+  expect fb.commands[0].op to be "fill_rect"
+
+  // CSS serializer omits transparent backgrounds rather than emitting invalid.
+  let css = gt.style_to_css(dark, {color: "#000000", background: "TRANSPARENT"})
+  expect (text.index_of(css, "background-color:") is nothing) to be yes
+  expect gt.starts_with(css, "color: #000000;") to be yes
+
+  // Transparent border suppresses border fill while visible text remains.
+  let style = gt.resolve_style(dark, {padding: 0})
+  let hand = {x: 0, y: 0, width: 30, height: 10, text: "ok", background: "#111111", border_color: "TRANSPARENT", border_width: 2, border_style: "solid", text_color: "#00ff00", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let cmds = gt.box_commands(dark, hand)
+  expect (length of cmds) to be 2
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[1].op to be "draw_text"
+  expect cmds[1].color to be "#00ff00"
+
+  // Theme derivation never turns transparency into an opaque theme token.
+  expect gt.theme_with_color(dark, "text", "TRANSPARENT").colors.text to be dark.colors.text
+  expect gt.theme_with_color(dark, "text", "\u2028NoNe\u2029").colors.text to be dark.colors.text
+  expect gt.theme_with_color(dark, "text", "#ABCDEF").colors.text to be "#abcdef"
+
+  // Hostile fallback labels are sanitized and bounded.
+  let fallback_name = gt.sanitize_theme_name(";;;", text.pad("", 5000, "x") + "; } body{display:none}")
+  expect (text.grapheme_count(fallback_name) <= 128) to be yes
+  expect (text.index_of(fallback_name, ";") is nothing) to be yes
+  expect (text.index_of(fallback_name, "}") is nothing) to be yes
+
+  // Large combining clusters remain bounded and valid UTF-8 after folding.
+  let cluster = "a" + text.pad("", 6000, "\u0301")
+  let upper = gt.normalize_upper(cluster)
+  expect (text.grapheme_count(upper) <= 4096) to be yes
+  expect (text.index_of(upper, "\ufffd") is nothing) to be yes
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.clamp_whole("bad", yes, 0, 10) to be 0
+  expect gt.clamp_whole("bad", [1], 0, 10) to be 0
+  expect gt.clamp_float("bad", [1], 0, 1) to be 0
+  expect gt.clamp_opacity({}, 0.25) to be 0.25
+end

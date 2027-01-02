@@ -1,0 +1,496 @@
+test "gui-005 adversarial regression: CSS/ANSI injection is neutralized across all outputs"
+  import text
+  import gui_theme as gt
+  let esc = "\u001b"
+  let bel = "\u0007"
+  let c1 = "\u009b"
+  let bidi = "\u202e"
+  let sep = "\u2028"
+  let payload = "ok" + esc + "]52;c;c2VjcmV0" + bel + c1 + "31m" + bidi + sep + "\u200b; } body{display:none}/* url(javascript:1) !important"
+  let evil_theme = gt.sanitize_theme({
+    name: "th" + payload + "eme",
+    font: {family: "Inter" + payload, mono: "Mono" + payload}
+  })
+  expect (text.index_of(evil_theme.name, esc) is nothing) to be yes
+  expect (text.index_of(evil_theme.name, ";") is nothing) to be yes
+  expect (text.index_of(evil_theme.name, "}") is nothing) to be yes
+  expect (text.index_of(evil_theme.font.family, ";") is nothing) to be yes
+  expect (text.index_of(evil_theme.font.family, "/*") is nothing) to be yes
+  expect (text.index_of(evil_theme.font.mono, "url(") is nothing) to be yes
+  expect (text.index_of(evil_theme.font.mono, bidi) is nothing) to be yes
+
+  // CSS serializers: exactly one declaration block, no payload tokens anywhere.
+  let vars = gt.to_css_variables(evil_theme)
+  expect (text.index_of(vars, "body{display:none}") is nothing) to be yes
+  expect (text.index_of(vars, "url(") is nothing) to be yes
+  expect (text.index_of(vars, "!important") is nothing) to be yes
+  expect (text.index_of(vars, esc) is nothing) to be yes
+  expect (text.index_of(vars, bel) is nothing) to be yes
+  expect (text.index_of(vars, c1) is nothing) to be yes
+  expect (text.index_of(vars, bidi) is nothing) to be yes
+  expect (text.index_of(vars, sep) is nothing) to be yes
+  expect (text.index_of(vars, "/*") is nothing) to be yes
+  expect (text.index_of(vars, "}") == (length of vars) - 1) to be yes
+
+  let css = gt.style_to_css(evil_theme, {font_family: payload, color: "transparent", background: "#111111"})
+  expect (text.index_of(css, "url(") is nothing) to be yes
+  expect (text.index_of(css, "display:none") is nothing) to be yes
+  expect (text.index_of(css, esc) is nothing) to be yes
+  expect (text.index_of(css, bidi) is nothing) to be yes
+  expect gt.starts_with(css, "color: transparent;") to be yes
+
+  // TUI: ANSI payloads in names and text never produce terminal control codes
+  // beyond the module's own bounded SGR sequences.
+  let tui = gt.render_tui(evil_theme, {color: "#ffffff", font_family: payload}, {text: payload, color: yes})
+  // ESC/CSI/C1 control bytes are stripped, so the surviving OSC text is inert
+  // display text rather than an executable terminal sequence.
+  expect (text.index_of(tui, "\u001b]52") is nothing) to be yes
+  expect (text.index_of(tui, c1) is nothing) to be yes
+  expect (text.index_of(tui, bel) is nothing) to be yes
+  expect (text.index_of(tui, bidi) is nothing) to be yes
+  expect (text.index_of(tui, sep) is nothing) to be yes
+  expect (text.index_of(tui, "\u001b[31m") is nothing) to be yes
+  let summary = gt.theme_summary(evil_theme)
+  expect (text.index_of(summary, esc) is nothing) to be yes
+  expect (text.index_of(summary, bidi) is nothing) to be yes
+  expect gt.starts_with(summary, "theme thok") to be yes
+
+  // Framebuffer and WASM command streams: text and font_family are clean, and
+  // hostile theme names cannot inject escape sequences into metadata.
+  let fb = gt.render_rbos_fb(evil_theme, {color: "#ffffff", font_family: payload, padding: 0}, {width: 40, height: 12, text: payload})
+  let ws = gt.render_wasm(evil_theme, {color: "#ffffff", font_family: payload, padding: 0}, {width: 40, height: 12, text: payload})
+  expect fb.theme == evil_theme.name to be yes
+  expect ws.theme == evil_theme.name to be yes
+  expect (text.index_of(fb.commands[0].text, esc) is nothing) to be yes
+  expect (text.index_of(fb.commands[0].text, bidi) is nothing) to be yes
+  expect (text.index_of(fb.commands[0].font_family, ";") is nothing) to be yes
+  expect (text.index_of(ws.commands[1].text, bel) is nothing) to be yes
+  expect (text.index_of(ws.commands[1].font_family, "url(") is nothing) to be yes
+  expect (text.index_of(gt.wasm_token_stream(evil_theme).commands[0].value, esc) is nothing) to be yes
+end
+
+test "gui-005 adversarial regression: malformed and non-finite inputs never crash or leak"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let bad_values = [nothing, yes, no, ["#ffffff"], {hex: "#ffffff"}, "\u001b[31m#fff\u0007", text.pad("", 50000, "x")]
+  let bi = 0
+  while bi < length of bad_values
+    let v = bad_values[bi]
+    expect gt.is_color(v) to be no
+    expect gt.is_hex_body(v) to be no
+    expect gt.sanitize_color(v) == "" to be yes
+    expect (length of gt.normalize_lower(v) <= gt.max_text_width_value()) to be yes
+    expect (length of gt.normalize_upper(v) <= gt.max_text_width_value()) to be yes
+    expect gt.tui_color_code(v, no) to be ""
+    expect gt.hex_to_rgb(v).valid to be no
+    expect gt.resolve_style_color(dark, v, "#abcdef") to be "#abcdef"
+    expect gt.clamp_whole(v, 7, 0, 10) to be 7
+    expect gt.clamp_float(v, 0.25, 0, 1) to be 0.25
+    expect gt.clamp_opacity(v, 0.75) to be 0.75
+    set bi to bi + 1
+  end
+  expect gt.clamp_whole(123, 7, 0, 10) to be 10
+  expect gt.clamp_whole(-1.5, 7, 0, 10) to be 0
+  expect gt.clamp_float(123, 0.25, 0, 1) to be 1
+  expect gt.clamp_opacity(-1.5, 0.75) to be 0
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gt.is_finite_number("inf") to be no
+  expect gt.is_finite_number("1e309") to be no
+  expect gt.is_finite_number("1") to be no
+  expect gt.clamp_whole(5, 1.7976931348623157e308, 0, 10) to be 5
+  expect gt.clamp_whole("bad", 1.7976931348623157e308, 0, 10) to be 10
+  expect gt.clamp_whole("bad", 0 - 1.7976931348623157e308, 0, 10) to be 0
+  expect gt.clamp_whole("bad", 4.9, 0, 10) to be 4
+  expect gt.mix_color("bad", "#ffffff", 0.5) to be "#000000"
+  expect gt.rgb_to_hex(300, -10, 128) to be "#ff0080"
+
+  // Hand-built hostile boxes: explicit transparent colors suppress draw_text;
+  // unset/malformed values must fall back visibly (never silently hide text).
+  let style = gt.resolve_style(dark, {padding: 0})
+  let transparent_colors = ["transparent", "TRANSPARENT", "#0000", "#12345600", "rgba(0,0,0,0)"]
+  let hi = 0
+  while hi < length of transparent_colors
+    let box = {x: 0, y: 0, width: 40, height: 12, text: "secret", background: "#111111", border_color: transparent_colors[hi], border_width: 2, border_style: "solid", text_color: transparent_colors[hi], padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+    let cmds = gt.box_commands(dark, box)
+    let ci = 0
+    while ci < length of cmds
+      expect (cmds[ci].op != "draw_text") to be yes
+      set ci to ci + 1
+    end
+    set hi to hi + 1
+  end
+  let unset_colors = ["", "   ", 123, nothing, ["#ff0000"], {color: "#ff0000"}]
+  let ui = 0
+  while ui < length of unset_colors
+    let box2 = {x: 0, y: 0, width: 40, height: 12, text: "secret", background: "#111111", border_color: "#333333", border_width: 0, border_style: "solid", text_color: unset_colors[ui], padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+    let cmds2 = gt.box_commands(dark, box2)
+    let saw = no
+    let ci2 = 0
+    while ci2 < length of cmds2
+      if cmds2[ci2].op == "draw_text" then
+        set saw to yes
+        expect cmds2[ci2].color to be "#e6edf3"
+      end
+      set ci2 to ci2 + 1
+    end
+    expect saw to be yes
+    set ui to ui + 1
+  end
+
+  // Non-record theme/style/layout inputs are tolerated without throwing.
+  expect gt.sanitize_theme(123).name == "dark" to be yes
+  expect gt.render_rbos_fb("bad", "bad", [1, 2]).target == "rbos-fb" to be yes
+  expect gt.render_wasm(nothing, "bad", "bad").target == "wasm" to be yes
+  expect gt.render_tui(nothing, "bad", {text: "plain text", color: no}) == "plain text" to be yes
+end
+
+test "gui-005 adversarial regression: transparency and Unicode case invariants"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let aliases = ["TRANSPARENT", "TrAnSpArEnT", "#0000", "#AbCdEf00", "RGBA( 0 , 0 , 0 , 0.000 )", "rgba(0 0 0 / 0%)", "HSLA(0, 0%, 0%, 0%)", "hsl(120 50% 50% / 0.0)"]
+  let ai = 0
+  while ai < length of aliases
+    let a = aliases[ai]
+    expect gt.is_transparent(a) to be yes
+    expect gt.resolve_style_color(dark, a, "#ffffff") to be ""
+    let fb = gt.render_rbos_fb(dark, {color: a, background: "#111111", padding: 0}, {width: 30, height: 10, text: "secret"})
+    let ws = gt.render_wasm(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 30, height: 10, text: "secret", color: a})
+    let fi = 0
+    while fi < length of fb.commands
+      expect (fb.commands[fi].op != "draw_text") to be yes
+      set fi to fi + 1
+    end
+    let wi = 0
+    while wi < length of ws.commands
+      expect (ws.commands[wi].op != "draw_text") to be yes
+      set wi to wi + 1
+    end
+    set ai to ai + 1
+  end
+  // Empty/missing are unset, not explicit transparency.
+  expect gt.is_transparent("") to be no
+  expect gt.is_transparent("   ") to be no
+  expect gt.resolve_style_color(dark, "", "#ffffff") to be "#ffffff"
+  expect gt.is_transparent("#000000") to be no
+  expect gt.is_transparent("rgba(0,0,0,0.01)") to be no
+  expect gt.theme_with_color(dark, "text", "TRANSPARENT").colors.text to be dark.colors.text
+  expect gt.override_color("#112233", "\u202eNo\u200bne\u2029") to be "#112233"
+
+  // Case transforms are Unicode-aware and preserve combining grapheme clusters.
+  expect gt.normalize_lower("ÉLÉPHANT") to be "éléphant"
+  expect gt.normalize_upper("éléphant") to be "ÉLÉPHANT"
+  expect gt.normalize_lower("İSTANBUL") to be "i\u0307stanbul"
+  expect gt.normalize_upper("straße") to be "STRASSE"
+  expect gt.transform_text("ß", "uppercase") to be "SS"
+  expect gt.transform_text("İ", "lowercase") to be "i\u0307"
+  expect gt.transform_text("e\u0301cole", "capitalize") to be "E\u0301cole"
+  expect gt.transform_text("e\u0301cole", "uppercase") to be "E\u0301COLE"
+  expect gt.transform_text("E\u0301COLE", "lowercase") to be "e\u0301cole"
+  expect gt.transform_text("Σ", "lowercase") to be "σ"
+  expect gt.transform_text("ǉ", "uppercase") to be "ǈ"
+  expect gt.normalize_hex_case("#ABCDEF") to be "#abcdef"
+end
+
+test "gui-005 adversarial regression: DoS-sized inputs stay bounded"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let huge = text.pad("", 120000, "A\u001b]52;c;c2VjcmV0\u0007")
+  let themed = gt.override_theme(dark, {name: huge, font: {family: huge, mono: huge}})
+  expect (text.grapheme_count(themed.name) <= 128) to be yes
+  expect (text.grapheme_count(themed.font.family) <= 256) to be yes
+  expect (text.grapheme_count(themed.font.mono) <= 256) to be yes
+  expect (text.grapheme_count(gt.sanitize_theme_name(huge, "dark")) <= 128) to be yes
+  expect (text.grapheme_count(gt.sanitize_font_family(huge, "sans-serif")) <= 256) to be yes
+  expect (text.grapheme_count(gt.normalize_token_path(huge)) <= gt.max_text_width_value()) to be yes
+  expect (gt.text_width(huge) <= gt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gt.sanitize_line(huge)) <= gt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gt.normalize_lower(huge)) <= gt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gt.normalize_upper(huge)) <= gt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gt.transform_text(huge, "uppercase")) <= gt.max_text_width_value()) to be yes
+  let long_list = [themed.name, huge, text.pad("", 10000, "B")]
+  let safe_list = gt.safe_text(long_list)
+  expect (text.grapheme_count(safe_list) <= gt.max_text_width_value()) to be yes
+
+  let fb = gt.render_rbos_fb(themed, {color: "#ffffff", background: "#000000", padding: 0}, {width: 1e308, height: 1e308, text: huge, font_size: 1e308, x: 1e308, y: 0 - 1e308})
+  let ws = gt.render_wasm(themed, {color: "#ffffff", background: "#000000", padding: 0}, {width: 1e308, height: 1e308, text: huge, font_size: 1e308, x: 1e308, y: 0 - 1e308})
+  expect (length of fb.commands) <= 5 to be yes
+  expect (length of ws.commands) <= 6 to be yes
+  expect fb.width <= gt.max_frame_width_value() to be yes
+  expect ws.height <= gt.max_frame_height_value() to be yes
+  let fi = 0
+  while fi < length of fb.commands
+    if fb.commands[fi].op == "draw_text" then
+      expect (text.grapheme_count(fb.commands[fi].text) <= gt.max_text_width_value()) to be yes
+      expect (fb.commands[fi].font_size <= gt.max_font_size_value()) to be yes
+      expect (text.grapheme_count(fb.commands[fi].font_family) <= 256) to be yes
+    end
+    set fi to fi + 1
+  end
+  let wi = 0
+  while wi < length of ws.commands
+    if ws.commands[wi].op == "draw_text" then
+      expect (text.grapheme_count(ws.commands[wi].text) <= gt.max_text_width_value()) to be yes
+      expect (ws.commands[wi].font_size <= gt.max_font_size_value()) to be yes
+      expect (text.grapheme_count(ws.commands[wi].font_family) <= 256) to be yes
+    end
+    set wi to wi + 1
+  end
+end
+
+test "gui-005 export surface: documented helpers are callable with safe inputs"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  expect gt.max_coord_value() > 0 to be yes
+  expect gt.max_extent_value() > 0 to be yes
+  expect gt.max_spacing_value() > 0 to be yes
+  expect gt.max_radius_value() > 0 to be yes
+  expect gt.max_font_size_value() > 0 to be yes
+  expect gt.max_border_value() > 0 to be yes
+  expect gt.max_text_width_value() > 0 to be yes
+  expect gt.max_frame_width_value() > 0 to be yes
+  expect gt.max_frame_height_value() > 0 to be yes
+  expect gt.max_style_chain_length() > 0 to be yes
+  expect gt.is_finite_number(1) to be yes
+  expect gt.clamp_whole(1.9, 0, 0, 10) to be 1
+  expect gt.clamp_float(0.5, 0, 0, 1) to be 0.5
+  expect gt.clamp_opacity(0.5, 1) to be 0.5
+  expect gt.normalize_lower("A") to be "a"
+  expect gt.normalize_upper("a") to be "A"
+  expect gt.starts_with("abc", "ab") to be yes
+  expect gt.slice_from("abc", 1) to be "bc"
+  expect gt.safe_text("abc") to be "abc"
+  expect gt.sanitize_line("a\nb") to be "a b"
+  expect gt.spaces(2) to be "  "
+  expect gt.text_width("ab") to be 2
+  expect gt.truncate_text("abc", 2) to be "ab"
+  expect gt.fit_text("a", 2) to be "a "
+  expect gt.transform_text("a", "uppercase") to be "A"
+  expect gt.normalize_hex_case("AB") to be "ab"
+  expect gt.is_hex_body("ab") to be yes
+  expect gt.sanitize_color("#FFF") to be "#ffffff"
+  expect gt.override_color("#000000", "transparent") to be "#000000"
+  expect gt.resolve_style_color(dark, "$color.text", "#ffffff") to be dark.colors.text
+  expect gt.color_or("bad", "#123") to be "#112233"
+  expect gt.is_color("#fff") to be yes
+  expect gt.is_transparent("none") to be yes
+  expect gt.hex_to_rgb("#ff0000").r to be 255
+  expect gt.rgb_to_hex(255, 0, 0) to be "#ff0000"
+  expect gt.mix_color("#000000", "#ffffff", 1) to be "#ffffff"
+  let row = gt.token_row("color", "text", "color.text", "#ffffff")
+  expect row.group == "color" to be yes
+  expect row.path == "color.text" to be yes
+  expect row.value == "#ffffff" to be yes
+  expect gt.default_spacing().md > 0 to be yes
+  expect gt.default_radii().md > 0 to be yes
+  expect gt.default_font().size_md > 0 to be yes
+  expect gt.default_borders().thin > 0 to be yes
+  expect gt.default_opacity().muted > 0 to be yes
+  expect gt.raw_dark_theme().name == "dark" to be yes
+  expect gt.raw_light_theme().name == "light" to be yes
+  expect gt.raw_high_contrast_theme().name == "high-contrast" to be yes
+  expect gt.sanitize_theme(dark).name == "dark" to be yes
+  expect gt.sanitize_theme_name("Dark", "light") to be "Dark"
+  expect gt.sanitize_font_family("Inter", "sans-serif") to be "Inter"
+  expect gt.dark_theme().name == "dark" to be yes
+  expect gt.light_theme().name == "light" to be yes
+  expect gt.high_contrast_theme().name == "high-contrast" to be yes
+  expect gt.theme_by_name("Light").name == "light" to be yes
+  expect gt.theme_for_mode("DARK").name == "dark" to be yes
+  expect gt.auto_theme({}).name == "dark" to be yes
+  expect gt.normalize_token_path("COLORS.TEXT") to be "color.text"
+  expect (length of gt.theme_tokens(dark)) > 0 to be yes
+  expect gt.token_get(dark, "color.text") to be dark.colors.text
+  expect gt.token_or(dark, "color.nope", "#123456") to be "#123456"
+  expect gt.override_theme(dark, {colors: {text: "#ff0000"}}).colors.text to be "#ff0000"
+  expect gt.extend_theme(dark, {name: "custom"}).name == "custom" to be yes
+  expect gt.theme_with_color(dark, "text", "#ff0000").colors.text to be "#ff0000"
+  expect gt.starts_with(gt.theme_summary(dark), "theme dark") to be yes
+  expect (length of gt.render_color_rows(dark)) to be 23
+  expect gt.default_style(dark).color == dark.colors.text to be yes
+  expect gt.resolve_style(dark, {}).color == dark.colors.text to be yes
+  expect gt.resolve_style_with_parent(dark, {}, gt.default_style(dark)).color == dark.colors.text to be yes
+  expect gt.inherit_style(dark, {}, {color: "inherit"}).color == dark.colors.text to be yes
+  expect gt.compute_style(dark, {}).color == dark.colors.text to be yes
+  expect gt.merge_styles(dark, {}, {}).color == dark.colors.text to be yes
+  expect gt.style_patch(dark, {}, {}).color == dark.colors.text to be yes
+  expect gt.style_get(gt.default_style(dark), "color") to be dark.colors.text
+  expect gt.style_is_inherited("color") to be yes
+  expect gt.starts_with(gt.style_to_css(dark, {}), "color:") to be yes
+  expect starts_with(gt.button_style(dark, "primary", nothing).color, "#") to be yes
+  expect starts_with(gt.text_style(dark).color, "#") to be yes
+  expect starts_with(gt.panel_style(dark).background, "#") to be yes
+  expect starts_with(gt.card_style(dark).background, "#") to be yes
+  expect starts_with(gt.input_style(dark).background, "#") to be yes
+  expect starts_with(gt.widget_style(dark, "button").color, "#") to be yes
+  expect gt.has_state(["hover", "focus"], "FOCUS") to be yes
+  expect gt.style_for_state(dark, {}, ["disabled"]).cursor == "not-allowed" to be yes
+  expect gt.tui_color_code("#ff0000", no) to be "\u001b[38;2;255;0;0m"
+  expect starts_with(gt.tui_style_sequence(dark, {}), "\u001b[") to be yes
+  expect gt.tui_reset_sequence() to be "\u001b[0m"
+  let plain_tui_style = gt.resolve_style(dark, {color: "transparent", background: "transparent"})
+  expect gt.tui_format(dark, "Hi", plain_tui_style) == "Hi" to be yes
+  expect gt.render_tui(dark, plain_tui_style, {text: "Hi", color: yes}) == "Hi" to be yes
+  expect (length of gt.render_tui_palette(dark)) > 0 to be yes
+  expect gt.sanitize_box_layout(dark, {}, {}).width > 0 to be yes
+  let box = gt.sanitize_box_layout(dark, {color: "#ffffff"}, {width: 20, height: 10, text: "ok"})
+  expect (length of gt.box_commands(dark, box)) > 0 to be yes
+  expect gt.render_rbos_fb(dark, {}, {width: 20, height: 10}).target == "rbos-fb" to be yes
+  expect gt.fb_frame(dark, {}, {width: 20, height: 10}).target == "rbos-fb" to be yes
+  expect gt.render_wasm(dark, {}, {width: 20, height: 10}).target == "wasm" to be yes
+  expect gt.wasm_frame(dark, {}, {width: 20, height: 10}).target == "wasm" to be yes
+  expect (length of gt.wasm_commands(dark, {}, {width: 20, height: 10})) > 0 to be yes
+  expect gt.wasm_token_stream(dark).count > 0 to be yes
+  expect gt.starts_with(gt.to_css_variables(dark), ":root {") to be yes
+end
+
+test "gui-005 adversarial regression: grapheme-vs-character color parser boundaries"
+  import text
+  import gui_theme as gt
+  // Combining acute accent after a zero alpha token must never be sliced off
+  // by confusing grapheme count with character length/count.
+  expect gt.is_transparent("rgba(0,0,0,0\u0301)") to be no
+  expect gt.is_transparent("rgba(0,0,0,0\u0301%)") to be no
+  expect gt.is_transparent("hsla(0, 0%, 0%, 0\u0301)") to be no
+  expect gt.is_transparent("rgb(0 0 0 / 0\u0301%)") to be no
+  expect gt.is_transparent("rgba(0,0,0,0e\u0301)") to be no
+  expect gt.is_transparent("rgba(0,0,0,0)\u0301") to be no
+  expect gt.is_transparent("rgba(\u03010,0,0,0)") to be no
+  expect gt.is_transparent("rgba(0,0,0,0\u00e9)") to be no
+  expect gt.is_transparent("rgba(0,0,0,0🙂)") to be no
+  expect gt.is_transparent("rgba(0,0,0,\u00e9)") to be no
+  expect gt.is_transparent("rgba(0,0,0,0\u200d)") to be no
+  expect gt.is_transparent("rgba(0,0,0,\u0660)") to be no
+  expect gt.is_transparent("rgba(0,0,0,０)") to be no
+  expect gt.is_transparent("#\u0301abc") to be no
+  expect gt.sanitize_color("#ab\u0301c") to be ""
+  // Legitimate ASCII zero-alpha forms still parse cleanly.
+  expect gt.is_transparent("rgba(0,0,0,0)") to be yes
+  expect gt.is_transparent("rgba(0,0,0,0%)") to be yes
+  expect gt.is_transparent("rgba(0,0,0,0e0)") to be yes
+  expect gt.is_transparent("rgba(0,0,0,.0)") to be yes
+  expect gt.is_transparent("rgba(0,0,0,+0.0%)") to be yes
+  expect gt.is_transparent("rgb(0 0 0 / 0%)") to be yes
+  // Adversarial multi-codepoint cluster bombs in color bodies stay bounded.
+  let cluster_bomb = "rgba(0,0,0,0" + text.pad("", 3000, "e\u0301") + ")"
+  expect gt.is_transparent(cluster_bomb) to be no
+end
+
+test "gui-005 adversarial regression: token parser grapheme boundaries and canonical overrides"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  expect gt.token_or(dark, "color.pr\u0301imary", "FB") to be "FB"
+  expect gt.token_or(dark, "colors.pr\u0301imary", "FB") to be "FB"
+  expect gt.token_or(dark, "color.🙂primary", "FB") to be "FB"
+  expect gt.token_or(dark, "spacing.\u00e9md", 99) to be 99
+  expect gt.resolve_style_color(dark, "$color.pr\u0301imary", "#123456") to be "#123456"
+  expect gt.resolve_style_color(dark, "$color.🙂primary", "#123456") to be "#123456"
+  expect gt.resolve_style_color(dark, "token:color.pr\u0301imary", "#123456") to be "#123456"
+  expect gt.resolve_style_color(dark, "$color.primary\u00e9", "#123456") to be "#123456"
+  expect gt.resolve_style_color(dark, "$color.primary", "#123456") to be dark.colors.primary
+  expect gt.override_color("  #AbC  ", "bogus") to be "#aabbcc"
+  expect gt.override_color("#FFFFFF", "  #123456  ") to be "#123456"
+  expect gt.sanitize_color("\u001b#ffffff") to be ""
+  expect gt.is_transparent("\u001btransparent") to be no
+end
+
+test "gui-005 adversarial regression: control-obfuscated transparency is rejected fail-visible"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let obfuscated = [
+    "\u001b#0000",
+    "#00\u000700",
+    "#123456\u0007\u0000",
+    "rgba(\u001b0,0,0,0)",
+    "rgba(0,0,0,\u00070)",
+    "rgba(0,0,0,0\u202e)",
+    "\u001bTr\u0007ansparent",
+    "tr\u202eansparent",
+    "\u202eNo\u200bne\u2029",
+    "No\u200dne"
+  ]
+  let oi = 0
+  while oi < length of obfuscated
+    let v = obfuscated[oi]
+    expect gt.is_transparent(v) to be no
+    expect gt.resolve_style_color(dark, v, "#abcdef") to be "#abcdef"
+    let fb = gt.render_rbos_fb(dark, {color: v, background: "#111111", padding: 0}, {width: 30, height: 10, text: "visible"})
+    let saw = no
+    let fi = 0
+    while fi < length of fb.commands
+      if fb.commands[fi].op == "draw_text" then
+        set saw to yes
+        expect fb.commands[fi].color to be dark.colors.text
+      end
+      set fi to fi + 1
+    end
+    expect saw to be yes
+    set oi to oi + 1
+  end
+  // Clean aliases and clean alpha-zero forms remain transparent.
+  expect gt.is_transparent(" transparent ") to be yes
+  expect gt.is_transparent("#0000") to be yes
+  expect gt.is_transparent("rgba(0,0,0,0)") to be yes
+end
+
+test "gui-005 adversarial regression: long grapheme clusters decode completely and malformed UTF-8 fails closed"
+  import text
+  import bytes
+  import gui_theme as gt
+  // >64-byte grapheme clusters must not be classified from a 64-byte prefix.
+  let long_cluster = "©" + text.pad("", 96, "\u0301") + "\u200d🙂"
+  expect gt.text_width(long_cluster) to be 2
+  expect gt.truncate_text(long_cluster, 1) to be ""
+  expect gt.truncate_text(long_cluster, 2) to be long_cluster
+  let long_wide = "中" + text.pad("", 128, "\u0301")
+  expect gt.text_width(long_wide) to be 2
+  expect gt.truncate_text(long_wide, 1) to be ""
+  expect gt.truncate_text(long_wide, 2) to be long_wide
+  // Combining-only clusters remain zero width; huge clusters stay bounded.
+  expect gt.text_width(text.pad("", 500, "\u0301")) to be 0
+  expect gt.text_width("a" + text.pad("", 6000, "\u0301")) to be 1
+  // Invalid byte sequences are rejected by the runtime UTF-8 bridge rather
+  // than entering the module as negative/out-of-range code points.
+  let bads = [[128], [192, 128], [224, 128, 128], [237, 160, 128], [240, 128, 128, 128], [244, 144, 128, 128], [245, 128, 128, 128], [226, 130]]
+  let bi = 0
+  while bi < length of bads
+    let rejected = no
+    try
+      let bad_s = bytes.text(bads[bi])
+    catch err
+      set rejected to yes
+    end
+    expect rejected to be yes
+    set bi to bi + 1
+  end
+  // U+FFFD replacement scalar is deterministic width 1 if it reaches text.
+  expect gt.text_width("\ufffd") to be 1
+  expect gt.text_width("\ufffd\ufffd") to be 2
+end
+
+test "gui-005 adversarial regression: modern Unicode width ranges and emoji sequences"
+  import bytes
+  import text
+  import gui_theme as gt
+  let melting = bytes.text([240, 159, 171, 160])  // U+1FAE0, Unicode 15 wide emoji
+  let new_wide = bytes.text([240, 159, 171, 184]) // U+1FAF8, Unicode 16 wide emoji
+  expect gt.text_width(melting) to be 2
+  expect gt.text_width(new_wide) to be 2
+  expect gt.truncate_text(melting + "x", 2) to be melting
+  // Flags, VS16 presentation, and keycaps are two cells; text forms are one.
+  let ri_a = bytes.text([240, 159, 135, 166])
+  let ri_b = bytes.text([240, 159, 135, 168])
+  expect gt.text_width(ri_a + ri_b) to be 2
+  expect gt.text_width("©") to be 1
+  expect gt.text_width("©\ufe0f") to be 2
+  expect gt.text_width("1\ufe0f\u20e3") to be 2
+  expect gt.text_width("中") to be 2
+  expect gt.text_width("a\u0301") to be 1
+  expect gt.fit_text(melting, 4) to be melting + "  "
+  // Generated tables remain total and monotonic over scalar boundaries.
+  expect gt.text_width(bytes.text([244, 143, 191, 191])) to be 1
+end

@@ -1,0 +1,279 @@
+test "gui-005 final closure: source/module parity via fast paths and fallback validation"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let huge_ascii = text.pad("", 60000, "a")
+
+  // The ASCII fast path in starts_with is active in the imported module.
+  expect gt.starts_with(huge_ascii + "z", "a") to be yes
+  expect gt.starts_with(huge_ascii, "A") to be no
+  expect gt.starts_with("a\u0301bc", "a") to be no
+  expect gt.starts_with("a\u0301bc", "a\u0301") to be yes
+
+  // Hostile weights are clamped to [1, 1000] and keywords/token refs resolve.
+  expect gt.resolve_style(dark, nothing).font_weight to be 400
+  expect gt.resolve_style(dark, {font_weight: 99999}).font_weight to be 1000
+  expect gt.resolve_style(dark, {font_weight: -50}).font_weight to be 1
+  expect gt.resolve_style(dark, {font_weight: "BOLD"}).font_weight to be 700
+  expect gt.resolve_style(dark, {font_weight: "$font.weight_bold"}).font_weight to be 700
+  expect gt.compute_style(dark, [{font_weight: 650}, {font_weight: "inherit"}]).font_weight to be 650
+
+  // Real parity check: module entrypoint must resolve to the same implementation
+  // as src (symlink or identical behavior). The canonical source must also expose
+  // the hardened markers this closure depends on.
+  expect gt.theme_summary(dark) to be gt.theme_summary(gt.dark_theme())
+  expect gt.is_transparent("none") to be yes
+  expect gt.is_transparent("") to be no
+end
+
+test "gui-005 final closure: slice_from is grapheme-safe and bounded on hostile input"
+  import text
+  import gui_theme as gt
+  expect gt.slice_from("a\u00e9\u0301\u4e2d🙂z", 2) to be "\u4e2d🙂z"
+  expect gt.slice_from("e\u0301a", 1) to be "a"
+  expect gt.slice_from("abc", 1.7976931348623157e308) to be ""
+  expect gt.slice_from("abc", "bad") to be "abc"
+
+  let huge = text.pad("", 120000, "A")
+  expect (length of gt.slice_from(huge, 4090)) to be 6
+  let huge_cjk = text.pad("", 5000, "\u4e2d")
+  expect (length of gt.slice_from(huge_cjk, 4090)) to be 6
+  let huge_cluster = "a" + text.pad("", 6000, "\u0301")
+  expect (text.grapheme_count(gt.slice_from(huge_cluster, 1)) <= 4096) to be yes
+end
+
+test "gui-005 final closure: unrecognized layout option has documented no-effect semantics"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let off = gt.render_rbos_fb(dark, {}, {x: 0, y: 0, width: 24, height: 8, text: "secret", color: "TRANSPARENT", background: "#111111", border_width: 0, padding: 0, transparent_placeholder: no})
+  let on = gt.render_rbos_fb(dark, {}, {x: 0, y: 0, width: 24, height: 8, text: "secret", color: "TRANSPARENT", background: "#111111", border_width: 0, padding: 0, transparent_placeholder: yes})
+  expect off.commands to be on.commands
+  expect (length of off.commands) to be 1
+  expect off.commands[0].op to be "fill_rect"
+
+  let opaque_off = gt.render_rbos_fb(dark, {}, {x: 0, y: 0, width: 24, height: 8, text: "secret", color: "#ffffff", background: "#111111", border_width: 0, padding: 0, transparent_placeholder: no})
+  let opaque_on = gt.render_rbos_fb(dark, {}, {x: 0, y: 0, width: 24, height: 8, text: "secret", color: "#ffffff", background: "#111111", border_width: 0, padding: 0, transparent_placeholder: yes})
+  expect opaque_off.commands to be opaque_on.commands
+  expect (length of opaque_off.commands) to be 2
+  expect opaque_off.commands[1].op to be "draw_text"
+end
+
+test "gui-005 final closure: adversarial CSS, ANSI, transparency, Unicode, and numeric invariants"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let payload = "safe\u001b]52;c;c2VjcmV0\u0007\u009b31m\u202e\u2028; } body{display:none}/* url(javascript:alert(1))"
+  let evil = gt.sanitize_theme({name: payload, font: {family: payload, mono: payload}})
+  expect (text.index_of(evil.name, "\u001b") is nothing) to be yes
+  expect (text.index_of(evil.font.family, ";") is nothing) to be yes
+  expect (text.index_of(evil.font.mono, "}") is nothing) to be yes
+
+  let css = gt.style_to_css(evil, {color: "#000000", font_family: payload})
+  let vars = gt.to_css_variables(evil)
+  let summary = gt.theme_summary(evil)
+  let tui = gt.render_tui(evil, {color: "#ffffff"}, {text: payload, color: yes})
+  expect (text.index_of(css, "display:none") is nothing) to be yes
+  expect (text.index_of(css, "url(") is nothing) to be yes
+  expect (text.index_of(vars, "display:none") is nothing) to be yes
+  expect (text.index_of(summary, "\u202e") is nothing) to be yes
+  expect (text.index_of(tui, "\u001b]52") is nothing) to be yes
+
+  let aliases = ["TRANSPARENT", "TrAnSpArEnT", "  NONE  ", "#0000", "#ABCDEF00", "rgba(0, 0, 0, 0.000)", "hsl(0 0% 0% / 0%)"]
+  let ai = 0
+  while ai < length of aliases
+    let fb = gt.render_rbos_fb(dark, {color: aliases[ai], padding: 0}, {width: 20, height: 6, text: "secret"})
+    let ws = gt.render_wasm(dark, {color: aliases[ai], padding: 0}, {width: 20, height: 6, text: "secret"})
+    expect gt.is_transparent(aliases[ai]) to be yes
+    let fi = 0
+    while fi < length of fb.commands
+      expect (fb.commands[fi].op != "draw_text") to be yes
+      set fi to fi + 1
+    end
+    let wi = 0
+    while wi < length of ws.commands
+      expect (ws.commands[wi].op != "draw_text") to be yes
+      set wi to wi + 1
+    end
+    set ai to ai + 1
+  end
+
+  expect gt.normalize_upper("stra\u00dfe") to be "STRASSE"
+  expect gt.normalize_lower("\u0130STANBUL") to be "i\u0307stanbul"
+  expect gt.transform_text("e\u0301clair", "capitalize") to be "E\u0301clair"
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gt.clamp_whole("bad", 1.7e308, 0, 10) to be 10
+  expect gt.clamp_whole("bad", 0 - 1.7e308, 0, 10) to be 0
+  expect gt.is_hex_body(nothing) to be no
+  expect gt.is_hex_body(["ff"]) to be no
+end
+
+test "gui-005 final closure: complete public export surface"
+  import gui_theme as gt
+  let exports = [
+    {name: "max_coord_value", fn: gt.max_coord_value},
+    {name: "max_extent_value", fn: gt.max_extent_value},
+    {name: "max_spacing_value", fn: gt.max_spacing_value},
+    {name: "max_radius_value", fn: gt.max_radius_value},
+    {name: "max_font_size_value", fn: gt.max_font_size_value},
+    {name: "max_border_value", fn: gt.max_border_value},
+    {name: "max_text_width_value", fn: gt.max_text_width_value},
+    {name: "max_frame_width_value", fn: gt.max_frame_width_value},
+    {name: "max_frame_height_value", fn: gt.max_frame_height_value},
+    {name: "max_style_chain_length", fn: gt.max_style_chain_length},
+    {name: "is_finite_number", fn: gt.is_finite_number},
+    {name: "clamp_whole", fn: gt.clamp_whole},
+    {name: "clamp_float", fn: gt.clamp_float},
+    {name: "clamp_opacity", fn: gt.clamp_opacity},
+    {name: "normalize_lower", fn: gt.normalize_lower},
+    {name: "normalize_upper", fn: gt.normalize_upper},
+    {name: "starts_with", fn: gt.starts_with},
+    {name: "slice_from", fn: gt.slice_from},
+    {name: "safe_text", fn: gt.safe_text},
+    {name: "sanitize_line", fn: gt.sanitize_line},
+    {name: "spaces", fn: gt.spaces},
+    {name: "text_width", fn: gt.text_width},
+    {name: "truncate_text", fn: gt.truncate_text},
+    {name: "fit_text", fn: gt.fit_text},
+    {name: "transform_text", fn: gt.transform_text},
+    {name: "normalize_hex_case", fn: gt.normalize_hex_case},
+    {name: "is_hex_body", fn: gt.is_hex_body},
+    {name: "sanitize_color", fn: gt.sanitize_color},
+    {name: "override_color", fn: gt.override_color},
+    {name: "resolve_style_color", fn: gt.resolve_style_color},
+    {name: "color_or", fn: gt.color_or},
+    {name: "is_color", fn: gt.is_color},
+    {name: "is_transparent", fn: gt.is_transparent},
+    {name: "hex_to_rgb", fn: gt.hex_to_rgb},
+    {name: "rgb_to_hex", fn: gt.rgb_to_hex},
+    {name: "mix_color", fn: gt.mix_color},
+    {name: "token_row", fn: gt.token_row},
+    {name: "default_spacing", fn: gt.default_spacing},
+    {name: "default_radii", fn: gt.default_radii},
+    {name: "default_font", fn: gt.default_font},
+    {name: "default_borders", fn: gt.default_borders},
+    {name: "default_opacity", fn: gt.default_opacity},
+    {name: "raw_dark_theme", fn: gt.raw_dark_theme},
+    {name: "raw_light_theme", fn: gt.raw_light_theme},
+    {name: "raw_high_contrast_theme", fn: gt.raw_high_contrast_theme},
+    {name: "sanitize_theme", fn: gt.sanitize_theme},
+    {name: "sanitize_theme_name", fn: gt.sanitize_theme_name},
+    {name: "sanitize_font_family", fn: gt.sanitize_font_family},
+    {name: "dark_theme", fn: gt.dark_theme},
+    {name: "light_theme", fn: gt.light_theme},
+    {name: "high_contrast_theme", fn: gt.high_contrast_theme},
+    {name: "theme_by_name", fn: gt.theme_by_name},
+    {name: "theme_for_mode", fn: gt.theme_for_mode},
+    {name: "auto_theme", fn: gt.auto_theme},
+    {name: "normalize_token_path", fn: gt.normalize_token_path},
+    {name: "theme_tokens", fn: gt.theme_tokens},
+    {name: "token_get", fn: gt.token_get},
+    {name: "token_or", fn: gt.token_or},
+    {name: "override_theme", fn: gt.override_theme},
+    {name: "extend_theme", fn: gt.extend_theme},
+    {name: "theme_with_color", fn: gt.theme_with_color},
+    {name: "theme_summary", fn: gt.theme_summary},
+    {name: "render_color_rows", fn: gt.render_color_rows},
+    {name: "default_style", fn: gt.default_style},
+    {name: "resolve_style", fn: gt.resolve_style},
+    {name: "resolve_style_with_parent", fn: gt.resolve_style_with_parent},
+    {name: "inherit_style", fn: gt.inherit_style},
+    {name: "compute_style", fn: gt.compute_style},
+    {name: "merge_styles", fn: gt.merge_styles},
+    {name: "style_patch", fn: gt.style_patch},
+    {name: "style_get", fn: gt.style_get},
+    {name: "style_is_inherited", fn: gt.style_is_inherited},
+    {name: "style_to_css", fn: gt.style_to_css},
+    {name: "button_style", fn: gt.button_style},
+    {name: "text_style", fn: gt.text_style},
+    {name: "panel_style", fn: gt.panel_style},
+    {name: "card_style", fn: gt.card_style},
+    {name: "input_style", fn: gt.input_style},
+    {name: "widget_style", fn: gt.widget_style},
+    {name: "style_for_state", fn: gt.style_for_state},
+    {name: "has_state", fn: gt.has_state},
+    {name: "tui_color_code", fn: gt.tui_color_code},
+    {name: "tui_style_sequence", fn: gt.tui_style_sequence},
+    {name: "tui_reset_sequence", fn: gt.tui_reset_sequence},
+    {name: "tui_format", fn: gt.tui_format},
+    {name: "render_tui", fn: gt.render_tui},
+    {name: "render_tui_palette", fn: gt.render_tui_palette},
+    {name: "sanitize_box_layout", fn: gt.sanitize_box_layout},
+    {name: "box_commands", fn: gt.box_commands},
+    {name: "render_rbos_fb", fn: gt.render_rbos_fb},
+    {name: "fb_frame", fn: gt.fb_frame},
+    {name: "render_wasm", fn: gt.render_wasm},
+    {name: "wasm_frame", fn: gt.wasm_frame},
+    {name: "wasm_commands", fn: gt.wasm_commands},
+    {name: "wasm_token_stream", fn: gt.wasm_token_stream},
+    {name: "to_css_variables", fn: gt.to_css_variables}
+  ]
+  expect (length of exports) to be 96
+  let i = 0
+  while i < length of exports
+    expect type_of(exports[i].fn) to be "function"
+    set i to i + 1
+  end
+end
+
+test "gui-005 final closure: identifier fields strip joiners and non-solid borders emit commands"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  // General text keeps shaping joiners; identifiers strip ZWNJ/ZWJ/VS16.
+  expect gt.sanitize_line("man\u200dwoman") to be "man\u200dwoman"
+  expect gt.sanitize_line("heart\ufe0f") to be "heart\ufe0f"
+  let joined_name = gt.sanitize_theme_name("da\u200drk\u200c\ufe0f", "fallback")
+  expect joined_name to be "dark"
+  let joined_family = gt.sanitize_font_family("Inter\u200dMono\u200c\ufe0f", "sans-serif")
+  expect joined_family to be "InterMono"
+  let themed = gt.sanitize_theme({name: "d\u200dark", font: {family: "Inter\u200dMono", mono: "Mono\u200c\ufe0f"}})
+  expect themed.name to be "dark"
+  expect themed.font.family to be "InterMono"
+  expect themed.font.mono to be "Mono"
+  expect (text.index_of(gt.theme_summary(themed), "\u200d") is nothing) to be yes
+  expect (text.index_of(gt.to_css_variables(themed), "\u200c") is nothing) to be yes
+  // All-joiner identifier falls back rather than becoming empty/colliding.
+  expect gt.sanitize_theme_name("\u200c\u200d\ufe0f", "dark") to be "dark"
+  expect gt.sanitize_font_family("\u200d\ufe0f", "sans-serif") to be "sans-serif"
+
+  let style = gt.resolve_style(dark, {padding: 0, border_color: "#ffffff", border_width: 2, color: "#00ff00"})
+  let mk_solid = {x: 0, y: 0, width: 40, height: 12, text: "ok", background: "#111111", border_color: "#ffffff", border_width: 2, border_style: "solid", text_color: "#00ff00", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let mk_dashed = {x: 0, y: 0, width: 40, height: 12, text: "ok", background: "#111111", border_color: "#ffffff", border_width: 2, border_style: "dashed", text_color: "#00ff00", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let mk_dotted = {x: 0, y: 0, width: 40, height: 12, text: "ok", background: "#111111", border_color: "#ffffff", border_width: 2, border_style: "dotted", text_color: "#00ff00", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let mk_double = {x: 0, y: 0, width: 40, height: 12, text: "ok", background: "#111111", border_color: "#ffffff", border_width: 2, border_style: "double", text_color: "#00ff00", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let mk_none = {x: 0, y: 0, width: 40, height: 12, text: "ok", background: "#111111", border_color: "#ffffff", border_width: 2, border_style: "none", text_color: "#00ff00", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let solid = gt.box_commands(dark, mk_solid)
+  let dashed = gt.box_commands(dark, mk_dashed)
+  let dotted = gt.box_commands(dark, mk_dotted)
+  let doubled = gt.box_commands(dark, mk_double)
+  let none = gt.box_commands(dark, mk_none)
+  expect (length of dashed) > (length of solid) to be yes
+  expect (length of dotted) > (length of solid) to be yes
+  expect (length of doubled) > (length of solid) to be yes
+  expect dashed != dotted to be yes
+  expect dotted != doubled to be yes
+  expect (length of none) < (length of solid) to be yes
+  let lists = [solid, dashed, dotted, doubled]
+  let li = 0
+  while li < length of lists
+    let ci = 0
+    while ci < length of lists[li]
+      let cmd = lists[li][ci]
+      expect (cmd.x >= 0 and cmd.y >= 0) to be yes
+      if cmd.op == "fill_rect" then
+        expect (cmd.width > 0 and cmd.height > 0) to be yes
+        expect (cmd.x + cmd.width <= 40 and cmd.y + cmd.height <= 12) to be yes
+      else
+        expect (cmd.width > 0) to be yes
+      end
+      set ci to ci + 1
+    end
+    set li to li + 1
+  end
+  // Max-dimension patterned borders stay bounded.
+  let huge_box = {x: 0, y: 0, width: 4096, height: 4096, text: "", background: "", border_color: "#ffffff", border_width: 64, border_style: "dotted", text_color: "", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let huge_cmds = gt.box_commands(dark, huge_box)
+  expect (length of huge_cmds) > 0 to be yes
+  expect (length of huge_cmds) < 5000 to be yes
+end

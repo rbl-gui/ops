@@ -1,0 +1,257 @@
+test "gui-005 token lookup: direct sanitized lookup matches all 53 theme_tokens rows"
+  import gui_theme as gt
+  let themes = [gt.dark_theme(), gt.light_theme(), gt.high_contrast_theme(), gt.sanitize_theme({name: "custom", mode: "light", colors: {primary: "#112233", text: "#445566"}, spacing: {md: 19}, font: {weight_bold: 650}, opacity: {muted: 0.33}})]
+  let ti = 0
+  while ti < length of themes
+    let t = themes[ti]
+    let rows = gt.theme_tokens(t)
+    expect (length of rows) to be 53
+    let i = 0
+    while i < length of rows
+      let row = rows[i]
+      expect gt.token_get(t, row.path) to be row.value
+      expect gt.token_or(t, row.path, "missing") to be row.value
+      // Raw (unsanitized) custom themes must also resolve via sanitize_theme.
+      expect gt.token_or({colors: {primary: "#112233"}}, "color.primary", "#000000") to be "#112233"
+      set i to i + 1
+    end
+    set ti to ti + 1
+  end
+end
+
+test "gui-005 token lookup: 64-layer token chain resolves every field without drift"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let layer = {
+    color: "token:color.primary",
+    background: "$bg",
+    border_color: "$color.border",
+    accent: "$accent",
+    outline_color: "$color.focus",
+    font_family: "$font.family",
+    font_size: "$font.size_lg",
+    font_weight: "$font.weight_bold",
+    line_height: "$font.line_height",
+    letter_spacing: "$opacity.muted",
+    padding: "$space.md",
+    margin: "$space.sm",
+    gap: "$space.xs",
+    radius: "$radius.lg",
+    border_width: "$border.medium",
+    opacity: "$opacity.overlay"
+  }
+  let chain = []
+  let i = 0
+  while i < 64
+    set chain to push(chain, layer)
+    set i to i + 1
+  end
+  let chained = gt.compute_style(dark, chain)
+  let single = gt.resolve_style(dark, layer)
+  expect chained.color to be single.color
+  expect chained.background to be single.background
+  expect chained.font_size to be dark.font.size_lg
+  expect chained.font_weight to be dark.font.weight_bold
+  expect chained.padding to be dark.spacing.md
+  expect chained.margin to be dark.spacing.sm
+  expect chained.gap to be dark.spacing.xs
+  expect chained.radius to be dark.radii.lg
+  expect chained.border_width to be dark.borders.medium
+  expect chained.opacity to be dark.opacity.overlay
+end
+
+test "gui-005 style_to_css: line-height, margin shorthand, max-width zero, and enum matrices"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let lh = gt.style_to_css(dark, {line_height: 2.25})
+  expect (text.index_of(lh, "line-height: 2.25;") is not nothing) to be yes
+  let lh_lo = gt.style_to_css(dark, {line_height: 0.01})
+  expect (text.index_of(lh_lo, "line-height: 0.5;") is not nothing) to be yes
+  let lh_hi = gt.style_to_css(dark, {line_height: 9999})
+  expect (text.index_of(lh_hi, "line-height: 10;") is not nothing) to be yes
+  let lh_bad = gt.style_to_css(dark, {line_height: "calc(1; } body{color:red)"})
+  expect (text.index_of(lh_bad, "line-height: 1.4;") is not nothing) to be yes
+  expect (text.index_of(lh_bad, "body{color") is nothing) to be yes
+
+  expect (text.index_of(gt.style_to_css(dark, {max_width: 0}), "max-width: 0px;") is not nothing) to be yes
+  expect (text.index_of(gt.style_to_css(dark, {width: 0, height: 0}), "width: 0px; height: 0px;") is not nothing) to be yes
+  expect (text.index_of(gt.style_to_css(dark, {width: "auto"}), "width:") is nothing) to be yes
+  expect (text.index_of(gt.style_to_css(dark, {margin: 8}), "margin: 8px 8px;") is not nothing) to be yes
+  expect (text.index_of(gt.style_to_css(dark, {margin_y: 2}), "margin: 2px 0px;") is not nothing) to be yes
+  expect (text.index_of(gt.style_to_css(dark, {margin_x: 5}), "margin: 0px 5px;") is not nothing) to be yes
+  expect (text.index_of(gt.style_to_css(dark, {margin: 0, margin_x: 0, margin_y: 0}), "margin:") is nothing) to be yes
+
+  let displays = ["block", "inline", "flex", "grid", "none"]
+  let di = 0
+  while di < length of displays
+    let css = gt.style_to_css(dark, {display: displays[di]})
+    if displays[di] == "block" then
+      expect (text.index_of(css, "display:") is nothing) to be yes
+    else
+      expect (text.index_of(css, "display: " + displays[di] + ";") is not nothing) to be yes
+    end
+    set di to di + 1
+  end
+  let cursors = ["pointer", "text", "move", "crosshair", "grab", "not-allowed", "wait", "help"]
+  let ci = 0
+  while ci < length of cursors
+    let css = gt.style_to_css(dark, {cursor: cursors[ci]})
+    expect (text.index_of(css, "cursor: " + cursors[ci] + ";") is not nothing) to be yes
+    set ci to ci + 1
+  end
+  let tts = ["uppercase", "lowercase", "capitalize"]
+  let ti = 0
+  while ti < length of tts
+    let css = gt.style_to_css(dark, {text_transform: tts[ti]})
+    expect (text.index_of(css, "text-transform: " + tts[ti] + ";") is not nothing) to be yes
+    set ti to ti + 1
+  end
+  let positions = ["relative", "absolute", "fixed", "sticky"]
+  let pi = 0
+  while pi < length of positions
+    let css = gt.style_to_css(dark, {position: positions[pi]})
+    expect (text.index_of(css, "position: " + positions[pi] + ";") is not nothing) to be yes
+    set pi to pi + 1
+  end
+  let overflows = ["hidden", "scroll", "auto"]
+  let oi = 0
+  while oi < length of overflows
+    let css = gt.style_to_css(dark, {overflow: overflows[oi]})
+    expect (text.index_of(css, "overflow: " + overflows[oi] + ";") is not nothing) to be yes
+    set oi to oi + 1
+  end
+  let hostile_direct = gt.style_to_css(dark, {
+    line_height: "1; } @import 'x';",
+    width: "10px; background: url(x)",
+    max_width: "-1; color: red",
+    cursor: "url(javascript:1)",
+    z_index: 1e308
+  })
+  expect (text.index_of(hostile_direct, "@import") is nothing) to be yes
+  expect (text.index_of(hostile_direct, "url(") is nothing) to be yes
+  expect (text.index_of(hostile_direct, "{") is nothing) to be yes
+  expect (text.index_of(hostile_direct, "}") is nothing) to be yes
+end
+
+test "gui-005 tail render: framebuffer and WASM stay in-bounds and sanitized on hostile geometry"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let geoms = [
+    {x: -10000000, y: -10000000, width: 1, height: 1, border_width: 64, text: "edge"},
+    {x: 10000000, y: 10000000, width: 2, height: 3, border_width: 64, padding: 4096, text: "tiny"},
+    {x: -5, y: -6, width: 17, height: 9, border_width: 10, outline_width: 20, text: "hi\nthere\t\u202eevil"},
+    {x: 1.7976931348623157e308, y: 0 - 1.7976931348623157e308, width: 4096, height: 40, border_width: 5, text: text.pad("", 5000, "界")},
+    {x: "bad", y: [], width: -100, height: -1, text: 12345},
+    {width: 30, height: 10, text: "focus", outline_width: 2}
+  ]
+  let gi = 0
+  while gi < length of geoms
+    let fb = gt.render_rbos_fb(dark, {color: "#ffffff", outline_color: "#ff0000", outline_width: 3}, geoms[gi])
+    let wasm = gt.render_wasm(dark, {color: "#ffffff", outline_color: "#ff0000", outline_width: 3}, geoms[gi])
+    expect (fb.x >= 0 - gt.max_coord_value() and fb.x <= gt.max_coord_value()) to be yes
+    expect (fb.y >= 0 - gt.max_coord_value() and fb.y <= gt.max_coord_value()) to be yes
+    expect (fb.width >= 0 and fb.width <= gt.max_frame_width_value()) to be yes
+    expect (fb.height >= 0 and fb.height <= gt.max_frame_height_value()) to be yes
+    let ci = 0
+    while ci < length of fb.commands
+      let cmd = fb.commands[ci]
+      expect (cmd.x >= fb.x and cmd.y >= fb.y) to be yes
+      if cmd.op == "fill_rect" then
+        expect (cmd.width >= 0 and cmd.height >= 0) to be yes
+        expect cmd.x + cmd.width <= fb.x + fb.width to be yes
+        expect cmd.y + cmd.height <= fb.y + fb.height to be yes
+      end
+      if cmd.op == "draw_text" then
+        expect (text.index_of(cmd.text, "\n") is nothing) to be yes
+        expect (text.index_of(cmd.text, "\t") is nothing) to be yes
+        expect (text.index_of(cmd.text, "\u202e") is nothing) to be yes
+        expect cmd.x + cmd.width <= fb.x + fb.width to be yes
+      end
+      set ci to ci + 1
+    end
+    if fb.width > 0 and fb.height > 0 then
+      expect wasm.commands[0].op to be "theme"
+      expect (length of wasm.commands) to be (length of fb.commands) + 1
+    else
+      expect (length of wasm.commands) to be 0
+      expect (length of fb.commands) to be 0
+    end
+    set gi to gi + 1
+  end
+end
+
+test "gui-005 tail render: wasm token streams and CSS custom properties resist hostile themes"
+  import text
+  import regex
+  import gui_theme as gt
+  let evil_theme = {
+    name: "x\u001b; } @import url(https://evil); /*",
+    mode: "dark",
+    font: {family: "evil; } body { background: url(x); } /*", mono: "mono\u202eevil"},
+    colors: {text: "#ABCDEF", primary: "not-a-color"},
+    spacing: {md: 16.6}
+  }
+  let vars = gt.to_css_variables(evil_theme)
+  expect gt.starts_with(vars, ":root {\n") to be yes
+  expect text.ends_with(vars, "}") to be yes
+  let inner = text.slice(vars, 8, (length of vars) - 9)
+  expect (text.index_of(inner, "{") is nothing) to be yes
+  expect (text.index_of(inner, "}") is nothing) to be yes
+  expect (text.index_of(inner, "url(") is nothing) to be yes
+  expect (text.index_of(inner, "@") is nothing) to be yes
+  expect (text.index_of(inner, "/*") is nothing) to be yes
+  expect (text.index_of(inner, "\nbody") is nothing) to be yes
+
+  let lines = regex.split(inner, "\n")
+  let non_empty = []
+  let li = 0
+  while li < length of lines
+    if text.trim(lines[li]) != "" then
+      set non_empty to push(non_empty, lines[li])
+    end
+    set li to li + 1
+  end
+  expect (length of non_empty) to be 53
+  let expected_rows = gt.theme_tokens(gt.sanitize_theme(evil_theme))
+  let si = 0
+  while si < length of non_empty
+    let line = non_empty[si]
+    let expected_prop = "--gt-" + text.replace(expected_rows[si].path, ".", "-")
+    let expected_line = "  " + expected_prop + ": " + gt.safe_text(expected_rows[si].value) + ";"
+    expect line to be expected_line
+    let colon_parts = regex.split(line, ": ")
+    expect (length of colon_parts) to be 2
+    let prop = text.trim(colon_parts[0])
+    expect regex.is_match(prop, "^--gt-[a-z0-9][a-z0-9_-]*$") to be yes
+    expect (text.index_of(text.slice(prop, 2, (length of prop) - 2), "--") is nothing) to be yes
+    set si to si + 1
+  end
+
+  let stream = gt.wasm_token_stream(evil_theme)
+  expect stream.count to be 53
+  expect (length of stream.commands) to be 53
+  expect (text.index_of(stream.theme, "\u001b") is nothing) to be yes
+  expect (text.index_of(stream.theme, ";") is nothing) to be yes
+  expect (text.index_of(stream.theme, "{") is nothing) to be yes
+  let text_count = 0
+  let num_count = 0
+  let i = 0
+  while i < length of stream.commands
+    let c = stream.commands[i]
+    expect c.op to be "token"
+    if c.value_type == "text" then
+      set text_count to text_count + 1
+      expect is_text(c.value) to be yes
+      expect (text.index_of(c.value, "\u202e") is nothing) to be yes
+    else
+      expect c.value_type to be "number"
+      expect is_number(c.value) to be yes
+      set num_count to num_count + 1
+    end
+    set i to i + 1
+  end
+  expect text_count to be 25
+  expect num_count to be 28
+end

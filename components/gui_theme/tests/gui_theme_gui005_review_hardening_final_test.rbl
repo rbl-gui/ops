@@ -1,0 +1,150 @@
+test "gui-005 review hardening: safe_text is control-safe for scalars and structured values"
+  import text
+  import collections
+  import gui_theme as gt
+  let esc = "\u001b"
+  expect gt.safe_text("\u001b[31m") to be "[31m"
+  expect (text.index_of(gt.safe_text("\u001b[31m"), esc) is nothing) to be yes
+  expect gt.safe_text("a\r\nb") to be "a  b"
+  expect (text.index_of(gt.safe_text("a\r\nb"), "\r") is nothing) to be yes
+  expect (text.index_of(gt.safe_text("a\r\nb"), "\n") is nothing) to be yes
+  expect gt.safe_text({x: "\u001b[31m"}) to be "{x: [31m}"
+  expect (text.index_of(gt.safe_text({x: "\u001b[31m"}), esc) is nothing) to be yes
+  let hidden = "\u202e\u2066\ufeff"
+  expect (text.index_of(gt.safe_text("a" + hidden + "b"), hidden) is nothing) to be yes
+  expect gt.safe_text("left\u2028right") to be "leftright"
+  // Force the bounded structured serializer (more than 32 fields) and ensure
+  // leaves are still display-safe.
+  let names = []
+  let vals = []
+  let i = 0
+  while i < 36
+    set names to push(names, "k" + to_text(i))
+    set vals to push(vals, "v" + esc + to_text(i) + "\n")
+    set i to i + 1
+  end
+  let big_rec = collections.namedtuple(names, vals)
+  let out = gt.safe_text(big_rec)
+  expect (text.index_of(out, esc) is nothing) to be yes
+  expect (text.index_of(out, "\n") is nothing) to be yes
+  expect (text.grapheme_count(out) <= 512) to be yes
+end
+
+test "gui-005 review hardening: hex body rejects newline/control/lookalikes"
+  import gui_theme as gt
+  expect gt.is_hex_body("abc\n") to be no
+  expect gt.is_hex_body("abc\r") to be no
+  expect gt.is_hex_body("abc\r\n") to be no
+  expect gt.is_hex_body("abc\nxyz") to be no
+  expect gt.is_hex_body("abc xyz") to be no
+  expect gt.is_hex_body("abc\t") to be no
+  expect gt.is_hex_body("abc\u0000") to be no
+  expect gt.is_hex_body("abc\u007f") to be no
+  expect gt.is_hex_body("аbc") to be no
+  expect gt.is_hex_body("ａｂｃ") to be no
+  expect gt.is_hex_body("abcе") to be no
+  expect gt.is_hex_body("abc\u200b") to be no
+  expect gt.is_hex_body("abc") to be yes
+  expect gt.is_hex_body("ABCDEF0123456789") to be yes
+end
+
+test "gui-005 review hardening: color alpha forms are strict and transparent semantics stable"
+  import gui_theme as gt
+  // Zero-alpha shorthand/longhand remain transparent and map to empty color.
+  let alpha_zero = ["#0000", "#fff0", "#ABC0", "#12345600", "#AbCdEf00"]
+  let i = 0
+  while i < length of alpha_zero
+    let c = alpha_zero[i]
+    expect gt.is_transparent(c) to be yes
+    expect gt.sanitize_color(c) to be ""
+    expect gt.is_color(c) to be no
+    set i to i + 1
+  end
+  // Non-zero alpha forms are rejected, never truncated/expanded.
+  let alpha_reject = ["#000f", "#abc1", "#12345601", "#123456ff", "#12345678", "#ffffffff", "#12345", "#1234567", "#123456789"]
+  let j = 0
+  while j < length of alpha_reject
+    let c = alpha_reject[j]
+    expect gt.is_transparent(c) to be no
+    expect gt.sanitize_color(c) to be ""
+    expect gt.is_color(c) to be no
+    expect gt.hex_to_rgb(c).valid to be no
+    set j to j + 1
+  end
+  expect gt.sanitize_color("#abc") to be "#aabbcc"
+  expect gt.sanitize_color("#aabbcc") to be "#aabbcc"
+end
+
+test "gui-005 review hardening: record serialization pairs keys by key"
+  import text
+  import collections
+  import gui_theme as gt
+  let names = ["zeta", "alpha", "é", "中文", "b"]
+  let vals = ["Vzeta", "Valpha", "Vé", "V中文", "Vb"]
+  let rec = collections.namedtuple(names, vals)
+  let out = gt.safe_text(rec)
+  expect (text.index_of(out, "zeta") is not nothing) to be yes
+  expect (text.index_of(out, "Vzeta") is not nothing) to be yes
+  expect (text.index_of(out, "é") is not nothing) to be yes
+  expect (text.index_of(out, "Vé") is not nothing) to be yes
+  expect (text.index_of(out, "中文") is not nothing) to be yes
+  expect (text.index_of(out, "V中文") is not nothing) to be yes
+  // Insertion order is preserved by keys() and values are resolved per key.
+  let k = text.index_of(out, "zeta")
+  let a = text.index_of(out, "alpha")
+  let u = text.index_of(out, "中文")
+  expect (k < a) to be yes
+  expect (a < u) to be yes
+  // A large record uses the bounded serializer; verify each field is paired.
+  let many_names = []
+  let many_vals = []
+  let i = 0
+  while i < 40
+    set many_names to push(many_names, "key_" + to_text(i))
+    set many_vals to push(many_vals, "val_" + to_text(i))
+    set i to i + 1
+  end
+  let many = collections.namedtuple(many_names, many_vals)
+  let many_out = gt.safe_text(many)
+  expect (text.index_of(many_out, "key_0: val_0") is not nothing) to be yes
+  expect (text.index_of(many_out, "key_1: val_1") is not nothing) to be yes
+  expect (text.index_of(many_out, "key_2: val_2") is not nothing) to be yes
+  expect (text.grapheme_count(many_out) <= 512) to be yes
+end
+
+test "gui-005 review hardening: contrast metadata is validated and preserved"
+  import gui_theme as gt
+  let dark_high = gt.sanitize_theme({mode: "dark", contrast: "high", colors: {primary: "#112233"}})
+  expect dark_high.mode to be "dark"
+  expect dark_high.contrast to be "high"
+  let light_high = gt.sanitize_theme({mode: "light", contrast: "HIGH"})
+  expect light_high.contrast to be "high"
+  let hc_normal = gt.sanitize_theme({mode: "high-contrast", contrast: "normal"})
+  expect hc_normal.mode to be "high-contrast"
+  expect hc_normal.contrast to be "normal"
+  let fallback = gt.sanitize_theme({mode: "high-contrast", contrast: "bogus"})
+  expect fallback.contrast to be "high"
+  let missing = gt.sanitize_theme({mode: "light"})
+  expect missing.contrast to be "normal"
+  expect gt.high_contrast_theme().contrast to be "high"
+  expect gt.dark_theme().contrast to be "normal"
+  // Round-trip through sanitize_theme and override/extend_theme.
+  let rt = gt.sanitize_theme(dark_high)
+  expect rt.contrast to be "high"
+  let ov = gt.override_theme(dark_high, {colors: {primary: "#445566"}})
+  expect ov.mode to be "dark"
+  expect ov.contrast to be "high"
+  expect ov.colors.primary to be "#445566"
+  let ov2 = gt.override_theme(gt.dark_theme(), {contrast: "high"})
+  expect ov2.contrast to be "high"
+  let ext = gt.extend_theme(dark_high, {spacing: {md: 16}})
+  expect ext.contrast to be "high"
+  expect ext.spacing.md to be 16
+  // Mode changes derive mode default unless explicit contrast is supplied.
+  let mode_changed = gt.override_theme(dark_high, {mode: "light"})
+  expect mode_changed.mode to be "light"
+  expect mode_changed.contrast to be "normal"
+  let mode_and_contrast = gt.override_theme(dark_high, {mode: "light", contrast: "high"})
+  expect mode_and_contrast.mode to be "light"
+  expect mode_and_contrast.contrast to be "high"
+end

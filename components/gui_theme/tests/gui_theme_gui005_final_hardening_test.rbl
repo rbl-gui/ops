@@ -1,0 +1,91 @@
+test "gui-005 final hardening: format/bidi/separator controls are stripped across targets"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let hidden = "\u061c\u180e\u200b\u2028\u2029\u202e\u2060\ufeff"
+  let payload = "safe" + hidden + "\u001b]52;c;c2VjcmV0\u0007" + "\u009b31m; } body{display:none}/*"
+  let theme = gt.sanitize_theme({name: "th" + hidden + "eme", font: {family: "Inter" + hidden + "; }", mono: "Mono" + hidden}})
+  expect theme.name to be "theme"
+  expect theme.font.family to be "Inter"
+  expect theme.font.mono to be "Mono"
+  expect gt.sanitize_line(payload) to be "safe]52;c;c2VjcmV031m; } body{display:none}/*"
+  expect (text.index_of(gt.theme_summary(theme), hidden) is nothing) to be yes
+  expect (text.index_of(gt.to_css_variables(theme), hidden) is nothing) to be yes
+  let css = gt.style_to_css(theme, {font_family: payload, color: "#000000"})
+  expect (text.index_of(css, hidden) is nothing) to be yes
+  expect (text.index_of(css, "display:none") is nothing) to be yes
+  expect (text.index_of(css, "url(") is nothing) to be yes
+  let tui = gt.render_tui(theme, {color: "#ffffff"}, {text: payload, color: yes})
+  expect (text.index_of(tui, hidden) is nothing) to be yes
+  expect (text.index_of(tui, "\u001b]52") is nothing) to be yes
+  let fb = gt.render_rbos_fb(theme, {color: "#ffffff", font_family: payload, padding: 0}, {width: 40, height: 12, text: payload})
+  let ws = gt.render_wasm(theme, {color: "#ffffff", font_family: payload, padding: 0}, {width: 40, height: 12, text: payload})
+  expect (text.index_of(fb.commands[0].text, hidden) is nothing) to be yes
+  expect (text.index_of(fb.commands[0].font_family, hidden) is nothing) to be yes
+  expect (text.index_of(ws.commands[1].text, hidden) is nothing) to be yes
+  expect (text.index_of(ws.commands[1].font_family, hidden) is nothing) to be yes
+end
+
+test "gui-005 final hardening: starts_with stays grapheme-safe with ASCII fast path"
+  import gui_theme as gt
+  expect gt.starts_with("abc", "a") to be yes
+  expect gt.starts_with("héllo", "hé") to be yes
+  expect gt.starts_with("a\u0301bc", "a") to be no
+  expect gt.starts_with("a\u0301bc", "a\u0301") to be yes
+  expect gt.starts_with("colors.primary", "colors.") to be yes
+  expect gt.starts_with(gt.spaces(4000) + "tail", "colors.") to be no
+  let huge_tok = gt.normalize_token_path("COLORS." + "X" + gt.spaces(5000) + "PRIMARY")
+  expect gt.starts_with(huge_tok, "color.x") to be yes
+  expect (length of huge_tok <= gt.max_text_width_value()) to be yes
+end
+
+test "gui-005 final hardening: transparent text, Unicode case, numeric bounds, injection, and exports"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let aliases = ["TRANSPARENT", "TrAnSpArEnT", "  NONE  ", "#0000", "#FFF0", "#12345600", "rgba(0, 0, 0, 0.000)", "hsl(0 0% 0% / 0%)"]
+  let ai = 0
+  while ai < length of aliases
+    let a = aliases[ai]
+    expect gt.is_transparent(a) to be yes
+    expect gt.resolve_style_color(dark, a, "#ffffff") to be ""
+    let fb = gt.render_rbos_fb(dark, {color: a, background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+    let ws = gt.render_wasm(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret", color: a})
+    let fi = 0
+    while fi < length of fb.commands
+      expect (fb.commands[fi].op != "draw_text") to be yes
+      set fi to fi + 1
+    end
+    let wi = 0
+    while wi < length of ws.commands
+      expect (ws.commands[wi].op != "draw_text") to be yes
+      set wi to wi + 1
+    end
+    set ai to ai + 1
+  end
+  expect gt.is_transparent("none-ish") to be no
+  expect gt.is_hex_body(nothing) to be no
+  expect gt.is_hex_body(123) to be no
+  expect gt.is_hex_body([1, 2]) to be no
+  expect gt.is_hex_body({a: 1}) to be no
+  expect (length of gt.render_color_rows(dark)) to be 23
+  expect gt.transform_text("éclair", "uppercase") to be "ÉCLAIR"
+  expect gt.transform_text("straße", "uppercase") to be "STRASSE"
+  expect gt.normalize_lower("İSTANBUL") to be "i\u0307stanbul"
+  expect gt.transform_text("e\u0301", "capitalize") to be "E\u0301"
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gt.clamp_whole("bad", 5.9, 0, 10) to be 5
+  expect gt.clamp_whole("bad", 1.7e308, 0, 10) to be 10
+  expect gt.clamp_whole("bad", 0 - 1.7e308, 0, 10) to be 0
+  // Unknown/unsupported layout keys never resurrect invisible text.
+  let box = gt.sanitize_box_layout(dark, {color: "transparent"}, {width: 30, height: 10, text: "secret", unknown_option: yes})
+  expect box.text_color to be ""
+  expect (length of gt.box_commands(dark, box)) to be 0
+  let huge = text.pad("", 150000, "A\u001b]52;c;c2VjcmV0\u0007")
+  expect (gt.text_width(huge) <= gt.max_text_width_value()) to be yes
+  let big_fb = gt.render_rbos_fb(dark, {}, {text: huge, width: 1e308, height: 1e308})
+  let big_ws = gt.render_wasm(dark, {}, {text: huge, width: 1e308, height: 1e308})
+  expect (length of big_fb.commands) <= 5 to be yes
+  expect (length of big_ws.commands) <= 6 to be yes
+end

@@ -1,0 +1,163 @@
+test "gui-005 invisible format characters are stripped across every output target"
+  import text
+  import gui_theme as gt
+
+  // Default-ignorable format/filler code points can hide payloads or spoof
+  // canonical theme names while looking identical to ordinary labels.
+  // Legitimate joiners/emoji presentation (ZWNJ/ZWJ/VS16) must be preserved.
+  let invisible = "\u034f\u115f\u1160\u17b4\u17b5\u180b\u180c\u180d\u180f\u3164\uffa0" + "\ufe00\ufff0\ufff8"
+  let preserved = "\u200c\u200d\ufe0f"
+  let spoof = "d" + invisible + "ark"
+  let payload = "ok" + invisible + ";\u001b]52;c;c2VjcmV0\u0007\u202e} body{display:none}/*"
+
+  expect gt.sanitize_line("a" + invisible + "b") to be "ab"
+  expect gt.sanitize_line("a" + preserved + "b") to be "a" + preserved + "b"
+  // safe_text is display-safe: it bounds and strips control/format payloads.
+  expect gt.safe_text("x" + invisible + "y") to be "xy"
+  expect gt.text_width(invisible) to be 0
+
+  let themed = gt.sanitize_theme({name: spoof, font: {family: "Inter" + invisible + "Mono", mono: payload}})
+  expect (text.index_of(themed.name, invisible) is nothing) to be yes
+  expect (text.index_of(themed.name, "\ufe0f") is nothing) to be yes
+  expect (text.index_of(themed.font.family, "\u034f") is nothing) to be yes
+  expect (text.index_of(themed.font.mono, invisible) is nothing) to be yes
+  expect (text.index_of(themed.font.mono, "\u202e") is nothing) to be yes
+  expect (text.index_of(themed.font.mono, "\u001b") is nothing) to be yes
+  expect (text.grapheme_count(themed.name) <= 128) to be yes
+  expect (text.grapheme_count(themed.font.mono) <= 256) to be yes
+
+  let css = gt.style_to_css(themed, {font_family: payload, color: "transparent", background: "#000000"})
+  let vars = gt.to_css_variables(themed)
+  let summary = gt.theme_summary(themed)
+  let tui = gt.render_tui(themed, {color: "#ffffff"}, {text: payload, color: yes})
+  let fb = gt.render_rbos_fb(themed, {color: "#ffffff", background: "#000000"}, {width: 40, height: 10, text: payload})
+  let ws = gt.render_wasm(themed, {color: "#ffffff", background: "#000000"}, {width: 40, height: 10, text: payload})
+
+  expect (text.index_of(css, "\ufe0f") is nothing) to be yes
+  expect (text.index_of(css, "; }") is nothing) to be yes
+  expect (text.index_of(vars, "\u034f") is nothing) to be yes
+  expect (text.index_of(vars, "display:none") is nothing) to be yes
+  expect (text.index_of(summary, "\ufe0f") is nothing) to be yes
+  expect (text.index_of(summary, "\u202e") is nothing) to be yes
+  expect (text.index_of(tui, "\u034f") is nothing) to be yes
+  expect (text.index_of(tui, "\u001b]52") is nothing) to be yes
+  expect (text.index_of(gt.render_tui_palette(themed), "\ufe0f") is nothing) to be yes
+  expect (text.index_of(fb.theme, "\ufe0f") is nothing) to be yes
+  expect (text.index_of(ws.theme, "\ufe0f") is nothing) to be yes
+
+  let fi = 0
+  while fi < length of fb.commands
+    if fb.commands[fi].op == "draw_text" then
+      expect (text.index_of(fb.commands[fi].text, "\ufe0f") is nothing) to be yes
+      expect (text.index_of(fb.commands[fi].font_family, "\u034f") is nothing) to be yes
+    end
+    set fi to fi + 1
+  end
+  let wi = 0
+  while wi < length of ws.commands
+    if ws.commands[wi].op == "draw_text" then
+      expect (text.index_of(ws.commands[wi].text, "\ufe0f") is nothing) to be yes
+      expect (text.index_of(ws.commands[wi].font_family, "\u034f") is nothing) to be yes
+    end
+    set wi to wi + 1
+  end
+end
+
+test "gui-005 transparency, malformed values, and export surface stay consistent"
+  import gui_theme as gt
+
+  let tones = ["transparent", "TRANSPARENT", "  TrAnSpArEnT  ", "none", "NoNe", "#0000", "#00000000", "rgba(0, 0, 0, 0)", "RGBA(12 34 56 / 0%)", "hsla(120, 50%, 50%, 0)"]
+  let ti = 0
+  while ti < length of tones
+    expect gt.is_transparent(tones[ti]) to be yes
+    expect gt.sanitize_color(tones[ti]) to be ""
+    expect gt.override_color("#ffffff", tones[ti]) to be "#ffffff"
+    expect gt.resolve_style_color(gt.dark_theme(), tones[ti], "#ffffff") to be ""
+    set ti to ti + 1
+  end
+  expect gt.is_transparent(nothing) to be no
+  expect gt.is_transparent(123) to be no
+  expect gt.is_transparent(["transparent"]) to be no
+  expect gt.is_transparent({color: "none"}) to be no
+  expect gt.is_transparent(yes) to be no
+  expect gt.is_transparent("#000f") to be no
+  expect gt.is_transparent("#123456ff") to be no
+
+  expect gt.is_hex_body(nothing) to be no
+  expect gt.is_hex_body(123) to be no
+  expect gt.is_hex_body(["a", "b"]) to be no
+  expect gt.is_hex_body({a: 1}) to be no
+  expect gt.is_hex_body(yes) to be no
+  expect gt.is_hex_body("") to be no
+  expect gt.is_hex_body("zzzz") to be no
+  expect gt.is_hex_body(text.pad("", 5000, "a")) to be no
+  // is_hex_body accepts both lowercase and uppercase ASCII hex bodies.
+  expect gt.is_hex_body("abcdef0123456789") to be yes
+  expect gt.is_hex_body("aBcDeF0123456789") to be yes
+
+  // Exported palette helper is callable directly through the module surface.
+  let rows = gt.render_color_rows(gt.dark_theme())
+  expect (length of rows) to be 23
+  expect (text.index_of(rows[0], "color.background=") is nothing) to be no
+  expect gt.render_tui_palette(gt.dark_theme()) to be join(rows, "\n")
+end
+
+test "gui-005 transparent text and DoS-sized hostile input stay bounded on fb and wasm"
+  import text
+  import gui_theme as gt
+
+  let dark = gt.dark_theme()
+  let hidden = ["transparent", "TRANSPARENT", "none", "#0000", "rgba(1, 2, 3, 0.0)"]
+  let hi = 0
+  while hi < length of hidden
+    let fb = gt.render_rbos_fb(dark, {color: hidden[hi], background: "#111111"}, {width: 40, height: 12, text: "secret"})
+    let ws = gt.render_wasm(dark, {color: hidden[hi], background: "#111111"}, {width: 40, height: 12, text: "secret"})
+    let fi = 0
+    while fi < length of fb.commands
+      expect (fb.commands[fi].op != "draw_text") to be yes
+      set fi to fi + 1
+    end
+    let wi = 0
+    while wi < length of ws.commands
+      expect (ws.commands[wi].op != "draw_text") to be yes
+      set wi to wi + 1
+    end
+    set hi to hi + 1
+  end
+
+  // Positive control: an opaque color still produces a valid draw_text command.
+  let ok = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111"}, {width: 40, height: 12, text: "ok"})
+  let saw = no
+  let oi = 0
+  while oi < length of ok.commands
+    if ok.commands[oi].op == "draw_text" then
+      set saw to yes
+      expect ok.commands[oi].color to be "#ffffff"
+    end
+    set oi to oi + 1
+  end
+  expect saw to be yes
+
+  let huge = text.pad("", 120000, "A\u001b]52;c;c2VjcmV0\u0007\u202e\ufe00")
+  let nested = {name: huge, font: {family: huge, mono: huge}, colors: {text: huge}}
+  expect gt.text_width(huge) <= gt.max_text_width_value() to be yes
+  expect (text.grapheme_count(gt.sanitize_theme_name(huge, "dark")) <= 128) to be yes
+  expect (text.grapheme_count(gt.sanitize_font_family(huge, "sans-serif")) <= 256) to be yes
+  expect (text.grapheme_count(gt.normalize_token_path(huge)) <= gt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gt.safe_text(nested)) <= gt.max_text_width_value()) to be yes
+  expect (text.grapheme_count(gt.to_css_variables(gt.sanitize_theme(nested))) < 8000) to be yes
+
+  let big_fb = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111"}, {width: 1e308, height: 1e308, text: huge})
+  let big_ws = gt.render_wasm(dark, {color: "#ffffff", background: "#111111"}, {width: 1e308, height: 1e308, text: huge})
+  expect (length of big_fb.commands) <= 5 to be yes
+  expect (length of big_ws.commands) <= 6 to be yes
+  let bi = 0
+  while bi < length of big_fb.commands
+    if big_fb.commands[bi].op == "draw_text" then
+      expect (text.grapheme_count(big_fb.commands[bi].text) <= gt.max_frame_width_value()) to be yes
+      expect (text.index_of(big_fb.commands[bi].text, "\u001b") is nothing) to be yes
+      expect (text.index_of(big_fb.commands[bi].text, "\ufe00") is nothing) to be yes
+    end
+    set bi to bi + 1
+  end
+end

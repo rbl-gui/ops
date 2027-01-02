@@ -1,0 +1,381 @@
+test "gui-005 hardening: transparent text never emits draw_text on fb/wasm adapters"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let aliases = ["transparent", "TRANSPARENT", "TrAnSpArEnT", "  NoNe  ", "#0000", "#FFF0", "#12345600", "#ABCDEF00", "rgba(0, 0, 0, 0)", "rgba(10, 20, 30, 0.000)", "rgb(0 0 0 / 0%)", "hsla(120, 50%, 50%, 0%)", "hsl(0 0% 0% / 0.0)"]
+
+  let ai = 0
+  while ai < length of aliases
+    let alias = aliases[ai]
+
+    // Opaque background preserved, but no draw_text command for invisible text.
+    let fb_style = gt.render_rbos_fb(dark, {color: alias, background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+    let fi = 0
+    while fi < length of fb_style.commands
+      expect (fb_style.commands[fi].op != "draw_text") to be yes
+      set fi to fi + 1
+    end
+
+    let ws_style = gt.render_wasm(dark, {color: alias, background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+    let wi = 0
+    while wi < length of ws_style.commands
+      expect (ws_style.commands[wi].op != "draw_text") to be yes
+      set wi to wi + 1
+    end
+
+    let fb_layout = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret", color: alias})
+    let li = 0
+    while li < length of fb_layout.commands
+      expect (fb_layout.commands[li].op != "draw_text") to be yes
+      set li to li + 1
+    end
+
+    let ws_layout = gt.render_wasm(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret", color: alias})
+    let mi = 0
+    while mi < length of ws_layout.commands
+      expect (ws_layout.commands[mi].op != "draw_text") to be yes
+      set mi to mi + 1
+    end
+
+    // Direct exported box_commands must enforce the same invariant.
+    let style = gt.resolve_style(dark, {padding: 0})
+    let box = {x: 0, y: 0, width: 40, height: 12, text: "secret", background: "#111111", border_color: "", border_width: 0, border_style: "none", text_color: alias, padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+    let cmds = gt.box_commands(dark, box)
+    let ci = 0
+    while ci < length of cmds
+      expect (cmds[ci].op != "draw_text") to be yes
+      set ci to ci + 1
+    end
+    set ai to ai + 1
+  end
+
+  // Malformed colors are not transparent; they resolve to a sanitized fallback.
+  expect gt.resolve_style_color(dark, "not-a-color", "#ffffff") to be "#ffffff"
+  expect gt.resolve_style_color(dark, "x; } body { display:none }", "#ffffff") to be "#ffffff"
+
+  // Unresolved token refs are unset/missing (not explicit transparency):
+  // they must fall back to the resolved/default text color, never hide text.
+  let fb_tok = gt.render_rbos_fb(dark, {background: "#111111", color: "", padding: 0}, {width: 40, height: 12, text: "secret", color: "$missing.token"})
+  let ws_tok = gt.render_wasm(dark, {background: "#111111", color: "", padding: 0}, {width: 40, height: 12, text: "secret", color: "TOKEN:missing.token"})
+  let ti = 0
+  let saw_fb_tok = no
+  while ti < length of fb_tok.commands
+    if fb_tok.commands[ti].op == "draw_text" then
+      set saw_fb_tok to yes
+      expect fb_tok.commands[ti].color to be "#e6edf3"
+    end
+    set ti to ti + 1
+  end
+  expect saw_fb_tok to be yes
+  let ui = 0
+  let saw_ws_tok = no
+  while ui < length of ws_tok.commands
+    if ws_tok.commands[ui].op == "draw_text" then
+      set saw_ws_tok to yes
+      expect ws_tok.commands[ui].color to be "#e6edf3"
+    end
+    set ui to ui + 1
+  end
+  expect saw_ws_tok to be yes
+
+  // Opaque text still produces one well-formed draw_text command.
+  let fb_ok = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "visible"})
+  let ws_ok = gt.render_wasm(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "visible"})
+  let saw_fb = no
+  let oi = 0
+  while oi < length of fb_ok.commands
+    if fb_ok.commands[oi].op == "draw_text" then
+      set saw_fb to yes
+      expect fb_ok.commands[oi].color to be "#ffffff"
+      expect fb_ok.commands[oi].text to be "visible"
+    end
+    set oi to oi + 1
+  end
+  expect saw_fb to be yes
+  let saw_ws = no
+  let pi = 0
+  while pi < length of ws_ok.commands
+    if ws_ok.commands[pi].op == "draw_text" then
+      set saw_ws to yes
+      expect ws_ok.commands[pi].color to be "#ffffff"
+      expect ws_ok.commands[pi].text to be "visible"
+    end
+    set pi to pi + 1
+  end
+  expect saw_ws to be yes
+end
+
+test "gui-005 hardening: is_transparent is case-insensitive and agrees with resolution"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let yes_cases = ["transparent", "TRANSPARENT", "TrAnSpArEnT", "  NONE  ", "NoNe", "None\r\n", "#0000", "  #FFF0  ", "#12345600", "#ABCDEF00", "rgba(0, 0, 0, 0)", "RGBA(255, 255, 255, 0.0)", "hsla(0, 0%, 0%, 0%)", "hsl(0 0% 0% / 0.0)"]
+  let yi = 0
+  while yi < length of yes_cases
+    let val = yes_cases[yi]
+    expect gt.is_transparent(val) to be yes
+    expect gt.resolve_style_color(dark, val, "#ffffff") to be ""
+    set yi to yi + 1
+  end
+  expect gt.is_transparent(nothing) to be no
+  expect gt.is_transparent("") to be no
+  let no_cases = ["transparentish", "none-ish", "rgba(0, 0, 0, 1)", "#000f", "#000000ff", "#ffffff", "0", 0, yes, no, [], {}]
+  let ni = 0
+  while ni < length of no_cases
+    let val = no_cases[ni]
+    expect gt.is_transparent(val) to be no
+    set ni to ni + 1
+  end
+end
+
+test "gui-005 hardening: Unicode case mapping and combining graphemes"
+  import gui_theme as gt
+  expect gt.normalize_upper("é") to be "É"
+  expect gt.normalize_lower("É") to be "é"
+  expect gt.normalize_upper("straße") to be "STRASSE"
+  expect gt.normalize_upper("weiß") to be "WEISS"
+  expect gt.normalize_lower("İSTANBUL") to be "i\u0307stanbul"
+  expect gt.normalize_lower("Σ") to be "σ"
+  expect gt.normalize_upper("иван") to be "ИВАН"
+  expect gt.normalize_lower("ИВАН") to be "иван"
+  expect gt.transform_text("éclair", "uppercase") to be "ÉCLAIR"
+  expect gt.transform_text("ÉCLAIR", "lowercase") to be "éclair"
+  expect gt.transform_text("école", "capitalize") to be "École"
+  expect gt.transform_text("straße", "uppercase") to be "STRASSE"
+  expect gt.transform_text("İ", "lowercase") to be "i\u0307"
+  expect gt.transform_text("e\u0301", "capitalize") to be "E\u0301"
+  expect gt.transform_text("a\u0301\u0327", "uppercase") to be "A\u0301\u0327"
+  expect gt.transform_text("E\u0301COLE", "lowercase") to be "e\u0301cole"
+  expect gt.normalize_upper("e\u0301") to be "E\u0301"
+  expect gt.normalize_lower("E\u0301") to be "e\u0301"
+  expect gt.normalize_upper("ǉ") to be "ǈ"
+  expect gt.normalize_upper("ǌ") to be "ǋ"
+end
+
+test "gui-005 hardening: unknown layout option keys are ignored; transparency uses empty text_color"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  // Transparency is represented solely by an empty text_color; unknown option
+  // keys must not alter layout semantics or resurrect invisible text.
+  let b1 = gt.sanitize_box_layout(dark, {color: "transparent"}, {width: 30, height: 10, text: "secret", unknown_option: no})
+  expect b1.text_color to be ""
+  expect (length of gt.box_commands(dark, b1)) to be 0
+  let b2 = gt.sanitize_box_layout(dark, {color: "transparent"}, {width: 30, height: 10, text: "secret", unknown_option: yes})
+  expect b2.text_color to be ""
+  expect (length of gt.box_commands(dark, b2)) to be 0
+  let b3 = gt.sanitize_box_layout(dark, {color: "#ffffff"}, {width: 30, height: 10, text: "secret", unknown_option: no})
+  expect b3.text_color to be "#ffffff"
+  expect b3.width to be 30
+  expect b3.height to be 10
+  let cmds = gt.box_commands(dark, b3)
+  expect (length of cmds) to be 1
+  expect cmds[0].op to be "draw_text"
+  expect cmds[0].color to be "#ffffff"
+end
+
+test "gui-005 hardening: numeric extremes and clamp_whole fallback validation"
+  import gui_theme as gt
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(1.5e308) to be yes
+  expect gt.is_finite_number(0 - 1.5e308) to be yes
+  expect gt.is_finite_number("inf") to be no
+  expect gt.is_finite_number("1e309") to be no
+  expect gt.is_finite_number(nothing) to be no
+  expect gt.clamp_whole("bad", "nope", 8, 2) to be 2
+  expect gt.clamp_whole("bad", 1.7976931348623157e308, 0, 10) to be 10
+  expect gt.clamp_whole("bad", 0 - 1.7976931348623157e308, 0, 10) to be 0
+  expect gt.clamp_whole("bad", 5.9, 0, 10) to be 5
+  expect gt.clamp_whole("bad", nothing, 2, 8) to be 2
+  expect gt.clamp_whole("bad", 9.9, 1, 5) to be 5
+end
+
+test "gui-005 hardening: injection, malformed values, bounds, and export surface"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let evil = "x; } body { display:none } /* url(javascript:alert(1)) \u001b]52;c;c2VjcmV0\u0007 \u202e\u2028"
+  let themed = gt.override_theme(dark, {name: evil, font: {family: evil, mono: evil}})
+  expect (text.index_of(themed.name, ";") is nothing) to be yes
+  expect (text.index_of(themed.font.family, "}") is nothing) to be yes
+  expect (text.index_of(themed.font.family, "\u001b") is nothing) to be yes
+  let css = gt.style_to_css(themed, {font_family: evil, color: "#ff0000"})
+  let vars = gt.to_css_variables(themed)
+  let summary = gt.theme_summary(themed)
+  let tui = gt.render_tui(themed, {color: "#ffffff"}, {text: evil, color: yes})
+  expect (text.index_of(css, "display:none") is nothing) to be yes
+  expect (text.index_of(css, "url(") is nothing) to be yes
+  expect (text.index_of(vars, "display:none") is nothing) to be yes
+  expect (text.index_of(summary, "\u202e") is nothing) to be yes
+  expect (text.index_of(summary, "\u2028") is nothing) to be yes
+  expect (text.index_of(tui, "\u001b]52") is nothing) to be yes
+  expect (text.index_of(tui, "\u2028") is nothing) to be yes
+
+  // Exported predicates and renderers never throw on non-text/malformed values.
+  expect gt.is_hex_body(nothing) to be no
+  expect gt.is_hex_body(123) to be no
+  expect gt.is_hex_body([1, 2]) to be no
+  expect gt.is_hex_body({a: 1}) to be no
+  expect gt.sanitize_color({bad: 1}) to be ""
+  expect gt.sanitize_theme_name(nothing, "dark") to be "dark"
+  expect gt.sanitize_font_family([], "sans-serif") to be "sans-serif"
+  expect (length of gt.render_color_rows(dark)) > 0 to be yes
+  expect (length of gt.theme_summary(dark)) > 0 to be yes
+
+  let huge = text.pad("", 120000, "A\u001b]52;c;c2VjcmV0\u0007")
+  let huge_name = gt.sanitize_theme_name(huge, "dark")
+  expect (text.grapheme_count(huge_name) <= 128) to be yes
+  let huge_family = gt.sanitize_font_family(huge, "sans-serif")
+  expect (text.grapheme_count(huge_family) <= 256) to be yes
+  let huge_tok = gt.normalize_token_path(huge)
+  expect (length of huge_tok <= 4096) to be yes
+  let big_fb = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 1e308, height: 1e308, text: huge})
+  let big_ws = gt.render_wasm(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 1e308, height: 1e308, text: huge})
+  expect (length of big_fb.commands) <= 5 to be yes
+  expect (length of big_ws.commands) <= 6 to be yes
+  expect big_fb.width <= gt.max_frame_width_value() to be yes
+  expect big_ws.width <= gt.max_frame_width_value() to be yes
+end
+
+test "gui-005 edge cases: near-max finite floats and bounded clamp_whole fallbacks"
+  import gui_theme as gt
+  expect gt.is_finite_number(1.7e308) to be yes
+  expect gt.is_finite_number(0 - 1.7e308) to be yes
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number("1.7976931348623157e308") to be no
+  expect gt.is_finite_number([]) to be no
+  expect gt.is_finite_number({}) to be no
+  expect gt.is_finite_number(yes) to be no
+  expect gt.clamp_whole("bad", 1.7e308, 0, 10) to be 10
+  expect gt.clamp_whole("bad", 0 - 1.7e308, 0, 10) to be 0
+  expect gt.clamp_whole(0 - 1.7e308, 5, 2, 8) to be 2
+  expect gt.clamp_whole(1.7e308, 5, 2, 8) to be 8
+  // Inverted bounds still produce an integer inside the swapped interval.
+  expect gt.clamp_whole(0, 99, 10, 3) to be 3
+  expect gt.clamp_whole("bad", 99, 10, 3) to be 10
+end
+
+test "gui-005 edge cases: Unicode case expansion, digraphs, ligatures, and grapheme caps"
+  import text
+  import gui_theme as gt
+  expect gt.normalize_upper("ﬁsh") to be "FISH"
+  expect gt.normalize_upper("ǉǅǌ") to be "ǈǄǋ"
+  expect gt.normalize_upper("ßǉ") to be "SSǈ"
+  expect gt.normalize_lower("ΟΣ") to be "οσ"
+  expect gt.normalize_lower("ΟΣ ΣΟΦΌΣ") to be "οσ σοφόσ"
+  expect gt.transform_text("é", " UPPERCASE ") to be "É"
+  expect gt.transform_text("É", " LowerCase ") to be "é"
+  expect gt.transform_text("ﬁancée", "capitalize") to be "FIancée"
+  // Adversarial multi-thousand-grapheme expansion never exceeds the 4096-grapheme cap.
+  let expanded_up = gt.transform_text(text.pad("", 5000, "ß"), "uppercase")
+  expect (text.grapheme_count(expanded_up) <= 4096) to be yes
+  expect expanded_up to be text.pad("", 4096, "S")
+  let expanded_cap = gt.transform_text(text.pad("", 5000, "é"), "uppercase")
+  expect expanded_cap to be text.pad("", 4096, "É")
+end
+
+test "gui-005 edge cases: hand-built box_commands and non-record adapters stay safe"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let style = gt.resolve_style(dark, {background: "#000000", color: "#ffffff", border_width: 2, padding: 0})
+  let box = gt.sanitize_box_layout(dark, style, {width: 40, height: 12, text: "secret"})
+  let non_text_colors = [123, nothing, yes, ["#ff0000"], {hex: "#ff0000"}]
+  let ni = 0
+  while ni < length of non_text_colors
+    let b = {x: box.x, y: box.y, width: box.width, height: box.height, text: "secret", background: "#000000", border_color: "#ffffff", border_width: 0, border_style: "none", text_color: non_text_colors[ni], padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+    let cmds = gt.box_commands(dark, b)
+    let saw = no
+    let ci = 0
+    while ci < length of cmds
+      if cmds[ci].op == "draw_text" then
+        set saw to yes
+        expect cmds[ci].color to be "#ffffff"
+      end
+      set ci to ci + 1
+    end
+    expect saw to be yes
+    set ni to ni + 1
+  end
+
+  // Transparent background/border suppress fill_rect without suppressing visible text.
+  let b_trans_bg = {x: box.x, y: box.y, width: box.width, height: box.height, text: "secret", background: "TRANSPARENT", border_color: "#FFF0", border_width: 2, border_style: "solid", text_color: "#ff0000", padding_x: 0, padding_y: 0, radius: 0, font_size: 14, text_align: "left", style: style}
+  let c_tbg = gt.box_commands(dark, b_trans_bg)
+  expect (length of c_tbg) to be 1
+  expect c_tbg[0].op to be "draw_text"
+  expect c_tbg[0].color to be "#ff0000"
+
+  // Non-record style/layout inputs never throw and never emit transparent draw_text.
+  let r1 = gt.render_rbos_fb(dark, {color: "transparent", background: "#111111"}, "not-a-record")
+  let r2 = gt.render_wasm(dark, "not-a-style", {text: "x", color: "TrAnSpArEnT"})
+  let i = 0
+  while i < length of r1.commands
+    expect (r1.commands[i].op != "draw_text") to be yes
+    set i to i + 1
+  end
+  let j = 0
+  while j < length of r2.commands
+    expect (r2.commands[j].op != "draw_text") to be yes
+    set j to j + 1
+  end
+
+  // Backslash CSS escapes and !important cannot survive font-family sanitization.
+  let ff = gt.sanitize_font_family("Arial\\3b background:red!important", "sans-serif")
+  expect (text.index_of(ff, "\\") is nothing) to be yes
+  expect (text.index_of(ff, "!") is nothing) to be yes
+  expect (text.index_of(ff, ";") is nothing) to be yes
+  let evil_font = "x; } body { background: url(javascript:alert(1)) !important; } /*"
+  let evil_theme = gt.override_theme(dark, {font: {family: evil_font, mono: evil_font}})
+  let vars = gt.to_css_variables(evil_theme)
+  expect (text.index_of(vars, "url(") is nothing) to be yes
+  expect (text.index_of(vars, "!important") is nothing) to be yes
+  // Exactly one rule block in to_css_variables (opening ":root {" plus one final "}").
+  let open_idx = text.index_of(vars, "{")
+  let close_idx = text.index_of(vars, "}")
+  expect (open_idx is nothing) to be no
+  expect (close_idx is nothing) to be no
+  expect close_idx to be (length of vars) - 1
+end
+
+test "gui-005 hardening: transparent text skips draw_text in render_rbos_fb and render_wasm"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+
+  let fb = gt.render_rbos_fb(dark, {color: "transparent", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+  let fi = 0
+  while fi < length of fb.commands
+    expect (fb.commands[fi].op != "draw_text") to be yes
+    set fi to fi + 1
+  end
+  expect (length of fb.commands) to be 1
+  expect fb.commands[0].op to be "fill_rect"
+
+  let ws = gt.render_wasm(dark, {color: "NONE", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+  let wi = 0
+  while wi < length of ws.commands
+    expect (ws.commands[wi].op != "draw_text") to be yes
+    set wi to wi + 1
+  end
+
+  // layout color override also transparent
+  let fb2 = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret", color: "  TrAnSpArEnT  "})
+  let fj = 0
+  while fj < length of fb2.commands
+    expect (fb2.commands[fj].op != "draw_text") to be yes
+    set fj to fj + 1
+  end
+  let ws2 = gt.render_wasm(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret", color: "NoNe"})
+  let wj = 0
+  while wj < length of ws2.commands
+    expect (ws2.commands[wj].op != "draw_text") to be yes
+    set wj to wj + 1
+  end
+end
+
+test "gui-005 hardening: clamp_whole validates fallback and is_finite_number accepts large finite"
+  import gui_theme as gt
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gt.clamp_whole(5, 999999999999999999999, 0, 10) to be 5
+  expect gt.clamp_whole(nothing, 999999999999999999999, 0, 10) to be 10
+  expect gt.clamp_whole(nothing, -5, 0, 10) to be 0
+  expect gt.clamp_whole(3.9, 0, 0, 10) to be 3
+end

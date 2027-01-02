@@ -1,0 +1,113 @@
+test "style resolution inheritance and state variants"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let base = gt.button_style(dark, "primary", "default")
+  expect base.color to be "#ffffff"
+  expect base.background to be "#2f81f7"
+  expect base.cursor to be "pointer"
+  let child = gt.resolve_style_with_parent(dark, {color: "inherit", font_family: "inherit"}, base)
+  expect child.color to be "#ffffff"
+  expect child.font_family to be "sans-serif"
+  let hover = gt.button_style(dark, "primary", "hover")
+  expect (hover.background != "#2f81f7") to be yes
+  let disabled = gt.button_style(dark, "secondary", "disabled")
+  expect disabled.cursor to be "not-allowed"
+  expect disabled.opacity to be dark.opacity.disabled
+  let focused = gt.input_style(dark, "focus")
+  expect focused.border_color to be dark.colors.focus
+  expect (focused.outline_width >= 1) to be yes
+  let merged = gt.merge_styles(dark, base, {padding_x: 99, radius: 2})
+  expect merged.padding_x to be 99
+  expect merged.radius to be 2
+  expect merged.background to be "#2f81f7"
+  let chain = gt.compute_style(dark, [{color: "#111111", font_size: 10}, {font_size: 20}, {text_align: "center"}])
+  expect chain.color to be "#111111"
+  expect chain.font_size to be 20
+  expect chain.text_align to be "center"
+  let txt = gt.text_style(dark, "heading")
+  expect txt.font_weight to be 700
+  expect gt.style_is_inherited("color") to be yes
+  expect gt.style_is_inherited("border_width") to be no
+end
+
+test "TUI rbos-fb and WASM adapters and css variables"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let style = {background: "$color.surface", color: "$color.text", border_color: "$color.border", border_width: 1, padding: 2}
+  let tui = gt.render_tui(dark, style, {text: "Hello", color: yes})
+  expect (text.index_of(tui, "Hello") is nothing) to be no
+  expect (text.index_of(tui, "\u001b[") is nothing) to be no
+  let fb = gt.render_rbos_fb(dark, style, {x: 1, y: 2, width: 120, height: 40, text: "Panel"})
+  expect fb.target to be "rbos-fb"
+  expect fb.width to be 120
+  expect fb.height to be 40
+  expect (length of fb.commands) > 0 to be yes
+  let saw_text = no
+  let i = 0
+  while i < length of fb.commands
+    if fb.commands[i].op == "draw_text" then
+      set saw_text to yes
+      expect fb.commands[i].text to be "Panel"
+    end
+    set i to i + 1
+  end
+  expect saw_text to be yes
+  let ws = gt.render_wasm(dark, style, {x: 0, y: 0, width: 100, height: 30, text: "OK"})
+  expect ws.target to be "wasm"
+  expect ws.commands[0].op to be "theme"
+  let stream = gt.wasm_token_stream(dark)
+  expect stream.target to be "wasm"
+  expect stream.count to be 53
+  let css = gt.to_css_variables(dark)
+  expect (text.starts_with(css, ":root {")) to be yes
+  expect (text.index_of(css, "--gt-color-primary: #2f81f7;") is nothing) to be no
+  expect (text.index_of(css, "--gt-space-md: 12;") is nothing) to be no
+end
+
+test "edge cases: invalid inputs, zero/negative sizes, transparent text, hostile strings"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  expect gt.sanitize_theme(nothing).name to be "dark"
+  expect gt.resolve_style(dark, nothing).color to be dark.colors.text
+  expect gt.sanitize_color("\u0000#fff") to be ""
+  expect gt.safe_text(nothing) to be ""
+  expect gt.safe_text([1, 2]) to be "[1, 2]"
+  let zero = gt.render_rbos_fb(dark, {}, {width: 0, height: 0, text: "x"})
+  expect zero.width to be 0
+  expect zero.height to be 0
+  expect (length of zero.commands) to be 0
+  let neg = gt.render_rbos_fb(dark, {padding: -5, border_width: -2, radius: -1}, {x: -10, y: -20, width: -5, height: -1, text: "x"})
+  expect neg.width to be 0
+  expect neg.height to be 0
+  let fb_t = gt.render_rbos_fb(dark, {color: "transparent", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+  let i = 0
+  while i < length of fb_t.commands
+    expect (fb_t.commands[i].op != "draw_text") to be yes
+    set i to i + 1
+  end
+  let ws_t = gt.render_wasm(dark, {color: "none", background: "#111111", padding: 0}, {width: 40, height: 12, text: "secret"})
+  let j = 0
+  while j < length of ws_t.commands
+    expect (ws_t.commands[j].op != "draw_text") to be yes
+    set j to j + 1
+  end
+  let evil = "x; } body{display:none} /* \u001b]52;c;c2VjcmV0\u0007 \u202e"
+  let themed = gt.override_theme(dark, {name: evil, font: {family: evil}})
+  expect (text.index_of(themed.name, ";") is nothing) to be yes
+  expect (text.index_of(themed.font.family, "}") is nothing) to be yes
+  let css = gt.style_to_css(themed, {font_family: evil, color: "#ff0000"})
+  expect (text.index_of(css, "display:none") is nothing) to be yes
+  let tui = gt.render_tui(dark, {color: "#fff"}, {text: evil, color: yes})
+  expect (text.index_of(tui, "\u001b]52") is nothing) to be yes
+  expect gt.is_finite_number(1.7976931348623157e308) to be yes
+  expect gt.is_finite_number(0 - 1.7976931348623157e308) to be yes
+  expect gt.clamp_whole("bad", "nope", 8, 2) to be 2
+  expect gt.clamp_float(nothing, 0.5, 0, 1) to be 0.5
+  expect gt.text_width("héllo") to be 5
+  expect gt.truncate_text("héllo", 3) to be "hél"
+  expect gt.transform_text("éclair", "uppercase") to be "ÉCLAIR"
+  expect gt.transform_text("straße", "uppercase") to be "STRASSE"
+  expect gt.fit_text("ok", 5) to be "ok   "
+end

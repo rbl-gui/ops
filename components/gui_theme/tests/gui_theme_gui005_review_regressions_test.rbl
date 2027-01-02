@@ -1,0 +1,73 @@
+test "gui-005 review regressions: format controls preserve joiners and strip tag/VS supplement"
+  import text
+  import gui_theme as gt
+  let zwnj = "\u200c"
+  let zwj = "\u200d"
+  let vs16 = "\ufe0f"
+  let tag = "A" + gt.safe_text("")  // placeholder
+
+  // Preserve legitimate shaping/emoji controls.
+  expect gt.sanitize_line("a" + zwnj + "b") to be "a" + zwnj + "b"
+  expect gt.sanitize_line("man" + zwj + "woman") to be "man" + zwj + "woman"
+  expect gt.sanitize_line("heart" + vs16) to be "heart" + vs16
+
+  // Strip tag characters U+E0001..U+E007F and variation selectors supplement U+E0100..U+E01EF.
+  let tag_a = "x" + "󠁁" + "y"
+  let vs_supp = "x" + "󠄀" + "y"
+  let musical = "x" + "𝅳" + "y"
+  expect gt.sanitize_line(tag_a) to be "xy"
+  expect gt.sanitize_line(vs_supp) to be "xy"
+  expect gt.sanitize_line(musical) to be "xy"
+  expect (text.index_of(gt.sanitize_line("ok" + "󠁿" + "end"), "󠁿") is nothing) to be yes
+end
+
+test "gui-005 review regressions: TUI/cell width uses terminal columns"
+  import gui_theme as gt
+  expect gt.text_width("A") to be 1
+  expect gt.text_width("中") to be 2
+  expect gt.text_width("🙂") to be 2
+  expect gt.text_width("🙂🙂") to be 4
+  expect gt.truncate_text("A中B", 3) to be "A中"
+  expect gt.fit_text("中", 4) to be "中  "
+  expect gt.fit_text("A中", 4) to be "A中 "
+end
+
+test "gui-005 review regressions: mode-aware fallbacks and unset-vs-transparent colors"
+  import gui_theme as gt
+  let light = gt.sanitize_theme({mode: "light", colors: {primary: "#112233"}})
+  expect light.name to be "light"
+  expect light.mode to be "light"
+  expect light.colors.background to be "#ffffff"
+  expect light.colors.text to be "#1f2328"
+  expect light.colors.primary to be "#112233"
+
+  let hc = gt.sanitize_theme({name: "high-contrast", colors: {primary: "#112233"}})
+  expect hc.mode to be "high-contrast"
+  expect hc.contrast to be "high"
+  expect hc.colors.background to be "#000000"
+  expect hc.colors.text to be "#ffffff"
+
+  // Empty/missing is unset -> fallback/default, NOT explicit transparency.
+  expect gt.is_transparent("") to be no
+  expect gt.is_transparent(nothing) to be no
+  expect gt.resolve_style_color(gt.dark_theme(), "", "#abcdef") to be "#abcdef"
+  expect gt.resolve_style_color(gt.dark_theme(), "not-a-color", "#abcdef") to be "#abcdef"
+
+  // Explicit transparency is honored.
+  expect gt.is_transparent("transparent") to be yes
+  expect gt.is_transparent("#0000") to be yes
+  expect gt.resolve_style_color(gt.dark_theme(), "transparent", "#abcdef") to be ""
+
+  let dark = gt.dark_theme()
+  let fb_unset = gt.render_rbos_fb(dark, {color: "", background: "#000000", padding: 0}, {width: 20, height: 8, text: "ok"})
+  let saw = no
+  let i = 0
+  while i < length of fb_unset.commands
+    if fb_unset.commands[i].op == "draw_text" then
+      set saw to yes
+      expect fb_unset.commands[i].color to be "#e6edf3"
+    end
+    set i to i + 1
+  end
+  expect saw to be yes
+end

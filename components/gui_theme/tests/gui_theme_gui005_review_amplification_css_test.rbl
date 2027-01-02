@@ -1,0 +1,230 @@
+test "gui-005 review: token resolution is bounded for chained styles and matches theme_tokens"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let rows = gt.theme_tokens(dark)
+  expect (length of rows) to be 53
+  expect gt.token_or(dark, "color.primary", "#000000") to be dark.colors.primary
+  expect gt.token_or(dark, "primary", "#000000") to be dark.colors.primary
+  expect gt.token_or(dark, "font.weight_bold", 400) to be dark.font.weight_bold
+  expect gt.token_or(dark, "space.md", 0) to be dark.spacing.md
+  expect gt.token_or(dark, "missing.path", "#123456") to be "#123456"
+  expect gt.token_get(dark, "radius.md") to be dark.radii.md
+
+  // A maximally capped 64-layer chain of token-valued fields must resolve
+  // quickly and yield the same result as a single-layer resolution.
+  let chain = []
+  let i = 0
+  while i < 64
+    set chain to push(chain, {
+      color: "$color.text",
+      background: "$color.surface",
+      border_color: "$color.border",
+      accent: "$color.primary",
+      outline_color: "$color.focus",
+      font_family: "$font.family",
+      font_size: "$font.size_md",
+      font_weight: "$font.weight_bold",
+      line_height: "$font.line_height",
+      letter_spacing: "$opacity.muted",
+      padding: "$space.sm",
+      margin: "$space.xs",
+      gap: "$space.sm",
+      radius: "$radius.md",
+      border_width: "$border.thin",
+      opacity: "$opacity.muted"
+    })
+    set i to i + 1
+  end
+  let resolved = gt.compute_style(dark, chain)
+  expect resolved.color to be dark.colors.text
+  expect resolved.background to be dark.colors.surface
+  expect resolved.font_weight to be dark.font.weight_bold
+  expect resolved.font_family to be dark.font.family
+  expect resolved.padding to be dark.spacing.sm
+  expect resolved.radius to be dark.radii.md
+  expect gt.style_get(resolved, "color") to be dark.colors.text
+
+  // Chain beyond the documented cap is truncated, not re-sanitized endlessly.
+  let too_long = []
+  let j = 0
+  while j < 80
+    set too_long to push(too_long, {padding: j})
+    set j to j + 1
+  end
+  expect gt.compute_style(dark, too_long).padding to be 63
+end
+
+test "gui-005 review: override_color returns canonical sanitized values"
+  import gui_theme as gt
+  expect gt.override_color("  #AbCdEf  ", "transparent") to be "#abcdef"
+  expect gt.override_color("#FFF", "not-a-color") to be "#ffffff"
+  expect gt.override_color("  #abc  ", "") to be "#aabbcc"
+  expect gt.override_color("not-a-color", "#112233") to be "#112233"
+  expect gt.override_color("  #000000  ", "transparent") to be "#000000"
+  expect gt.override_color("#ffffff", " #00FF00 ") to be "#00ff00"
+  expect gt.override_color("#0d1117", "\u001btransparent") to be "#0d1117"
+end
+
+test "gui-005 review: color preprocessing pipeline is consistent and rejects hidden controls"
+  import text
+  import gui_theme as gt
+  expect gt.sanitize_color("  #AbCdEf  ") to be "#abcdef"
+  expect gt.sanitize_color("\u001b#ffffff") to be ""
+  expect gt.sanitize_color("#ff\u0000ff") to be ""
+  expect gt.is_transparent("\u001bTr\u0007ansparent") to be no
+  expect gt.is_transparent("  #0000  ") to be yes
+  expect gt.is_transparent("#00000000") to be yes
+  expect gt.is_transparent("rgba(0, 0, 0, 0)") to be yes
+  expect gt.is_transparent("rgba(0, 0, 0, 0.5)") to be no
+  expect gt.is_transparent("#12345678") to be no
+  expect gt.sanitize_color("#12345678") to be ""
+  // Multibyte content inside a color-function body must not confuse
+  // character indexing with grapheme indexing.
+  expect gt.is_transparent("rgba(0,0,0,\u00e9)") to be no
+  expect gt.is_transparent("rgba(0,0,0,\u0301)") to be no
+  expect gt.sanitize_color("#\u00e9") to be ""
+end
+
+test "gui-005 review: style_to_css serializes every resolved style field safely"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let full = gt.resolve_style(dark, {
+    letter_spacing: 1.5,
+    text_transform: "uppercase",
+    margin: 8,
+    margin_x: 4,
+    margin_y: 6,
+    gap: 12,
+    width: 320,
+    height: 200,
+    min_width: 100,
+    max_width: 640,
+    display: "flex",
+    position: "absolute",
+    overflow: "hidden",
+    z_index: 5,
+    cursor: "pointer"
+  })
+  let css = gt.style_to_css(dark, full)
+  expect (text.index_of(css, "letter-spacing: 1.5px;") is not nothing) to be yes
+  expect (text.index_of(css, "text-transform: uppercase;") is not nothing) to be yes
+  expect (text.index_of(css, "margin: 6px 4px;") is not nothing) to be yes
+  expect (text.index_of(css, "gap: 12px;") is not nothing) to be yes
+  expect (text.index_of(css, "width: 320px;") is not nothing) to be yes
+  expect (text.index_of(css, "height: 200px;") is not nothing) to be yes
+  expect (text.index_of(css, "min-width: 100px;") is not nothing) to be yes
+  expect (text.index_of(css, "max-width: 640px;") is not nothing) to be yes
+  expect (text.index_of(css, "display: flex;") is not nothing) to be yes
+  expect (text.index_of(css, "position: absolute;") is not nothing) to be yes
+  expect (text.index_of(css, "overflow: hidden;") is not nothing) to be yes
+  expect (text.index_of(css, "z-index: 5;") is not nothing) to be yes
+  expect (text.index_of(css, "cursor: pointer;") is not nothing) to be yes
+
+  // Defaults stay compact and do not emit optional declarations.
+  let plain = gt.style_to_css(dark, {})
+  expect (text.index_of(plain, "margin:") is nothing) to be yes
+  expect (text.index_of(plain, "display:") is nothing) to be yes
+  expect (text.index_of(plain, "cursor:") is nothing) to be yes
+  expect (text.index_of(plain, "width:") is nothing) to be yes
+
+  // Hostile enum/numeric inputs are allowlisted or clamped, never injected.
+  let hostile = gt.resolve_style(dark, {
+    letter_spacing: 99999,
+    text_transform: "uppercase; } body{display:none}",
+    margin: 99999,
+    gap: 99999,
+    width: 99999999,
+    height: 99999999,
+    min_width: 99999999,
+    max_width: 99999999,
+    display: "flex; } body{display:none}",
+    position: "absolute; } x{",
+    overflow: "hidden; color:red",
+    z_index: 99999999,
+    cursor: "pointer; } x{"
+  })
+  let hostile_css = gt.style_to_css(dark, hostile)
+  expect (text.index_of(hostile_css, "display:none") is nothing) to be yes
+  expect (text.index_of(hostile_css, "display: block;") is nothing) to be yes
+  expect (text.index_of(hostile_css, "position: static;") is nothing) to be yes
+  expect (text.index_of(hostile_css, "overflow: visible;") is nothing) to be yes
+  expect (text.index_of(hostile_css, "cursor: default;") is nothing) to be yes
+  expect (text.index_of(hostile_css, "letter-spacing: 1024px;") is not nothing) to be yes
+  expect (text.index_of(hostile_css, "gap: 4096px;") is not nothing) to be yes
+  expect (text.index_of(hostile_css, "z-index: 100000;") is not nothing) to be yes
+  expect (text.index_of(hostile_css, "width: 1000000px;") is not nothing) to be yes
+
+  // Negative values and margin shorthand edge cases.
+  let neg = gt.resolve_style(dark, {letter_spacing: -2, margin_x: 3, z_index: -7})
+  let neg_css = gt.style_to_css(dark, neg)
+  expect (text.index_of(neg_css, "letter-spacing: -2px;") is not nothing) to be yes
+  expect (text.index_of(neg_css, "margin: 0px 3px;") is not nothing) to be yes
+  expect (text.index_of(neg_css, "z-index: -7;") is not nothing) to be yes
+end
+
+test "gui-005 review: framebuffer, WASM, and CSS variable tail hardening"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let layout = {x: 2, y: 3, width: 30, height: 10, text: "Hi", background: "#111111", border_width: 1, border_color: "#222222", padding: 1}
+  let fb = gt.render_rbos_fb(dark, {color: "#ffffff", font_size: 14}, layout)
+  let fb_alias = gt.fb_frame(dark, {color: "#ffffff", font_size: 14}, layout)
+  expect fb.commands to be fb_alias.commands
+  expect fb.x to be 2
+  expect fb.y to be 3
+
+  let wasm = gt.render_wasm(dark, {color: "#ffffff", font_size: 14}, layout)
+  let wasm_alias = gt.wasm_frame(dark, {color: "#ffffff", font_size: 14}, layout)
+  expect wasm.commands to be wasm_alias.commands
+  expect wasm.commands[0].op to be "theme"
+  expect gt.wasm_commands(dark, {color: "#ffffff", font_size: 14}, layout) to be wasm.commands
+
+  // Zero-sized frames emit no draw/theme commands and reject hostile geometry.
+  let zero_fb = gt.render_rbos_fb(dark, {color: "#ffffff"}, {width: 0, height: 0, text: "secret"})
+  expect (length of zero_fb.commands) to be 0
+  let zero_wasm = gt.render_wasm(dark, {color: "#ffffff"}, {width: 0, height: 0, text: "secret"})
+  expect (length of zero_wasm.commands) to be 0
+  let hostile_layout = gt.render_rbos_fb(dark, {color: "#ffffff"}, {x: 1.7e308, y: 1.7e308, width: 1.7e308, height: 1.7e308, text: text.pad("", 9000, "x")})
+  expect hostile_layout.width <= gt.max_frame_width_value() to be yes
+  expect hostile_layout.height <= gt.max_frame_height_value() to be yes
+  let hi = 0
+  while hi < length of hostile_layout.commands
+    if hostile_layout.commands[hi].op == "draw_text" then
+      expect gt.text_width(hostile_layout.commands[hi].text) <= gt.max_text_width_value() to be yes
+      expect (text.index_of(hostile_layout.commands[hi].text, "\n") is nothing) to be yes
+    end
+    set hi to hi + 1
+  end
+
+  let stream = gt.wasm_token_stream(dark)
+  expect stream.count to be 53
+  expect (length of stream.commands) to be 53
+  expect stream.theme to be "dark"
+  let saw_color = no
+  let ei = 0
+  while ei < length of stream.commands
+    expect stream.commands[ei].op to be "token"
+    expect (text.index_of(stream.commands[ei].path, "\n") is nothing) to be yes
+    if stream.commands[ei].path == "color.text" then
+      set saw_color to yes
+      expect stream.commands[ei].value to be dark.colors.text
+      expect stream.commands[ei].value_type to be "text"
+    end
+    set ei to ei + 1
+  end
+  expect saw_color to be yes
+  let stream_evil = gt.wasm_token_stream({name: "x\u001b; }", colors: {text: "#fff"}})
+  expect stream_evil.count to be 53
+
+  let vars = gt.to_css_variables(dark)
+  expect gt.starts_with(vars, ":root {\n") to be yes
+  expect text.ends_with(vars, "}") to be yes
+  expect (text.index_of(vars, "--gt-color-text: #e6edf3;") is not nothing) to be yes
+  expect (text.index_of(vars, "--gt-space-md: 12;") is not nothing) to be yes
+  let evil_vars = gt.to_css_variables({name: "; } body{display:none} /*", colors: {text: "#abcdef"}})
+  expect (text.index_of(evil_vars, "body{display:none}") is nothing) to be yes
+  expect (text.index_of(evil_vars, "display:none") is nothing) to be yes
+  expect (text.index_of(evil_vars, "--gt-color-text: #abcdef;") is not nothing) to be yes
+end

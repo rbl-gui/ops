@@ -1,0 +1,173 @@
+test "gui-005 review closure: complete Cf and default-ignorable stripping"
+  import text
+  import gui_theme as gt
+  let hidden = "؀؅۝܏࢐࢑࣢𑂽𑃍𓐰𓐿𛲠𛲣𝅳𝅺󠀁󠁿󠄀󠇯󠿿"
+  expect (text.index_of(gt.sanitize_line("safe" + hidden + "end"), hidden) is nothing) to be yes
+  expect gt.sanitize_line("a" + hidden + "b") to be "ab"
+  // Preserve legitimate shaping/emoji controls.
+  let keep = "\u200c\u200d\ufe0f"
+  expect gt.sanitize_line("a" + keep + "b") to be "a" + keep + "b"
+  // Hidden payload cannot spoof names or survive CSS/TUI/fb/wasm outputs.
+  let spoof = gt.sanitize_theme({name: "d" + hidden + "ark", font: {family: "Inter" + hidden}})
+  expect spoof.name to be "dark"
+  expect spoof.font.family to be "Inter"
+  expect (text.index_of(gt.to_css_variables(spoof), hidden) is nothing) to be yes
+  expect (text.index_of(gt.style_to_css(spoof, {color: "#ffffff", font_family: "x" + hidden}), hidden) is nothing) to be yes
+  let tui = gt.render_tui(spoof, {color: "#ffffff"}, {text: "x" + hidden, color: yes})
+  expect (text.index_of(tui, hidden) is nothing) to be yes
+  let fb = gt.render_rbos_fb(spoof, {color: "#ffffff", padding: 0}, {width: 30, height: 8, text: "x" + hidden})
+  let ws = gt.render_wasm(spoof, {color: "#ffffff", padding: 0}, {width: 30, height: 8, text: "x" + hidden})
+  expect (text.index_of(fb.commands[0].text, hidden) is nothing) to be yes
+  expect (text.index_of(ws.commands[1].text, hidden) is nothing) to be yes
+end
+
+test "gui-005 review closure: uppercase and bounded hex validation"
+  import text
+  import gui_theme as gt
+  expect gt.is_hex_body("ABCDEF") to be yes
+  expect gt.is_hex_body("aBcDeF0123456789") to be yes
+  expect gt.is_hex_body("deadBEEF") to be yes
+  expect gt.is_hex_body("#abcdef") to be no
+  expect gt.is_hex_body("abcdefg") to be no
+  expect gt.is_hex_body("é") to be no
+  expect gt.is_hex_body("１２") to be no
+  expect gt.is_hex_body("") to be no
+  expect gt.is_hex_body(text.pad("", 4096, "A")) to be yes
+  expect gt.is_hex_body(text.pad("", 4097, "A")) to be no
+  expect gt.is_hex_body({abc: 1}) to be no
+  expect gt.sanitize_color(" #AbCdEf ") to be "#abcdef"
+end
+
+test "gui-005 review closure: malformed color functions fail visible"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let valid_transparent = ["rgb(0,0,0,0)", "rgba(0 0 0 / 0%)", "rgb(0 0 0 / 0.0)", "hsl(0 0% 0% / 0%)", "hsla(0,0%,0%,0)", "hwb(0 0% 0% / 0)", "lab(0 0 0 / 0)", "lch(0 0 0 / 0)", "oklab(0 0 0 / 0)", "oklch(0 0 0 / 0)", "color(srgb 0 0 0 / 0)", "RGB(100% 0% 0% / 0%)", "hsl(0.5turn 50% 50% / 0)", "lch(50% 20 30deg / 0)", "oklch(0.5 0.2 0.5turn / 0)", "lab(50% -20 30 / 0)", "color(display-p3 1 0 0 / 0)"]
+  let vi = 0
+  while vi < length of valid_transparent
+    expect gt.is_transparent(valid_transparent[vi]) to be yes
+    set vi to vi + 1
+  end
+  let malformed = ["rgb(garbage, 0)", "hsl(,,,0)", "color(not-a-color / 0)", "rgb(0,0,0)", "rgba(0,0,0)", "rgb(0,0,0,1)", "rgba(0,0,0,0)x", "rgb(1 2 3 / 0)junk", "rgb(1 2 3 / 0 / 0)", "rgb(calc(0) 0 0 / 0)", "rgb(0 0 0 / )", "rgb(0 0 0 / 0 0)", "color(bad 0 0 0 / 0)", "hsl(0 0% 0% / 0,0)", "hsl(0 0 0 / 0)", "hwb(0 0 0 / 0)", "rgb(0 0 0deg / 0)", "lab(0 0deg 0 / 0)", "rgba(0, 0, 0, 0%)x", "rgb(0 0 0 / 0.0.0)", "color(srgb 0 0 0 0 / 0)"]
+  let mi = 0
+  while mi < length of malformed
+    let m = malformed[mi]
+    expect gt.is_transparent(m) to be no
+    expect gt.resolve_style_color(dark, m, "#ffffff") to be "#ffffff"
+    let fb = gt.render_rbos_fb(dark, {color: "#ffffff", background: "#111111", padding: 0}, {width: 30, height: 8, text: "visible", color: m})
+    let saw_draw = no
+    let fi = 0
+    while fi < length of fb.commands
+      if fb.commands[fi].op == "draw_text" then
+        set saw_draw to yes
+      end
+      set fi to fi + 1
+    end
+    expect saw_draw to be yes
+    set mi to mi + 1
+  end
+end
+
+test "gui-005 review closure: structured serializer caps leaves and keys"
+  import text
+  import gui_theme as gt
+  let huge = text.pad("", 20000, "A")
+  let list_out = gt.safe_text([huge, huge, huge, [huge, huge, huge]])
+  expect (text.grapheme_count(list_out) <= 1024) to be yes
+  expect (text.grapheme_count(list_out) < text.grapheme_count(huge)) to be yes
+  let rec_out = gt.safe_text({long_key: huge, nested: {inner: [huge, huge]}})
+  expect (text.grapheme_count(rec_out) <= 1024) to be yes
+  let huge_key = "KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK"
+  let keyed = gt.safe_text({KKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK: huge})
+  expect (text.grapheme_count(keyed) <= 1024) to be yes
+  expect (text.index_of(keyed, huge_key) is nothing) to be yes
+  let inner = []
+  let ii = 0
+  while ii < 64
+    set inner to push(inner, text.pad("", 8, "m"))
+    set ii to ii + 1
+  end
+  let outer = []
+  let oi2 = 0
+  while oi2 < 64
+    set outer to push(outer, inner)
+    set oi2 to oi2 + 1
+  end
+  let nested_out = gt.safe_text(outer)
+  expect (text.grapheme_count(nested_out) <= 1024) to be yes
+  expect gt.safe_text([1, 2]) to be "[1, 2]"
+end
+
+test "gui-005 review closure: focus outline renders end-to-end"
+  import text
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  let base = gt.button_style(dark, "secondary", "default")
+  let focus = gt.button_style(dark, "secondary", "focus")
+  let focus_visible = gt.style_for_state(dark, base, "focus-visible")
+  expect (focus.outline_width >= 1) to be yes
+  expect focus.outline_color to be dark.colors.focus
+  expect (focus_visible.outline_width >= 1) to be yes
+  expect focus_visible.outline_color to be dark.colors.focus
+
+  let css = gt.style_to_css(dark, focus)
+  expect (text.index_of(css, "outline:") is not nothing) to be yes
+  expect (text.index_of(css, dark.colors.focus) is not nothing) to be yes
+  let base_css = gt.style_to_css(dark, base)
+  expect (text.index_of(base_css, "outline:") is nothing) to be yes
+
+  let layout = {width: 40, height: 12, text: "Focus"}
+  let fb = gt.render_rbos_fb(dark, focus, layout)
+  let ws = gt.render_wasm(dark, focus, layout)
+  let saw_fb = no
+  let fi = 0
+  while fi < length of fb.commands
+    if fb.commands[fi].op == "fill_rect" and fb.commands[fi].color == dark.colors.focus then
+      set saw_fb to yes
+    end
+    set fi to fi + 1
+  end
+  expect saw_fb to be yes
+  let saw_ws = no
+  let wi = 0
+  while wi < length of ws.commands
+    if ws.commands[wi].op == "fill_rect" and ws.commands[wi].color == dark.colors.focus then
+      set saw_ws to yes
+    end
+    set wi to wi + 1
+  end
+  expect saw_ws to be yes
+
+  let tui_focus = gt.render_tui(dark, focus, {text: "Focus", color: yes})
+  let tui_base = gt.render_tui(dark, base, {text: "Focus", color: yes})
+  expect tui_focus != tui_base to be yes
+  expect (text.index_of(tui_focus, "\u001b[4;58;2;") is not nothing) to be yes
+  expect (text.index_of(tui_base, "\u001b[4;58;2;") is nothing) to be yes
+  let tui_state = gt.render_tui(dark, base, {text: "Focus", color: yes, state: "focus-visible"})
+  expect (text.index_of(tui_state, "\u001b[4;58;2;") is not nothing) to be yes
+  let focus_visible_css = gt.style_to_css(dark, focus_visible)
+  expect (text.index_of(focus_visible_css, "outline:") is not nothing) to be yes
+  let fb_visible = gt.render_rbos_fb(dark, focus_visible, layout)
+  let saw_visible = no
+  let vi2 = 0
+  while vi2 < length of fb_visible.commands
+    if fb_visible.commands[vi2].op == "fill_rect" and fb_visible.commands[vi2].color == dark.colors.focus then
+      set saw_visible to yes
+    end
+    set vi2 to vi2 + 1
+  end
+  expect saw_visible to be yes
+
+  // Transparent outline is never emitted.
+  let transparent_outline = gt.merge_styles(dark, focus, {outline_width: 3, outline_color: "transparent"})
+  let css_t = gt.style_to_css(dark, transparent_outline)
+  expect (text.index_of(css_t, "outline:") is nothing) to be yes
+  let fb_t = gt.render_rbos_fb(dark, transparent_outline, layout)
+  let oi = 0
+  while oi < length of fb_t.commands
+    if fb_t.commands[oi].op == "fill_rect" then
+      expect (fb_t.commands[oi].color != dark.colors.focus) to be yes
+    end
+    set oi to oi + 1
+  end
+end

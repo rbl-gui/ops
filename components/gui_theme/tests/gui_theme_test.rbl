@@ -1,0 +1,129 @@
+test "built-in light, dark, and high-contrast themes"
+  import gui_theme as gt
+  let dark = gt.dark_theme()
+  expect dark.name to be "dark"
+  expect dark.mode to be "dark"
+  expect dark.contrast to be "normal"
+  expect dark.colors.background to be "#0d1117"
+  expect dark.colors.primary to be "#2f81f7"
+  expect dark.colors.text to be "#e6edf3"
+  expect dark.spacing.md to be 12
+  expect dark.radii.md to be 4
+  expect dark.font.size_md to be 14
+  expect dark.borders.thin to be 1
+  expect dark.opacity.disabled to be 0.5
+  let light = gt.light_theme()
+  expect light.name to be "light"
+  expect light.mode to be "light"
+  expect light.colors.background to be "#ffffff"
+  expect light.colors.text to be "#1f2328"
+  expect light.colors.primary to be "#0969da"
+  let hc = gt.high_contrast_theme()
+  expect hc.name to be "high-contrast"
+  expect hc.mode to be "high-contrast"
+  expect hc.contrast to be "high"
+  expect hc.colors.background to be "#000000"
+  expect hc.colors.text to be "#ffffff"
+  expect hc.colors.primary to be "#ffff00"
+  expect hc.borders.thin to be 2
+  expect gt.theme_by_name("Light").mode to be "light"
+  expect gt.theme_by_name("hc").mode to be "high-contrast"
+  expect gt.theme_by_name("nonsense").mode to be "dark"
+  expect gt.theme_by_name(nothing).mode to be "dark"
+  expect gt.auto_theme({prefers_contrast: yes}).name to be "high-contrast"
+  expect gt.auto_theme({system: "light"}).name to be "light"
+  expect gt.auto_theme({prefers_dark: yes}).name to be "dark"
+end
+
+test "theme sanitization and token lookup edge cases"
+  import gui_theme as gt
+  let bad = gt.sanitize_theme({name: "  Custom\nTheme ", mode: "bogus", colors: "bad", spacing: [], radii: {md: "x"}, font: {family: "", size_md: -5, line_height: 99}, borders: {thin: 1e308}, opacity: {disabled: -3}})
+  expect bad.name to be "Custom Theme"
+  expect bad.mode to be "dark"
+  expect bad.colors.background to be "#0d1117"
+  expect bad.font.family to be "sans-serif"
+  expect bad.font.size_md to be 1
+  expect bad.font.line_height to be 10
+  expect bad.borders.thin to be 64
+  expect bad.opacity.disabled to be 0
+  let partial = gt.sanitize_theme({mode: "high-contrast", colors: {primary: "#ABCDEF", background: "bad"}})
+  expect partial.mode to be "high-contrast"
+  expect partial.colors.primary to be "#abcdef"
+  expect partial.colors.background to be "#000000"
+  let dark = gt.dark_theme()
+  expect gt.token_get(dark, "color.primary") to be "#2f81f7"
+  expect gt.token_get(dark, "fg") to be "#e6edf3"
+  expect gt.token_get(dark, "bg") to be "#0d1117"
+  expect gt.token_get(dark, "spacing.md") to be 12
+  expect gt.token_get(dark, "font.size.lg") to be 18
+  expect gt.token_get(dark, "font.weight.bold") to be 700
+  expect gt.token_get(dark, "opacity.disabled") to be 0.5
+  expect (gt.token_get(dark, "missing") is nothing) to be yes
+  expect (gt.token_get(dark, nothing) is nothing) to be yes
+  expect gt.token_or(dark, "color.missing", "#123456") to be "#123456"
+  let rows = gt.theme_tokens(dark)
+  expect (length of rows) to be 53
+  expect rows[0].path to be "color.background"
+end
+
+test "color helpers: sanitize parse mix and transparency"
+  import gui_theme as gt
+  expect gt.sanitize_color("#ABC") to be "#aabbcc"
+  expect gt.sanitize_color(" #aBcDeF ") to be "#abcdef"
+  expect gt.sanitize_color("transparent") to be ""
+  expect gt.sanitize_color("none") to be ""
+  expect gt.sanitize_color("") to be ""
+  expect gt.sanitize_color(nothing) to be ""
+  expect gt.sanitize_color("red") to be ""
+  expect gt.sanitize_color("#gggggg") to be ""
+  expect gt.is_color("#fff") to be yes
+  expect gt.is_color("bad") to be no
+  expect gt.is_transparent("transparent") to be yes
+  expect gt.is_transparent("none") to be yes
+  expect gt.is_transparent("rgba(0,0,0,0)") to be yes
+  expect gt.is_transparent("#0000") to be yes
+  expect gt.is_transparent("#00000000") to be yes
+  expect gt.is_transparent(nothing) to be no
+  expect gt.is_transparent("") to be no
+  expect gt.is_transparent("none-ish") to be no
+  let rgb = gt.hex_to_rgb("#ff8000")
+  expect rgb.valid to be yes
+  expect rgb.r to be 255
+  expect rgb.g to be 128
+  expect rgb.b to be 0
+  expect gt.hex_to_rgb("nope").valid to be no
+  expect gt.rgb_to_hex(255, 128, 0) to be "#ff8000"
+  expect gt.rgb_to_hex(300, -5, 15) to be "#ff000f"
+  expect gt.mix_color("#000000", "#ffffff", 0.5) to be "#808080"
+  expect gt.mix_color("#000000", "#ffffff", 5) to be "#ffffff"
+  expect gt.mix_color("#000000", "#ffffff", -2) to be "#000000"
+end
+
+test "theme override extend and immutability"
+  import gui_theme as gt
+  let base = gt.dark_theme()
+  let snapshot = base
+  let custom = gt.override_theme(base, {name: "brand", mode: "light", colors: {primary: "#123456", background: "#ABCDEF", danger: "bad"}, spacing: {md: 20, lg: 99999}, radii: {md: -5}, font: {family: "Inter", size_md: 0}, borders: {thin: 0}, opacity: {disabled: 2}})
+  expect base.name to be "dark"
+  expect base.colors.primary to be "#2f81f7"
+  expect snapshot.colors.primary to be "#2f81f7"
+  expect custom.name to be "brand"
+  expect custom.mode to be "light"
+  expect custom.colors.primary to be "#123456"
+  expect custom.colors.background to be "#abcdef"
+  expect custom.colors.danger to be "#f85149"
+  expect custom.spacing.md to be 20
+  expect custom.spacing.lg to be 4096
+  expect custom.radii.md to be 0
+  expect custom.font.family to be "Inter"
+  expect custom.borders.thin to be 0
+  expect custom.opacity.disabled to be 1
+  let ext = gt.extend_theme(base, {colors: {accent: "#ff00ff"}, mode: "high-contrast"})
+  expect ext.colors.accent to be "#ff00ff"
+  expect ext.mode to be "high-contrast"
+  expect base.colors.accent to be "#f0883e"
+  let colored = gt.theme_with_color(base, "primary", "#00ff00")
+  expect colored.colors.primary to be "#00ff00"
+  expect base.colors.primary to be "#2f81f7"
+  expect gt.theme_with_color(base, "unknown", "#666666").colors.primary to be "#2f81f7"
+end
