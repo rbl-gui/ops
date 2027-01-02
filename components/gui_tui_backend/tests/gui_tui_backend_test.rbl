@@ -1,0 +1,1648 @@
+test "bounded numbers, flags, rectangles, and finite edge cases"
+  import gui_tui_backend as tb
+  expect tb.max_dimension_value() to be 4096
+  expect tb.max_cells_value() to be 250000
+  expect tb.max_coord_value() to be 1000000
+  expect tb.max_glyph_value() to be 16
+  expect tb.max_padding_value() to be 64
+  expect tb.is_finite_number(12.5) to be yes
+  expect tb.is_finite_number(0) to be yes
+  expect tb.is_finite_number(-1e308) to be yes
+  expect tb.is_finite_number(1e308) to be yes
+  expect tb.is_finite_number("12") to be no
+  expect tb.is_finite_number(nothing) to be no
+  expect tb.is_finite_number(yes) to be no
+  expect tb.is_finite_number([1]) to be no
+  expect tb.is_finite_number({}) to be no
+  expect tb.clamp_whole(2.9, 7, 0, 10) to be 2
+  expect tb.clamp_whole(-3.9, 7, 0, 10) to be 0
+  expect tb.clamp_whole(99, 7, 0, 10) to be 10
+  expect tb.clamp_whole(10.9, 7, 0, 10) to be 10
+  expect tb.clamp_whole("x", 7, 0, 10) to be 7
+  expect tb.clamp_whole(nothing, 7, 0, 10) to be 7
+  expect tb.sanitize_flag(yes) to be yes
+  expect tb.sanitize_flag(no) to be no
+  expect tb.sanitize_flag("yes") to be no
+  expect tb.sanitize_flag(nothing) to be no
+
+  expect tb.sanitize_rect(nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  expect tb.sanitize_rect("bad") to be {x: 0, y: 0, width: 0, height: 0}
+  expect tb.sanitize_rect({}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect tb.sanitize_rect([1, 2, 3, 4]) to be {x: 1, y: 2, width: 3, height: 4}
+  expect tb.sanitize_rect([7, 8]) to be {x: 7, y: 8, width: 0, height: 0}
+  expect tb.sanitize_rect({x: 2.9, y: -2.9, width: 10.8, height: -4}) to be {x: 2, y: -3, width: 10, height: 0}
+  expect tb.sanitize_rect({x: 0 - 1e308, y: 1e308, width: 1e308, height: 1e308}) to be {x: -1000000, y: 1000000, width: 1000000, height: 1000000}
+  expect tb.make_rect("x", nothing, -5, 2) to be {x: 0, y: 0, width: 0, height: 2}
+  expect tb.rect_is_empty({x: 0, y: 0, width: 0, height: 10}) to be yes
+  expect tb.rect_is_empty({x: 0, y: 0, width: -3, height: 10}) to be yes
+  expect tb.rect_is_empty({x: 1, y: 2, width: 3, height: 4}) to be no
+  let r = {x: 10, y: 20, width: 30, height: 40}
+  expect tb.rect_contains(r, 10, 20) to be yes
+  expect tb.rect_contains(r, 39.9, 59.9) to be yes
+  expect tb.rect_contains(r, 40, 20) to be no
+  expect tb.rect_contains(r, 10, 60) to be no
+  expect tb.rect_contains(r, "10", 20) to be no
+  expect tb.rect_contains(r, 10, nothing) to be no
+  expect tb.rect_contains(nothing, 0, 0) to be no
+end
+
+test "colors, palette names, grapheme-safe text, and control-character stripping"
+  import gui_tui_backend as tb
+  import text
+  expect tb.sanitize_color("#ABC") to be "#aabbcc"
+  expect tb.sanitize_color("#FF00AA") to be "#ff00aa"
+  expect tb.sanitize_color("  #123  ") to be "#112233"
+  expect tb.sanitize_color("transparent") to be ""
+  expect tb.sanitize_color("NONE") to be ""
+  expect tb.sanitize_color(nothing) to be ""
+  expect tb.sanitize_color("#12") to be ""
+  expect tb.sanitize_color("#ggg") to be ""
+  expect tb.sanitize_color("#1234567") to be ""
+  expect tb.sanitize_color("red") to be ""
+  expect tb.sanitize_color(123) to be ""
+  expect tb.is_color("#fff") to be yes
+  expect tb.is_color("not-a-color") to be no
+  expect tb.color_or("bad", "#ABC") to be "#aabbcc"
+  expect tb.color_or("#123456", "#fff") to be "#123456"
+
+  expect tb.safe_text(nothing) to be ""
+  expect tb.safe_text("hi") to be "hi"
+  expect tb.safe_text(12) to be "12"
+  expect tb.sanitize_line("a\r\nb\tc") to be "a  b c"
+  expect tb.sanitize_line("a\rb\nc\td") to be "a b c d"
+  let dirty = "\u001b[31mred\u0000\u0007\u0008\u007f"
+  let clean = tb.sanitize_line(dirty)
+  expect clean to be "red"
+  expect text.grapheme_count(clean) to be 3
+  expect tb.sanitize_glyph(nothing) to be " "
+  expect tb.sanitize_glyph("") to be " "
+  expect tb.sanitize_glyph("中x") to be "中"
+  expect tb.sanitize_glyph("é") to be "é"
+  expect tb.sanitize_glyph("\u001b") to be " "
+  expect tb.sanitize_glyph("\n") to be " "
+  let comb = tb.sanitize_glyph("é")
+  expect text.grapheme_count(comb) to be 1
+  expect tb.text_width(comb) to be 1
+  expect tb.text_width("é中") to be 3
+  expect tb.text_width("中") to be 2
+  expect tb.text_width("😀") to be 2
+  expect tb.text_width("a\u001b[31mb") to be 2
+  expect tb.text_width(nothing) to be 0
+  expect tb.truncate_text("é中a", 2) to be "é"
+  expect tb.truncate_text("é中a", 3) to be "é中"
+  expect tb.truncate_text("é中a", 4) to be "é中a"
+  expect tb.truncate_text("é中a", 0) to be ""
+  expect tb.truncate_text("é中a", -2) to be ""
+  expect tb.truncate_text(nothing, 3) to be ""
+  expect tb.slice_graphemes("é中a", 1, 2) to be "中"
+  expect tb.slice_graphemes("é中a", 1, 1) to be ""
+  expect tb.slice_graphemes("é中a", 9, 2) to be ""
+  expect tb.slice_graphemes("é中a", -3, 2) to be "é"
+  expect tb.spaces(3) to be "   "
+  expect tb.spaces(-2) to be ""
+  expect tb.spaces("x") to be ""
+
+  // adversarial controls: C1, CSI/OSC/SOS/DCS/PM/APC, malformed CSI, and non-printables
+  let c1 = tb.sanitize_line("A\u008eB\u008fC")
+  expect c1 to be "ABC"
+  // APC (U+009F) is a control-string introducer; unterminated strings consume
+  // their payload safely instead of leaking it to the terminal.
+  expect tb.sanitize_line("A\u009fsecret") to be "A"
+  expect tb.strip_ansi("A\u009b31mD") to be "AD"
+  let sos = tb.sanitize_line("X\u001bXsecret\u001b\\Y")
+  expect sos to be "XY"
+  let dcs = tb.sanitize_line("P\u0090payload\u009cQ")
+  expect dcs to be "PQ"
+  let osc_bel = tb.sanitize_line("A\u001b]0;title\u0007B")
+  expect osc_bel to be "AB"
+  let osc_st = tb.sanitize_line("A\u009d2;title\u009cB")
+  expect osc_st to be "AB"
+  let malformed = tb.sanitize_line("A\u001b[31;ZB")
+  expect malformed to be "AB"
+  let c0mix = tb.sanitize_line("a\u0001\u0002\u001f\u007fb")
+  expect c0mix to be "ab"
+
+  // huge input is bounded (no unbounded growth / hostile input)
+  let huge = ""
+  let hi = 0
+  while hi < 5000
+    set huge to huge + "x"
+    set hi to hi + 1
+  end
+  let huge_clean = tb.sanitize_line(huge)
+  expect text.grapheme_count(huge_clean) to be tb.max_text_value()
+  expect tb.truncate_text(huge, 10) to be "xxxxxxxxxx"
+
+  // long grapheme cluster / combining-mark bomb is capped and width-safe
+  let bomb = "a"
+  let bi = 0
+  while bi < 300
+    set bomb to bomb + "́"
+    set bi to bi + 1
+  end
+  let bomb_g = tb.sanitize_glyph(bomb)
+  expect text.grapheme_count(bomb_g) to be 1
+  expect tb.text_width(bomb_g) to be 1
+  let bomb_line = tb.sanitize_line(bomb)
+  expect tb.text_width(bomb_line) to be 1
+end
+
+test "cell normalization, SGR/CUP codes, and ANSI stripping"
+  import gui_tui_backend as tb
+  expect tb.blank_cell() to be {ch: " ", fg: "", bg: "", bold: no, dim: no, underline: no, reverse: no}
+  expect tb.make_cell("Z", "#ABC", "transparent") to be {ch: "Z", fg: "#aabbcc", bg: "", bold: no, dim: no, underline: no, reverse: no}
+  let styled = tb.make_cell_styled("x", "red", "bright-blue", yes, yes, yes, yes)
+  expect styled.fg to be "red"
+  expect styled.bg to be "bright-blue"
+  expect styled.bold to be yes
+  expect styled.dim to be yes
+  expect styled.underline to be yes
+  expect styled.reverse to be yes
+  expect tb.make_cell_styled("!", "not-a-color", "#zzz", yes, no, yes, no).fg to be ""
+  expect tb.make_cell_styled("!", "not-a-color", "#zzz", yes, no, yes, no).bold to be yes
+
+  expect tb.sanitize_cell(nothing) to be tb.blank_cell()
+  expect tb.sanitize_cell("Q") to be tb.make_cell("Q", "", "")
+  expect tb.sanitize_cell(42) to be tb.blank_cell()
+  let cs = tb.sanitize_cell({ch: "中", fg: "#F00", bg: "blue", bold: yes})
+  expect cs to be {ch: "中", fg: "#ff0000", bg: "blue", bold: yes, dim: no, underline: no, reverse: no}
+  let inj = tb.sanitize_cell({ch: "\u001b[31m", fg: "red"})
+  expect inj.ch to be " "
+  expect tb.cell_equal(tb.blank_cell(), tb.sanitize_cell(nothing)) to be yes
+  expect tb.cell_equal(tb.make_cell("a", "red", ""), tb.make_cell("a", "red", "")) to be yes
+  expect tb.cell_equal(tb.make_cell("a", "red", ""), tb.make_cell("a", "blue", "")) to be no
+  expect tb.cell_equal(tb.make_cell("a", "red", ""), tb.make_cell("b", "red", "")) to be no
+  expect tb.cell_equal(tb.make_cell_styled("a", "", "", yes, no, no, no), tb.make_cell("a", "", "")) to be no
+
+  expect tb.sgr_for(tb.blank_cell()) to be "\u001b[0m"
+  expect tb.sgr_for(tb.make_cell("x", "#ff0000", "#00ff00")) to be "\u001b[0;38;2;255;0;0;48;2;0;255;0m"
+  expect tb.sgr_for(tb.make_cell_styled("x", "red", "bright-blue", yes, no, yes, no)) to be "\u001b[0;1;4;31;104m"
+  expect tb.sgr_for(tb.make_cell_styled("x", "gray", "black", no, yes, no, yes)) to be "\u001b[0;2;7;90;40m"
+  expect tb.sgr_for(tb.make_cell("x", "bogus", "")) to be "\u001b[0m"
+  expect tb.sgr_reset() to be "\u001b[0m"
+  expect tb.cursor_to(2, 3) to be "\u001b[4;3H"
+  expect tb.cursor_to(-5, -5) to be "\u001b[1;1H"
+  expect tb.cursor_to("x", 2) to be "\u001b[3;1H"
+  expect tb.cursor_to(2.9, 3.9) to be "\u001b[4;3H"
+
+  let ansi = tb.sgr_for(tb.make_cell("x", "red", "")) + "hi" + tb.cursor_to(4, 5) + "!"
+  expect tb.strip_ansi(ansi) to be "hi!"
+  expect tb.ansi_visible_width(ansi) to be 3
+  expect tb.strip_ansi("\u001b[2J\u001b[0m") to be ""
+  expect tb.strip_ansi(nothing) to be ""
+  expect tb.strip_ansi("plain") to be "plain"
+end
+
+test "buffer construction, sanitization, bounds, and alias safety"
+  import gui_tui_backend as tb
+  expect tb.empty_buffer() to be {width: 0, height: 0, cells: []}
+  let b = tb.new_buffer(4, 2)
+  expect b.width to be 4
+  expect b.height to be 2
+  expect (length of b.cells) to be 8
+  expect b.cells[0] to be tb.blank_cell()
+  expect tb.new_buffer(-1, 3).width to be 0
+  expect tb.new_buffer(-1, 3).height to be 3
+  expect (length of tb.new_buffer(-1, 3).cells) to be 0
+  expect tb.new_buffer("x", 2).width to be 0
+  expect tb.buffer_is_empty(tb.new_buffer(0, 5)) to be yes
+  expect tb.buffer_is_empty(b) to be no
+  expect tb.new_buffer(5000, 1).width to be 4096
+  expect (length of tb.new_buffer(5000, 1).cells) to be 4096
+  expect tb.new_buffer(1000, 1000) to be tb.empty_buffer()
+  expect tb.new_buffer(501, 500) to be tb.empty_buffer()
+  expect tb.new_buffer(-1, -1) to be {width: 0, height: 0, cells: []}
+  let filled = tb.new_buffer_filled(2, 2, tb.make_cell("x", "red", ""))
+  expect (length of filled.cells) to be 4
+  expect filled.cells[3].ch to be "x"
+  expect filled.cells[3].fg to be "red"
+  expect tb.new_buffer_filled(1000, 1000, "x") to be tb.empty_buffer()
+
+  expect tb.sanitize_buffer(nothing) to be tb.empty_buffer()
+  expect tb.sanitize_buffer("junk") to be tb.empty_buffer()
+  let padded = tb.sanitize_buffer({width: 2, height: 2, cells: ["X"]})
+  expect (length of padded.cells) to be 4
+  expect padded.cells[0].ch to be "X"
+  expect padded.cells[1] to be tb.blank_cell()
+  let cut = tb.sanitize_buffer({width: 1, height: 1, cells: ["A", "B", "C"]})
+  expect (length of cut.cells) to be 1
+  expect cut.cells[0].ch to be "A"
+  expect tb.sanitize_buffer({width: 2, height: 2, cells: "bad"}) to be tb.new_buffer(2, 2)
+  expect tb.sanitize_buffer({width: "bad", height: 3, cells: []}).width to be 0
+  expect tb.sanitize_buffer({width: 1000, height: 1000, cells: []}) to be tb.empty_buffer()
+
+  let p = tb.new_buffer(3, 2)
+  let p2 = tb.set_cell(p, 1, 1, tb.make_cell("X", "red", ""))
+  expect tb.cell_at(p, 1, 1).ch to be " "
+  expect tb.cell_at(p2, 1, 1).ch to be "X"
+  expect p.cells[4].ch to be " "
+  expect tb.cell_at(p2, "1", 1) to be tb.blank_cell()
+  expect tb.cell_at(p2, 1, nothing) to be tb.blank_cell()
+  expect tb.cell_at(p2, -1, 0) to be tb.blank_cell()
+  expect tb.cell_at(p2, 3, 0) to be tb.blank_cell()
+  expect tb.cell_at(p2, 1.9, 1.9).ch to be "X"
+  expect tb.set_cell(p2, 9, 9, "Z").cells[4].ch to be "X"
+  expect tb.set_cell(p2, -1, 0, "Z").cells[4].ch to be "X"
+  expect tb.set_cell(p2, "x", 0, "Z").cells[4].ch to be "X"
+  expect tb.set_cell(p2, 2, 0, "Z").cells[2].ch to be "Z"
+
+  let fr = tb.fill_rect(tb.new_buffer(4, 3), {x: -1, y: -1, width: 4, height: 3}, tb.make_cell("X", "", ""))
+  expect tb.render_rows(fr) to be ["XXX ", "XXX ", "    "]
+  let fr0 = tb.fill_rect(fr, {x: 0, y: 0, width: 0, height: 2}, "Q")
+  expect tb.render_rows(fr0) to be ["XXX ", "XXX ", "    "]
+  let frneg = tb.fill_rect(fr, {x: 0, y: 0, width: -5, height: 2}, "Q")
+  expect tb.render_rows(frneg) to be ["XXX ", "XXX ", "    "]
+  let frfrac = tb.fill_rect_with(tb.new_buffer(3, 1), {x: 0.9, y: 0.9, width: 2.9, height: 1.9}, "o", "", "")
+  expect tb.render_rows(frfrac) to be ["oo "]
+  expect tb.render_rows(tb.clear_buffer(fr)) to be ["    ", "    ", "    "]
+  expect tb.render_rows(tb.clear_buffer_with(fr, "z")) to be ["zzzz", "zzzz", "zzzz"]
+end
+
+test "draw_text is grapheme-indexed, clipped, styled, and injection-safe"
+  import gui_tui_backend as tb
+  let b = tb.new_buffer(6, 3)
+  let b1 = tb.draw_text(b, 1, 1, "é中a", {fg: "red", bold: yes})
+  expect tb.render_rows(b1) to be ["      ", " é中a ", "      "]
+  expect tb.cell_at(b1, 2, 1).ch to be "中"
+  expect tb.cell_at(b1, 3, 1).ch to be ""
+  expect tb.cell_at(b1, 4, 1).ch to be "a"
+  expect tb.cell_at(b1, 1, 1).fg to be "red"
+  expect tb.cell_at(b1, 1, 1).bold to be yes
+  expect tb.cell_at(b1, 3, 1).bg to be ""
+  expect tb.text_width("é中a") to be 4
+  expect tb.cell_at(b, 1, 1) to be tb.blank_cell()
+  expect tb.render_rows(tb.draw_text(b, -1, 0, "abcd")) to be ["bcd   ", "      ", "      "]
+  expect tb.render_rows(tb.draw_text(b, 4, 0, "abcd")) to be ["    ab", "      ", "      "]
+  expect tb.render_rows(tb.draw_text(b, 0, 0, "a\nb\tc")) to be ["a b c ", "      ", "      "]
+  let esc = tb.draw_text(b, 0, 0, "\u001b[31mX", "blue")
+  expect tb.render_rows(esc) to be ["X     ", "      ", "      "]
+  expect tb.cell_at(esc, 0, 0).fg to be "blue"
+  expect tb.render_rows(tb.draw_text(b, 0, 0, 42, {})) to be ["42    ", "      ", "      "]
+  expect tb.draw_text(b, 0, 0, nothing) to be b
+  expect tb.draw_text(b, 0, 0, "") to be b
+  expect tb.draw_text(b, 9, 0, "hi") to be b
+  expect tb.draw_text(b, 0, 9, "hi") to be b
+  expect tb.draw_text(b, 0, -1, "hi") to be b
+  expect tb.draw_text(b, "x", 0, "hi") to be b
+  let tiny = tb.new_buffer(2, 1)
+  expect tb.render_rows(tb.draw_text(tiny, 0, 0, "ab")) to be ["ab"]
+  expect tb.render_tui(tb.new_buffer(0, 0)) to be ""
+  // wide glyph width-aware placement and clipping
+  let wb = tb.new_buffer(4, 1)
+  let wb1 = tb.draw_text(wb, 0, 0, "中A")
+  expect tb.cell_at(wb1, 0, 0).ch to be "中"
+  expect tb.cell_at(wb1, 1, 0).ch to be ""
+  expect tb.cell_at(wb1, 2, 0).ch to be "A"
+  expect tb.text_width("中A") to be 3
+  let wb2 = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "A中")
+  expect tb.cell_at(wb2, 0, 0).ch to be "A"
+  expect tb.cell_at(wb2, 1, 0).ch to be " "
+end
+
+test "box-drawing charsets, corner/edge degenerate sizes, titles, and clipping"
+  import gui_tui_backend as tb
+  expect tb.sanitize_box_style("ROUNDED") to be "rounded"
+  expect tb.sanitize_box_style(" nOnE ") to be "none"
+  expect tb.sanitize_box_style("bogus") to be "light"
+  expect tb.sanitize_box_style(nothing) to be "light"
+  expect tb.box_chars("light").tl to be "┌"
+  expect tb.box_chars("light").br to be "┘"
+  expect tb.box_chars("heavy").h to be "━"
+  expect tb.box_chars("double").v to be "║"
+  expect tb.box_chars("double").tl to be "╔"
+  expect tb.box_chars("rounded").tl to be "╭"
+  expect tb.box_chars("ascii").cross to be "+"
+  expect tb.box_chars("none").h to be " "
+  expect tb.box_chars("bogus").tl to be "┌"
+
+  let b0 = tb.new_buffer(5, 3)
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "light")) to be ["┌───┐", "│   │", "└───┘"]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "heavy")) to be ["┏━━━┓", "┃   ┃", "┗━━━┛"]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "double")) to be ["╔═══╗", "║   ║", "╚═══╝"]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "rounded")) to be ["╭───╮", "│   │", "╰───╯"]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "ascii")) to be ["+---+", "|   |", "+---+"]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "bogus")) to be ["┌───┐", "│   │", "└───┘"]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 0, height: 3}, "light")) to be ["     ", "     ", "     "]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: -2}, "light")) to be ["     ", "     ", "     "]
+
+  expect tb.render_rows(tb.draw_box(tb.new_buffer(1, 1), {x: 0, y: 0, width: 1, height: 1}, "light")) to be ["┼"]
+  expect tb.render_rows(tb.draw_box(tb.new_buffer(1, 3), {x: 0, y: 0, width: 1, height: 3}, "heavy")) to be ["┃", "┃", "┃"]
+  expect tb.render_rows(tb.draw_box(tb.new_buffer(3, 1), {x: 0, y: 0, width: 3, height: 1}, "double")) to be ["═══"]
+  expect tb.render_rows(tb.draw_box(tb.new_buffer(2, 2), {x: 0, y: 0, width: 2, height: 2}, "rounded")) to be ["╭╮", "╰╯"]
+
+  let wide = tb.new_buffer(10, 3)
+  expect tb.render_rows(tb.draw_box(wide, {x: 0, y: 0, width: 10, height: 3}, "light", {title: "Hi"})) to be ["┌Hi──────┐", "│        │", "└────────┘"]
+  expect tb.render_rows(tb.draw_box(wide, {x: 0, y: 0, width: 10, height: 3}, "light", {title: "Hi", align: "center"})) to be ["┌───Hi───┐", "│        │", "└────────┘"]
+  expect tb.render_rows(tb.draw_box(wide, {x: 0, y: 0, width: 10, height: 3}, "light", {title: "Hi", align: "right"})) to be ["┌──────Hi┐", "│        │", "└────────┘"]
+  expect tb.render_rows(tb.draw_box(wide, {x: 0, y: 0, width: 10, height: 3}, "light", {title: "Hi", align: "bogus"})) to be ["┌Hi──────┐", "│        │", "└────────┘"]
+  expect tb.render_rows(tb.draw_box(tb.new_buffer(5, 3), {x: 0, y: 0, width: 5, height: 3}, "light", {title: "abcdef"})) to be ["┌abc┐", "│   │", "└───┘"]
+  let titled = tb.draw_box(wide, {x: 0, y: 0, width: 10, height: 3}, "light", {title: "Hi", title_fg: "#ff0000", title_bg: "blue", fg: "white", border_fg: "green"})
+  expect tb.cell_at(titled, 1, 0).ch to be "H"
+  expect tb.cell_at(titled, 1, 0).fg to be "#ff0000"
+  expect tb.cell_at(titled, 1, 0).bg to be "blue"
+  expect tb.cell_at(titled, 0, 0).fg to be "green"
+  expect tb.cell_at(titled, 3, 0).ch to be "─"
+
+  let fillb = tb.draw_box(tb.new_buffer(5, 3), {x: 0, y: 0, width: 5, height: 3}, "rounded", {fill: yes, fill_ch: ".", fill_bg: "blue"})
+  expect tb.render_rows(fillb) to be ["╭───╮", "│...│", "╰───╯"]
+  expect tb.cell_at(fillb, 1, 1).bg to be "blue"
+  expect tb.cell_at(fillb, 0, 0).bg to be ""
+
+  let clipped = tb.draw_box(tb.new_buffer(4, 3), {x: -1, y: -1, width: 4, height: 3}, "light")
+  expect tb.render_rows(clipped) to be ["  │ ", "──┘ ", "    "]
+  expect tb.render_rows(tb.draw_box(b0, {x: 0, y: 0, width: 5, height: 3}, "light", "not-a-record")) to be ["┌───┐", "│   │", "└───┘"]
+end
+
+test "panel compositor fills, titles, aligns content, and clips grapheme-safely"
+  import gui_tui_backend as tb
+  let p = tb.draw_panel(tb.new_buffer(10, 5), {x: 0, y: 0, width: 10, height: 5}, {style: "rounded", title: "T", padding: 0, content: ["hello", "é中", "abcdefghij", "dropped"], align: "center", fill_ch: ".", fill_bg: "blue", text_fg: "white"})
+  expect tb.render_rows(p) to be ["╭───T────╮", "│.hello..│", "│..é中...│", "│abcdefgh│", "╰────────╯"]
+  expect tb.cell_at(p, 2, 1).ch to be "h"
+  expect tb.cell_at(p, 2, 1).fg to be "white"
+  expect tb.cell_at(p, 2, 1).bg to be "blue"
+  expect tb.cell_at(p, 3, 2).ch to be "é"
+  expect tb.cell_at(p, 4, 2).ch to be "中"
+  expect tb.cell_at(p, 5, 2).ch to be ""
+  expect tb.cell_at(p, 5, 2).bg to be "blue"
+  expect tb.cell_at(p, 3, 2).bg to be "blue"
+  expect tb.cell_at(p, 1, 1).ch to be "."
+  expect tb.cell_at(p, 1, 1).bg to be "blue"
+  expect tb.cell_at(p, 4, 0).ch to be "T"
+  expect tb.cell_at(p, 1, 0).ch to be "─"
+  // panel text should preserve/merge panel fill background (no transparent holes)
+  let pfill = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", fill_bg: "blue", padding: 0, content: ["hi"]})
+  expect tb.cell_at(pfill, 1, 1).ch to be "h"
+  expect tb.cell_at(pfill, 1, 1).bg to be "blue"
+  expect tb.cell_at(pfill, 2, 1).ch to be "i"
+  expect tb.cell_at(pfill, 2, 1).bg to be "blue"
+  expect tb.cell_at(pfill, 3, 1).ch to be " "
+  expect tb.cell_at(pfill, 3, 1).bg to be "blue"
+  let pfill2 = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", bg: "green", padding: 0, content: "ok"})
+  expect tb.cell_at(pfill2, 1, 1).ch to be "o"
+  expect tb.cell_at(pfill2, 1, 1).bg to be "green"
+  expect tb.cell_at(pfill2, 2, 1).bg to be "green"
+
+  let padded = tb.draw_panel(tb.new_buffer(10, 6), {x: 0, y: 0, width: 10, height: 6}, {style: "ascii", padding: 1, content: "hello world", align: "left", fill_ch: "."})
+  expect tb.render_rows(padded) to be ["+--------+", "|........|", "|.hello .|", "|........|", "|........|", "+--------+"]
+  expect tb.render_rows(tb.draw_panel(padded, {x: 0, y: 0, width: 10, height: 6}, {padding: 1, content: "x"})) to be ["┌────────┐", "│        │", "│ x      │", "│        │", "│        │", "└────────┘"]
+  expect tb.render_rows(tb.draw_panel(tb.new_buffer(5, 3), {x: 0, y: 0, width: 5, height: 3}, {padding: 5, content: "x"})) to be ["┌───┐", "│   │", "└───┘"]
+  expect tb.render_rows(tb.draw_panel(tb.new_buffer(5, 3), {x: 0, y: 0, width: 5, height: 3}, {content: nothing, fill: no})) to be ["┌───┐", "│   │", "└───┘"]
+  let emptyrect = tb.new_buffer(3, 2)
+  expect tb.draw_panel(emptyrect, {x: 0, y: 0, width: 0, height: 2}, {content: "x"}) to be emptyrect
+  expect tb.render_rows(tb.draw_panel(emptyrect, {x: 0, y: 0, width: 3, height: 2}, "bad")) to be ["┌─┐", "└─┘"]
+end
+
+test "diff runs, cell stats, and ANSI patch rendering for partial and full frames"
+  import gui_tui_backend as tb
+  let prev = tb.new_buffer(3, 1)
+  let red_a = tb.make_cell("A", "red", "")
+  let next = tb.set_cell(prev, 1, 0, red_a)
+  let patch = tb.render_patch(prev, next)
+  expect patch.full to be no
+  expect patch.equal to be no
+  expect patch.changed to be 1
+  expect patch.unchanged to be 2
+  expect patch.total to be 3
+  expect patch.columns to be 3
+  expect patch.rows to be 1
+  expect patch.stats.rows_changed to be 1
+  expect patch.cursor to be {x: 2, y: 0}
+  expect patch.ansi to be "\u001b[1;2H\u001b[0;31mA\u001b[0m"
+  expect tb.render_ansi(prev, next) to be patch.ansi
+  expect (length of patch.runs) to be 1
+  expect patch.runs[0].x to be 1
+  expect patch.runs[0].y to be 0
+  expect patch.runs[0].width to be 1
+  expect patch.runs[0].cells[0].ch to be "A"
+  expect patch.runs[0].old[0] to be tb.blank_cell()
+
+  let same = tb.render_patch(next, next)
+  expect same.ansi to be ""
+  expect same.equal to be yes
+  expect same.full to be no
+  expect same.changed to be 0
+  expect same.unchanged to be 3
+  expect same.cursor to be {x: 0, y: 0}
+  expect (length of same.runs) to be 0
+
+  let changes = tb.diff_cells(prev, next)
+  expect (length of changes) to be 1
+  expect changes[0].x to be 1
+  expect changes[0].y to be 0
+  expect changes[0].old to be tb.blank_cell()
+  expect changes[0].new.ch to be "A"
+  expect changes[0].new.fg to be "red"
+  expect (length of tb.diff_cells(nothing, tb.new_buffer(2, 1))) to be 2
+  expect (length of tb.diff_cells(nothing, tb.new_buffer(0, 0))) to be 0
+
+  let wide = tb.new_buffer(5, 2)
+  let wide2 = tb.set_cell(wide, 0, 0, "A")
+  set wide2 to tb.set_cell(wide2, 1, 0, "B")
+  set wide2 to tb.set_cell(wide2, 4, 0, "C")
+  set wide2 to tb.set_cell(wide2, 2, 1, "D")
+  let runs = tb.diff_runs(wide, wide2)
+  expect (length of runs) to be 3
+  expect runs[0].x to be 0
+  expect runs[0].width to be 2
+  expect runs[1].x to be 4
+  expect runs[1].width to be 1
+  expect runs[2].y to be 1
+  expect runs[2].x to be 2
+  let st = tb.diff_stats(wide, wide2)
+  expect st.total to be 10
+  expect st.changed to be 4
+  expect st.unchanged to be 6
+  expect st.rows_changed to be 2
+  expect st.full to be no
+  expect st.equal to be no
+
+  let styled = tb.set_cell(wide, 0, 0, tb.make_cell(" ", "blue", ""))
+  expect tb.diff_stats(wide, styled).changed to be 1
+
+  let resized = tb.new_buffer(4, 1)
+  let full = tb.render_patch(prev, resized)
+  expect full.full to be yes
+  expect full.equal to be no
+  expect full.changed to be 4
+  expect full.ansi to be "\u001b[2J\u001b[1;1H\u001b[0m    \u001b[0m"
+  expect full.cursor to be {x: 4, y: 0}
+  expect tb.render_patch(nothing, prev).full to be yes
+  expect tb.render_full_ansi(prev) to be "\u001b[2J\u001b[1;1H\u001b[0m   \u001b[0m"
+  expect tb.diff_stats(prev, "bad").full to be yes
+  expect tb.render_patch("bad", prev).ansi to be "\u001b[2J\u001b[1;1H\u001b[0m   \u001b[0m"
+
+  let empty = tb.new_buffer(0, 0)
+  let ep = tb.render_patch(empty, empty)
+  expect ep.full to be no
+  expect ep.equal to be yes
+  expect ep.ansi to be ""
+  expect tb.render_patch(nothing, empty).ansi to be "\u001b[2J\u001b[0m"
+
+  let multi_style = tb.new_buffer(3, 1)
+  set multi_style to tb.set_cell(multi_style, 0, 0, tb.make_cell("x", "red", ""))
+  set multi_style to tb.set_cell(multi_style, 1, 0, tb.make_cell("y", "blue", ""))
+  set multi_style to tb.set_cell(multi_style, 2, 0, tb.make_cell("z", "blue", ""))
+  let mp = tb.render_patch(nothing, multi_style)
+  expect mp.ansi to be "\u001b[2J\u001b[1;1H\u001b[0;31mx\u001b[0;34myz\u001b[0m"
+end
+
+test "terminal state presents incremental frames and never mutates input state"
+  import gui_tui_backend as tb
+  let term = tb.new_terminal(3, 2)
+  expect term.width to be 3
+  expect term.height to be 2
+  expect term.frame to be 0
+  expect term.current to be tb.new_buffer(3, 2)
+  let buf1 = tb.set_cell(tb.new_buffer(3, 2), 0, 0, tb.make_cell("A", "red", ""))
+  let f1 = tb.present(term, buf1)
+  expect f1.frame to be 1
+  expect f1.full to be yes
+  expect f1.changed to be 6
+  expect f1.cursor to be {x: 3, y: 1}
+  expect f1.last_ansi to be "\u001b[2J\u001b[1;1H\u001b[0;31mA\u001b[0m  \u001b[2;1H   \u001b[0m"
+  expect f1.current.width to be 3
+  expect f1.current.height to be 2
+  expect term.frame to be 0
+  expect term.current.cells[0] to be tb.blank_cell()
+
+  let f2 = tb.present(f1, buf1)
+  expect f2.frame to be 2
+  expect f2.full to be no
+  expect f2.changed to be 0
+  expect f2.last_ansi to be ""
+  expect f2.cursor to be {x: 0, y: 0}
+
+  let buf2 = tb.set_cell(buf1, 1, 0, tb.make_cell("B", "blue", ""))
+  let f3 = tb.terminal_present(f2, buf2)
+  expect f3.frame to be 3
+  expect f3.full to be no
+  expect f3.changed to be 1
+  expect f3.last_ansi to be "\u001b[1;2H\u001b[0;34mB\u001b[0m"
+  expect f3.cursor to be {x: 2, y: 0}
+
+  let fbad = tb.present(nothing, buf1)
+  expect fbad.frame to be 1
+  expect fbad.full to be yes
+  let fnone = tb.present({frame: 4, current: buf1}, tb.new_buffer(3, 2))
+  expect fnone.frame to be 5
+  expect fnone.full to be no
+  expect fnone.changed to be 1
+  expect fnone.last_ansi to be "\u001b[1;1H\u001b[0m \u001b[0m"
+end
+
+test "resize_buffer preserves overlap and pads with blank cells"
+  import gui_tui_backend as tb
+  let b = tb.new_buffer(2, 2)
+  set b to tb.set_cell(b, 0, 0, "A")
+  set b to tb.set_cell(b, 1, 0, "B")
+  set b to tb.set_cell(b, 0, 1, "C")
+  set b to tb.set_cell(b, 1, 1, "D")
+  let grown = tb.resize_buffer(b, 3, 3)
+  expect tb.render_rows(grown) to be ["AB ", "CD ", "   "]
+  let shrunk = tb.resize_buffer(b, 1, 1)
+  expect tb.render_rows(shrunk) to be ["A"]
+  expect tb.render_rows(tb.resize_buffer(b, 0, 0)) to be []
+  expect tb.resize_buffer(b, 1000, 1000) to be tb.empty_buffer()
+  expect tb.render_rows(tb.resize_buffer("bad", 2, 1)) to be ["  "]
+end
+
+test "rbos-fb and WASM command streams compose, clip, segment styles, and translate layout"
+  import gui_tui_backend as tb
+  let buf = tb.new_buffer(4, 2)
+  set buf to tb.set_cell(buf, 0, 0, tb.make_cell("A", "red", ""))
+  set buf to tb.set_cell(buf, 1, 0, tb.make_cell("B", "red", ""))
+  set buf to tb.set_cell(buf, 2, 0, tb.make_cell("C", "blue", ""))
+  let frame = tb.render_rbos_fb(nothing, buf, {x: 10, y: 5, width: 4, height: 2, bg: "#000"})
+  expect frame.target to be "rbos-fb"
+  expect frame.x to be 10
+  expect frame.y to be 5
+  expect frame.width to be 4
+  expect frame.height to be 2
+  expect frame.columns to be 4
+  expect frame.rows to be 2
+  expect frame.full to be yes
+  expect frame.changed to be 8
+  expect (length of frame.commands) to be 12
+  expect frame.commands[0] to be {op: "clear", x: 10, y: 5, width: 4, height: 2}
+  expect frame.commands[1] to be {op: "push_clip", x: 10, y: 5, width: 4, height: 2}
+  expect frame.commands[2] to be {op: "fill_rect", x: 10, y: 5, width: 4, height: 2, color: "#000000"}
+  expect frame.commands[3].op to be "move_to"
+  expect frame.commands[3].x to be 10
+  expect frame.commands[3].y to be 5
+  expect frame.commands[4].op to be "print"
+  expect frame.commands[4].text to be "AB"
+  expect frame.commands[4].width to be 2
+  expect frame.commands[4].x to be 10
+  expect frame.commands[4].fg to be "red"
+  expect frame.commands[5].op to be "move_to"
+  expect frame.commands[5].x to be 12
+  expect frame.commands[6].op to be "print"
+  expect frame.commands[6].text to be "C"
+  expect frame.commands[6].width to be 1
+  expect frame.commands[6].fg to be "blue"
+  expect frame.commands[7].op to be "move_to"
+  expect frame.commands[7].x to be 13
+  expect frame.commands[8].op to be "print"
+  expect frame.commands[8].text to be " "
+  expect frame.commands[8].width to be 1
+  expect frame.commands[8].fg to be ""
+  expect frame.commands[9].op to be "move_to"
+  expect frame.commands[9].x to be 10
+  expect frame.commands[9].y to be 6
+  expect frame.commands[10].op to be "print"
+  expect frame.commands[10].text to be "    "
+  expect frame.commands[10].width to be 4
+  expect frame.commands[10].fg to be ""
+  expect frame.commands[11] to be {op: "pop_clip"}
+  let clipped = tb.render_rbos_fb(nothing, buf, {x: 1, y: 2, width: 2, height: 1})
+  expect (length of clipped.commands) to be 5
+  expect clipped.commands[0].op to be "clear"
+  expect clipped.commands[1].op to be "push_clip"
+  expect clipped.commands[2].op to be "move_to"
+  expect clipped.commands[2].x to be 1
+  expect clipped.commands[2].y to be 2
+  expect clipped.commands[3].op to be "print"
+  expect clipped.commands[3].text to be "AB"
+  expect clipped.commands[3].width to be 2
+  expect clipped.commands[4].op to be "pop_clip"
+
+  let prev = tb.new_buffer(4, 2)
+  set prev to tb.set_cell(prev, 0, 0, tb.make_cell("A", "red", ""))
+  set prev to tb.set_cell(prev, 1, 0, tb.make_cell("B", "red", ""))
+  let next = tb.set_cell(prev, 1, 0, tb.make_cell("X", "red", ""))
+  let wf = tb.render_wasm(prev, next, {x: 3, y: 4})
+  expect wf.target to be "wasm"
+  expect wf.full to be no
+  expect wf.changed to be 1
+  expect (length of wf.commands) to be 4
+  expect wf.commands[0].op to be "push_clip"
+  expect wf.commands[1].op to be "move_to"
+  expect wf.commands[1].x to be 4
+  expect wf.commands[1].y to be 4
+  expect wf.commands[2].op to be "print"
+  expect wf.commands[2].text to be "X"
+  expect wf.commands[2].fg to be "red"
+  expect wf.commands[3].op to be "pop_clip"
+  expect tb.wasm_frame(prev, next, {x: 3, y: 4}) to be wf
+  expect tb.fb_frame(nothing, buf, {width: 2, height: 1}) to be tb.render_rbos_fb(nothing, buf, {width: 2, height: 1})
+  expect tb.wasm_command_stream(prev, next, {x: 3, y: 4}) to be wf.commands
+
+  let none = tb.render_wasm(nothing, buf, {width: 0, height: 2})
+  expect (length of none.commands) to be 0
+  let badlay = tb.render_wasm(nothing, buf, "bad")
+  expect badlay.x to be 0
+  expect badlay.y to be 0
+  expect badlay.width to be 4
+  expect badlay.height to be 2
+  expect badlay.commands[0].op to be "clear"
+  expect badlay.commands[1] to be {op: "push_clip", x: 0, y: 0, width: 4, height: 2}
+  let custom = tb.render_target("custom", nothing, tb.new_buffer(0, 0), {})
+  expect custom.target to be "custom"
+  expect (length of custom.commands) to be 0
+end
+
+test "layout sanitization handles invalid, fractional, and oversized values"
+  import gui_tui_backend as tb
+  let buf = tb.new_buffer(4, 2)
+  expect tb.sanitize_layout(nothing, buf) to be {x: 0, y: 0, width: 4, height: 2, bg: "", fg: ""}
+  let lay = tb.sanitize_layout({x: 2.9, y: -1.2, width: 99, height: "x", bg: "#ABC", fg: "red"}, buf)
+  expect lay.x to be 2
+  expect lay.y to be -2
+  expect lay.width to be 99
+  expect lay.height to be 2
+  expect lay.bg to be "#aabbcc"
+  expect lay.fg to be ""
+  let neg = tb.sanitize_layout({width: -5, height: -2}, buf)
+  expect neg.width to be 0
+  expect neg.height to be 0
+  let huge = tb.sanitize_layout({x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308}, buf)
+  expect huge.x to be 1000000
+  expect huge.y to be -1000000
+  expect huge.width to be 4096
+  expect huge.height to be 4096
+end
+
+test "wide glyphs occupy two cells and do not leak continuation on overwrite"
+  import gui_tui_backend as tb
+  let b = tb.new_buffer(4, 1)
+  let b1 = tb.draw_text(b, 0, 0, "中A")
+  expect tb.cell_at(b1, 0, 0).ch to be "中"
+  expect tb.cell_at(b1, 1, 0).ch to be ""
+  expect tb.cell_at(b1, 2, 0).ch to be "A"
+  expect tb.render_rows(b1) to be ["中A "]
+  let b2 = tb.draw_text(b1, 0, 0, "xy")
+  expect tb.cell_at(b2, 0, 0).ch to be "x"
+  expect tb.cell_at(b2, 1, 0).ch to be "y"
+  expect tb.cell_at(b2, 2, 0).ch to be "A"
+  let b3 = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "中")
+  expect tb.cell_at(b3, 0, 0).ch to be "中"
+  expect tb.cell_at(b3, 1, 0).ch to be ""
+  let clipped = tb.draw_text(tb.new_buffer(1, 1), 0, 0, "中")
+  expect tb.render_rows(clipped) to be [" "]
+  let prev = tb.draw_text(tb.new_buffer(4, 1), 0, 0, "中A")
+  let next = tb.draw_text(tb.new_buffer(4, 1), 0, 0, "B  ")
+  let patch = tb.render_patch(prev, next)
+  expect patch.changed > 0 to be yes
+  expect tb.render_rows(next) to be ["B   "]
+end
+
+
+test "framebuffer/WASM emit clear on shape shrink and keep full-frame semantics"
+  import gui_tui_backend as tb
+  let prev = tb.draw_text(tb.new_buffer(4, 2), 0, 0, "ABCD")
+  set prev to tb.draw_text(prev, 0, 1, "WXYZ")
+  let next = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "hi")
+  let frame = tb.render_rbos_fb(prev, next, {x: 3, y: 4})
+  expect frame.full to be yes
+  expect frame.changed to be 2
+  expect frame.commands[0] to be {op: "clear", x: 3, y: 4, width: 4, height: 2}
+  expect frame.commands[1] to be {op: "push_clip", x: 3, y: 4, width: 2, height: 1}
+  let wf = tb.render_wasm(prev, next, {x: 1, y: 1, width: 2, height: 1})
+  expect wf.full to be yes
+  expect wf.commands[0] to be {op: "clear", x: 1, y: 1, width: 4, height: 2}
+  let same_size = tb.render_wasm(tb.new_buffer(2, 1), tb.draw_text(tb.new_buffer(2, 1), 0, 0, "hi"), {x: 0, y: 0})
+  expect same_size.full to be no
+  expect same_size.commands[0].op to be "push_clip"
+  let grown = tb.render_rbos_fb(next, prev, {x: 0, y: 0})
+  expect grown.full to be yes
+  expect grown.commands[0].op to be "clear"
+end
+
+test "panel text preserves fill background and falls back safely"
+  import gui_tui_backend as tb
+  let p = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, fill_bg: "blue", content: ["hi"], text_fg: "white"})
+  expect tb.cell_at(p, 1, 1).ch to be "h"
+  expect tb.cell_at(p, 1, 1).fg to be "white"
+  expect tb.cell_at(p, 1, 1).bg to be "blue"
+  expect tb.cell_at(p, 3, 1).ch to be " "
+  expect tb.cell_at(p, 3, 1).bg to be "blue"
+  let p2 = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, bg: "green", content: ["x"], text_fg: "white"})
+  expect tb.cell_at(p2, 1, 1).bg to be "green"
+  let p3 = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, fill_bg: "blue", text_bg: "red", content: ["hi"], text_fg: "white"})
+  expect tb.cell_at(p3, 1, 1).bg to be "red"
+end
+
+test "stress: bounded loops, oversized writes, and malformed buffers stay safe"
+  import gui_tui_backend as tb
+  let row = tb.new_buffer(4096, 1)
+  expect row.width to be 4096
+  expect (length of row.cells) to be 4096
+  let edited = tb.draw_text(row, 4092, 0, "é中xy")
+  expect tb.cell_at(edited, 4092, 0).ch to be "é"
+  expect tb.cell_at(edited, 4093, 0).ch to be "中"
+  expect tb.cell_at(edited, 4094, 0).ch to be ""
+  expect tb.cell_at(edited, 4095, 0).ch to be "x"
+  let fr = tb.fill_rect(tb.new_buffer(3, 2), {x: -100, y: -100, width: 1e308, height: 1e308}, "x")
+  expect tb.render_rows(fr) to be ["xxx", "xxx"]
+  let huge_box = tb.draw_box(tb.new_buffer(3, 2), {x: -100, y: -100, width: 1e308, height: 1e308}, "light")
+  expect (length of huge_box.cells) to be 6
+  let malformed = tb.draw_panel({width: 3, height: 2, cells: []}, {x: 0, y: 0, width: 3, height: 2}, {content: ["a", "b", "c"], padding: 0})
+  expect (length of malformed.cells) to be 6
+  expect tb.render_tui(tb.new_buffer(2, 2)) to be "  \n  "
+end
+
+test "adversarial ansi/control/glyph hardening and bounded input handling"
+  import gui_tui_backend as tb
+  import text
+
+  // C1 controls are stripped (single-byte C1 controls)
+  expect tb.sanitize_line("A\u0080\u0085B") to be "AB"
+  expect tb.sanitize_line("A\u009b31mB") to be "AB"
+  expect tb.strip_ansi("A\u009b31mB") to be "AB"
+  expect tb.strip_ansi("A\u009b31;ZB") to be "AB"
+  // C1 string introducer (APC) consumes payload until terminator
+  expect tb.sanitize_line("A\u009fsecret\u009cB") to be "AB"
+
+  // OSC/DCS/SOS/PM/APC terminated and unterminated payloads do not leak
+  expect tb.sanitize_line("A\u001b]0;title\u0007B") to be "AB"
+  expect tb.sanitize_line("A\u001b]0;title\u001b\\B") to be "AB"
+  expect tb.sanitize_line("A\u009d2;title\u009cB") to be "AB"
+  expect tb.sanitize_line("A\u001bPpayload\u001b\\B") to be "AB"
+  expect tb.sanitize_line("A\u001b_secret\u001b\\B") to be "AB"
+  expect tb.sanitize_line("A\u001b^msg\u001b\\B") to be "AB"
+  // BEL does not terminate APC/DCS/SOS/PM (only OSC); payload stays consumed
+  expect tb.sanitize_line("A\u001b_oom\u0007B") to be "A"
+  expect tb.sanitize_line("A\u009funterminated-secret") to be "A"
+
+  // malformed CSI is cancelled safely
+  expect tb.sanitize_line("A\u001b[31;ZB") to be "AB"
+  expect tb.sanitize_line("A\u001b[?25hB") to be "AB"
+  expect tb.sanitize_line("A\u001b[999999mB") to be "AB"
+
+  // non-printable controls and DEL stripped
+  let ctrl = tb.sanitize_line("a\u0000\u0001\u0002\u0008\u000b\u000c\u000e\u001f\u007fb")
+  expect ctrl to be "ab"
+
+  // max_glyph_value is enforced by sanitize_glyph
+  let bomb = "a"
+  let i = 0
+  while i < 200
+    set bomb to bomb + "́"
+    set i to i + 1
+  end
+  let g = tb.sanitize_glyph(bomb)
+  expect text.grapheme_count(g) to be 1
+  expect tb.text_width(g) to be 1
+  expect (length of g) <= tb.max_glyph_value() to be yes
+  // overlong single cluster in line is capped to safe width
+  let line_bomb = tb.sanitize_line(bomb + "z")
+  expect tb.text_width(line_bomb) to be 2
+
+  // huge text input is bounded
+  let huge = ""
+  let j = 0
+  while j < 6000
+    set huge to huge + "x"
+    set j to j + 1
+  end
+  let hs = tb.sanitize_line(huge)
+  expect text.grapheme_count(hs) <= tb.max_text_value() to be yes
+  let ht = tb.draw_text(tb.new_buffer(20, 1), 0, 0, huge)
+  expect tb.text_width(tb.render_rows(ht)[0]) to be 20
+  let stripped = tb.strip_ansi(huge)
+  expect text.grapheme_count(stripped) <= tb.max_text_value() to be yes
+
+  // huge list content is not fully sanitized; only visible rows are used
+  let big = []
+  let k = 0
+  while k < 500
+    set big to push(big, "line-" + to_text(k) + "\u001b[31m")
+    set k to k + 1
+  end
+  let panel = tb.draw_panel(tb.new_buffer(12, 4), {x: 0, y: 0, width: 12, height: 4}, {padding: 0, content: big})
+  expect (length of panel.cells) to be 48
+  expect tb.cell_at(panel, 1, 1).ch to be "l"
+
+  // sanitize_glyph never returns control chars
+  expect tb.sanitize_glyph("\u009f") to be " "
+  expect tb.sanitize_glyph("\u0007") to be " "
+end
+
+test "C1, OSC, malformed CSI, and non-printable controls are stripped safely"
+  import gui_tui_backend as tb
+  expect tb.strip_ansi("\u001b]0;title\u0007ok") to be "ok"
+  expect tb.strip_ansi("\u009d0;title\u009cok") to be "ok"
+  expect tb.strip_ansi("\u001b[31mX") to be "X"
+  expect tb.strip_ansi("\u001b[31;1mX") to be "X"
+  expect tb.strip_ansi("\u009b31mX\u009b0m") to be "X"
+  expect tb.sanitize_line("A\u0001B\u007fC\u0085D") to be "ABCD"
+  expect tb.sanitize_line("\u001b[2J\u001b[Hhi") to be "hi"
+  expect tb.sanitize_glyph("\u0007") to be " "
+  expect tb.sanitize_glyph("\u009f") to be " "
+end
+
+test "adversarial large inputs are bounded and do not corrupt state"
+  import gui_tui_backend as tb
+  let big = ""
+  let i = 0
+  while i < 5000
+    set big to big + "A"
+    set i to i + 1
+  end
+  let capped = tb.sanitize_line(big)
+  expect text.grapheme_count(capped) to be 4096
+  expect tb.truncate_text(capped, 10) to be "AAAAAAAAAA"
+  let long_ansi = "\u001b]0;"
+  let j = 0
+  while j < 2000
+    set long_ansi to long_ansi + "x"
+    set j to j + 1
+  end
+  set long_ansi to long_ansi + "\u0007ok"
+  expect tb.sanitize_line(long_ansi) to be "ok"
+  let bomb = "A"
+  let k = 0
+  while k < 100
+    set bomb to bomb + "\u0301"
+    set k to k + 1
+  end
+  let g = tb.sanitize_glyph(bomb)
+  expect text.grapheme_count(g) <= 1 to be yes
+  expect tb.text_width(g) to be 1
+  let many = []
+  let m = 0
+  while m < 5000
+    set many to push(many, "line" + to_text(m))
+    set m to m + 1
+  end
+  let panel = tb.draw_panel(tb.new_buffer(10, 4), {x: 0, y: 0, width: 10, height: 4}, {content: many, padding: 0})
+  expect panel.width to be 10
+  expect panel.height to be 4
+  expect tb.cell_at(panel, 1, 1).ch to be "l"
+  expect tb.strip_ansi("\u001b]0;title\u001b\\ok") to be "ok"
+  expect tb.strip_ansi("\u009b31mred\u009d0;x\u0007tail") to be "redtail"
+  expect tb.strip_ansi("\u001b[?25lhello") to be "hello"
+  expect tb.strip_ansi("\u001b[31mred\u001b[0m") to be "red"
+  expect tb.strip_ansi("\u001b(Bplain") to be "plain"
+  expect tb.strip_ansi("\u001b[31") to be ""
+  expect tb.strip_ansi("\u001b[31mX\u001b[?25lY") to be "XY"
+  expect tb.strip_ansi("\u001b]0;unterminated") to be ""
+  expect tb.strip_ansi("\u001bP1;2qpayload\u001b\\tail") to be "tail"
+  expect tb.sanitize_line("\u001b]0;x\u0007a\u0001b\u0085c\u0000e") to be "abce"
+  expect tb.sanitize_line("\u001b[31mred\u009b2J\u200b") to be "red"
+  expect tb.sanitize_glyph("\u009b2J") to be " "
+  expect tb.sanitize_glyph("\u0001") to be " "
+  expect tb.sanitize_glyph("\u200b") to be " "
+  let bomb = "a"
+  let bi = 0
+  while bi < 100
+    set bomb to bomb + "\u0301"
+    set bi to bi + 1
+  end
+  let g = tb.sanitize_glyph(bomb)
+  expect (length of g) to be 1
+  expect g to be "a"
+  expect tb.text_width("e\u0301") to be 1
+  expect tb.sanitize_glyph("e\u0301") to be "e\u0301"
+  expect tb.text_width("😀") to be 2
+end
+
+test "adversarial large inputs are capped and bounded"
+  import gui_tui_backend as tb
+  let parts = []
+  let pi = 0
+  while pi < 10000
+    set parts to push(parts, "a")
+    set pi to pi + 1
+  end
+  let huge = join(parts, "")
+  let capped = tb.sanitize_line(huge)
+  expect text.grapheme_count(capped) to be 4096
+  expect tb.strip_ansi(huge) to be capped
+  expect tb.safe_text(huge) to be capped
+
+  let many = []
+  let mi = 0
+  while mi < 5000
+    set many to push(many, "line" + to_text(mi))
+    set mi to mi + 1
+  end
+  let panel = tb.draw_panel(tb.new_buffer(10, 4), {x: 0, y: 0, width: 10, height: 4}, {content: many, padding: 0})
+  expect panel.width to be 10
+  expect panel.height to be 4
+  expect tb.cell_at(panel, 1, 1).ch to be "l"
+
+  let bomb = "a"
+  let bi = 0
+  while bi < 200
+    set bomb to bomb + "\u0301"
+    set bi to bi + 1
+  end
+  let g = tb.sanitize_glyph(bomb)
+  expect (length of g) to be 1
+  expect g to be "a"
+  expect tb.text_width(g) to be 1
+  expect tb.max_glyph_value() to be 16
+
+  let long_ansi = "\u001b]0;"
+  let j = 0
+  while j < 2000
+    set long_ansi to long_ansi + "x"
+    set j to j + 1
+  end
+  set long_ansi to long_ansi + "\u0007ok"
+  expect tb.sanitize_line(long_ansi) to be "ok"
+end
+
+test "ANSI stripping handles ECMA-48 strings, C1, controls, and malformed CSI"
+  import gui_tui_backend as tb
+  expect tb.strip_ansi("\u001b[31\u0001mX") to be "X"
+  expect tb.strip_ansi("\u001b[31\u0018mX") to be "mX"
+  expect tb.strip_ansi("\u001b[31\u001amX") to be "mX"
+  expect tb.strip_ansi("\u001b[?1049h") to be ""
+  expect tb.strip_ansi("\u001b[?25lhello") to be "hello"
+  expect tb.strip_ansi("\u001b7\u001b8ok") to be "ok"
+  expect tb.strip_ansi("\u001b(0ok\u001b(B") to be "ok"
+  expect tb.strip_ansi("\u009b?25lhello") to be "hello"
+  expect tb.strip_ansi("\u001bPq#0;2;0;0;0\u001b\\ok") to be "ok"
+  expect tb.strip_ansi("\u001b_apc payload\u001b\\ok") to be "ok"
+  expect tb.strip_ansi("\u001b^pm payload\u001b\\ok") to be "ok"
+
+  expect tb.strip_ansi("\u001b[") to be ""
+  expect tb.strip_ansi("\u001b") to be ""
+  expect tb.strip_ansi("\u001b[31;") to be ""
+  // ESC b is a valid ESC-sequence final (consumed); payload after ESC is dropped.
+  expect tb.strip_ansi("a\u001bb") to be "a"
+end
+
+
+test "glyph cap is enforced across public text APIs and adversarial clusters"
+  import gui_tui_backend as tb
+  import text
+  let bomb = "a"
+  let i = 0
+  while i < 300
+    set bomb to bomb + "\u0301"
+    set i to i + 1
+  end
+  let g = tb.sanitize_glyph(bomb)
+  expect g to be "a"
+  expect (length of g) <= tb.max_glyph_value() to be yes
+  let line = tb.sanitize_line(bomb)
+  expect text.grapheme_count(line) to be 1
+  expect (length of line) <= tb.max_glyph_value() to be yes
+  expect tb.text_width(line) to be 1
+  expect tb.truncate_text(bomb, 10) to be "a"
+  expect tb.strip_ansi(bomb) to be "a"
+  expect tb.sanitize_cell({ch: bomb}).ch to be "a"
+
+  let c16 = "a"
+  let j = 0
+  while j < 15
+    set c16 to c16 + "\u0301"
+    set j to j + 1
+  end
+  expect (length of c16) to be 16
+  expect tb.sanitize_glyph(c16) to be c16
+  let c17 = c16 + "\u0301"
+  expect (length of c17) to be 17
+  expect tb.sanitize_glyph(c17) to be "a"
+
+  let multi = bomb + "b" + bomb
+  let multi_line = tb.sanitize_line(multi)
+  expect multi_line to be "aba"
+  expect tb.text_width(multi_line) to be 3
+  expect tb.safe_text(bomb) to be "a"
+end
+
+test "wide/continuation invariant holds at edges and in fill/text paths"
+  import gui_tui_backend as tb
+  let b = tb.new_buffer(3, 2)
+  let one = tb.set_cell(b, 2, 0, "中")
+  expect tb.cell_at(one, 2, 0).ch to be " "
+  let filled = tb.fill_rect_with(tb.new_buffer(3, 1), {x: 0, y: 0, width: 3, height: 1}, "中", "red", "")
+  expect tb.render_rows(filled) to be ["   "]
+  expect tb.cell_at(filled, 0, 0).bg to be ""
+  let nbf = tb.new_buffer_filled(2, 1, "中")
+  expect tb.cell_at(nbf, 0, 0).ch to be " "
+  let d = tb.draw_text(tb.new_buffer(3, 1), 0, 0, "中中")
+  expect tb.cell_at(d, 0, 0).ch to be "中"
+  expect tb.cell_at(d, 1, 0).ch to be ""
+  expect tb.cell_at(d, 2, 0).ch to be " "
+  expect tb.render_rows(d) to be ["中 "]
+  let patched = tb.set_cell(d, 1, 0, "x")
+  expect tb.cell_at(patched, 0, 0).ch to be " "
+  expect tb.cell_at(patched, 1, 0).ch to be "x"
+  expect tb.render_rows(patched) to be [" x "]
+  let wideclip = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "a中")
+  expect tb.cell_at(wideclip, 0, 0).ch to be "a"
+  expect tb.cell_at(wideclip, 1, 0).ch to be " "
+  expect tb.truncate_text("中中", 3) to be "中"
+  expect tb.slice_graphemes("a中b", 2, 2) to be "b"
+end
+
+test "draw_text and panel text preserve existing/fill backgrounds without holes"
+  import gui_tui_backend as tb
+  let base = tb.fill_rect_with(tb.new_buffer(5, 1), {x: 0, y: 0, width: 5, height: 1}, " ", "", "blue")
+  let dt = tb.draw_text(base, 0, 0, "x", {fg: "white"})
+  expect tb.cell_at(dt, 0, 0).ch to be "x"
+  expect tb.cell_at(dt, 0, 0).fg to be "white"
+  expect tb.cell_at(dt, 0, 0).bg to be "blue"
+  let dtwide = tb.draw_text(base, 1, 0, "中", {fg: "white"})
+  expect tb.cell_at(dtwide, 1, 0).ch to be "中"
+  expect tb.cell_at(dtwide, 1, 0).bg to be "blue"
+  expect tb.cell_at(dtwide, 2, 0).ch to be ""
+  expect tb.cell_at(dtwide, 2, 0).bg to be "blue"
+  let p = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, fill_bg: "blue", content: ["中x"], text_fg: "white"})
+  expect tb.cell_at(p, 1, 1).ch to be "中"
+  expect tb.cell_at(p, 1, 1).bg to be "blue"
+  expect tb.cell_at(p, 2, 1).ch to be ""
+  expect tb.cell_at(p, 2, 1).bg to be "blue"
+  expect tb.cell_at(p, 3, 1).ch to be "x"
+  expect tb.cell_at(p, 3, 1).bg to be "blue"
+  let pbad = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, bg: "green", text_bg: "bogus", content: ["hi"], text_fg: "white"})
+  expect tb.cell_at(pbad, 1, 1).bg to be "green"
+end
+
+test "render target clears stale pixels on shrink to empty and preserves command ordering"
+  import gui_tui_backend as tb
+  let prev = tb.draw_text(tb.new_buffer(4, 2), 0, 0, "ABCD")
+  let empty = tb.new_buffer(0, 0)
+  let frame = tb.render_rbos_fb(prev, empty, {})
+  expect frame.full to be yes
+  expect frame.columns to be 0
+  expect frame.rows to be 0
+  expect (length of frame.commands) to be 1
+  expect frame.commands[0] to be {op: "clear", x: 0, y: 0, width: 4, height: 2}
+  let wf = tb.render_wasm(prev, empty, {x: 7, y: 8})
+  expect wf.full to be yes
+  expect (length of wf.commands) to be 1
+  expect wf.commands[0] to be {op: "clear", x: 7, y: 8, width: 4, height: 2}
+  let noop = tb.render_wasm(empty, empty, {})
+  expect (length of noop.commands) to be 0
+  let same = tb.render_rbos_fb(tb.new_buffer(2, 1), tb.new_buffer(2, 1), {x: 1, y: 2})
+  expect same.full to be no
+  expect same.commands[0].op to be "push_clip"
+end
+
+test "ANSI stripping edge cases: C1 strings, CAN/SUB, bidi, and format controls"
+  import gui_tui_backend as tb
+  expect tb.strip_ansi("\u0090dcs\u0007still\u009ctail") to be "tail"
+  expect tb.strip_ansi("\u0098sos\u001b\\ok") to be "ok"
+  expect tb.strip_ansi("\u009epm\u009cok") to be "ok"
+  expect tb.strip_ansi("\u009fapc\u009cok") to be "ok"
+  expect tb.strip_ansi("\u009b31\u0018mX") to be "mX"
+  expect tb.strip_ansi("\u001b[31\u009b2JX") to be "X"
+  expect tb.strip_ansi("\u001b[31\u001b[0mX") to be "X"
+  expect tb.strip_ansi("\u009b") to be ""
+  expect tb.sanitize_line("a\u202eb\u2066c\u200dd\u0085e\u0094f") to be "abcdef"
+  expect tb.sanitize_glyph("\u001b]0;x\u0007") to be " "
+  expect tb.sanitize_glyph("\u009b31mX") to be "X"
+end
+
+test "bounded list/text conversion and large styled target runs"
+  import gui_tui_backend as tb
+  import text
+  let items = []
+  let i = 0
+  while i < 5000
+    set items to push(items, "x" + to_text(i))
+    set i to i + 1
+  end
+  let joined = tb.safe_text(items)
+  expect (length of joined) <= tb.max_text_value() to be yes
+  expect text.grapheme_count(joined) <= tb.max_text_value() to be yes
+  let nested = tb.safe_text([["a"], {k: "v"}, 12, yes, nothing])
+  expect is_text(nested) to be yes
+  expect (length of nested) <= tb.max_text_value() to be yes
+
+  let chars = []
+  let k = 0
+  while k < 64
+    set chars to push(chars, "a")
+    set k to k + 1
+  end
+  let line = join(chars, "")
+  let wideb = tb.draw_text(tb.new_buffer(64, 1), 0, 0, line, {fg: "red"})
+  let wf = tb.render_rbos_fb(nothing, wideb, {x: 0, y: 0})
+  expect wf.commands[0].op to be "clear"
+  expect wf.commands[1].op to be "push_clip"
+  expect wf.commands[2].op to be "move_to"
+  expect wf.commands[3].op to be "print"
+  expect wf.commands[3].text to be line
+  expect wf.commands[3].width to be 64
+  expect wf.commands[4].op to be "pop_clip"
+end
+
+test "edge hardening: width/height-only shrink clears, explicit text bg, and hostile tails"
+  import gui_tui_backend as tb
+  import text
+  let wide_prev = tb.draw_text(tb.new_buffer(5, 1), 0, 0, "ABCDE")
+  let narrow_next = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "xy")
+  let wshrink = tb.render_wasm(wide_prev, narrow_next, {x: 1, y: 2})
+  expect wshrink.full to be yes
+  expect wshrink.commands[0] to be {op: "clear", x: 1, y: 2, width: 5, height: 1}
+  expect wshrink.commands[1] to be {op: "push_clip", x: 1, y: 2, width: 2, height: 1}
+  let tall_prev = tb.draw_text(tb.draw_text(tb.new_buffer(2, 2), 0, 0, "AA"), 0, 1, "BB")
+  let short_next = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "z")
+  let hshrink = tb.render_rbos_fb(tall_prev, short_next, {x: 0, y: 0})
+  expect hshrink.full to be yes
+  expect hshrink.commands[0] to be {op: "clear", x: 0, y: 0, width: 2, height: 2}
+
+  let base = tb.fill_rect_with(tb.new_buffer(4, 1), {x: 0, y: 0, width: 4, height: 1}, " ", "", "green")
+  let over = tb.draw_text(base, 0, 0, "x", {fg: "white", bg: "red"})
+  expect tb.cell_at(over, 0, 0).bg to be "red"
+  let keep = tb.draw_text(base, 0, 0, "x", {fg: "white", bg: "bogus"})
+  expect tb.cell_at(keep, 0, 0).bg to be "green"
+  let panel = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {padding: 0, content: ["a"], fill_bg: "blue"})
+  expect tb.cell_at(panel, 1, 1).bg to be "blue"
+  expect tb.cell_at(panel, 6, 1).bg to be "blue"
+
+  // malicious tail rows are ignored without sanitizing or mutating visible content
+  let tail = []
+  let ti = 0
+  while ti < 2000
+    set tail to push(tail, "\u009b2J\u001b[31m" + to_text(ti))
+    set ti to ti + 1
+  end
+  let tailed = tb.draw_panel(tb.new_buffer(8, 3), {x: 0, y: 0, width: 8, height: 3}, {padding: 0, content: tail})
+  expect tb.cell_at(tailed, 1, 1).ch to be "0"
+  expect tb.sanitize_glyph("\u009b2J") to be " "
+  let long_c1 = "\u009b31mok\u009d0;unterminated"
+  expect tb.sanitize_line(long_c1) to be "ok"
+  let huge_c1 = ""
+  let hi = 0
+  while hi < 5000
+    set huge_c1 to huge_c1 + "\u009b0m"
+    set hi to hi + 1
+  end
+  expect tb.sanitize_line(huge_c1) to be ""
+  expect text.grapheme_count(tb.strip_ansi(huge_c1)) to be 0
+end
+
+test "review hardening: max_glyph_value enforced, bounded hostile text/list, and shrink clear semantics"
+  import gui_tui_backend as tb
+  import text
+  // max_glyph_value is enforced (not just a constant)
+  let bomb = "a"
+  let bi = 0
+  while bi < 200
+    set bomb to bomb + "́"
+    set bi to bi + 1
+  end
+  let sg = tb.sanitize_glyph(bomb)
+  expect sg to be "a"
+  expect (length of sg) <= tb.max_glyph_value() to be yes
+  expect tb.text_width(tb.sanitize_line(bomb)) to be 1
+  expect tb.strip_ansi(bomb) to be "a"
+
+  // C1/OSC/malformed CSI/non-printable controls stripped
+  expect tb.sanitize_line("A\u009b31mB\u009d2;x\u0007C\u0001\u007fD") to be "ABCD"
+  expect tb.strip_ansi("\u001b]0;title\u0007ok") to be "ok"
+  expect tb.strip_ansi("\u0090payload\u009ctail") to be "tail"
+  expect tb.sanitize_line("A\u001b[31;ZB") to be "AB"
+  // huge text is bounded and safe
+  let huge = ""
+  let hi = 0
+  while hi < 6000
+    set huge to huge + "x"
+    set hi to hi + 1
+  end
+  let capped = tb.sanitize_line(huge)
+  expect text.grapheme_count(capped) <= tb.max_text_value() to be yes
+  let drawn = tb.draw_text(tb.new_buffer(20, 1), 0, 0, huge)
+  expect tb.text_width(tb.render_rows(drawn)[0]) to be 20
+
+  // huge list content only processes visible rows
+  let many = []
+  let mi = 0
+  while mi < 4000
+    set many to push(many, "[31mrow" + to_text(mi))
+    set mi to mi + 1
+  end
+  let p = tb.draw_panel(tb.new_buffer(10, 3), {x: 0, y: 0, width: 10, height: 3}, {padding: 0, content: many})
+  expect p.width to be 10
+  expect p.height to be 3
+  expect tb.cell_at(p, 1, 1).ch to be "r"
+
+  // framebuffer/WASM clear on shape shrink (width/height/both)
+  let prev = tb.draw_text(tb.new_buffer(5, 2), 0, 0, "ABCDE")
+  set prev to tb.draw_text(prev, 0, 1, "FGHIJ")
+  let small = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "z")
+  let fb = tb.render_rbos_fb(prev, small, {x: 2, y: 3})
+  expect fb.full to be yes
+  expect fb.commands[0] to be {op: "clear", x: 2, y: 3, width: 5, height: 2}
+  let ws = tb.render_wasm(prev, small, {x: 0, y: 0})
+  expect ws.full to be yes
+  expect ws.commands[0].op to be "clear"
+
+  // panel text keeps fill background when no text_bg
+  let panel = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, fill_bg: "blue", content: ["hi"], text_fg: "white"})
+  expect tb.cell_at(panel, 1, 1).fg to be "white"
+  expect tb.cell_at(panel, 1, 1).bg to be "blue"
+  expect tb.cell_at(panel, 3, 1).bg to be "blue"
+end
+
+test "final hardening: overlong colors, wide overwrite bg, wide target runs, and panel bg fallback"
+  import gui_tui_backend as tb
+  // Overlong hostile color strings are rejected before normalization work.
+  let long_color = "#" + "A"
+  let ci = 0
+  while ci < 5000
+    set long_color to long_color + "A"
+    set ci to ci + 1
+  end
+  expect tb.sanitize_color(long_color) to be ""
+  expect tb.sanitize_color("   #ABC   ") to be "#aabbcc"
+
+  // Overwriting a wide glyph with a narrow glyph preserves the cell background.
+  let bg_buf = tb.fill_rect_with(tb.new_buffer(3, 1), {x: 0, y: 0, width: 3, height: 1}, " ", "", "blue")
+  let wide_on_bg = tb.draw_text(bg_buf, 0, 0, "中", {fg: "white"})
+  expect tb.cell_at(wide_on_bg, 0, 0).bg to be "blue"
+  expect tb.cell_at(wide_on_bg, 1, 0).bg to be "blue"
+  let narrow_over = tb.draw_text(wide_on_bg, 0, 0, "x", {fg: "white"})
+  expect tb.cell_at(narrow_over, 0, 0).ch to be "x"
+  expect tb.cell_at(narrow_over, 0, 0).bg to be "blue"
+  expect tb.cell_at(narrow_over, 1, 0).ch to be " "
+  expect tb.cell_at(narrow_over, 1, 0).bg to be "blue"
+
+  // Wide glyph target command carries width=2 and a single print text.
+  let wb = tb.draw_text(tb.new_buffer(4, 1), 0, 0, "中a")
+  let frame = tb.render_rbos_fb(nothing, wb, {x: 0, y: 0})
+  expect frame.full to be yes
+  expect frame.commands[0].op to be "clear"
+  expect frame.commands[2].op to be "move_to"
+  expect frame.commands[3].op to be "print"
+  expect frame.commands[3].text to be "中a "
+  expect frame.commands[3].width to be 4
+
+  // Panel invalid text_bg falls back to fill_bg; explicit text_bg overrides.
+  let p = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {padding: 0, fill_bg: "blue", text_bg: "bogus", content: ["hi"], text_fg: "white"})
+  expect tb.cell_at(p, 1, 1).bg to be "blue"
+  expect tb.cell_at(p, 3, 1).bg to be "blue"
+  let p2 = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {padding: 0, bg: "green", content: ["hi"]})
+  expect tb.cell_at(p2, 1, 1).bg to be "green"
+  expect tb.cell_at(p2, 3, 1).bg to be "green"
+end
+
+test "edge hardening: controls inside ESC sequences and continuation fills"
+  import gui_tui_backend as tb
+  // C0 controls inside an ESC sequence do not leak the sequence payload.
+  expect tb.strip_ansi("A\u001b\u0001[31mB") to be "AB"
+  expect tb.strip_ansi("A\u001b\n[31mB") to be "AB"
+  // CAN/SUB still cancel the in-flight ESC sequence.
+  expect tb.strip_ansi("A\u001b\u0018B") to be "AB"
+  expect tb.strip_ansi("A\u001b\u001aB") to be "AB"
+
+  // A continuation-cell value used as a fill pattern becomes a valid base space.
+  let fill = tb.new_buffer_filled(2, 1, {ch: "", fg: "red", bg: "blue"})
+  expect tb.cell_at(fill, 0, 0).ch to be " "
+  expect tb.cell_at(fill, 0, 0).fg to be "red"
+  expect tb.cell_at(fill, 0, 0).bg to be "blue"
+  expect tb.cell_at(fill, 1, 0).ch to be " "
+  expect tb.render_rows(fill) to be ["  "]
+end
+
+test "emoji presentation selectors and keycaps use width-aware cells"
+  import gui_tui_backend as tb
+  expect tb.text_width("❤️") to be 2
+  expect tb.text_width("☀️") to be 2
+  expect tb.text_width("❤︎") to be 1
+  expect tb.text_width("1️⃣") to be 2
+  expect tb.text_width("#️⃣") to be 2
+  expect tb.text_width("🇺🇸") to be 2
+  expect tb.text_width("a❤️b") to be 4
+
+  let b = tb.draw_text(tb.new_buffer(6, 1), 0, 0, "a❤️b", {fg: "red", bg: "blue"})
+  expect tb.cell_at(b, 0, 0).ch to be "a"
+  expect tb.cell_at(b, 1, 0).ch to be "❤️"
+  expect tb.cell_at(b, 1, 0).fg to be "red"
+  expect tb.cell_at(b, 1, 0).bg to be "blue"
+  expect tb.cell_at(b, 2, 0).ch to be ""
+  expect tb.cell_at(b, 2, 0).bg to be "blue"
+  expect tb.cell_at(b, 3, 0).ch to be "b"
+  expect tb.cell_at(b, 3, 0).bg to be "blue"
+  expect tb.truncate_text("a❤️b", 3) to be "a❤️"
+  expect tb.truncate_text("a❤️b", 2) to be "a"
+
+  let base = tb.fill_rect_with(tb.new_buffer(4, 1), {x: 0, y: 0, width: 4, height: 1}, " ", "", "green")
+  let kb = tb.draw_text(base, 1, 0, "1️⃣", {fg: "white"})
+  expect tb.cell_at(kb, 1, 0).ch to be "1️⃣"
+  expect tb.cell_at(kb, 1, 0).bg to be "green"
+  expect tb.cell_at(kb, 2, 0).ch to be ""
+  expect tb.cell_at(kb, 2, 0).bg to be "green"
+  expect tb.cell_at(kb, 3, 0).bg to be "green"
+
+  let frame = tb.render_rbos_fb(nothing, b, {x: 0, y: 0})
+  expect frame.commands[0].op to be "clear"
+  expect frame.commands[1].op to be "push_clip"
+  expect frame.commands[2].op to be "move_to"
+  expect frame.commands[3].op to be "print"
+  expect frame.commands[3].text to be "a❤️b"
+  expect frame.commands[3].width to be 4
+
+  // A combining-mark bomb on a wide base still respects the glyph cap.
+  let wbomb = "中"
+  let wi = 0
+  while wi < 250
+    set wbomb to wbomb + "\u0301"
+    set wi to wi + 1
+  end
+  let wg = tb.sanitize_glyph(wbomb)
+  expect wg to be "中"
+  expect (length of wg) <= tb.max_glyph_value() to be yes
+  expect tb.text_width(wg) to be 2
+  expect tb.text_width(tb.sanitize_line(wbomb)) to be 2
+end
+
+test "adversarial escape sequences and controls cannot reach terminal output"
+  import gui_tui_backend as tb
+  import text
+  // Mixed 7-bit and 8-bit sequences, CAN/SUB abort, BEL vs ST terminators.
+  expect tb.strip_ansi("\u001b[31;1mX\u001b]0;title\u0007Y\u009b?25lZ\u009d2;t\u009cW\u0018[31mQ") to be "XYZW[31mQ"
+  expect tb.strip_ansi("\u001bP1;2qpayload\u0007still\u009ctail") to be "tail"
+  expect tb.strip_ansi("\u0090dcs\u0007still\u001b\\tail") to be "tail"
+  expect tb.strip_ansi("\u001b]0;title\u001b\\tail") to be "tail"
+  expect tb.strip_ansi("\u001b[31\u000b\u000c\nmX") to be "X"
+  expect tb.strip_ansi("\u001b[31\u009b2JX") to be "X"
+  expect tb.strip_ansi("\u001b\u0001[31mX") to be "X"
+  expect tb.strip_ansi("\u001b\u0018[31mX") to be "[31mX"
+  expect tb.sanitize_line("A\u0000\u0007\u000b\u000c\u000e\u001f\u007f\u0080\u0085\u0099B") to be "AB"
+
+  // A huge stream of escape/control pairs is bounded by max_text_value().
+  let flood = ""
+  let i = 0
+  while i < 4000
+    set flood to flood + "\u001b[31m\u009b2J\u001b]0;x\u0007"
+    set i to i + 1
+  end
+  expect tb.strip_ansi(flood) to be ""
+  expect tb.sanitize_line(flood) to be ""
+  let bounded = ""
+  let bi = 0
+  while bi < 1000
+    set bounded to bounded + "\u001b[31m\u009b2J\u001b]0;x\u0007"
+    set bi to bi + 1
+  end
+  expect tb.sanitize_line(bounded + "ok") to be "ok"
+  expect text.grapheme_count(tb.strip_ansi(bounded + "ok")) to be 2
+
+  // Hostile glyphs never inject escapes into ANSI or target command streams.
+  let hostile = tb.new_buffer(6, 1)
+  let injected = tb.draw_text(hostile, 0, 0, "\u001b[2J\u009b31m\u001b]0;x\u0007\u0007\u007f\u200bZ", "red")
+  let patch = tb.render_patch(hostile, injected)
+  expect text.contains("\u001b[2J", patch.ansi) to be no
+  expect text.contains("\u009b", patch.ansi) to be no
+  expect text.contains("\u0007", patch.ansi) to be no
+  expect text.contains("\u200b", patch.ansi) to be no
+  expect tb.cell_at(injected, 0, 0).ch to be "Z"
+  let wf = tb.render_wasm(hostile, injected, {x: 0, y: 0})
+  expect (length of wf.commands) > 0 to be yes
+  let ci = 0
+  while ci < length of wf.commands
+    let cmd = wf.commands[ci]
+    if cmd.op == "print" then
+      expect text.contains("\u001b", cmd.text) to be no
+      expect text.contains("\u009b", cmd.text) to be no
+    end
+    set ci to ci + 1
+  end
+end
+
+test "target clipping, layout fills, and clear-on-resize preserve command ordering"
+  import gui_tui_backend as tb
+  let prev = tb.draw_text(tb.new_buffer(5, 3), 0, 0, "ABCDE")
+  set prev to tb.draw_text(prev, 0, 1, "FGHIJ")
+  set prev to tb.draw_text(prev, 0, 2, "KLMNO")
+  let next = tb.draw_text(tb.new_buffer(2, 1), 0, 0, "hi")
+  let frame = tb.render_target("rbos-fb", prev, next, {x: 2, y: 3, width: 4, height: 2, bg: "#0000ff"})
+  expect frame.full to be yes
+  expect frame.commands[0] to be {op: "clear", x: 2, y: 3, width: 5, height: 3}
+  expect frame.commands[1] to be {op: "push_clip", x: 2, y: 3, width: 4, height: 2}
+  expect frame.commands[2] to be {op: "fill_rect", x: 2, y: 3, width: 4, height: 2, color: "#0000ff"}
+  expect frame.commands[3].op to be "move_to"
+  expect frame.commands[4].op to be "print"
+  expect frame.commands[4].text to be "hi"
+  expect frame.commands[4].bg to be ""
+  expect frame.commands[5] to be {op: "pop_clip"}
+
+  // A larger next buffer is clipped to the layout and never leaks outside it.
+  let wide = tb.draw_text(tb.new_buffer(6, 1), 0, 0, "ABCDEF", {fg: "red"})
+  let clipped = tb.render_wasm(tb.new_buffer(0, 0), wide, {x: 1, y: 2, width: 3, height: 1})
+  expect clipped.full to be yes
+  expect clipped.commands[0] to be {op: "clear", x: 1, y: 2, width: 3, height: 1}
+  expect clipped.commands[1] to be {op: "push_clip", x: 1, y: 2, width: 3, height: 1}
+  expect clipped.commands[3].text to be "ABC"
+  expect clipped.commands[3].width to be 3
+  expect clipped.commands[4] to be {op: "pop_clip"}
+
+  // Same-shape frames do not emit clears; resizing to zero emits only the clear.
+  let same = tb.render_wasm(wide, tb.draw_text(tb.new_buffer(6, 1), 0, 0, "ZZZZZZ"), {x: 0, y: 0})
+  expect same.full to be no
+  expect (length of same.commands) >= 2 to be yes
+  expect same.commands[0].op to be "push_clip"
+  expect same.commands[(length of same.commands) - 1] to be {op: "pop_clip"}
+  let vanish = tb.wasm_command_stream(wide, tb.empty_buffer(), {x: 4, y: 5})
+  expect (length of vanish) to be 1
+  expect vanish[0] to be {op: "clear", x: 4, y: 5, width: 6, height: 1}
+end
+
+test "adversarial ansi/control stripping, max_glyph_value enforcement, and bounded text/list inputs"
+  import gui_tui_backend as tb
+  import text
+  // C1 controls, CSI, OSC (BEL/ST), DCS/SOS/PM/APC, malformed CSI, non-printables
+  expect tb.strip_ansi("A\u009b31mB") to be "AB"
+  expect tb.strip_ansi("A\u001b]0;title\u0007B") to be "AB"
+  expect tb.strip_ansi("A\u001b]0;title\u001b\\B") to be "AB"
+  expect tb.strip_ansi("A\u009d2;t\u009cB") to be "AB"
+  expect tb.strip_ansi("A\u0090payload\u009cB") to be "AB"
+  expect tb.strip_ansi("A\u0098x\u009cB") to be "AB"
+  expect tb.strip_ansi("A\u009ex\u009cB") to be "AB"
+  expect tb.strip_ansi("A\u009fx\u009cB") to be "AB"
+  expect tb.strip_ansi("A\u001b[31;ZB") to be "AB"
+  expect tb.strip_ansi("A\u001b[?25hB") to be "AB"
+  expect tb.strip_ansi("A\u001b(BB") to be "AB"
+  let c0 = tb.sanitize_line("a\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000b\u000c\u000e\u000f\u001f\u007fb")
+  expect c0 to be "ab"
+  // C1 and DEL stripped by sanitize_line; C1 string introducers consume payload safely
+  let c1line = tb.sanitize_line("x\u0080\u0085y")
+  expect c1line to be "xy"
+  // unterminated APC-style C1 consumes payload (no leak)
+  expect tb.sanitize_line("x\u009fsecret") to be "x"
+
+  // max_glyph_value enforcement: oversized grapheme cluster is capped
+  let bomb = "a"
+  let bi = 0
+  while bi < 200
+    set bomb to bomb + "́"
+    set bi to bi + 1
+  end
+  let g = tb.sanitize_glyph(bomb)
+  expect text.grapheme_count(g) to be 1
+  expect tb.text_width(g) to be 1
+  expect (length of g) <= tb.max_glyph_value() to be yes
+  // sanitize_line also caps glyph clusters
+  let linebomb = tb.sanitize_line(bomb + "z")
+  expect tb.text_width(linebomb) to be 2
+  expect text.grapheme_count(linebomb) to be 2
+
+  // huge string input is bounded
+  let huge = ""
+  let hi = 0
+  while hi < 6000
+    set huge to huge + "x"
+    set hi to hi + 1
+  end
+  let clean = tb.sanitize_line(huge)
+  expect text.grapheme_count(clean) to be tb.max_text_value()
+  let stripped = tb.strip_ansi(huge)
+  expect text.grapheme_count(stripped) to be tb.max_text_value()
+
+  // huge list input to safe_text is bounded (no unbounded growth)
+  let big = []
+  let li = 0
+  while li < 5000
+    set big to push(big, "item")
+    set li to li + 1
+  end
+  let st = tb.safe_text(big)
+  expect (length of st) <= (tb.max_text_value() * 4) to be yes
+end
+
+test "render_target clears on shrink for rbos-fb and wasm and bounds command output"
+  import gui_tui_backend as tb
+  let big = tb.new_buffer(4, 2)
+  set big to tb.set_cell(big, 0, 0, tb.make_cell("A", "red", ""))
+  set big to tb.set_cell(big, 1, 0, tb.make_cell("B", "red", ""))
+  set big to tb.set_cell(big, 2, 0, tb.make_cell("C", "red", ""))
+  set big to tb.set_cell(big, 3, 0, tb.make_cell("D", "red", ""))
+  set big to tb.set_cell(big, 0, 1, tb.make_cell("E", "red", ""))
+  set big to tb.set_cell(big, 1, 1, tb.make_cell("F", "red", ""))
+  set big to tb.set_cell(big, 2, 1, tb.make_cell("G", "red", ""))
+  set big to tb.set_cell(big, 3, 1, tb.make_cell("H", "red", ""))
+  let small = tb.new_buffer(2, 1)
+  set small to tb.set_cell(small, 0, 0, tb.make_cell("X", "blue", ""))
+
+  let fb = tb.render_rbos_fb(big, small, {x: 5, y: 6, width: 2, height: 1})
+  expect fb.full to be yes
+  expect fb.commands[0] to be {op: "clear", x: 5, y: 6, width: 4, height: 2}
+  expect fb.commands[1].op to be "push_clip"
+  expect fb.commands[1].width to be 2
+  expect fb.commands[1].height to be 1
+  // only clipped content emitted
+  let has_print = no
+  let pi = 0
+  while pi < (length of fb.commands)
+    let cmd = fb.commands[pi]
+    if cmd.op == "print" then
+      expect cmd.y to be 6
+      expect cmd.x >= 5 to be yes
+      expect (cmd.x + cmd.width) <= 7 to be yes
+      set has_print to yes
+    end
+    set pi to pi + 1
+  end
+  expect has_print to be yes
+
+  let wf = tb.render_wasm(big, small, {x: 1, y: 2, width: 2, height: 1})
+  expect wf.full to be yes
+  expect wf.commands[0] to be {op: "clear", x: 1, y: 2, width: 4, height: 2}
+  expect wf.commands[1].op to be "push_clip"
+
+  // same-shape diff should not clear
+  let same = tb.render_wasm(small, small, {x: 0, y: 0, width: 2, height: 1})
+  expect same.full to be no
+  expect same.changed to be 0
+  let has_clear = no
+  let si = 0
+  while si < (length of same.commands)
+    if same.commands[si].op == "clear" then
+      set has_clear to yes
+    end
+    set si to si + 1
+  end
+  expect has_clear to be no
+end
+
+test "width-aware wide/combining cell model and huge panel content stay bounded"
+  import gui_tui_backend as tb
+  import text
+  // double-width, VS16 emoji presentation, keycaps, and zero-width combining marks
+  expect tb.glyph_width("中") to be 2
+  expect tb.glyph_width("😀") to be 2
+  expect tb.glyph_width("e\u0301") to be 1
+  expect tb.glyph_width("\u0301") to be 0
+  expect tb.text_width("1\u20e3") to be 2
+  expect tb.text_width("❤\ufe0f") to be 2
+  expect tb.text_width("❤\ufe0e") to be 1
+  expect tb.text_width("中a") to be 3
+  expect tb.truncate_text("中a", 2) to be "中"
+  expect tb.truncate_text("中a", 1) to be ""
+  expect tb.slice_graphemes("a中b", 1, 2) to be "中"
+
+  // sanitize_glyph filters C1 / malformed escape / non-printables
+  expect tb.sanitize_glyph("\u009b31mX") to be "X"
+  expect tb.sanitize_glyph("\u009b31;Z") to be " "
+  expect tb.sanitize_glyph("\u001b[31m") to be " "
+  expect tb.sanitize_glyph("\u0007") to be " "
+  expect tb.sanitize_glyph("a\u0301b") to be "a\u0301"
+  expect tb.sanitize_glyph("\u0001a") to be "a"
+
+  // wide glyphs occupy two cells with a continuation half
+  let w = tb.draw_text(tb.new_buffer(4, 1), 0, 0, "中A")
+  expect tb.cell_at(w, 0, 0).ch to be "中"
+  expect tb.cell_at(w, 1, 0).ch to be ""
+  expect tb.cell_at(w, 2, 0).ch to be "A"
+
+  // huge content list passed to draw_panel only processes the visible window
+  let big = []
+  let i = 0
+  while i < 4000
+    set big to push(big, "abcdefghij")
+    set i to i + 1
+  end
+  let panel = tb.draw_panel(tb.new_buffer(6, 4), {x: 0, y: 0, width: 6, height: 4}, {padding: 0, content: big})
+  expect tb.render_rows(panel) to be ["┌────┐", "│abcd│", "│abcd│", "└────┘"]
+end
+
+test "cell and print payloads cannot inject terminal control sequences"
+  import gui_tui_backend as tb
+  import text
+  let evil = tb.sanitize_cell({ch: "\u009b2J", fg: "red"})
+  expect evil.ch to be " "
+  let bad = tb.set_cell(tb.new_buffer(4, 1), 0, 0, {ch: "\u001b[2JX", fg: "red"})
+  let patch = tb.render_patch(tb.new_buffer(4, 1), bad)
+  expect text.contains(patch.ansi, "\u001b[2J") to be no
+  expect text.contains(patch.ansi, "[2J") to be no
+  expect text.contains(patch.ansi, "X") to be yes
+  let c1 = tb.set_cell(tb.new_buffer(4, 1), 1, 0, {ch: "\u009b31mZ"})
+  let p2 = tb.render_patch(tb.new_buffer(4, 1), c1)
+  expect text.contains(p2.ansi, "\u009b") to be no
+  expect text.contains(p2.ansi, "31m") to be no
+  expect text.contains(p2.ansi, "Z") to be yes
+  let fb = tb.render_rbos_fb(nothing, bad, {x: 0, y: 0, width: 4, height: 1})
+  let pi = 0
+  while pi < (length of fb.commands)
+    let c = fb.commands[pi]
+    if c.op == "print" then
+      expect text.contains(c.text, "\u001b") to be no
+      expect text.contains(c.text, "\u009b") to be no
+      expect text.contains(c.text, "\u0007") to be no
+    end
+    set pi to pi + 1
+  end
+end
+
+test "draw_text clipped wide glyphs preserve existing backgrounds"
+  import gui_tui_backend as tb
+  let base = tb.fill_rect_with(tb.new_buffer(4, 1), {x: 0, y: 0, width: 4, height: 1}, " ", "", "blue")
+  let clipped = tb.draw_text(base, -1, 0, "中A", {fg: "white"})
+  expect tb.cell_at(clipped, 0, 0).ch to be " "
+  expect tb.cell_at(clipped, 0, 0).bg to be "blue"
+  expect tb.cell_at(clipped, 1, 0).ch to be "A"
+  expect tb.cell_at(clipped, 1, 0).fg to be "white"
+  expect tb.cell_at(clipped, 1, 0).bg to be "blue"
+  let off = tb.draw_text(base, -2, 0, "中", {fg: "white"})
+  expect tb.render_rows(off) to be ["    "]
+  expect tb.cell_at(off, 0, 0).bg to be "blue"
+  let panel = tb.draw_panel(tb.new_buffer(8, 4), {x: 0, y: 0, width: 8, height: 4}, {style: "light", padding: 0, fill_bg: "blue", content: ["中中"], text_fg: "white", content_align: "left"})
+  expect tb.cell_at(panel, 1, 1).ch to be "中"
+  expect tb.cell_at(panel, 1, 1).bg to be "blue"
+  expect tb.cell_at(panel, 2, 1).ch to be ""
+  expect tb.cell_at(panel, 2, 1).bg to be "blue"
+  expect tb.cell_at(panel, 3, 1).ch to be "中"
+  expect tb.cell_at(panel, 3, 1).bg to be "blue"
+  expect tb.cell_at(panel, 4, 1).ch to be ""
+  expect tb.cell_at(panel, 4, 1).bg to be "blue"
+  expect tb.cell_at(panel, 5, 1).bg to be "blue"
+end
