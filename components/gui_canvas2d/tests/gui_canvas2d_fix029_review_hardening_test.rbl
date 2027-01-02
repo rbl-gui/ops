@@ -1,0 +1,556 @@
+test "unmarked forged canvas records fail closed across public APIs (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|unmarked|" + to_text(seq)
+  end)) to be yes
+  let raw = {width: 4, height: 3, pixels: ["#ff0000", "#00ff00", "#0000ff", "", "", "", "", "", "", "", "", ""], clip: {x: 1, y: 1, width: 2, height: 2}, clip_stack: [{x: 0, y: 0, width: 4, height: 3}]}
+  // Sanitize/read-only/geometry reads reject unmarked records.
+  expect (cv.sanitize_canvas(raw)).width to be 0
+  expect (cv.sanitize_canvas(raw)).pixels to be []
+  expect (cv.sanitize_canvas_readonly(raw)).width to be 0
+  expect (cv.canvas_bounds(raw)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.canvas_clip(raw)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.clip_of(raw)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.pixel_index(raw, 0, 0)) to be nothing
+  expect (cv.in_bounds(raw, 0, 0)) to be no
+  expect (cv.in_clip(raw, 1, 1)) to be no
+  expect (cv.get_pixel(raw, 0, 0)) to be ""
+  expect (cv.canvas_capability_matches(raw)) to be no
+  expect (cv.canvas_capability_digest(raw)) to be ""
+  // Edit APIs reject without minting a capability.
+  expect (cv.set_pixel(raw, 0, 0, "#ffffff")).width to be 0
+  expect (cv.clear(raw, "#ffffff")).width to be 0
+  expect (cv.fill_rect(raw, 0, 0, 4, 3, "#ffffff")).width to be 0
+  expect (cv.set_clip(raw, {x: 0, y: 0, width: 1, height: 1})).width to be 0
+  // Render APIs reject.
+  expect (cv.tui_rows(raw)) to be []
+  expect (cv.render_tui(raw)) to be ""
+  let frame = cv.render_rbos_fb(raw, {x: 0, y: 0, width: 4, height: 3})
+  expect frame.commands to be []
+  expect frame.pixels to be []
+  expect (cv.render_frame("wasm", raw, {})).commands to be []
+  // Serialization rejects unmarked records.
+  expect (cv.serialize_canvas(raw)).width to be 0
+  expect (cv.serialize_canvas_authenticated(raw)).mac to be ""
+  // Explicit non-authenticating import canonicalizes plain data but never
+  // issues a capability/digest/tree/key id, and cannot be promoted by APIs.
+  let imported = cv.import_canvas_untrusted(raw)
+  expect imported.width to be 4
+  expect imported.height to be 3
+  expect imported.pixels[0] to be "#ff0000"
+  expect imported.clip to be {x: 1, y: 1, width: 2, height: 2}
+  expect imported._cap to be nothing
+  expect imported._digest to be nothing
+  expect imported._tree to be nothing
+  expect imported._pix to be nothing
+  expect imported._pixmac to be nothing
+  expect imported._kid to be nothing
+  expect (cv.get_pixel(imported, 0, 0)) to be ""
+  expect (cv.set_pixel(imported, 0, 0, "#ffffff")).width to be 0
+  expect (cv.serialize_canvas(imported)).width to be 0
+  // Unauthenticated deserialize is an untrusted import: no capability/digest/
+  // tree markers are minted and public APIs must reject the result.
+  let wire = cv.serialize_canvas(cv.new_canvas_filled(2, 2, "#010203"))
+  let restored = cv.deserialize_canvas(wire)
+  expect restored.width to be 2
+  expect restored.height to be 2
+  expect restored.pixels[0] to be "#010203"
+  expect restored._cap to be nothing
+  expect restored._digest to be nothing
+  expect restored._tree to be nothing
+  expect restored._pix to be nothing
+  expect restored._pixmac to be nothing
+  expect restored._kid to be nothing
+  expect (cv.get_pixel(restored, 0, 0)) to be ""
+  expect (cv.set_pixel(restored, 0, 0, "#ffffff")).width to be 0
+  expect (cv.render_frame("wasm", restored, {})).commands to be []
+  expect (cv.serialize_canvas(restored)).width to be 0
+  expect (cv.serialize_canvas_authenticated(restored)).mac to be ""
+  expect (cv.canvas_capability_digest(restored)) to be ""
+  expect (cv.canvas_capability_matches(restored)) to be no
+end
+
+test "HMAC pad cache scans every position with fixed accounting and bounded eviction (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  // Re-initialize a clean key/cache context.
+  expect (cv.configure_entropy_source(to() give uuid.generate() + "|cachepos" end)) to be yes
+  expect (cv.set_capability_key("cache-pos-test-key-0123456789abcdefghij")) to be yes
+  expect cv.hmac_pad_cache_entry_count() to be 0
+  let keys = []
+  let i = 0
+  while i < 4
+    set keys to push(keys, "cache-position-key-" + to_text(i) + "-0123456789abcdefghijklmnopqrstuvwxyz")
+    set i to i + 1
+  end
+  // Populate cache entries in order; cache is bounded to 16.
+  set i to 0
+  while i < length of keys
+    expect (text.length(cv.capability_hmac(keys[i], "warm"))) to be 64
+    set i to i + 1
+  end
+  expect cv.hmac_pad_cache_entry_count() to be 4
+  let rounds = []
+  set i to 0
+  while i < length of keys
+    cv.reset_canvas_work_stats()
+    expect (text.length(cv.capability_hmac(keys[i], "probe"))) to be 64
+    set rounds to push(rounds, cv.canvas_work_stats().constant_time_rounds)
+    set i to i + 1
+  end
+  // Work accounting is deterministic instrumentation (not a timing proof):
+  // every cache position must perform the same full-scan accounting
+  // (4 entries * 96 compare-loop units), never an early-exit zero path.
+  expect rounds[0] to be 384
+  expect rounds[0] to be rounds[1]
+  expect rounds[1] to be rounds[2]
+  expect rounds[2] to be rounds[3]
+  // Grow beyond the 16-entry cap and verify bounded LRU eviction: the newest
+  // 16 entries stay cached, evicted keys miss and re-populate without growth.
+  let extra = []
+  set i to 0
+  while i < 20
+    set extra to push(extra, "cache-evict-key-" + to_text(i) + "-abcdefghijklmnopqrstuvwxyz0123456789")
+    expect (text.length(cv.capability_hmac(extra[i], "warm"))) to be 64
+    set i to i + 1
+  end
+  expect cv.hmac_pad_cache_entry_count() to be 16
+  // Newest key is a cache hit (same work as a 16-entry full scan).
+  cv.reset_canvas_work_stats()
+  expect (text.length(cv.capability_hmac(extra[19], "probe"))) to be 64
+  let newest_work = cv.canvas_work_stats().constant_time_rounds
+  expect newest_work to be 16 * 96
+  // Evicted oldest-in-batch key misses and re-inserts while keeping 16 entries.
+  expect (text.length(cv.capability_hmac(keys[0], "probe"))) to be 64
+  expect cv.hmac_pad_cache_entry_count() to be 16
+  // Invalid/wrong-type/unicode/oversized inputs fail closed deterministically.
+  expect (cv.constant_time_text_equal_status(nothing, "x").reason) to be "invalid_type"
+  expect (cv.constant_time_text_equal_status(["a"], ["a"]).ok) to be no
+  expect (cv.constant_time_text_equal_status("é中🙂", "é中🙂").equal) to be yes
+  expect (cv.constant_time_text_equal_status("é中🙂", "é中").equal) to be no
+  let over = "x"
+  while text.length(over) < 4097
+    set over to over + over
+  end
+  set over to text.slice(over, 0, 4097)
+  expect (cv.constant_time_text_equal_status(over, "x").reason) to be "oversized"
+  expect (cv.constant_time_text_equal(over, over)) to be no
+end
+
+test "finite rectangle arithmetic rejects non-finite endpoints and preserves half-open bounds (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|rectsafe|" + to_text(seq)
+  end)) to be yes
+  // Same-sign origin/extent overflow: endpoint becomes Infinity, so the
+  // rectangle is uniformly invalid/empty across every geometry helper.
+  let overflow_pos = {x: 1e308, y: 1e308, width: 1e308, height: 1e308}
+  expect (cv.rect_contains(overflow_pos, 1e308, 1e308)) to be no
+  expect (cv.rect_contains(overflow_pos, 1.5e308, 1.5e308)) to be no
+  expect (cv.rect_is_empty(overflow_pos)) to be yes
+  expect (cv.rect_intersects(overflow_pos, {x: 0, y: 0, width: 1, height: 1})) to be no
+  expect (cv.intersect_rects(overflow_pos, {x: 0, y: 0, width: 1, height: 1})) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.sanitize_rect(overflow_pos)) to be {x: 0, y: 0, width: 0, height: 0}
+  let overflow_neg = {x: 0 - 1e308, y: 0 - 1e308, width: 0 - 1e308, height: 0 - 1e308}
+  expect (cv.rect_contains(overflow_neg, 0 - 1e308, 0 - 1e308)) to be no
+  expect (cv.rect_is_empty(overflow_neg)) to be yes
+  expect (cv.rect_intersects(overflow_neg, {x: 0, y: 0, width: 1, height: 1})) to be no
+  expect (cv.intersect_rects(overflow_neg, {x: 0, y: 0, width: 1, height: 1})) to be {x: 0, y: 0, width: 0, height: 0}
+  // Finite maximum/minimum mixed extremes with finite endpoints still work.
+  let full_x = {x: 0 - 1e308, y: 0, width: 1e308, height: 1}
+  expect (cv.rect_contains(full_x, 0 - 1e308, 0)) to be yes
+  expect (cv.rect_contains(full_x, 0 - 1, 0)) to be yes
+  expect (cv.rect_contains(full_x, 0, 0)) to be no
+  let right = {x: 0, y: 0, width: 1e308, height: 1}
+  expect (cv.intersect_rects(full_x, right)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.rect_intersects(full_x, right)) to be no
+  let touching = {x: 0 - 1e308, y: 0, width: 1e308, height: 1}
+  let other = {x: 0 - 1e308, y: 0, width: 1e308, height: 1}
+  expect (cv.intersect_rects(touching, other)) to be {x: 0 - 1e308, y: 0, width: 1e308, height: 1}
+  // Non-finite/wrong-type fields still fail closed.
+  expect (cv.rect_contains({x: 0, y: 0, width: "nan", height: 1}, 0, 0)) to be no
+  expect (cv.rect_contains({x: 0, y: 0, width: 1, height: 1}, "nan", 0)) to be no
+  expect (cv.rect_contains({x: 1e308, y: 0, width: 1e308, height: "bad"}, 0, 0)) to be no
+end
+
+test "render_frame deep-copies every nested field and handles hostile target/layout (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|framedeep|" + to_text(seq)
+  end)) to be yes
+  let c = cv.new_canvas_filled(2, 2, "#112233")
+  set c to cv.set_pixel(c, 1, 1, "#abcdef")
+  let layout = {x: 1, y: 2, width: 2, height: 2, background: "#ABC"}
+  let frame = cv.render_frame("wasm", c, layout)
+  expect frame.target to be "wasm"
+  expect (length of frame.commands) to be 4
+  let push_cmd = frame.commands[0]
+  let fill_cmd = frame.commands[1]
+  let blit_cmd = frame.commands[2]
+  let pop_cmd = frame.commands[3]
+  expect push_cmd.op to be "push_clip"
+  expect fill_cmd.op to be "fill_rect"
+  expect fill_cmd.color to be "#aabbcc"
+  expect blit_cmd.op to be "blit"
+  expect blit_cmd.pixels[0] to be "#112233"
+  expect blit_cmd.pixels[3] to be "#abcdef"
+  expect pop_cmd.op to be "pop_clip"
+  // The top-level pixels and nested blit pixels are distinct copies.
+  set frame.pixels to chain(["#000000"], skip(frame.pixels, 1))
+  expect frame.pixels[0] to be "#000000"
+  expect blit_cmd.pixels[0] to be "#112233"
+  set blit_cmd.pixels to chain(["#ffffff"], skip(blit_cmd.pixels, 1))
+  expect blit_cmd.pixels[0] to be "#ffffff"
+  expect frame.pixels[0] to be "#000000"
+  set push_cmd.x to 999
+  set push_cmd.width to 999
+  set fill_cmd.color to "#000000"
+  set fill_cmd.width to 999
+  set fill_cmd.height to 999
+  set fill_cmd.x to 999
+  set fill_cmd.y to 999
+  set blit_cmd.x to 999
+  set blit_cmd.width to 999
+  set pop_cmd.op to "tampered"
+  let fresh = cv.render_frame("wasm", c, layout)
+  expect fresh.pixels[0] to be "#112233"
+  expect fresh.commands[0].x to be 1
+  expect fresh.commands[0].width to be 2
+  expect fresh.commands[1].color to be "#aabbcc"
+  expect fresh.commands[1].width to be 2
+  expect fresh.commands[2].x to be 1
+  expect fresh.commands[2].pixels[0] to be "#112233"
+  expect fresh.commands[2].pixels[3] to be "#abcdef"
+  expect (fresh.commands[3].op == "pop_clip") to be yes
+  expect c.pixels[0] to be "#112233"
+  // Mutating the caller-owned layout after render does not alter fresh or old.
+  set layout.x to 100
+  set layout.background to "#000000"
+  expect fresh.commands[0].x to be 1
+  expect fresh.commands[1].color to be "#aabbcc"
+  expect frame.pixels[0] to be "#000000"
+  // Malformed/control-character/oversized targets fail closed to custom.
+  expect (cv.render_frame("wasm\u0000evil", c, layout)).target to be "custom"
+  expect (cv.render_frame("wasm\tname", c, layout)).target to be "custom"
+  expect (cv.render_frame("wasm name", c, layout)).target to be "custom"
+  expect (cv.render_frame("CON", c, layout)).target to be "custom"
+  let long_target = "safe-"
+  let li = 0
+  while li < 8
+    set long_target to long_target + long_target
+    set li to li + 1
+  end
+  expect (cv.render_frame(long_target, c, layout)).target to be "custom"
+  // Malformed layout records (non-record, wrong field types, bad background,
+  // non-finite coordinates) normalize safely and do not alias caller state.
+  let malformed = cv.render_frame("rbos-fb", c, {x: "bad", y: nothing, width: "inf", height: -7, background: "#xyz\u0007"})
+  expect malformed.target to be "rbos-fb"
+  expect malformed.width to be 2
+  expect malformed.height to be 0
+  expect malformed.commands to be []
+  let bad_bg = cv.render_frame("rbos-fb", c, {x: 0, y: 0, width: 2, height: 2, background: "#12345"})
+  expect (length of bad_bg.commands) to be 3
+  expect bad_bg.commands[0].op to be "push_clip"
+  expect bad_bg.commands[1].op to be "blit"
+  let layout_list = cv.render_frame("rbos-fb", c, [1, 2, 3])
+  expect layout_list.width to be 2
+  // Unmarked canvas passed to render_frame never produces a blit payload.
+  let forged = cv.render_frame("rbos-fb", {width: 2, height: 2, pixels: ["#ff0000", "", "", ""], clip: {x: 0, y: 0, width: 2, height: 2}, clip_stack: []}, {x: 0, y: 0, width: 2, height: 2})
+  expect forged.commands to be []
+  expect forged.pixels to be []
+end
+
+
+test "large authenticated envelope rejects non-canonical raw clip and clip_stack (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|largeclip|" + to_text(seq)
+  end)) to be yes
+  expect (cv.set_capability_key("large-clip-raw-auth-key-0123456789abcdef")) to be yes
+  let base = cv.new_canvas_filled(257, 256, "#010203")
+  let clipped = cv.push_clip(base, {x: 0, y: 0, width: 100, height: 100})
+  let env = cv.serialize_canvas_authenticated(clipped)
+  expect (text.length(env.mac)) to be 64
+  let ok = cv.deserialize_canvas_authenticated(env)
+  expect ok.width to be 257
+  expect ok.clip to be {x: 0, y: 0, width: 100, height: 100}
+  // Raw clip with negative origin canonicalizes to the same signed clip in the
+  // legacy path; it must now be rejected before MAC acceptance.
+  let raw_nc_clip = {width: env.payload.width, height: env.payload.height, pixels: env.payload.pixels, clip: {x: -1, y: -1, width: 102, height: 102}, clip_stack: env.payload.clip_stack}
+  let env_nc_clip = {version: env.version, kid: env.kid, payload: raw_nc_clip, tree: env.tree, mac: env.mac}
+  expect (cv.deserialize_canvas_authenticated(env_nc_clip)).width to be 0
+  // Raw clip wider than the canvas also canonicalizes to the signed clip.
+  let raw_wide_clip = {width: env.payload.width, height: env.payload.height, pixels: env.payload.pixels, clip: {x: 0, y: 0, width: 300, height: 300}, clip_stack: env.payload.clip_stack}
+  let env_wide_clip = {version: env.version, kid: env.kid, payload: raw_wide_clip, tree: env.tree, mac: env.mac}
+  expect (cv.deserialize_canvas_authenticated(env_wide_clip)).width to be 0
+  // Raw stack frame with negative origin canonicalizes to the signed frame.
+  let raw_nc_stack = {width: env.payload.width, height: env.payload.height, pixels: env.payload.pixels, clip: env.payload.clip, clip_stack: [{x: -1, y: 0, width: 101, height: 100}]}
+  let env_nc_stack = {version: env.version, kid: env.kid, payload: raw_nc_stack, tree: env.tree, mac: env.mac}
+  expect (cv.deserialize_canvas_authenticated(env_nc_stack)).width to be 0
+  // Non-record list-form raw clip/frame must also fail closed.
+  let raw_list_clip = {width: env.payload.width, height: env.payload.height, pixels: env.payload.pixels, clip: [0, 0, 100, 100], clip_stack: env.payload.clip_stack}
+  let env_list_clip = {version: env.version, kid: env.kid, payload: raw_list_clip, tree: env.tree, mac: env.mac}
+  expect (cv.deserialize_canvas_authenticated(env_list_clip)).width to be 0
+end
+
+test "capability context teardown reclaims registry and drops tenant state (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|ctxlife|" + to_text(seq)
+  end)) to be yes
+  expect (cv.max_capability_contexts_value() >= 1) to be yes
+  let before = cv.capability_context_count()
+  let c1 = cv.create_capability_context()
+  let c2 = cv.create_capability_context()
+  expect (c1 is not nothing) to be yes
+  expect (c2 is not nothing) to be yes
+  expect (cv.capability_context_count()) to be before + 2
+  expect (cv.capability_context_set_key(c1, "ctx-teardown-key-0123456789abcdefghij")) to be yes
+  expect (cv.destroy_capability_context(c1)) to be yes
+  expect (cv.destroy_capability_context(c1)) to be no
+  expect (cv.capability_context_count()) to be before + 1
+  expect (cv.capability_context_status(c1)) to be nothing
+  expect (cv.with_capability_context(c1, to() give 123 end)) to be nothing
+  expect (cv.capability_context_set_key(c1, "ctx-teardown-key-0123456789abcdefghij")) to be no
+  // Revoke/expire aliases use the same teardown path and free slots.
+  expect (cv.revoke_capability_context(c2)) to be yes
+  expect (cv.capability_context_count()) to be before
+  let c3 = cv.create_capability_context()
+  expect (c3 is not nothing) to be yes
+  expect (cv.expire_capability_context(c3)) to be yes
+  expect (cv.capability_context_count()) to be before
+  // Malformed/forged context records fail closed.
+  expect (cv.destroy_capability_context(nothing)) to be no
+  expect (cv.destroy_capability_context({kind: "wrong", id: "0"})) to be no
+  expect (cv.destroy_capability_context({kind: "gui_canvas2d.key_context.v1", id: "not-hex"})) to be no
+end
+
+test "public bounds and target stream ABI are exported and deterministic (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|boundsabi|" + to_text(seq)
+  end)) to be yes
+  expect (cv.max_line_steps_value() > 0) to be yes
+  expect (cv.max_frame_dimension_value()) to be cv.max_dimension_value()
+  let c = cv.new_canvas_filled(2, 1, "#112233")
+  let layout = {x: 0, y: 0, width: 2, height: 1, background: "#000000"}
+  let fb = cv.fb_frame(c, layout)
+  let fb2 = cv.render_rbos_fb(c, layout)
+  let wasm = cv.wasm_frame(c, layout)
+  let wasm2 = cv.render_wasm(c, layout)
+  expect fb.target to be "rbos-fb"
+  expect fb.format to be "gui_canvas2d.frame.v1"
+  expect fb.host_output to be no
+  expect fb.abi.host_present to be no
+  expect fb.abi.target to be "rbos-fb"
+  expect (text.contains(fb.abi.ledger, "gui_canvas2d-rbos-fb-output")) to be yes
+  expect fb.stream to be fb2.stream
+  expect (text.contains(fb.stream, "push_clip:0,0,2,1")) to be yes
+  expect (text.contains(fb.stream, "fill_rect:0,0,2,1:#000000")) to be yes
+  expect (text.contains(fb.stream, "blit:0,0,2,1:2:#112233,#112233")) to be yes
+  expect (text.contains(fb.stream, "pop_clip")) to be yes
+  expect wasm.target to be "wasm"
+  expect wasm.abi.target to be "wasm"
+  expect (text.contains(wasm.abi.ledger, "gui_canvas2d-wasm-output")) to be yes
+  expect wasm.stream to be wasm2.stream
+  expect (wasm.stream == fb.stream) to be no
+  expect (text.contains(wasm.stream, "target=wasm")) to be yes
+  // Malformed targets and layout sanitize fail-closed with explicit ABI error contract.
+  let bad = cv.render_frame("bad\u0000target", c, layout)
+  expect bad.target to be "custom"
+  expect bad.abi.host_present to be no
+  expect (text.contains(bad.abi.error_contract, "fail-closed")) to be yes
+  let zero = cv.render_frame("wasm", c, {x: 0, y: 0, width: 0, height: 0})
+  expect zero.commands to be []
+  expect (text.contains(zero.stream, "|layout=0,0,0,0")) to be yes
+end
+
+test "entropy callback reentrancy cannot mutate work stats, cache, or state (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  let good = to()
+    set seq to seq + 1
+    give uuid.generate() + "|reentrygood|" + to_text(seq)
+  end
+  expect (cv.configure_entropy_source(good)) to be yes
+  expect (cv.set_capability_key("reentry-guard-key-0123456789abcdefghij")) to be yes
+  let kid_before = cv.key_state_status().active_kid
+  cv.reset_canvas_work_stats()
+  let warm = cv.new_canvas_filled(2, 2, "#010203")
+  expect warm.width to be 2
+  let work_before = cv.canvas_work_stats()
+  let calls = 0
+  let saw_reset = "unset"
+  let saw_hmac = "unset"
+  let saw_canvas = "unset"
+  let evil = to()
+    set calls to calls + 1
+    if calls == 1 then
+      set saw_reset to cv.reset_canvas_work_stats()
+      set saw_hmac to cv.capability_hmac("reentry-test-key-0123456789abcdefghij", "probe")
+      set saw_canvas to cv.new_canvas_filled(2, 2, "#aabbcc").width
+    end
+    give uuid.generate() + "|reentryevil|" + to_text(calls)
+  end
+  expect (cv.configure_entropy_source(evil)) to be no
+  expect calls to be 1
+  expect saw_hmac to be ""
+  expect saw_canvas to be 0
+  expect cv.entropy_provider_available() to be yes
+  expect (cv.key_state_status().active_kid) to be kid_before
+  let work_after = cv.canvas_work_stats()
+  expect work_after.full_pixel_scans to be work_before.full_pixel_scans
+  expect work_after.chunk_path_checks to be work_before.chunk_path_checks
+  expect work_after.tree_commitments to be work_before.tree_commitments
+  expect work_after.chunk_payload_builds to be work_before.chunk_payload_builds
+  expect work_after.canonical_pixel_joins to be work_before.canonical_pixel_joins
+  expect work_after.max_pixel_join_chars to be work_before.max_pixel_join_chars
+  expect work_after.constant_time_rounds to be work_before.constant_time_rounds
+  expect work_after.tree_shape_checks to be work_before.tree_shape_checks
+  expect cv.hmac_pad_cache_entry_count() to be 0
+end
+
+test "in-memory clip/clip_stack mutation fails closed across edit and read paths (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|clipmut|" + to_text(seq)
+  end)) to be yes
+  let base = cv.new_canvas_filled(4, 3, "#112233")
+  let base = cv.push_clip(base, {x: 1, y: 1, width: 2, height: 2})
+  expect (cv.sanitize_canvas(base)).width to be 4
+  expect (cv.canvas_clip(base)) to be {x: 1, y: 1, width: 2, height: 2}
+
+  // Mutate active clip to a non-canonical/out-of-intersection-in-bounds rect.
+  let bad_clip = {width: base.width, height: base.height, pixels: base.pixels, clip: {x: 2, y: 2, width: 1, height: 1}, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.sanitize_canvas(bad_clip)).width to be 0
+  expect (cv.sanitize_canvas_readonly(bad_clip)).width to be 0
+  expect (cv.canvas_bounds(bad_clip)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.canvas_clip(bad_clip)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.clip_of(bad_clip)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.get_pixel(bad_clip, 1, 1)) to be ""
+  expect (cv.set_pixel(bad_clip, 1, 1, "#ffffff")).width to be 0
+  expect (cv.fill_rect(bad_clip, 0, 0, 4, 3, "#ffffff")).width to be 0
+  expect (cv.set_clip(bad_clip, {x: 0, y: 0, width: 1, height: 1})).width to be 0
+  expect (cv.tui_rows(bad_clip)) to be []
+  expect (cv.render_tui(bad_clip)) to be ""
+
+  // Mutate stack with out-of-bounds frame, non-record frame, NaN, or huge depth.
+  let bad_stack_oob = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: [{x: 0, y: 0, width: 99, height: 3}], _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.sanitize_canvas(bad_stack_oob)).width to be 0
+  expect (cv.canvas_bounds(bad_stack_oob)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.canvas_clip(bad_stack_oob)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.set_pixel(bad_stack_oob, 0, 0, "#ffffff")).width to be 0
+
+  let bad_stack_type = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: ["nope"], _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.sanitize_canvas(bad_stack_type)).width to be 0
+  expect (cv.canvas_clip(bad_stack_type)) to be {x: 0, y: 0, width: 0, height: 0}
+  expect (cv.pop_clip(bad_stack_type)).width to be 0
+
+  let bad_stack_nan = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: [{x: 0, y: 0, width: 1.5, height: 2}], _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.sanitize_canvas_readonly(bad_stack_nan)).width to be 0
+  expect (cv.render_frame("wasm", bad_stack_nan, {})).commands to be []
+
+  let bad_clip_list = {width: base.width, height: base.height, pixels: base.pixels, clip: [0, 0, 1, 1], clip_stack: [], _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  expect (cv.sanitize_canvas(bad_clip_list)).width to be 0
+  expect (cv.set_pixel(bad_clip_list, 0, 0, "#ffffff")).width to be 0
+  expect (cv.get_pixel(bad_clip_list, 0, 0)) to be ""
+end
+
+test "revoked active key rejects unknown-kid cross-process envelope fallback (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|revunknown|" + to_text(seq)
+  end)) to be yes
+  let shared_key = "revoked-unknown-kid-shared-key-0123456789"
+  let ctx_a = cv.create_capability_context()
+  expect ctx_a is not nothing to be yes
+  expect (cv.capability_context_set_key(ctx_a, shared_key)) to be yes
+  let env = nothing
+  cv.with_capability_context(ctx_a, to()
+    let c = cv.new_canvas_filled(3, 2, "#010203")
+    set env to cv.serialize_canvas_authenticated(c)
+  end)
+  expect (env is nothing) to be no
+  expect (text.length(env.mac)) to be 64
+
+  let ctx_b = cv.create_capability_context()
+  expect ctx_b is not nothing to be yes
+  expect (cv.capability_context_set_key(ctx_b, shared_key)) to be yes
+  let status_b = cv.capability_context_status(ctx_b)
+  expect (status_b.active_kid == env.kid) to be no
+  let accepted_width = -1
+  let revoked_ok = no
+  let replay_width = -1
+  cv.with_capability_context(ctx_b, to()
+    // Unknown-kid fallback still works for the live shared active key.
+    set accepted_width to cv.deserialize_canvas_authenticated(env).width
+    // Revoke the active key; unknown-kid fallback must now fail closed.
+    set revoked_ok to cv.revoke_key_state(status_b.active_kid)
+    set replay_width to cv.deserialize_canvas_authenticated(env).width
+  end)
+  expect accepted_width to be 3
+  expect revoked_ok to be yes
+  expect replay_width to be 0
+end
+
+test "warm verification cache never exposes tampered pixels through readonly view (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|warmpx|" + to_text(seq)
+  end)) to be yes
+  let base = cv.new_canvas_filled(1024, 1, "#010203")
+  expect (cv.canvas_clip(base)) to be {x: 0, y: 0, width: 1024, height: 1}
+  let warm = cv.sanitize_canvas_readonly(base)
+  expect warm.width to be 1024
+  expect (cv.key_state_status().verify_cache_count > 0) to be yes
+
+  let tampered_pixels = chain(["#ffffff"], skip(base.pixels, 1))
+  let tampered = {width: base.width, height: base.height, pixels: tampered_pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _tree: base._tree, _pix: base._pix, _pixmac: base._pixmac, _kid: base._kid}
+  // Metadata cache must not let tampered pixels through public readonly/render.
+  expect (cv.sanitize_canvas_readonly(tampered)).width to be 0
+  expect (cv.sanitize_canvas_readonly(tampered)).pixels to be []
+  expect (cv.get_pixel(tampered, 0, 0)) to be ""
+  expect (cv.render_tui(tampered)) to be ""
+  expect (cv.render_frame("wasm", tampered, {})).commands to be []
+  expect (cv.sanitize_canvas(tampered)).width to be 0
+
+  // Direct pixel mutation on a previously returned snapshot cannot leak back.
+  let small = cv.new_canvas_filled(2, 2, "#112233")
+  let snap = cv.sanitize_canvas_readonly(small)
+  expect (cv.get_pixel(snap, 0, 0)) to be "#112233"
+  set snap.pixels to chain(["#ffffff"], skip(snap.pixels, 1))
+  expect (cv.get_pixel(snap, 0, 0)) to be ""
+  expect (cv.sanitize_canvas_readonly(snap)).width to be 0
+
+  // Original authenticated canvas remains intact after all probes.
+  expect (cv.get_pixel(base, 0, 0)) to be "#010203"
+  expect (cv.get_pixel(base, 1023, 0)) to be "#010203"
+end

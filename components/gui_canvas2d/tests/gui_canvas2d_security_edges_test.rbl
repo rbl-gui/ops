@@ -1,0 +1,201 @@
+test "constant_time_text_equal_status contract boundaries (4096/4097/invalid)"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  let s4096 = ""
+  let i = 0
+  while i < 4096
+    set s4096 to s4096 + "a"
+    set i to i + 1
+  end
+  expect (text.length(s4096)) to be 4096
+  let eq4096 = cv.constant_time_text_equal_status(s4096, s4096)
+  expect eq4096.ok to be yes
+  expect eq4096.equal to be yes
+  expect eq4096.reason to be "ok"
+  expect eq4096.max_bytes to be 4096
+  expect (cv.constant_time_text_equal(s4096, s4096)) to be yes
+
+  let s4096b = ""
+  let j = 0
+  while j < 4095
+    set s4096b to s4096b + "a"
+    set j to j + 1
+  end
+  set s4096b to s4096b + "b"
+  let neq4096 = cv.constant_time_text_equal_status(s4096, s4096b)
+  expect neq4096.ok to be yes
+  expect neq4096.equal to be no
+  expect neq4096.reason to be "mismatch"
+  expect (cv.constant_time_text_equal(s4096, s4096b)) to be no
+
+  let s4097 = s4096 + "x"
+  expect (text.length(s4097)) to be 4097
+  let over = cv.constant_time_text_equal_status(s4097, s4097)
+  expect over.ok to be no
+  expect over.equal to be no
+  expect over.reason to be "oversized"
+  // Boolean API must not claim equality for out-of-contract inputs.
+  expect (cv.constant_time_text_equal(s4097, s4097)) to be no
+
+  let mixed = cv.constant_time_text_equal_status(s4096, s4097)
+  expect mixed.ok to be no
+  expect mixed.equal to be no
+  expect mixed.reason to be "oversized"
+
+  let bad_type = cv.constant_time_text_equal_status("ok", 123)
+  expect bad_type.ok to be no
+  expect bad_type.equal to be no
+  expect bad_type.reason to be "invalid_type"
+end
+
+test "constant_time_text_equal_status handles multi-byte UTF-8 boundary"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  // "é" is 2 bytes in UTF-8. Build 2048 of them => 4096 bytes / 2048 codepoints.
+  let s = ""
+  let i = 0
+  while i < 2048
+    set s to s + "é"
+    set i to i + 1
+  end
+  let st = cv.constant_time_text_equal_status(s, s)
+  expect st.ok to be yes
+  expect st.equal to be yes
+  expect st.reason to be "ok"
+
+  let s2 = s + "é"
+  let st2 = cv.constant_time_text_equal_status(s2, s2)
+  // 2050 codepoints? actually 2049 chars but 4098 bytes; contract is byte-bounded.
+  expect st2.ok to be no
+  expect st2.equal to be no
+  expect st2.reason to be "oversized"
+
+  // Same-length but different at UTF-8 boundary.
+  let s3 = ""
+  let j = 0
+  while j < 2047
+    set s3 to s3 + "é"
+    set j to j + 1
+  end
+  set s3 to s3 + "a"
+  let st3 = cv.constant_time_text_equal_status(s, s3)
+  expect st3.ok to be yes
+  expect st3.equal to be no
+  expect st3.reason to be "mismatch"
+end
+
+test "adversarial malformed canonical chunks fail closed without hangs"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  // Construct a canvas then tamper payload with adversarial pixel strings that
+  // would stress naive regex backtracking: long comma runs / partial hex.
+  let c = cv.new_canvas_filled(4, 1, "#010203")
+  let env = cv.serialize_canvas_authenticated(c)
+  let p = env.payload
+
+  let bad1 = [",,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,", "#010203", "#010203", "#010203"]
+  let t1 = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: bad1, clip: p.clip, clip_stack: p.clip_stack}, mac: env.mac}
+  let r1 = cv.deserialize_canvas_authenticated(t1)
+  expect r1.width to be 0
+
+  let bad2 = ["#00", "#010203", "#010203", "#010203"]
+  let t2 = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: bad2, clip: p.clip, clip_stack: p.clip_stack}, mac: env.mac}
+  let r2 = cv.deserialize_canvas_authenticated(t2)
+  expect r2.width to be 0
+
+  // Long near-valid payload with trailing garbage in one entry.
+  let longbad = ""
+  let k = 0
+  while k < 4000
+    set longbad to longbad + ","
+    set k to k + 1
+  end
+  set longbad to longbad + "#zzzzzz"
+  let bad3 = [longbad, "", "", ""]
+  let t3 = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: bad3, clip: p.clip, clip_stack: p.clip_stack}, mac: env.mac}
+  let r3 = cv.deserialize_canvas_authenticated(t3)
+  expect r3.width to be 0
+
+  // Overlong color string should fail type/length preflight.
+  let over = "#"
+  let m = 0
+  while m < 5000
+    set over to over + "a"
+    set m to m + 1
+  end
+  let bad4 = [over, "#010203", "#010203", "#010203"]
+  let t4 = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: bad4, clip: p.clip, clip_stack: p.clip_stack}, mac: env.mac}
+  let r4 = cv.deserialize_canvas_authenticated(t4)
+  expect r4.width to be 0
+end
+
+test "tree metadata tamper/missing fields fail closed on large manifest envelopes"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  // Large envelope (>65536 pixels) carries signed tree manifest; tamper must fail.
+  let c = cv.new_canvas_filled(257, 256, "#112233") // 65792 pixels
+  expect (length of c.pixels) to be 65792
+  let trusted = cv.serialize_canvas_authenticated(c)
+  expect trusted.version to be "gui_canvas2d.auth.v1"
+  expect (trusted.tree is nothing) to be no
+
+  let ok = cv.deserialize_canvas_authenticated(trusted)
+  expect ok.width to be 257
+  expect ok.height to be 256
+  expect ok._cap to be c._cap
+  expect ok._digest to be c._digest
+
+  // Missing levels in signed tree manifest -> fail closed.
+  let bad_tree2 = {root: c._tree.root}
+  let tampered2 = {version: trusted.version, kid: trusted.kid, payload: trusted.payload, tree: bad_tree2, mac: trusted.mac}
+  let r2 = cv.deserialize_canvas_authenticated(tampered2)
+  expect r2.width to be 0
+  expect (r2._cap == c._cap) to be no
+  expect r2._digest to be ""
+
+  // Wrong levels type -> fail closed.
+  let bad_tree3 = {root: c._tree.root, levels: "nope"}
+  let tampered3 = {version: trusted.version, kid: trusted.kid, payload: trusted.payload, tree: bad_tree3, mac: trusted.mac}
+  let r3 = cv.deserialize_canvas_authenticated(tampered3)
+  expect r3.width to be 0
+  expect (r3._cap == c._cap) to be no
+
+  // Forged root with mismatched levels -> fail closed (MAC/manifest/tree verification).
+  let bad_tree = {root: "0000000000000000000000000000000000000000000000000000000000000000", levels: c._tree.levels}
+  let tampered = {version: trusted.version, kid: trusted.kid, payload: trusted.payload, tree: bad_tree, mac: trusted.mac}
+  let r = cv.deserialize_canvas_authenticated(tampered)
+  expect r.width to be 0
+  expect (r._cap == c._cap) to be no
+  expect (r._digest == c._digest) to be no
+
+  // Bad MAC must fail closed.
+  let badmac = {version: trusted.version, kid: trusted.kid, payload: trusted.payload, tree: trusted.tree, mac: "0000000000000000000000000000000000000000000000000000000000000000"}
+  let r4b = cv.deserialize_canvas_authenticated(badmac)
+  expect r4b.width to be 0
+  expect (r4b._cap == c._cap) to be no
+  expect (r4b._digest == c._digest) to be no
+end

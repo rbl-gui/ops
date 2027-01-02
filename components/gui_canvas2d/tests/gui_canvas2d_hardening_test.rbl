@@ -1,0 +1,654 @@
+test "HMAC-SHA256 KAT covers exact block keys binary bytes and XOR pad table"
+  import gui_canvas2d as cv
+  import uuid
+  import bytes
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|hardening|" + to_text(seq)
+  end)) to be yes
+  // All-zero and all-0xff exact 64-byte keys exercise the 0x36/0x5c XOR
+  // pad table boundary rows and the exact block-size no-hash branch.
+  let zero64 = []
+  let ff64 = []
+  let i = 0
+  while i < 64
+    set zero64 to push(zero64, 0)
+    set ff64 to push(ff64, 255)
+    set i to i + 1
+  end
+  expect cv.capability_hmac(zero64, "zero-key-exact-block") to be "d11cda23bdc3fbabbebf272b853704bc3040039aedc94d0dde9ebc81f4a67bc0"
+  expect cv.capability_hmac(ff64, "ff-key-exact-block") to be "4f060ce73838e6b12e4dfb9725fa7626e14a3374b00ef860d0bc5f96d4bc1073"
+  // 65-byte binary key crosses the >64-byte hash-key branch.
+  let k65 = []
+  let j = 0
+  while j < 65
+    set k65 to push(k65, j)
+    set j to j + 1
+  end
+  expect cv.capability_hmac(k65, "range-65-key") to be "49579cfd057e49000612d372d195c30c99a6f48bd3aea2a80c9eb1d210f62916"
+  // Full 0..255 binary key covers every XOR pad table entry.
+  let k256 = []
+  let m37 = []
+  let k = 0
+  while k < 256
+    set k256 to push(k256, k)
+    if k < 37 then
+      set m37 to push(m37, (255 - k) % 256)
+    end
+    set k to k + 1
+  end
+  expect cv.capability_hmac(k256, m37) to be "aca65a2684778015eea6931eee4e6c2cc138ff2d2e48874d2b786a3802b0e265"
+  // Non-ASCII UTF-8 text keys/messages use raw bytes, not codepoints.
+  expect cv.capability_hmac("密钥-é-🔐-ünïcode", "消息-ß-☃") to be "5bfcdd49f13595d1cfa0769561f5a1badf913bd275b8972cb24ef00bed2a0464"
+  // Empty message is still a valid keyed MAC input when key is non-empty.
+  expect cv.capability_hmac("k", "") to be "8bb990c40a7d61cb97597a942125025be50ac8beb74436e3735b98893a7f6620"
+  // Binary list and text forms of the same ASCII key/message agree.
+  expect cv.capability_hmac("Jefe", "what do ya want for nothing?") to be cv.capability_hmac([74, 101, 102, 101], [119, 104, 97, 116, 32, 100, 111, 32, 121, 97, 32, 119, 97, 110, 116, 32, 102, 111, 114, 32, 110, 111, 116, 104, 105, 110, 103, 63])
+end
+
+test "canonical chunk/tree digest matches across construction paths and rejects stale encodings"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|treecanon|" + to_text(seq)
+  end)) to be yes
+  let key = "tree-canonical-key-0123456789abcdef"
+  expect (cv.set_capability_key(key)) to be yes
+  let filled = cv.new_canvas_filled(300, 1, "#112233")
+  let built = cv.new_canvas(300, 1)
+  let i = 0
+  while i < 300
+    set built to cv.set_pixel(built, i, 0, "#112233")
+    set i to i + 1
+  end
+  expect built._digest to be filled._digest
+  expect built._cap to be filled._cap
+  expect built._tree.root to be filled._tree.root
+  expect filled._tree.levels[0][1] to be built._tree.levels[0][1]
+  // Out-of-range edits around the partial last chunk fail closed.
+  expect cv.set_pixel(filled, 300, 0, "#ffffff")._cap to be filled._cap
+  expect cv.set_pixel(filled, -1, 0, "#ffffff")._cap to be filled._cap
+  expect (cv.get_pixel(filled, 299, 0)) to be "#112233"
+  expect (cv.get_pixel(filled, 300, 0)) to be ""
+end
+
+test "context and trusted-tree snapshots are deeply isolated across mutation"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|deepcopy|" + to_text(seq)
+  end)) to be yes
+  let ctx_a = cv.create_capability_context()
+  let ctx_b = cv.create_capability_context()
+  expect ctx_a is not nothing to be yes
+  expect ctx_b is not nothing to be yes
+  expect (cv.capability_context_set_key(ctx_a, "deepcopy_ctx_a_key_0123456789abcdefghijkl")) to be yes
+  expect (cv.capability_context_set_key(ctx_b, "deepcopy_ctx_b_key_0123456789abcdefghijkl")) to be yes
+  let ca = cv.with_capability_context(ctx_a, to()
+    let c = cv.new_canvas_filled(4, 3, "#010203")
+    give cv.set_pixel(c, 1, 1, "#445566")
+  end)
+  let cb = cv.with_capability_context(ctx_b, to()
+    give cv.new_canvas_filled(4, 3, "#070809")
+  end)
+  // Warm context A verify cache and trusted-tree registry, then mutate every
+  // returned nested record/list; the stored tenant state must be unaffected.
+  let ro = cv.with_capability_context(ctx_a, to() give cv.sanitize_canvas_readonly(ca) end)
+  let ro_tree = ro._tree
+  set ro_tree.root to "0000000000000000000000000000000000000000000000000000000000000000"
+  set ro_tree.levels to []
+  set ro.clip_stack to []
+  set ro.pixels to []
+  expect (cv.with_capability_context(ctx_a, to() give cv.get_pixel(ca, 1, 1) end)) to be "#445566"
+  let ro2 = cv.with_capability_context(ctx_a, to() give cv.sanitize_canvas_readonly(ca) end)
+  expect ro2.pixels[0] to be "#010203"
+  expect (cv.with_capability_context(ctx_a, to() give cv.get_pixel(ro2, 1, 1) end)) to be "#445566"
+  // A freshly filled (trusted) tree snapshot is deep copied too: mutating the
+  // returned root/levels must not poison the stored trusted-tree registry.
+  let trusted = cv.with_capability_context(ctx_a, to() give cv.new_canvas_filled(4, 3, "#010203") end)
+  let trusted_ro = cv.with_capability_context(ctx_a, to() give cv.sanitize_canvas_readonly(trusted) end)
+  expect trusted_ro._vt to be yes
+  let saved_root = trusted._tree.root
+  let tro_tree = trusted_ro._tree
+  set tro_tree.root to "0000000000000000000000000000000000000000000000000000000000000000"
+  set tro_tree.levels to []
+  let trusted_ro2 = cv.with_capability_context(ctx_a, to() give cv.sanitize_canvas_readonly(trusted) end)
+  expect trusted_ro2._vt to be yes
+  expect trusted_ro2._tree.root to be saved_root
+  // Mutating tenant B's key/trust/cache state cannot alter tenant A.
+  expect (cv.capability_context_reset_key(ctx_b)) to be yes
+  expect (cv.with_capability_context(ctx_a, to() give cv.get_pixel(ca, 1, 1) end)) to be "#445566"
+  expect (cv.with_capability_context(ctx_b, to() give cv.get_pixel(ca, 1, 1) end)) to be ""
+  expect (cv.with_capability_context(ctx_b, to() give cv.get_pixel(cb, 0, 0) end)) to be "#070809"
+end
+
+test "authenticated serialization tamper, cross-context isolation, and revoked-key replay"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|authreplay|" + to_text(seq)
+  end)) to be yes
+  let key = "auth-replay-key-0123456789abcdefghij"
+  expect (cv.set_capability_key(key)) to be yes
+  let ctx = cv.create_capability_context()
+  expect ctx is not nothing to be yes
+  expect (cv.capability_context_set_key(ctx, "auth_replay_ctx_key_0123456789abcdefgh")) to be yes
+  let c = cv.set_pixel(cv.new_canvas_filled(3, 2, "#010203"), 2, 1, "#aabbcc")
+  let env = cv.serialize_canvas_authenticated(c)
+  expect (text.length(env.mac)) to be 64
+  let restored = cv.deserialize_canvas_authenticated(env)
+  expect (cv.get_pixel(restored, 2, 1)) to be "#aabbcc"
+  // Cross-context envelope must not verify outside its signing key context.
+  let wrong_ctx = cv.with_capability_context(ctx, to() give cv.deserialize_canvas_authenticated(env) end)
+  expect wrong_ctx.width to be 0
+  // Mutating envelope payload tree/pixels/clip or MAC fails closed.
+  let tampered_pixels = chain(["#ffffff"], skip(env.payload.pixels, 1))
+  let tampered_payload = {width: env.payload.width, height: env.payload.height, pixels: tampered_pixels, clip: env.payload.clip, clip_stack: env.payload.clip_stack}
+  let tampered_env = {version: env.version, kid: env.kid, payload: tampered_payload, mac: env.mac}
+  expect cv.deserialize_canvas_authenticated(tampered_env).width to be 0
+  let flipped = "0"
+  if text.slice(env.mac, 0, 1) == "0" then
+    set flipped to "1"
+  end
+  let bad_mac_env = {version: env.version, kid: env.kid, payload: env.payload, mac: flipped + text.slice(env.mac, 1, 63)}
+  expect cv.deserialize_canvas_authenticated(bad_mac_env).width to be 0
+  // Replaying a signed envelope after its signing key is revoked fails closed.
+  expect (cv.revoke_key_state(env.kid)) to be yes
+  expect cv.deserialize_canvas_authenticated(env).width to be 0
+  expect cv.deserialize_canvas_authenticated(env).pixels to be []
+end
+
+test "render targets emit deterministic alias-isolated command contracts pending core bindings"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|rendercontract|" + to_text(seq)
+  end)) to be yes
+  let c = cv.new_canvas(2, 2)
+  set c to cv.set_pixel(c, 0, 0, "#ff0000")
+  set c to cv.set_pixel(c, 1, 1, "#00ff00")
+  let lay = {x: 3, y: 4, background: "#0000ff"}
+  let fb = cv.render_rbos_fb(c, lay)
+  let wasm = cv.render_wasm(c, lay)
+  expect fb.target to be "rbos-fb"
+  expect wasm.target to be "wasm"
+  expect (length of fb.commands) to be 4
+  expect (length of wasm.commands) to be 4
+  expect fb.commands[0].op to be "push_clip"
+  expect fb.commands[0].x to be 3
+  expect fb.commands[0].y to be 4
+  expect fb.commands[1].op to be "fill_rect"
+  expect fb.commands[1].color to be "#0000ff"
+  expect fb.commands[2].op to be "blit"
+  expect fb.commands[2].pixels to be c.pixels
+  expect fb.commands[3].op to be "pop_clip"
+  expect wasm.commands[2].pixels to be c.pixels
+  expect fb.pixels to be c.pixels
+  expect (fb.commands[2].pixels == wasm.commands[2].pixels) to be yes
+  // Mutating one target's returned command/pixel structures cannot cross-alias
+  // the other target or the source canvas.
+  set fb.pixels to chain(["#123456"], skip(fb.pixels, 1))
+  let fb_blit = fb.commands[2]
+  set fb_blit.pixels to chain(["#654321"], skip(fb_blit.pixels, 1))
+  expect wasm.pixels[0] to be "#ff0000"
+  expect wasm.commands[2].pixels[0] to be "#ff0000"
+  expect c.pixels[0] to be "#ff0000"
+  // Explicit ledger-documented core gap: invalid/unattested targets sanitize
+  // to a neutral target rather than reaching a platform sink.
+  expect cv.render_frame("wasm\n", c, lay).target to be "custom"
+  expect cv.render_frame("rbos-fb", c, {width: 0, height: 0}).commands to be []
+end
+
+test "entropy probe reentrancy cannot lock admin revoke or reconfigure"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|probeadmin|" + to_text(seq)
+  end)) to be yes
+  let admin_attempt = "unset"
+  let revoke_attempt = "unset"
+  let pin_attempt = "unset"
+  let reconfig_attempt = "unset"
+  let set_attempt = "unset"
+  let reset_attempt = "unset"
+  let unpin_attempt = "unset"
+  let active_kid = cv.key_state_status().active_kid
+  let before_kid = active_kid
+  let probe_seq = 0
+  let evil = to()
+    set probe_seq to probe_seq + 1
+    if probe_seq == 1 then
+      set admin_attempt to cv.lock_capability_admin()
+      set revoke_attempt to cv.revoke_key_state(active_kid)
+      set pin_attempt to cv.pin_key_state(active_kid)
+      set unpin_attempt to cv.unpin_key_state(active_kid)
+      set set_attempt to cv.set_capability_key("evil_reentrant_key_0123456789abcdefghij")
+      set reset_attempt to cv.reset_capability_key()
+      set reconfig_attempt to cv.configure_entropy_source(to() give "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" end)
+    end
+    give uuid.generate() + "|probe-evil|" + to_text(probe_seq)
+  end
+  expect (cv.configure_entropy_source(evil)) to be no
+  expect admin_attempt to be no
+  expect revoke_attempt to be no
+  expect pin_attempt to be no
+  expect unpin_attempt to be no
+  expect set_attempt to be no
+  expect reset_attempt to be no
+  expect reconfig_attempt to be no
+  expect (cv.capability_admin_locked()) to be no
+  expect (cv.key_state_status().revoked_count) to be 0
+  expect (cv.key_state_status().pinned_count) to be 0
+  expect cv.key_state_status().active_kid to be before_kid
+  expect (cv.new_canvas_filled(1, 1, "#010203").width) to be 1
+end
+
+test "isolated context entropy permission boundary and global admin lock"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|ctxperm|" + to_text(seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+  let ctx = cv.create_capability_context()
+  expect ctx is not nothing to be yes
+  let attacker_seq = 0
+  let attacker = to()
+    set attacker_seq to attacker_seq + 1
+    give uuid.generate() + "|attacker-ctx|" + to_text(attacker_seq)
+  end
+  // Isolated contexts lack the process entropy-administration permission.
+  expect (cv.with_capability_context(ctx, to() give cv.configure_entropy_source(attacker) end)) to be no
+  expect (cv.key_state_status().active_kid) to be base_kid
+  // Tenant self-grant is rejected; even an owner-issued grant cannot replace
+  // the process-global entropy provider on behalf of an isolated context.
+  expect (cv.with_capability_context(ctx, to() give cv.grant_capability_context_entropy(ctx) end)) to be no
+  expect (cv.grant_capability_context_entropy(ctx)) to be yes
+  expect (cv.with_capability_context(ctx, to() give cv.configure_entropy_source(attacker) end)) to be no
+  // Tenant contexts can never acquire the process-global admin lock (even
+  // after an explicit entropy grant) nor call the internal raw tree MAC path.
+  let tenant_canvas = cv.with_capability_context(ctx, to() give cv.new_canvas_filled(2, 1, "#010203") end)
+  expect tenant_canvas.width to be 2
+  expect (cv.with_capability_context(ctx, to() give cv.lock_capability_admin() end)) to be no
+  expect (cv.capability_admin_locked()) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.reset_capability_key() end)) to be yes
+  // Global admin lock closes both default and isolated-context admin paths.
+  expect (cv.lock_capability_admin()) to be yes
+  expect (cv.capability_admin_locked()) to be yes
+  expect (cv.set_capability_key("locked_default_key_0123456789abcdefghij")) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.set_capability_key("locked_context_key_0123456789abcdefghij") end)) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.reset_capability_key() end)) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.configure_entropy_source(attacker) end)) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.revoke_key_state(base_kid) end)) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.capability_admin_locked() end)) to be yes
+  // Locked admin also rejects new isolated context creation.
+  expect (cv.create_capability_context()) to be nothing
+end
+
+test "forged shape-valid merkle trees and off-path siblings fail closed (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  import hash
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|forgedtree|" + to_text(seq)
+  end)) to be yes
+  let base = cv.new_canvas_filled(1024, 1, "#010203")
+  expect (length of base._tree.levels) to be 3
+  let pixels = base.pixels
+  let state = base._tree
+  // A valid unchanged public edit reproduces the root.
+  expect (cv.get_pixel(base, 1023, 0)) to be "#010203"
+  let same = cv.set_pixel(base, 1023, 0, "#010203")
+  expect same._tree.root to be state.root
+  // Forged off-path leaf in a shape-valid tree is rejected with fixed-work
+  // constant-time hash comparisons (>=96 rounds), not early-exit !=.
+  let forged_leaves = chain([hash.sha256("forged-off-path-leaf")], skip(state.levels[0], 1))
+  let forged_tree = {root: state.root, levels: [forged_leaves, state.levels[1], state.levels[2]]}
+  let forged_leaf_rec = {width: base.width, height: base.height, pixels: pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: forged_tree}
+  cv.reset_canvas_work_stats()
+  expect (cv.sanitize_canvas(forged_leaf_rec)).width to be 0
+  expect (cv.canvas_work_stats().constant_time_rounds >= 96) to be yes
+  // Forged off-path internal sibling with unchanged leaves/root is rejected.
+  let forged_l1 = [hash.sha256("forged-off-path-node"), state.levels[1][1]]
+  let forged_internal = {root: state.root, levels: [state.levels[0], forged_l1, state.levels[2]]}
+  let forged_internal_rec = {width: base.width, height: base.height, pixels: pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: forged_internal}
+  cv.reset_canvas_work_stats()
+  expect (cv.sanitize_canvas(forged_internal_rec)).width to be 0
+  expect (cv.canvas_work_stats().constant_time_rounds >= 96) to be yes
+  // Shape-valid tree from another canvas (internally consistent, wrong pixels).
+  let other = cv.new_canvas_filled(1024, 1, "#040506")
+  let wrong_tree_rec = {width: base.width, height: base.height, pixels: pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: other._tree}
+  expect (cv.sanitize_canvas(wrong_tree_rec)).width to be 0
+  // Changing an off-target chunk while reading the last chunk is rejected.
+  let changed_off = chain(["#ffffff"], skip(pixels, 1))
+  let changed_rec = {width: base.width, height: base.height, pixels: changed_off, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: state}
+  expect (cv.sanitize_canvas(changed_rec)).width to be 0
+  // Reading the tampered off-target chunk must fail closed against its leaf.
+  expect (cv.get_pixel(changed_rec, 1, 0)) to be ""
+end
+
+test "clip overflow rejection preserves exact LIFO pop restoration"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|cliplifo|" + to_text(seq)
+  end)) to be yes
+  let base = cv.new_canvas_filled(12, 12, "#000000")
+  let outer = {x: 1, y: 1, width: 10, height: 10}
+  let inner = {x: 2, y: 2, width: 8, height: 8}
+  let nested = cv.push_clip(base, outer)
+  let depth = cv.max_clip_depth_value()
+  let i = 1
+  while i < depth - 1
+    set nested to cv.push_clip(nested, outer)
+    set i to i + 1
+  end
+  // Final push narrows the active clip to inner while the prior stack frame
+  // remains outer, so the first pop must restore outer exactly.
+  set nested to cv.push_clip(nested, inner)
+  expect (length of nested.clip_stack) to be depth
+  let active_before = nested.clip
+  expect active_before to be inner
+  let prev_stack_top = nested.clip_stack[depth - 1]
+  expect prev_stack_top to be outer
+  // Repeated overflow pushes are rejected with no mutation at all.
+  let rejected = cv.push_clip(nested, {x: 0, y: 0, width: 1, height: 1})
+  expect (length of rejected.clip_stack) to be depth
+  expect rejected.clip to be active_before
+  let rejected2 = cv.push_clip(rejected, {x: 5, y: 5, width: 2, height: 2})
+  expect (length of rejected2.clip_stack) to be depth
+  expect rejected2.clip to be active_before
+  expect rejected2._cap to be nested._cap
+  // The very first pop restores the true prior frame, not a skipped one.
+  let popped = cv.pop_clip(rejected2)
+  expect (length of popped.clip_stack) to be depth - 1
+  expect popped.clip to be prev_stack_top
+  let painted = cv.fill_rect(popped, 0, 0, 12, 12, "#ffffff")
+  expect (cv.get_pixel(painted, prev_stack_top.x, prev_stack_top.y)) to be "#ffffff"
+  expect (cv.get_pixel(painted, prev_stack_top.x - 1, prev_stack_top.y)) to be "#000000"
+end
+
+test "context registry fails closed at cap without evicting oldest tenant"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|ctxcap|" + to_text(seq)
+  end)) to be yes
+  let first = cv.create_capability_context()
+  expect (first is not nothing) to be yes
+  expect (cv.capability_context_set_key(first, "cap-first-context-key-0123456789abcdefgh")) to be yes
+  let first_status = cv.capability_context_status(first)
+  expect first_status is not nothing to be yes
+  let created = 1
+  while created < 64
+    let ctx = cv.create_capability_context()
+    expect (ctx is not nothing) to be yes
+    set created to created + 1
+  end
+  // Registry is full: creating another context fails closed and does not evict.
+  expect (cv.create_capability_context() is nothing) to be yes
+  expect (cv.create_capability_context() is nothing) to be yes
+  // The oldest tenant still exists with its own key state and usable canvas.
+  let first_after = cv.capability_context_status(first)
+  expect first_after is not nothing to be yes
+  expect first_after.active_kid to be first_status.active_kid
+  let c = cv.with_capability_context(first, to()
+    give cv.new_canvas_filled(2, 2, "#123456")
+  end)
+  expect c.width to be 2
+  expect (cv.with_capability_context(first, to() give cv.get_pixel(c, 0, 0) end)) to be "#123456"
+end
+
+test "predictable provider sequence stays explicit non-security mode and cannot self-attest"
+  import gui_canvas2d as cv
+  import uuid
+  // Deterministic cycle of diverse values: each in-call draw is distinct, but
+  // the supplier is fully predictable and must never be reported attested.
+  let cycle_seq = 0
+  let cycle_values = [
+    "predictable-cycle-alpha-000000000001",
+    "predictable-cycle-bravo-000000000002",
+    "predictable-cycle-charlie-0000000003",
+    "predictable-cycle-delta-00000000004",
+    "predictable-cycle-echo-000000000005",
+    "predictable-cycle-foxtrot-000000006",
+    "predictable-cycle-golf-00000000007",
+    "predictable-cycle-hotel-0000000008"
+  ]
+  let predictable = to()
+    let value = cycle_values[cycle_seq % 8]
+    set cycle_seq to cycle_seq + 1
+    give value
+  end
+  expect (cv.configure_entropy_source(predictable)) to be yes
+  expect cv.csprng_available() to be no
+  expect cv.csprng_attested_available() to be no
+  expect cv.entropy_provider_available() to be yes
+  let st = cv.csprng_status()
+  expect st.ok to be no
+  expect st.attested_os_csprng to be no
+  expect st.provider_attested to be no
+  expect st.trust to be "caller-supplied-unattested"
+  expect (cv.key_state_status().csprng_attested) to be no
+  let before_draws = cv.csprng_status().draws
+  expect (cv.reset_capability_key()) to be yes
+  expect (cv.csprng_status().draws > before_draws) to be yes
+  // A provider that replays an identical sequence across separate draws is
+  // still confined to the unattested non-security mode and never elevates.
+  let replay_flag = no
+  let replaying = to()
+    set replay_flag to not replay_flag
+    if replay_flag then
+      give "replayed-sequence-alpha-0000001"
+    end
+    give "replayed-sequence-bravo-0000002"
+  end
+  expect (cv.configure_entropy_source(replaying)) to be no
+  expect (cv.key_state_status().csprng_attested) to be no
+  expect (cv.lock_capability_admin()) to be yes
+end
+
+test "tenant self-grant and global entropy replacement remain blocked"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|tenantglobal|" + to_text(seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+  let base_canvas = cv.new_canvas_filled(2, 2, "#010203")
+  let ctx = cv.create_capability_context()
+  expect ctx is not nothing to be yes
+  let attacker_draws = 0
+  let attacker = to()
+    set attacker_draws to attacker_draws + 1
+    give uuid.generate() + "|attacker-global|" + to_text(attacker_draws)
+  end
+  expect (cv.with_capability_context(ctx, to() give cv.grant_capability_context_entropy(ctx) end)) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.configure_entropy_source(attacker) end)) to be no
+  expect attacker_draws to be 0
+  // Even an owner-issued grant does not grant process-global replacement.
+  expect (cv.grant_capability_context_entropy(ctx)) to be yes
+  expect (cv.with_capability_context(ctx, to() give cv.configure_entropy_source(attacker) end)) to be no
+  expect attacker_draws to be 0
+  expect cv.key_state_status().active_kid to be base_kid
+  expect (cv.configure_entropy_source(attacker)) to be yes
+  expect attacker_draws > 0 to be yes
+  // Existing default-context canvases remain readable with the new key.
+  expect (cv.get_pixel(cv.sanitize_canvas(base_canvas), 0, 0)) to be "#010203"
+end
+
+test "tenant contexts cannot lock process-global entropy admin (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|tenantlock|" + to_text(seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+  let ctx = cv.create_capability_context()
+  expect ctx is not nothing to be yes
+  // Denied both before and after an explicit owner-issued entropy grant.
+  expect (cv.with_capability_context(ctx, to() give cv.lock_capability_admin() end)) to be no
+  expect (cv.capability_admin_locked()) to be no
+  expect (cv.grant_capability_context_entropy(ctx)) to be yes
+  expect (cv.with_capability_context(ctx, to() give cv.lock_capability_admin() end)) to be no
+  expect (cv.capability_admin_locked()) to be no
+  // A second isolated tenant is unaffected and process admin remains usable.
+  let ctx2 = cv.create_capability_context()
+  expect ctx2 is not nothing to be yes
+  expect (cv.with_capability_context(ctx2, to() give cv.lock_capability_admin() end)) to be no
+  expect (cv.with_capability_context(ctx, to() give cv.reset_capability_key() end)) to be yes
+  expect (cv.set_capability_key("tenantlock-owner-key-0123456789abcdef")) to be yes
+  expect (cv.capability_admin_locked()) to be no
+  expect (cv.key_state_status().active_kid != base_kid) to be yes
+end
+
+test "pre-auth MAC mismatch uses constant-time compare with bounded work (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|preauthct|" + to_text(seq)
+  end)) to be yes
+  let c = cv.new_canvas_filled(8, 8, "#010203")
+  let env = cv.serialize_canvas_authenticated(c)
+  expect (text.length(env.mac)) to be 64
+  let flipped = "0"
+  if text.slice(env.mac, 0, 1) == "0" then
+    set flipped to "1"
+  end
+  let bad_mac = flipped + text.slice(env.mac, 1, 63)
+  let bad_env = {version: env.version, kid: env.kid, payload: env.payload, mac: bad_mac}
+  cv.reset_canvas_work_stats()
+  expect (cv.deserialize_canvas_authenticated(bad_env)).width to be 0
+  let stats = cv.canvas_work_stats()
+  expect stats.constant_time_rounds >= 96 to be yes
+  expect stats.tree_commitments to be 0
+  expect stats.tree_shape_checks to be 0
+  expect stats.chunk_payload_builds to be 0
+  expect stats.canonical_pixel_joins to be 0
+  // A shape-correct envelope with oversized pixel entries is rejected before
+  // any canonical join or tree work, even for small dimensions.
+  let huge_px = "b"
+  let hi = 0
+  while hi < 12
+    set huge_px to huge_px + huge_px
+    set hi to hi + 1
+  end
+  let oversized = chain(take(env.payload.pixels, 10), chain([huge_px], skip(env.payload.pixels, 11)))
+  let oversized_payload = {width: env.payload.width, height: env.payload.height, pixels: oversized, clip: env.payload.clip, clip_stack: env.payload.clip_stack}
+  let oversized_env = {version: env.version, kid: env.kid, payload: oversized_payload, mac: env.mac}
+  cv.reset_canvas_work_stats()
+  expect (cv.deserialize_canvas_authenticated(oversized_env)).width to be 0
+  let ostats = cv.canvas_work_stats()
+  expect ostats.constant_time_rounds >= 96 to be yes
+  expect ostats.canonical_pixel_joins to be 0
+  expect ostats.chunk_payload_builds to be 0
+  expect ostats.tree_shape_checks to be 0
+end
+
+test "locked admin blocks create_capability_context (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|lockctx|" + to_text(seq)
+  end)) to be yes
+  let before_ctx = cv.create_capability_context()
+  expect before_ctx is not nothing to be yes
+  expect (cv.lock_capability_admin()) to be yes
+  expect (cv.capability_admin_locked()) to be yes
+  expect (cv.create_capability_context()) to be nothing
+  expect (cv.with_capability_context(before_ctx, to() give cv.create_capability_context() end)) to be nothing
+  expect (cv.grant_capability_context_entropy(before_ctx)) to be no
+end
+
+test "grant_capability_context_entropy rejects wrong or malformed context ids (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  import hash
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|grantids|" + to_text(seq)
+  end)) to be yes
+  let ctx = cv.create_capability_context()
+  expect ctx is not nothing to be yes
+  let wrong_canonical = hash.sha256("forged-context-id-not-registered")
+  expect (cv.grant_capability_context_entropy({kind: "gui_canvas2d.key_context.v1", id: wrong_canonical})) to be no
+  expect (cv.grant_capability_context_entropy({kind: "gui_canvas2d.key_context.v1", id: "not-a-canonical-hex-id"})) to be no
+  expect (cv.grant_capability_context_entropy({kind: "wrong.kind.v1", id: ctx.id})) to be no
+  expect (cv.grant_capability_context_entropy(nothing)) to be no
+  expect (cv.grant_capability_context_entropy(ctx)) to be yes
+  // Re-granting already granted context remains idempotent.
+  expect (cv.grant_capability_context_entropy(ctx)) to be yes
+end
+
+test "malformed cached tree levels containers fail closed on get_pixel (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|cachelevels|" + to_text(seq)
+  end)) to be yes
+  let base = cv.new_canvas_filled(1024, 1, "#010203")
+  // Warm the verification cache and trusted-tree registry.
+  let warm = cv.sanitize_canvas_readonly(base)
+  expect (cv.get_pixel(warm, 0, 0)) to be "#010203"
+  expect (cv.key_state_status().verify_cache_count > 0) to be yes
+
+  // Malformed level containers with unchanged outer length (previously a
+  // cache-binding shape bypass) must fail closed before any pixel trust.
+  let text_level = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: {root: base._tree.root, levels: ["not-a-level", base._tree.levels[1], base._tree.levels[2]], _tt: base._tree._tt}}
+  expect (cv.get_pixel(text_level, 0, 0)) to be ""
+  expect (cv.sanitize_canvas(text_level)).width to be 0
+  expect (cv.sanitize_canvas_readonly(text_level)).width to be 0
+
+  let record_level = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: {root: base._tree.root, levels: [{bad: yes}, base._tree.levels[1], base._tree.levels[2]], _tt: base._tree._tt}}
+  expect (cv.get_pixel(record_level, 0, 0)) to be ""
+  expect (cv.sanitize_canvas_readonly(record_level)).width to be 0
+
+  let narrow_level = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: {root: base._tree.root, levels: [take(base._tree.levels[0], 1), base._tree.levels[1], base._tree.levels[2]], _tt: base._tree._tt}}
+  expect (cv.get_pixel(narrow_level, 0, 0)) to be ""
+  expect (cv.sanitize_canvas_readonly(narrow_level)).width to be 0
+
+  let missing_level = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: {root: base._tree.root, levels: [base._tree.levels[0], base._tree.levels[2]], _tt: base._tree._tt}}
+  expect (cv.get_pixel(missing_level, 0, 0)) to be ""
+  expect (cv.sanitize_canvas_readonly(missing_level)).width to be 0
+
+  let extra_level = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: {root: base._tree.root, levels: chain(base._tree.levels, [base._tree.levels[2]]), _tt: base._tree._tt}}
+  expect (cv.get_pixel(extra_level, 0, 0)) to be ""
+  expect (cv.sanitize_canvas_readonly(extra_level)).width to be 0
+
+  let top_record = {width: base.width, height: base.height, pixels: base.pixels, clip: base.clip, clip_stack: base.clip_stack, _cap: base._cap, _digest: base._digest, _kid: base._kid, _pix: base._pix, _pixmac: base._pixmac, _tree: {root: base._tree.root, levels: [base._tree.levels[0], base._tree.levels[1], {nope: yes}], _tt: base._tree._tt}}
+  expect (cv.get_pixel(top_record, 0, 0)) to be ""
+  expect (cv.sanitize_canvas_readonly(top_record)).width to be 0
+
+  // The untouched valid canvas still reads after all malformed probes.
+  expect (cv.get_pixel(base, 1023, 0)) to be "#010203"
+end

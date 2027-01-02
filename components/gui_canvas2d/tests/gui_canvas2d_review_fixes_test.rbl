@@ -1,0 +1,334 @@
+test "entropy providers with large/multi-byte outputs produce distinct keys and kids (never '!')"
+  import gui_canvas2d as cv
+  import uuid
+  import hash
+
+  // Long deterministic multi-byte-ish text providers (near/over 4096 bytes total across draws).
+  let seq_a = 0
+  let ok_a = cv.configure_entropy_source(to()
+    set seq_a to seq_a + 1
+    // 300-char payload with varying prefix/suffix; 4 draws * ~320 chars > 1000 bytes total.
+    give "A|" + to_text(seq_a) + "|" + uuid.generate() + "|" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  end)
+  expect ok_a to be yes
+  let a1 = cv.new_canvas(1, 1)
+  let a1k = a1._kid
+  let a1c = a1._cap
+  expect (a1k == "!") to be no
+  expect (a1c == "!") to be no
+  expect (a1k == "") to be no
+
+  let seq_b = 0
+  let ok_b = cv.configure_entropy_source(to()
+    set seq_b to seq_b + 1
+    // Same length/shape but different content.
+    give "B|" + to_text(seq_b) + "|" + uuid.generate() + "|" + "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  end)
+  expect ok_b to be yes
+  let b1 = cv.new_canvas(1, 1)
+  expect (b1._kid == "!") to be no
+  expect (b1._cap == "!") to be no
+  expect (b1._kid == a1k) to be no
+  expect (b1._cap == a1c) to be no
+
+  // Provider returning very large text (4096 bytes) should be accepted and produce valid key.
+  let seq_c = 0
+  let big = ""
+  let bi = 0
+  while bi < 253
+    set big to big + "0123456789abcdef"
+    set bi to bi + 1
+  end
+  // big is 4048 chars; with prefix/draw counter/uuid the full draw stays
+  // within the documented 4096-character provider draw bound while still
+  // exercising a near-maximum multi-byte entropy output.
+  let ok_c = cv.configure_entropy_source(to()
+    set seq_c to seq_c + 1
+    give "C|" + to_text(seq_c) + "|" + uuid.generate() + "|" + big
+  end)
+  expect ok_c to be yes
+  let c1 = cv.new_canvas(1, 1)
+  expect (c1._kid == "!") to be no
+  expect (c1._cap == "!") to be no
+  expect (c1._kid == b1._kid) to be no
+
+  // Distinct providers that differ only late in a long output must not collapse.
+  let base = ""
+  let bj = 0
+  while bj < 200
+    set base to base + "x"
+    set bj to bj + 1
+  end
+  let seq_d = 0
+  expect (cv.configure_entropy_source(to()
+    set seq_d to seq_d + 1
+    give base + "D|" + to_text(seq_d) + "|" + uuid.generate()
+  end)) to be yes
+  let d1 = cv.new_canvas(1, 1)
+  let seq_e = 0
+  expect (cv.configure_entropy_source(to()
+    set seq_e to seq_e + 1
+    give base + "E|" + to_text(seq_e) + "|" + uuid.generate()
+  end)) to be yes
+  let e1 = cv.new_canvas(1, 1)
+  expect (d1._kid == "!") to be no
+  expect (e1._kid == "!") to be no
+  expect (d1._kid == e1._kid) to be no
+end
+
+test "authenticated wire roundtrip/tamper at 500 and 501 pixel boundaries"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  // 500 pixels (direct path boundary)
+  let c500 = cv.new_canvas_filled(25, 20, "#112233")
+  expect (length of c500.pixels) to be 500
+  let e500 = cv.serialize_canvas_authenticated(c500)
+  expect e500.version to be "gui_canvas2d.auth.v1"
+  expect (e500.mac == "") to be no
+  let d500 = cv.deserialize_canvas_authenticated(e500)
+  expect d500.width to be 25
+  expect d500.height to be 20
+  expect (cv.get_pixel(d500, 0, 0)) to be "#112233"
+  expect (cv.get_pixel(d500, 24, 19)) to be "#112233"
+  expect d500._cap to be c500._cap
+  expect d500._digest to be c500._digest
+  // tamper one pixel in payload -> must fail closed and not produce authenticated canvas.
+  let p500 = e500.payload
+  let px500 = []
+  let i = 0
+  while i < length of p500.pixels
+    if i == 0 then
+      set px500 to push(px500, "#000000")
+    else
+      set px500 to push(px500, p500.pixels[i])
+    end
+    set i to i + 1
+  end
+  let tampered500 = {version: e500.version, kid: e500.kid, payload: {width: p500.width, height: p500.height, pixels: px500, clip: p500.clip, clip_stack: p500.clip_stack}, mac: e500.mac}
+  let r500 = cv.deserialize_canvas_authenticated(tampered500)
+  expect r500.width to be 0
+  expect r500.height to be 0
+  expect (length of r500.pixels) to be 0
+  expect r500._cap to be ""
+  expect r500._digest to be ""
+
+  // 501 pixels (streaming pre-auth path boundary)
+  let c501 = cv.new_canvas_filled(501, 1, "#445566")
+  expect (length of c501.pixels) to be 501
+  let e501 = cv.serialize_canvas_authenticated(c501)
+  expect e501.version to be "gui_canvas2d.auth.v1"
+  expect (e501.mac == "") to be no
+  let d501 = cv.deserialize_canvas_authenticated(e501)
+  expect d501.width to be 501
+  expect d501.height to be 1
+  expect (cv.get_pixel(d501, 0, 0)) to be "#445566"
+  expect (cv.get_pixel(d501, 500, 0)) to be "#445566"
+  let p501 = e501.payload
+  let px501 = []
+  let j = 0
+  while j < length of p501.pixels
+    if j == 500 then
+      set px501 to push(px501, "#000000")
+    else
+      set px501 to push(px501, p501.pixels[j])
+    end
+    set j to j + 1
+  end
+  let tampered501 = {version: e501.version, kid: e501.kid, payload: {width: p501.width, height: p501.height, pixels: px501, clip: p501.clip, clip_stack: p501.clip_stack}, mac: e501.mac}
+  let r501 = cv.deserialize_canvas_authenticated(tampered501)
+  expect r501.width to be 0
+end
+
+test "authenticated wire roundtrip/tamper at 65536 pixel boundary and large manifest tamper"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  // 65540 = 3277*20 is the nearest legal rectangle above the 65536
+  // incremental/manifest boundary, so it uses the signed tree manifest path.
+  let c = cv.new_canvas_filled(3277, 20, "#0a0b0c")
+  expect (length of c.pixels) to be 65540
+  let env = cv.serialize_canvas_authenticated(c)
+  expect env.version to be "gui_canvas2d.auth.v1"
+  expect (env.mac == "") to be no
+  // large path includes tree field
+  expect (env.tree is nothing) to be no
+  let d = cv.deserialize_canvas_authenticated(env)
+  expect d.width to be 3277
+  expect d.height to be 20
+  expect (cv.get_pixel(d, 0, 0)) to be "#0a0b0c"
+  expect (cv.get_pixel(d, 3276, 19)) to be "#0a0b0c"
+
+  // Tamper one pixel in large envelope payload -> must fail closed.
+  let p = env.payload
+  let px = []
+  let i = 0
+  while i < length of p.pixels
+    if i == 65539 then
+      set px to push(px, "#ffffff")
+    else
+      set px to push(px, p.pixels[i])
+    end
+    set i to i + 1
+  end
+  let tampered = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: px, clip: p.clip, clip_stack: p.clip_stack}, tree: env.tree, mac: env.mac}
+  let r = cv.deserialize_canvas_authenticated(tampered)
+  expect r.width to be 0
+
+  // Tamper mac -> fail closed.
+  let badmac = {version: env.version, kid: env.kid, payload: env.payload, tree: env.tree, mac: "0000000000000000000000000000000000000000000000000000000000000000"}
+  let r2 = cv.deserialize_canvas_authenticated(badmac)
+  expect r2.width to be 0
+
+  // Wrong kid with same mac -> fail closed.
+  let wrongkid = {version: env.version, kid: "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", payload: env.payload, tree: env.tree, mac: env.mac}
+  let r3 = cv.deserialize_canvas_authenticated(wrongkid)
+  // may be accepted only if same active key fallback validates MAC (it won't because MAC binds kid)
+  expect r3.width to be 0
+end
+
+test "large envelope rejects mismatched pixel-list length (too short and too long)"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  let c = cv.new_canvas_filled(256, 256, "#010203")
+  let env = cv.serialize_canvas_authenticated(c)
+  let p = env.payload
+
+  // too short
+  let short_px = []
+  let i = 0
+  while i < 65535
+    set short_px to push(short_px, p.pixels[i])
+    set i to i + 1
+  end
+  let short_env = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: short_px, clip: p.clip, clip_stack: p.clip_stack}, tree: env.tree, mac: env.mac}
+  let rs = cv.deserialize_canvas_authenticated(short_env)
+  expect rs.width to be 0
+
+  // too long
+  let long_px = []
+  let j = 0
+  while j < length of p.pixels
+    set long_px to push(long_px, p.pixels[j])
+    set j to j + 1
+  end
+  set long_px to push(long_px, "#ffffff")
+  let long_env = {version: env.version, kid: env.kid, payload: {width: p.width, height: p.height, pixels: long_px, clip: p.clip, clip_stack: p.clip_stack}, tree: env.tree, mac: env.mac}
+  let rl = cv.deserialize_canvas_authenticated(long_env)
+  expect rl.width to be 0
+end
+
+test "unknown-kid envelope authenticates with same shared key in fresh context and rejects wrong key"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  // Context A: install a specific key, make envelope.
+  let ctxA = cv.create_capability_context()
+  expect ctxA.kind to be "gui_canvas2d.key_context.v1"
+  let key = "ctx-shared-secret-0123456789abcdefghij"
+  expect (cv.capability_context_set_key(ctxA, key)) to be yes
+  let env = nothing
+  cv.with_capability_context(ctxA, to()
+    let c = cv.new_canvas_filled(4, 2, "#112233")
+    set c to cv.set_pixel(c, 1, 1, "#abcdef")
+    set env to cv.serialize_canvas_authenticated(c)
+  end)
+  expect (env is nothing) to be no
+  expect env.version to be "gui_canvas2d.auth.v1"
+  expect (env.mac == "") to be no
+
+  // Context B: same shared key but different random kid (fresh context derives kid from entropy).
+  let ctxB = cv.create_capability_context()
+  expect ctxB.kind to be "gui_canvas2d.key_context.v1"
+  expect (cv.capability_context_set_key(ctxB, key)) to be yes
+  let statusB = cv.capability_context_status(ctxB)
+  // B has different kid than envelope
+  expect (statusB.active_kid == env.kid) to be no
+  let decoded = nothing
+  let decoded_pixel = ""
+  let decoded_origin = ""
+  cv.with_capability_context(ctxB, to()
+    set decoded to cv.deserialize_canvas_authenticated(env)
+    set decoded_pixel to cv.get_pixel(decoded, 1, 1)
+    set decoded_origin to cv.get_pixel(decoded, 0, 0)
+  end)
+  expect decoded.width to be 4
+  expect decoded.height to be 2
+  expect decoded_pixel to be "#abcdef"
+  expect decoded_origin to be "#112233"
+
+  // Context C: wrong key must reject unknown-kid envelope.
+  let ctxC = cv.create_capability_context()
+  expect ctxC.kind to be "gui_canvas2d.key_context.v1"
+  expect (cv.capability_context_set_key(ctxC, "ctx-wrong-secret-9876543210zyxwvutsrq")) to be yes
+  let rejected = nothing
+  cv.with_capability_context(ctxC, to()
+    set rejected to cv.deserialize_canvas_authenticated(env)
+  end)
+  expect rejected.width to be 0
+  expect rejected.height to be 0
+end
+
+test "TUI glyph policy rejects ambiguous/emoji/symbol codepoints and accepts known single-cell glyphs"
+  import gui_canvas2d as cv
+  import uuid
+  let gc_ent_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set gc_ent_seq to gc_ent_seq + 1
+    give uuid.generate() + "|" + to_text(gc_ent_seq)
+  end)) to be yes
+
+  let c = cv.new_canvas(1, 1)
+  let on = cv.set_pixel(c, 0, 0, "#ffffff")
+
+  // Accepted single-cell glyphs
+  expect (cv.render_tui_with(on, "#", ".")) to be "#"
+  expect (cv.render_tui_with(on, ".", "#")) to be "."
+  expect (cv.render_tui_with(on, "X", ".")) to be "X"
+  expect (cv.render_tui_with(on, "·", ".")) to be "·"
+  expect (cv.render_tui_with(on, "█", ".")) to be "█"
+  expect (cv.render_tui_with(on, "◆", ".")) to be "◆"
+
+  // Rejected ambiguous/emoji/symbol codepoints (must fallback to default)
+  // U+26A0 WARNING SIGN (omitted before)
+  expect (cv.render_tui_with(on, "⚠", "#")) to be "#"
+  // Misc symbols / emoji-like BMP
+  expect (cv.render_tui_with(on, "★", "#")) to be "#"
+  expect (cv.render_tui_with(on, "☺", "#")) to be "#"
+  expect (cv.render_tui_with(on, "☀", "#")) to be "#"
+  expect (cv.render_tui_with(on, "✓", "#")) to be "#"
+  // Box drawing / CJK / fullwidth
+  expect (cv.render_tui_with(on, "─", "#")) to be "#"
+  expect (cv.render_tui_with(on, "漢", "#")) to be "#"
+  expect (cv.render_tui_with(on, "Ａ", "#")) to be "#"
+  // Combining/controls still rejected
+  expect (cv.render_tui_with(on, "X\u0301", "#")) to be "#"
+  expect (cv.render_tui_with(on, "\u200d", "#")) to be "#"
+  // Empty / oversized
+  expect (cv.render_tui_with(on, "", "#")) to be "#"
+
+  // tui_rows_with uses same policy
+  expect (cv.tui_rows_with(on, "⚠", ".")) to be ["#"]
+  expect (cv.tui_rows_with(on, "·", ".")) to be ["·"]
+end

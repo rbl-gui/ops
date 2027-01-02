@@ -1,0 +1,115 @@
+test "raw geometry rectangle helpers preserve huge finite spanning rects (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|rectraw|" + to_text(seq)
+  end)) to be yes
+
+  let huge = {x: -2000000, y: -2000000, width: 5000000, height: 5000000}
+  expect (cv.rect_contains(huge, 0, 0)) to be yes
+  expect (cv.rect_contains(huge, 2999999, 2999999)) to be yes
+  expect (cv.rect_contains(huge, 3000000, 0)) to be no
+  expect (cv.rect_contains(huge, -2000000, -2000000)) to be yes
+  expect (cv.rect_contains(huge, -2000001, 0)) to be no
+  expect (cv.rect_contains_point(huge, {x: 0, y: 0})) to be yes
+  expect (cv.rect_contains_point(huge, [2999999, 0])) to be yes
+  expect (cv.rect_is_empty(huge)) to be no
+
+  let pixel = {x: 0, y: 0, width: 1, height: 1}
+  expect (cv.rect_intersects(huge, pixel)) to be yes
+  expect (cv.intersect_rects(huge, pixel)) to be {x: 0, y: 0, width: 1, height: 1}
+  expect (cv.intersect_rects(pixel, huge)) to be {x: 0, y: 0, width: 1, height: 1}
+  let band = {x: -3000000, y: 0, width: 10000000, height: 1}
+  expect (cv.intersect_rects(huge, band)) to be {x: -2000000, y: 0, width: 5000000, height: 1}
+  expect (cv.rect_intersects(huge, {x: 3000000, y: 0, width: 1, height: 1})) to be no
+
+  let made = cv.make_rect(-2000000, -2000000, 5000000, 5000000)
+  expect (cv.rect_contains(made, 0, 0)) to be yes
+  expect (cv.intersect_rects(made, pixel)) to be {x: 0, y: 0, width: 1, height: 1}
+  expect (cv.rect_contains(cv.make_rect("x", nothing, -5, 2), 0, 0)) to be no
+  // Non-finite geometry still fails closed without arithmetic errors.
+  expect (cv.rect_contains({x: 0, y: 0, width: "bad", height: 1}, 0, 0)) to be no
+end
+
+test "capability key entropy rejects exact/near periodic and handles 1024-byte keys (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  import hash
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|keyent|" + to_text(seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+
+  let block = "0123456789abcdefghijklmnopqrstuv"
+  expect (text.length(block)) to be 32
+  let exact = block + block + block + block
+  expect (cv.set_capability_key(exact)) to be no
+  let near = block + block + block + "Z" + text.slice(block, 1, 31)
+  expect (text.length(near)) to be 128
+  expect (cv.set_capability_key(near)) to be no
+  expect cv.key_state_status().active_kid to be base_kid
+
+  // 1024-byte non-periodic key (hash-derived hex) is accepted within bounded work.
+  let big = ""
+  let i = 0
+  while i < 20
+    set big to big + hash.sha256("gui_canvas2d.fix029.key." + to_text(i))
+    set i to i + 1
+  end
+  set big to text.slice(big, 0, 1024)
+  expect (text.length(big)) to be 1024
+  expect (cv.set_capability_key(big)) to be yes
+  expect (text.length(cv.key_state_status().active_kid)) to be 64
+
+  // Near-periodicity at the half-length boundary (period 512, one mismatch).
+  let left = text.slice(big, 0, 512)
+  let right = text.slice(left, 0, 256) + "Z" + text.slice(left, 257, 255)
+  expect (cv.set_capability_key(left + right)) to be no
+end
+
+test "failed key installs and entropy reconfigurations purge HMAC pad cache (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|padclear|" + to_text(seq)
+  end)) to be yes
+  expect (cv.set_capability_key("pad-clear-review-key-0123456789abcdefgh")) to be yes
+  let active_kid = cv.key_state_status().active_kid
+  let warm = cv.new_canvas_filled(4, 4, "#010203")
+  expect (length of warm.pixels) to be 16
+  expect (cv.hmac_pad_cache_entry_count() > 0) to be yes
+
+  let block = "0123456789abcdefghijklmnopqrstuv"
+  expect (cv.set_capability_key(block + block + block + block)) to be no
+  expect cv.key_state_status().active_kid to be active_kid
+  expect cv.hmac_pad_cache_entry_count() to be 0
+
+  let warm2 = cv.new_canvas_filled(4, 4, "#010203")
+  expect (length of warm2.pixels) to be 16
+  expect (cv.hmac_pad_cache_entry_count() > 0) to be yes
+  expect (cv.configure_entropy_source(to() give "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" end)) to be no
+  expect cv.key_state_status().active_kid to be active_kid
+  expect cv.hmac_pad_cache_entry_count() to be 0
+
+  let warm3 = cv.new_canvas_filled(4, 4, "#010203")
+  expect (length of warm3.pixels) to be 16
+  expect (cv.hmac_pad_cache_entry_count() > 0) to be yes
+  let fail_seq = 0
+  let fifth_fail = to()
+    set fail_seq to fail_seq + 1
+    if fail_seq > 4 then
+      give 1 / 0
+    end
+    give uuid.generate() + "|fail5|" + to_text(fail_seq)
+  end
+  expect (cv.configure_entropy_source(fifth_fail)) to be no
+  expect cv.key_state_status().active_kid to be active_kid
+  expect cv.entropy_provider_available() to be yes
+  expect cv.hmac_pad_cache_entry_count() to be 0
+end

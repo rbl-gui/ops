@@ -1,0 +1,259 @@
+test "hex64 secret lookups execute fixed work at every keyring position (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|ctpos|" + to_text(seq)
+  end)) to be yes
+
+  let kids = [cv.key_state_status().active_kid]
+  let ki = 0
+  while ki < 3
+    expect (cv.set_capability_key("ctpos-unique-key-" + to_text(ki) + "-abcdefghijklmnopqrstuvwxyz0123456789")) to be yes
+    set kids to push(kids, cv.key_state_status().active_kid)
+    set ki to ki + 1
+  end
+  let pi = 0
+  while pi < length of kids
+    expect (cv.pin_key_state(kids[pi])) to be yes
+    set pi to pi + 1
+  end
+
+  let rounds = []
+  set pi to 0
+  while pi < length of kids
+    cv.reset_canvas_work_stats()
+    expect (cv.unpin_key_state(kids[pi])) to be yes
+    set rounds to push(rounds, cv.canvas_work_stats().constant_time_rounds)
+    expect (cv.pin_key_state(kids[pi])) to be yes
+    set pi to pi + 1
+  end
+  cv.reset_canvas_work_stats()
+  expect (cv.unpin_key_state("not-a-hex-kid")) to be no
+  let rounds_malformed = cv.canvas_work_stats().constant_time_rounds
+  cv.reset_canvas_work_stats()
+  expect (cv.unpin_key_state(nothing)) to be no
+  let rounds_nothing = cv.canvas_work_stats().constant_time_rounds
+  // Exact work per lookup: 4 pinned entries * 96 loop-derived compare units.
+  expect rounds[0] to be 384
+  expect rounds[0] to be rounds[1]
+  expect rounds[1] to be rounds[2]
+  expect rounds[2] to be rounds[3]
+  // Valid canonical hex64 mismatch (not pinned) still scans every position
+  // with identical exact work and fails closed.
+  let unknown_kid = "0000000000000000000000000000000000000000000000000000000000000000"
+  cv.reset_canvas_work_stats()
+  expect (cv.unpin_key_state(unknown_kid)) to be no
+  let rounds_unknown = cv.canvas_work_stats().constant_time_rounds
+  expect rounds_unknown to be rounds[0]
+  // Malformed length / Unicode / wrong-type kids fail before secret lookup.
+  cv.reset_canvas_work_stats()
+  expect (cv.unpin_key_state(text.slice(kids[0], 0, 63))) to be no
+  let rounds_len63 = cv.canvas_work_stats().constant_time_rounds
+  cv.reset_canvas_work_stats()
+  expect (cv.unpin_key_state(kids[0] + "a")) to be no
+  let rounds_len65 = cv.canvas_work_stats().constant_time_rounds
+  let unicode_kid = ""
+  let uk = 0
+  while uk < 64
+    set unicode_kid to unicode_kid + "é"
+    set uk to uk + 1
+  end
+  cv.reset_canvas_work_stats()
+  expect (cv.unpin_key_state(unicode_kid)) to be no
+  let rounds_unicode = cv.canvas_work_stats().constant_time_rounds
+  // Shape validation fails closed before secret digest lookup.
+  expect rounds_malformed to be 0
+  expect rounds_nothing to be 0
+  expect rounds_len63 to be 0
+  expect rounds_len65 to be 0
+  expect rounds_unicode to be 0
+
+  // Arbitrary-text constant-time comparison executes the same exact fixed
+  // work (2 * (4096 + 2) + 32 = 8228) for equal, mismatch, short/long,
+  // Unicode, wrong-type, and oversized inputs.
+  let works = []
+  cv.reset_canvas_work_stats()
+  let eq = cv.constant_time_text_equal_status("same-secret", "same-secret")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect eq.ok to be yes
+  expect eq.equal to be yes
+  expect eq.reason to be "ok"
+  cv.reset_canvas_work_stats()
+  let mismatch = cv.constant_time_text_equal_status("alpha", "alphb")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect mismatch.equal to be no
+  expect mismatch.reason to be "mismatch"
+  cv.reset_canvas_work_stats()
+  let malformed_len = cv.constant_time_text_equal_status("", "x")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect malformed_len.ok to be yes
+  expect malformed_len.equal to be no
+  cv.reset_canvas_work_stats()
+  let unicode_eq = cv.constant_time_text_equal_status("é中🙂", "é中🙂")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect unicode_eq.equal to be yes
+  cv.reset_canvas_work_stats()
+  let unicode_mismatch = cv.constant_time_text_equal_status("é中", "é中x")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect unicode_mismatch.equal to be no
+  expect unicode_mismatch.reason to be "mismatch"
+  cv.reset_canvas_work_stats()
+  let invalid_type = cv.constant_time_text_equal_status(42, "alpha")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect invalid_type.ok to be no
+  expect invalid_type.equal to be no
+  expect invalid_type.reason to be "invalid_type"
+  let over = "x"
+  while text.length(over) < 4097
+    set over to over + over
+  end
+  set over to text.slice(over, 0, 4097)
+  cv.reset_canvas_work_stats()
+  let oversized = cv.constant_time_text_equal_status(over, "x")
+  set works to push(works, cv.canvas_work_stats().constant_time_rounds)
+  expect oversized.ok to be no
+  expect oversized.equal to be no
+  expect oversized.reason to be "oversized"
+  let wi = 0
+  while wi < length of works
+    expect works[wi] to be 8228
+    set wi to wi + 1
+  end
+  expect (cv.constant_time_text_equal("hidden", "hidden")) to be yes
+  expect (cv.constant_time_text_equal("hidden", "hiddeN")) to be no
+end
+
+test "raw geometry helpers reject overflow and non-finite shapes safely (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|rectovf|" + to_text(seq)
+  end)) to be yes
+
+  let huge = {x: -1e300, y: -1e300, width: 2e300, height: 2e300}
+  expect (cv.rect_contains(huge, 0, 0)) to be yes
+  expect (cv.rect_contains(huge, 5e299, 5e299)) to be yes
+  expect (cv.rect_contains(huge, 1e300, 1e300)) to be no
+  expect (cv.rect_contains(huge, -1e300, -1e300)) to be yes
+  expect (cv.rect_is_empty(huge)) to be no
+  expect (cv.rect_intersects(huge, {x: 0, y: 0, width: 1, height: 1})) to be yes
+  let unit = cv.intersect_rects(huge, {x: 0, y: 0, width: 1, height: 1})
+  expect unit.width to be 1
+  expect unit.height to be 1
+
+  let edge = {x: -1e308, y: -1e308, width: 1e308, height: 1e308}
+  expect (cv.rect_is_empty(edge)) to be no
+  expect (cv.rect_contains(edge, -1e308, -1e308)) to be yes
+  // Half-open boundary: x + width is excluded.
+  expect (cv.rect_contains(edge, 0, 0)) to be no
+
+  let nonfinite = {x: "nan", y: 0, width: 10, height: 10}
+  expect (cv.rect_contains(nonfinite, 0, 0)) to be no
+  expect (cv.rect_is_empty(nonfinite)) to be yes
+  expect (cv.rect_intersects(nonfinite, {x: 0, y: 0, width: 1, height: 1})) to be no
+  expect (cv.rect_contains([-2000000, -2000000, 5000000, 5000000], 0, 0)) to be yes
+  expect (cv.rect_contains({x: 0, y: 0, width: "bad", height: 1}, 0, 0)) to be no
+  expect (cv.rect_contains_point({x: 0, y: 0, width: 1, height: 1}, [0, 0])) to be yes
+  expect (cv.rect_contains_point({x: 0, y: 0, width: 1, height: 1}, [0])) to be no
+  expect (cv.rect_contains_point({x: 0, y: 0, width: 1, height: 1}, "bad")) to be no
+  expect (cv.rect_contains({x: 0, y: 0, width: 1, height: 1}, "bad", 0)) to be no
+end
+
+test "short and low-diversity entropy outputs fail hygiene without attestation claims (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|shortent|" + to_text(seq)
+  end)) to be yes
+  let active_kid = cv.key_state_status().active_kid
+
+  // Short under-64-byte draws exercise the bounded prefix/suffix sampling path.
+  let short_seq = 0
+  expect (cv.configure_entropy_source_strict(to()
+    set short_seq to short_seq + 1
+    give uuid.generate() + "|s" + to_text(short_seq)
+  end)) to be yes
+  expect cv.entropy_provider_available() to be yes
+  expect cv.csprng_available() to be no
+  expect cv.csprng_attested_available() to be no
+  expect (cv.csprng_status().trust) to be "caller-supplied-unattested"
+  expect (cv.csprng_status().attested_os_csprng) to be no
+  expect (cv.key_state_status().active_kid) != active_kid to be yes
+
+  let warm = cv.new_canvas_filled(3, 3, "#010203")
+  expect (length of warm.pixels) to be 9
+  expect (cv.hmac_pad_cache_entry_count() > 0) to be yes
+  let tiny_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set tiny_seq to tiny_seq + 1
+    if tiny_seq > 4 then
+      give "aaaaaaaaaaaaaaaa"
+    end
+    give uuid.generate() + "|tiny" + to_text(tiny_seq)
+  end)) to be no
+  expect cv.entropy_provider_available() to be yes
+  expect cv.hmac_pad_cache_entry_count() to be 0
+end
+
+test "configured key periodicity dominance and pinned-keyring rejection stay bounded (fix-029)"
+  import gui_canvas2d as cv
+  import uuid
+  import hash
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|keydom|" + to_text(seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+
+  let alphabet = "abcdefghijkl"
+  let dominated = ""
+  let di = 0
+  while di < 32
+    set dominated to dominated + "A"
+    set di to di + 1
+  end
+  set dominated to dominated + alphabet
+  expect (text.length(dominated)) to be 44
+  expect (cv.set_capability_key(dominated)) to be no
+  expect cv.key_state_status().active_kid to be base_kid
+
+  let short = "0123456789abcdef"
+  expect (cv.set_capability_key(short)) to be no
+  let alt = "a"
+  let ai = 0
+  while ai < 16
+    set alt to alt + "b"
+    set ai to ai + 1
+  end
+  expect (cv.set_capability_key(alt)) to be no
+
+  let mixed = ""
+  let hi = 0
+  while hi < 4
+    set mixed to mixed + hash.sha256("gui_canvas2d.fix029.edge." + to_text(hi))
+    set hi to hi + 1
+  end
+  expect (text.length(mixed)) to be 256
+  expect (cv.set_capability_key(mixed)) to be yes
+  expect (cv.key_state_status().active_kid) != base_kid to be yes
+
+  // Fill and pin the keyring, then verify a rejected install purges pads.
+  let created = length of cv.key_state_status().pinned_kids
+  while created < 64
+    expect (cv.set_capability_key("pin-fill-" + to_text(created) + "-" + hash.sha256("pinfill" + to_text(created)))) to be yes
+    expect (cv.pin_key_state(cv.key_state_status().active_kid)) to be yes
+    set created to created + 1
+  end
+  let warm = cv.new_canvas_filled(3, 3, "#010203")
+  expect (length of warm.pixels) to be 9
+  expect (cv.hmac_pad_cache_entry_count() > 0) to be yes
+  expect (cv.set_capability_key("pin-overflow-" + hash.sha256("overflow-candidate"))) to be no
+  expect cv.hmac_pad_cache_entry_count() to be 0
+end
