@@ -1,0 +1,175 @@
+test "review hardening tab width policy is consistent across layout ellipsize and tui"
+  import gui_text_layout as gtl
+  expect gtl.char_width("\t") to be 1
+  expect gtl.char_width("\t\u0301") to be 1
+  expect gtl.string_width("a\tb") to be 3
+  expect gtl.string_width("a\t\u0301b") to be 3
+  expect gtl.string_width_with_tabs("a\tb", 4) to be 5
+  expect gtl.ellipsize_text("a\tb", 3, "…") to be "a b"
+  expect gtl.ellipsize_text("a\tb", 2, "…") to be "a…"
+  set l to gtl.layout_text("a\tb", 5, 2, "…")
+  expect l.texts to be ["a b"]
+  expect l.max_line_width to be 3
+  expect l.lines[0].stop to be 3
+  set narrow to gtl.layout_text("a\tb", 2, 3, "…")
+  expect narrow.texts to be ["a", "b"]
+  expect narrow.lines[0].stop to be 1
+  expect narrow.lines[1].start to be 2
+  set raw to {lines: [{text: "a\tb", start: 0, stop: 3, grapheme_start: 0, grapheme_end: 3}], source_length: 3, source_graphemes: 3}
+  set cmds to gtl.tui_commands(raw, 0, 0, 10, "fg")
+  expect cmds[0].text to be "a b"
+  expect cmds[0].width to be 3
+end
+
+test "review hardening fractional ascii hit testing matches wide-glyph rounding"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("abc", 10, 2, "…")
+  set h01 to gtl.offset_at_point(l, 0.1, 0, 10, 8, 2, 0, 0)
+  expect h01.char_offset to be 0
+  expect h01.grapheme_column to be 0
+  expect h01.trailing to be no
+  expect h01.clamped to be no
+  set h049 to gtl.offset_at_point(l, 0.49, 0, 10, 8, 2, 0, 0)
+  expect h049.char_offset to be 0
+  expect h049.trailing to be no
+  set h05 to gtl.offset_at_point(l, 0.5, 0, 10, 8, 2, 0, 0)
+  expect h05.char_offset to be 1
+  expect h05.trailing to be yes
+  set h14 to gtl.offset_at_point(l, 1.4, 0, 10, 8, 2, 0, 0)
+  expect h14.char_offset to be 1
+  expect h14.trailing to be no
+  set h15 to gtl.offset_at_point(l, 1.5, 0, 10, 8, 2, 0, 0)
+  expect h15.char_offset to be 2
+  expect h15.trailing to be yes
+  set hend to gtl.offset_at_point(l, 2.9, 0, 10, 8, 2, 0, 0)
+  expect hend.char_offset to be 3
+  expect hend.trailing to be yes
+  expect hend.clamped to be no
+  set hover to gtl.offset_at_point(l, 3.5, 0, 10, 8, 2, 0, 0)
+  expect hover.char_offset to be 3
+  expect hover.clamped to be yes
+
+  set wide to gtl.layout_text("中a", 10, 2, "…")
+  set w04 to gtl.offset_at_point(wide, 0.4, 0, 10, 8, 2, 0, 0)
+  expect w04.char_offset to be 0
+  expect w04.trailing to be no
+  set w10 to gtl.offset_at_point(wide, 1.0, 0, 10, 8, 2, 0, 0)
+  expect w10.char_offset to be 1
+  expect w10.trailing to be yes
+end
+
+test "review hardening command builders carry metrics and truthful pixel alignment"
+  import gui_text_layout as gtl
+  set l to gtl.layout_text("hello world", 5, 2, "…")
+  set frac to gtl.framebuffer_commands(l, 2.5, 3, 12, "#fff", "#000", 9, 2)
+  expect frac[0].x to be 2.5
+  expect frac[0].y to be 3
+  expect frac[0].pixel_x to be 2
+  expect frac[0].pixel_y to be 3
+  expect frac[0].pixel_aligned to be no
+  expect frac[0].ascent to be 9
+  expect frac[0].descent to be 2
+  expect frac[0].baseline to be 12
+  expect frac[1].baseline to be 24
+
+  set aligned_fb to gtl.framebuffer_commands(l, 2, 3, 12, "#fff", "#000", 9, 2)
+  expect aligned_fb[0].pixel_aligned to be yes
+  expect aligned_fb[0].baseline to be 12
+  set alt_fb to gtl.framebuffer_commands(l, 2, 3, 12, 9, 2, "#fff", "#000")
+  expect alt_fb[0].ascent to be 9
+  expect alt_fb[0].foreground to be "#fff"
+  expect alt_fb[0].background to be "#000"
+
+  set tui to gtl.tui_commands(l, 0, 0, 10, "white", 8, 2)
+  expect tui[0].ascent to be 8
+  expect tui[0].descent to be 2
+  expect tui[0].baseline to be 8
+  expect tui[1].baseline to be 18
+  set legacy_tui to gtl.tui_commands(l, 0, 0, 10, "white")
+  expect legacy_tui[0].ascent to be 0
+  expect legacy_tui[0].baseline to be 0
+
+  set wasm to gtl.wasm_commands(l, 1.25, 2, 10, "fg", "bg", 7, 3)
+  expect wasm[0].x to be 1.25
+  expect wasm[0].pixel_aligned to be no
+  expect wasm[0].ascent to be 7
+  expect wasm[0].descent to be 3
+  expect wasm[0].baseline to be 9
+  set wasm_int to gtl.wasm_commands(l, 1, 2, 10, "fg", "bg", 7, 3)
+  expect wasm_int[0].pixel_aligned to be no
+end
+
+test "review hardening huge finite numbers are bounded and non-finite inputs sanitize"
+  import gui_text_layout as gtl
+  set m to gtl.line_metrics("x", 1e308, 1e308, 1e308, 1e308, 1e308, 1e308)
+  expect m.index <= 1000000000000 to be yes
+  expect m.x <= 1000000000000 to be yes
+  expect m.y <= 1000000000000 to be yes
+  expect m.height to be 1000000
+  expect m.ascent to be 1000000
+  expect m.descent to be 1000000
+  expect m.baseline <= 2000000000000 to be yes
+  set neg_m to gtl.line_metrics("x", 0 - 1e308, 0 - 1e308, 0 - 1e308, 0 - 1e308, 0 - 1e308, 0 - 1e308)
+  expect neg_m.x >= 0 - 1000000000000 to be yes
+  expect neg_m.y >= 0 - 1000000000000 to be yes
+  set huge_wrap to gtl.layout_text("hello world", 1e308, 1e308, "…")
+  expect huge_wrap.max_width to be 1000000
+  expect huge_wrap.line_count to be 1
+  set bad_num to gtl.caret_rect(huge_wrap, 1e308, 1e308, 1e308, 1e308, 1e308, 1e308)
+  expect bad_num.valid to be yes
+  expect bad_num.x <= 1000000000000 to be yes
+  expect bad_num.y <= 1000000000000 to be yes
+  expect bad_num.height to be 1000000
+end
+
+test "review hardening large byte offset scans work at scale"
+  import gui_text_layout as gtl
+  set unit to "aé😀"
+  set big to ""
+  set i to 0
+  while i < 4000
+    set big to big + unit
+    set i to i + 1
+  end
+  expect len(big) to be 12000
+  expect gtl.byte_length(big) to be 28000
+  expect gtl.char_offset_to_byte_offset(big, 0) to be 0
+  expect gtl.char_offset_to_byte_offset(big, 1) to be 1
+  expect gtl.char_offset_to_byte_offset(big, 2) to be 3
+  expect gtl.char_offset_to_byte_offset(big, 3) to be 7
+  expect gtl.char_offset_to_byte_offset(big, 6000) to be 14000
+  expect gtl.char_offset_to_byte_offset(big, 12000) to be 28000
+  expect gtl.byte_offset_to_char_offset(big, 1) to be 1
+  expect gtl.byte_offset_to_char_offset(big, 2) to be 1
+  expect gtl.byte_offset_to_char_offset(big, 3) to be 2
+  expect gtl.byte_offset_to_char_offset(big, 6) to be 2
+  expect gtl.byte_offset_to_char_offset(big, 7) to be 3
+  expect gtl.byte_offset_to_char_offset(big, 14000) to be 6000
+  expect gtl.byte_offset_to_char_offset(big, 27999) to be 11999
+  expect gtl.byte_offset_to_char_offset(big, 28000) to be 12000
+  expect gtl.byte_offset_to_char_offset(big, 999999) to be 12000
+  expect gtl.byte_offset_to_char_offset("e\u0301x", 3) to be 2
+end
+
+test "review hardening tui control bidi sanitization and bounded offset map"
+  import gui_text_layout as gtl
+  set evil to gtl.layout_text("a\u001b[31mb\u202Ec", 20, 2, "…")
+  expect len(evil.lines) to be 1
+  set cmds to gtl.tui_commands(evil, 0, 0, 12, "f\u001b[0m")
+  expect cmds[0].text to be "ab c"
+  expect cmds[0].width to be 4
+  expect cmds[0].foreground to be "f"
+  set ctrl to gtl.layout_text("a\u0007b\u009bcm", 20, 2, "…")
+  set ccmds to gtl.tui_commands(ctrl, 0, 0, 12, "fg")
+  expect ccmds[0].text to be "a b cm"
+
+  set huge_map to {lines: [{text: "a", start: 0, stop: 1, grapheme_start: 0, grapheme_end: 1}], source_length: 1, source_graphemes: 100000000}
+  expect gtl.caret_offset_map(huge_map, 10, 8, 2, 0, 0) to be []
+  set inverted to {lines: [{text: "ab", start: 5, stop: 2, grapheme_start: 3, grapheme_end: 1}], source_length: 5, source_graphemes: 3}
+  set m to gtl.measure_layout(inverted, 10, 7, 2)
+  expect m.line_count to be 1
+  set c to gtl.caret_rect(inverted, 3, 10, 8, 2, 0, 0)
+  expect c.char_offset <= c.line_end to be yes
+  expect c.char_offset >= c.line_start to be yes
+  expect c.clamped to be yes
+end

@@ -1,0 +1,61 @@
+ROUND=1
+[0m→ [0mRead components/gui_text_layout/tests/gui_text_layout_test.rbl 
+[0m→ [0mRead components/gui_text_layout/tests/gui_text_layout_edge_hardening_test.rbl 
+[0m→ [0mRead components/gui_text_layout/tests/gui_text_layout_grapheme_map_test.rbl 
+[0m→ [0mRead components/gui_text_layout/tests/gui_text_layout_span_bounded_hardening_test.rbl 
+[0m→ [0mRead components/gui_text_layout/tests/gui_text_layout_large_test.rbl 
+[0m→ [0mRead components/gui_text_layout/redblue.manifest 
+[0m→ [0mRead components/gui_text_layout/README.md 
+> reviewer · deepseek-v4.1-flash-free
+[0m✱ [0mGrep "^  to |^  end$" [90min components/gui_text_layout/src/gui_text_layout.rbl · 156 matches[0m
+> reviewer · deepseek-v4.1-flash-free
+[0m→ [0mRead components/gui_text_layout/src/gui_text_layout.rbl [90m[offset=3716, limit=1200][0m
+[0m→ [0mRead components/gui_text_layout/src/gui_text_layout.rbl [90m[offset=2816, limit=900][0m
+> reviewer · deepseek-v4.1-flash-free
+- **[BLOCKER] Unbounded `caret_offset_map` memory/CPU DoS from tiny malformed layouts.** `cm_total` trusts `source_graphemes` via `layout_total_graphemes` (`src/gui_text_layout.rbl:3855-3879`), capped at 1e8 (`src/gui_text_layout.rbl:188-201`), and loops `while cm_i <= cm_total` appending records (`src/gui_text_layout.rbl:4696-4804`). A one-line record `{lines:[{...}], source_graphemes:100000000}` emits 100M records. Tests actually lock in a 100006-entry map instead of bounding (`tests/gui_text_layout_test.rbl:719-725`). Fix: derive totals from spans/text, reject inconsistent layout totals, cap map length or add a bounded/lazy API; add adversarial malformed-record tests.
+
+- **[BLOCKER] TUI/framebuffer command streams emit raw terminal control sequences (terminal injection / spoofing).** `draw_commands` copies line text verbatim into command records (`src/gui_text_layout.rbl:4837-4860`); `tui_commands` passes it through unchanged (`src/gui_text_layout.rbl:4867-4869`). ESC/C0/C1 controls are merely zero-width/skipped (`src/gui_text_layout.rbl:2925-2926`), while ESC sequence payload chars (`[31m`) are counted as visible width. Bidi controls are also preserved as zero-width format chars, enabling visual spoofing. No test covers ESC/CSI/NUL/bidi input (`tests/gui_text_layout_test.rbl:401-444` only clean text). Fix: define escaping/sanitization for TUI text, handle ANSI/bidi explicitly, and add injection tests.
+
+- **[BLOCKER] Malformed layout validation is incomplete and inconsistent across queries.** `valid_layout` only checks `lines` is a list ≤100000 (`src/gui_text_layout.rbl:3817-3831`). Inverted spans (`start > stop`) can return `line_end < char_offset` (`src/gui_text_layout.rbl:4235-4245`); `layout_line_metrics` skips non-record entries (`src/gui_text_layout.rbl:3929-3954`) while `measure_layout` counts every entry and blindly trusts `max_line_width` (`src/gui_text_layout.rbl:3987-3998`). `find_line_for_char`/`offset_in_trimmed_gap` assume ordered, non-overlapping spans (`src/gui_text_layout.rbl:4009-4082`). Tests only use missing-field records (`tests/gui_text_layout_test.rbl:558-583, 1016-1040`). Fix: normalize or reject malformed lines consistently (non-record, inverted, overlapping, non-finite/huge spans, negative widths); add tests.
+
+- **[MAJOR] Unicode width/combining classification is unreliable and partially dead code.** `char_width` zeroes every `is_combining_codepoint` match (`src/gui_text_layout.rbl:2923-2924`), but the table includes over-broad ranges such as `2250..2307` (`src/gui_text_layout.rbl:446`), which includes spacing mark U+0903 DEVANAGARI SIGN VISARGA, and contains duplicated/garbled overlapping ranges (`src/gui_text_layout.rbl:350-879`, `6832..6915` repeated at `src/gui_text_layout.rbl:791,857,863`). Variation-selector logic forces width≥2 for any VS16/keycap/regional sequence (`src/gui_text_layout.rbl:2952-2959`), including ASCII+VS16, while the invisible-only VS16/keycap branch returns 0 in both arms (`src/gui_text_layout.rbl:2946-2950`). Tests validate table-selected ranges rather than Unicode behavior (`tests/gui_text_layout_test.rbl:728-764, 839-876`; `tests/gui_text_layout_edge_hardening_test.rbl:1-11`). Fix: generate tables from authoritative Unicode data, distinguish Mn/Me from Mc spacing marks, document width policy, and add oracle/property tests.
+
+- **[MAJOR] Tab width semantics are inconsistent and can violate max width.** `string_width` ignores control chars including tab (`src/gui_text_layout.rbl:2981-2984`), `char_width` treats tab as zero-width (`src/gui_text_layout.rbl:2925`), wrapping only normalizes single-codepoint tabs (`src/gui_text_layout.rbl:3437-3438`), `flatten_single_line` leaves plain tabs untouched (`src/gui_text_layout.rbl:3270-3293`), and `ellipsize_text` measures/truncates with zero-width tabs (`src/gui_text_layout.rbl:3641-3653`), returning raw tabs that exceed visual width. Tests cover only `string_width_with_tabs` (`tests/gui_text_layout_test.rbl:34-36, 875`). Fix: centralize tab expansion/width policy across layout, ellipsize, and TUI; add tab-in-layout/ellipsize/injection tests.
+
+- **[MAJOR] ASCII hit-test fast path mishandles fractional x and clamping.** `src/gui_text_layout.rbl:4558-4575` advances to the next character for any fractional `rel_x` (e.g., x=0.1 → column 1), unlike the non-ASCII half-width rule (`src/gui_text_layout.rbl:4581-4589`); it also clamps an over-limit `local_g` without setting `clamped`. Tests only use integer coordinates (`tests/gui_text_layout_test.rbl:337-399, 1179-1181`). Fix: unify hit testing across ASCII/non-ASCII using the same rounding rule and clamping flags; add fractional-coordinate tests.
+
+- **[MAJOR] Target command builders drop font metrics and lie about pixel alignment.** `tui_commands`/`framebuffer_commands`/`wasm_commands` hardcode `ascent=0, descent=0`, so `baseline` equals line top (`src/gui_text_layout.rbl:4867-4877`), contradicting README claims for framebuffer baseline/ascent/descent (`README.md:49-52`). `draw_commands` sets `pixel_aligned: target == "rbos-fb"` regardless of fractional origins (`src/gui_text_layout.rbl:4835-4836, 4859`), while flooring loses subpixel position. Tests use integer origins and even encode zero-ascent baseline (`tests/gui_text_layout_test.rbl:418-435`). Fix: expose/pass ascent/descent to target builders, compute `pixel_aligned` from actual fractional x/y, and test fractional origins and nonzero metrics.
+
+- **[MAJOR] Numeric sanitization does not explicitly reject infinities.** `number_or_zero` filters only NaN (`src/gui_text_layout.rbl:58-66`); if the runtime permits ±Infinity, they flow through coordinates, indexes, and origins (`src/gui_text_layout.rbl:3896-3913`, `4328-4330`, `4495-4502`). README’s “non-finite arithmetic is rejected by the VM” is untested. Fix: add explicit finite checks/clamps in `number_or_zero` and tests for ±Infinity/huge finite values; if runtime truly forbids them, document and add boundary tests.
+
+- **[MAJOR] Byte-offset conversion is O(n) with per-character allocation and untested at scale.** `byte_offset_to_char_offset` slices one char and recomputes byte length every iteration (`src/gui_text_layout.rbl:3131-3141`), amplifying cost on large inputs/repeated queries; `char_offset_to_byte_offset` also slices entire prefixes (`src/gui_text_layout.rbl:3110-3111`). Large tests only cover layout/caret (`tests/gui_text_layout_large_test.rbl:1-28`), not byte conversions. Fix: single-pass grapheme/UTF-8 byte scanning with cached scan if available; add large/malformed-input tests.
+
+NEEDS_MORE_SLICES: harden layout-record validation and bounded offset-map/output limits, sanitize TUI control/bidi input, fix Unicode width/tab/hit-test semantics, pass real font metrics and pixel-alignment truth into command builders, and add adversarial tests for malformed records, fractional coordinates, Infinity, tabs, ANSI/bidi, and large byte-offset scans.
+timestamp=2027-01-02T17:59:38.179Z level=INFO run=6ef1aaae message="Sent HTTP response" http.span=137342 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2027-01-02T17:59:38.190Z level=INFO run=6ef1aaae message="shutdown started" signal=SIGTERM role=cli
+timestamp=2027-01-02T17:59:38.190Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=137475 role=server
+timestamp=2027-01-02T17:59:38.195Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2027-01-02T17:59:38.195Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2027-01-02T17:59:38.196Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2027-01-02T17:59:38.196Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2027-01-02T17:59:38.196Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T17:59:38.196Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T17:59:38.196Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T17:59:38.196Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T17:59:38.197Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2027-01-02T17:59:38.197Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2027-01-02T17:59:38.197Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2027-01-02T17:59:38.198Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2027-01-02T17:59:38.198Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2027-01-02T17:59:38.198Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2027-01-02T17:59:38.198Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/etc type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/ type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.210Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=137495 role=server
+timestamp=2027-01-02T17:59:38.211Z level=INFO run=6ef1aaae message="watcher stopped" path=/home/runner/.opencode type=directory http.span=137496 role=server
