@@ -1,0 +1,6 @@
+# gui_scroll_list upstream findings
+
+| ID | Status | Target Component | Summary | Reproduction Snippet | Upstream Link |
+|---|---|---|---|---|---|
+| gui-018-record-field-count | `[BLOCKED_BY_CORE]` | gui_scroll_list | Missing upstream primitive: an atomic record field-count/size-bound primitive (e.g. `record.field_count` / bounded field-size query) that exposes record shape without materializing keys or values. The Redblue runtime exposes no raw record field count, and `keys(record)` materializes the full key list before any cap can be enforced. Record-to-text coercion is therefore quarantined (returns `""`) until that atomic field-count/size primitive exists; list coercion remains bounded (32 items / 512 chars). | `let r = collections.namedtuple(names, vals); let ks = keys(r);` | Redblue v0.49.1 (`rb`) runtime |
+| gui-018-nonfinite-test-injection | `[BLOCKED_BY_CORE]` | gui_scroll_list | Testing the NaN/self-inequality and +/-Infinity fallback branches requires a host/runtime path that injects non-finite numbers into Redblue values. Redblue v0.49.1 refuses to materialize NaN or Infinity from arithmetic or parsing, so tests can only exercise finite extremes and cannot directly reach those branches. | `let x = 0 / 0` (runtime rejects non-finite values) | Redblue v0.49.1 (`rb`) runtime |

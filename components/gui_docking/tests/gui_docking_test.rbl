@@ -1,0 +1,1445 @@
+test "constructors and normalization defaults"
+  import gui_docking as gd
+  let p = gd.pane("left", "Left")
+  expect p.kind to be "pane"
+  expect p.id to be "left"
+  expect p.title to be "Left"
+  expect p.min_width to be 4
+  expect p.min_height to be 2
+  let custom = gd.pane_with("nav", "Navigation", {min_width: 12.9, min_height: -5})
+  expect custom.min_width to be 12
+  expect custom.min_height to be 0
+  let fallback = gd.pane(nothing, nothing)
+  expect fallback.id to be "pane"
+  expect fallback.title to be "pane"
+  let numeric = gd.pane(42, 123)
+  expect numeric.id to be "pane"
+  expect numeric.title to be "123"
+  let dirty = gd.pane("a\nb\tc", "Title\rLine\nTwo")
+  expect dirty.id to be "a b c"
+  expect dirty.title to be "Title Line Two"
+  let lay = gd.default_layout()
+  expect lay.kind to be "pane"
+  expect lay.id to be "main"
+  expect lay.title to be "Main"
+end
+
+test "split constructors, orientation aliases, and value clamping"
+  import gui_docking as gd
+  let a = gd.pane("a", "A")
+  let b = gd.pane("b", "B")
+  let h = gd.split("s1", "row", 0.25, a, b)
+  expect h.kind to be "split"
+  expect h.orientation to be "horizontal"
+  expect h.ratio to be 0.25
+  expect h.divider to be 1
+  expect (length of h.children) to be 2
+  let v = gd.split_with("s2", "column", 0.75, 3, a, b)
+  expect v.orientation to be "vertical"
+  expect v.ratio to be 0.75
+  expect v.divider to be 3
+  expect gd.split_horizontal("sh", 0.5, a, b).orientation to be "horizontal"
+  expect gd.split_vertical("sv", 0.5, a, b).orientation to be "vertical"
+  let weird = gd.normalize_node({kind: "split", id: "s", orientation: "diagonal", ratio: 1e308, divider: 99, children: [a, b]})
+  expect weird.orientation to be "horizontal"
+  expect weird.ratio to be 1
+  expect weird.divider to be 8
+  let low = gd.normalize_node({kind: "split", id: "s", orientation: "vertical", ratio: -3, divider: -2, children: [a, b]})
+  expect low.ratio to be 0
+  expect low.divider to be 0
+  let bad_ratio = gd.normalize_node({kind: "split", id: "s", ratio: "x", children: [a, b]})
+  expect bad_ratio.ratio to be 0.5
+  expect gd.normalize_orientation(nothing) to be "horizontal"
+  expect gd.normalize_orientation("y") to be "vertical"
+end
+
+test "duplicate ids and malformed children normalize deterministically"
+  import gui_docking as gd
+  let a = gd.pane("dup", "First")
+  let b = gd.pane("dup", "Second")
+  let root = gd.split_with("dup", "horizontal", 0.5, 1, a, b)
+  expect root.id to be "dup"
+  expect root.children[0].id to be "dup-2"
+  expect root.children[1].id to be "dup-3"
+  let ids = gd.node_ids(root)
+  expect ids to be ["dup", "dup-2", "dup-3"]
+  let no_children = gd.normalize_node({kind: "split", id: "split"})
+  expect no_children.kind to be "split"
+  expect no_children.children[0].id to be "pane"
+  expect no_children.children[1].id to be "pane-2"
+  expect gd.node_count(no_children) to be 3
+  let one_child = gd.normalize_node({kind: "split", id: "s", children: [gd.pane("only", "Only")]})
+  expect one_child.children[0].id to be "only"
+  expect one_child.children[1].kind to be "pane"
+  let nonrecord = gd.normalize_node("bad")
+  expect nonrecord.kind to be "pane"
+  expect nonrecord.id to be "pane"
+  let unknown_kind = gd.normalize_node({kind: "tabs", id: "x", title: "Fallback"})
+  expect unknown_kind.kind to be "pane"
+  expect unknown_kind.id to be "x"
+  expect unknown_kind.title to be "Fallback"
+  expect gd.normalize_node(nothing).kind to be "pane"
+  expect gd.normalize_tree(a).id to be "dup"
+end
+
+test "node queries, ids, counts, and path updates"
+  import gui_docking as gd
+  let left = gd.pane("left", "Left")
+  let right_split = gd.split_vertical("right-split", 0.5, gd.pane("top", "Top"), gd.pane("bottom", "Bottom"))
+  let root = gd.split_horizontal("root-split", 0.4, left, right_split)
+  expect gd.node_kind(root) to be "split"
+  expect gd.node_kind(left) to be "pane"
+  expect (length of gd.node_children(root)) to be 2
+  expect gd.node_children(left) to be []
+  expect gd.node_ids(root) to be ["root-split", "left", "right-split", "top", "bottom"]
+  expect gd.pane_ids(root) to be ["left", "top", "bottom"]
+  expect gd.split_ids(root) to be ["root-split", "right-split"]
+  expect gd.pane_count(root) to be 3
+  expect gd.split_count(root) to be 2
+  expect gd.node_count(root) to be 5
+  expect gd.find_node(root, "bottom").title to be "Bottom"
+  expect gd.find_pane(root, "top").kind to be "pane"
+  expect (gd.find_pane(root, "root-split") is nothing) to be yes
+  expect gd.find_split(root, "right-split").orientation to be "vertical"
+  expect (gd.find_split(root, "left") is nothing) to be yes
+  expect (gd.find_node(root, "missing") is nothing) to be yes
+  expect (gd.find_node(root, 123) is nothing) to be yes
+  expect gd.find_node(root, "root-split").ratio to be 0.4
+  let renamed = gd.set_title(root, "top", "New\nTop")
+  expect renamed.children[1].children[0].title to be "New Top"
+  expect root.children[1].children[0].title to be "Top"
+  let resized = gd.set_min_size(root, "bottom", 30, 9)
+  expect gd.find_pane(resized, "bottom").min_width to be 30
+  expect gd.find_pane(resized, "bottom").min_height to be 9
+  expect gd.find_pane(root, "bottom").min_width to be 4
+  expect gd.set_min_size(root, "root-split", 10, 10).children[0].min_width to be 4
+  expect gd.set_min_size(root, "nope", 10, 10).id to be "root-split"
+  let swapped = gd.swap_children(root, "root-split")
+  expect swapped.children[0].id to be "right-split"
+  expect swapped.children[1].id to be "left"
+  expect root.children[0].id to be "left"
+  expect gd.swap_children(root, "left").children[0].id to be "left"
+  let oriented = gd.set_orientation(root, "root-split", "column")
+  expect oriented.orientation to be "vertical"
+  expect gd.set_orientation(root, "nope", "vertical").orientation to be "horizontal"
+end
+
+test "minimum subtree sizes compose across nesting"
+  import gui_docking as gd
+  let a = gd.pane_with("a", "A", {min_width: 3, min_height: 5})
+  let b = gd.pane_with("b", "B", {min_width: 2, min_height: 4})
+  let c = gd.pane_with("c", "C", {min_width: 6, min_height: 3})
+  let inner = gd.split_with("inner", "vertical", 0.5, 2, b, c)
+  expect gd.node_min_width(inner) to be 6
+  expect gd.node_min_height(inner) to be 9
+  let root = gd.split_with("outer", "horizontal", 0.5, 1, a, inner)
+  expect gd.node_min_width(root) to be 10
+  expect gd.node_min_height(root) to be 9
+  let ms = gd.min_size(root)
+  expect ms.width to be 10
+  expect ms.height to be 9
+  expect gd.fits_rect(root, {width: 10, height: 9}) to be yes
+  expect gd.fits_rect(root, {width: 9, height: 9}) to be no
+  expect gd.fits_rect(root, {width: 10, height: 8}) to be no
+  expect gd.fits_rect(root, {width: 1e308, height: 1e308}) to be yes
+end
+
+test "layout allocates split panes, dividers, and preorder indexes"
+  import gui_docking as gd
+  let left = gd.pane("left", "Left")
+  let right = gd.pane("right", "Right")
+  let root = gd.split_horizontal("main", 0.5, left, right)
+  let lay = gd.compute_layout(root, {x: 0, y: 0, width: 21, height: 6})
+  expect lay.ok to be yes
+  expect lay.width to be 21
+  expect lay.height to be 6
+  expect lay.pane_count to be 2
+  expect lay.splitter_count to be 1
+  expect lay.min_width to be 9
+  expect lay.min_height to be 2
+  expect lay.panes[0].id to be "left"
+  expect lay.panes[0].x to be 0
+  expect lay.panes[0].y to be 0
+  expect lay.panes[0].width to be 10
+  expect lay.panes[0].height to be 6
+  expect lay.panes[0].depth to be 1
+  expect lay.panes[1].id to be "right"
+  expect lay.panes[1].x to be 11
+  expect lay.panes[1].width to be 10
+  let sp = lay.splitters[0]
+  expect sp.id to be "main"
+  expect sp.split_id to be "main"
+  expect sp.orientation to be "horizontal"
+  expect sp.axis to be "x"
+  expect sp.x to be 10
+  expect sp.y to be 0
+  expect sp.width to be 1
+  expect sp.height to be 6
+  expect sp.divider to be 1
+  expect sp.span to be 20
+  expect sp.first_extent to be 10
+  expect sp.second_extent to be 10
+  expect sp.min_first to be 4
+  expect sp.min_second to be 4
+end
+
+test "vertical layout and fractional ratio rounding"
+  import gui_docking as gd
+  let top = gd.pane("top", "Top")
+  let bottom = gd.pane("bottom", "Bottom")
+  let root = gd.split_vertical("v", 0.25, top, bottom)
+  let lay = gd.compute_layout(root, {x: 5, y: 7, width: 20, height: 21})
+  expect lay.panes[0].x to be 5
+  expect lay.panes[0].y to be 7
+  expect lay.panes[0].width to be 20
+  expect lay.panes[0].height to be 5
+  expect lay.panes[1].x to be 5
+  expect lay.panes[1].y to be 13
+  expect lay.panes[1].height to be 15
+  let sp = lay.splitters[0]
+  expect sp.axis to be "y"
+  expect sp.x to be 5
+  expect sp.y to be 12
+  expect sp.width to be 20
+  expect sp.height to be 1
+  expect sp.span to be 20
+  expect sp.first_extent to be 5
+  let odd = gd.compute_layout(gd.split_horizontal("odd", 0.5, top, bottom), {width: 11, height: 2})
+  expect odd.panes[0].width to be 5
+  expect odd.panes[1].width to be 5
+  expect odd.splitters[0].x to be 5
+end
+
+test "minimum-size constraints clamp feasible and infeasible splits"
+  import gui_docking as gd
+  let a = gd.pane_with("a", "A", {min_width: 8, min_height: 1})
+  let b = gd.pane_with("b", "B", {min_width: 3, min_height: 1})
+  let root = gd.split_horizontal("s", 0.9, a, b)
+  let feasible = gd.compute_layout(root, {width: 13, height: 3})
+  expect feasible.splitters[0].span to be 12
+  expect feasible.panes[0].width to be 9
+  expect feasible.panes[1].width to be 3
+  let tight = gd.compute_layout(root, {width: 11, height: 3})
+  expect tight.splitters[0].span to be 10
+  expect tight.panes[0].width to be 7
+  expect tight.panes[1].width to be 3
+  let impossible = gd.compute_layout(root, {width: 7, height: 3})
+  expect impossible.splitters[0].span to be 6
+  expect impossible.panes[0].width to be 4
+  expect impossible.panes[1].width to be 2
+  let zero_mins = gd.compute_layout(gd.split_horizontal("z", 0.5, gd.pane_with("x", "X", {min_width: 0, min_height: 0}), gd.pane_with("y", "Y", {min_width: 0, min_height: 0})), {width: 9, height: 1})
+  expect zero_mins.panes[0].width to be 4
+  expect zero_mins.panes[1].width to be 4
+  expect gd.split_sizes(10, 0.5, 0, 0).first to be 5
+  expect gd.split_sizes(10, 0.5, 8, 4).first to be 6
+  expect gd.split_sizes(10, "bad", 0, 0).first to be 5
+  expect gd.split_sizes(-5, 0.5, 0, 0).first to be 0
+end
+
+test "rect sanitization and degenerate layout dimensions"
+  import gui_docking as gd
+  let root = gd.split_horizontal("s", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let zero = gd.compute_layout(root, {width: 0, height: 0})
+  expect zero.width to be 0
+  expect zero.height to be 0
+  expect zero.panes[0].width to be 0
+  expect zero.panes[1].width to be 0
+  expect zero.splitters[0].width to be 0
+  expect gd.pane_at(zero, 0, 0) to be nothing
+  expect gd.splitter_at(zero, 0, 0) to be nothing
+  let neg = gd.compute_layout(root, {x: -5, y: -8, width: -10, height: -20})
+  expect neg.x to be -5
+  expect neg.y to be -8
+  expect neg.width to be 0
+  expect neg.height to be 0
+  let tiny = gd.compute_layout(root, {width: 1, height: 2})
+  expect tiny.splitters[0].width to be 1
+  expect tiny.panes[0].width to be 0
+  expect tiny.panes[1].width to be 0
+  let huge = gd.compute_layout(root, {x: 1e308, y: -1e308, width: 1e308, height: 1e308})
+  expect huge.x to be 1000000
+  expect huge.y to be -1000000
+  expect huge.width to be 1000000
+  expect huge.height to be 1000000
+  expect huge.panes[0].width to be 499999
+  expect huge.panes[1].width to be 500000
+  let frac = gd.compute_layout(root, {x: 1.9, y: -1.1, width: 11.8, height: 3.7})
+  expect frac.x to be 1
+  expect frac.y to be -2
+  expect frac.width to be 11
+  expect frac.height to be 3
+  expect gd.sanitize_rect("bad").width to be 0
+end
+
+test "hit testing panes, splitters, and boundaries"
+  import gui_docking as gd
+  let root = gd.split_horizontal("main", 0.5, gd.pane("left", "Left"), gd.pane("right", "Right"))
+  let lay = gd.compute_layout(root, {width: 21, height: 6})
+  expect gd.pane_rect(lay, "left").width to be 10
+  expect gd.pane_rect(lay, "right").x to be 11
+  expect (gd.pane_rect(lay, "nope") is nothing) to be yes
+  expect gd.splitter_rect(lay, "main").x to be 10
+  expect (gd.splitter_rect(lay, "left") is nothing) to be yes
+  expect gd.pane_at(lay, 0, 0).id to be "left"
+  expect gd.pane_at(lay, 9, 5).id to be "left"
+  expect (gd.pane_at(lay, 10, 0) is nothing) to be yes
+  expect gd.splitter_at(lay, 10, 0).id to be "main"
+  expect gd.splitter_at(lay, 10, 5).id to be "main"
+  expect (gd.splitter_at(lay, 10, 6) is nothing) to be yes
+  expect gd.pane_at(lay, 11, 0).id to be "right"
+  expect gd.pane_at(lay, 20, 5).id to be "right"
+  expect (gd.pane_at(lay, 21, 5) is nothing) to be yes
+  expect (gd.pane_at(lay, -1, 0) is nothing) to be yes
+  expect (gd.pane_at(lay, "x", 0) is nothing) to be yes
+  expect (gd.splitter_at(lay, 10, nothing) is nothing) to be yes
+  let hit_pane = gd.hit_test(lay, 3, 3)
+  expect hit_pane.found to be yes
+  expect hit_pane.kind to be "pane"
+  expect hit_pane.id to be "left"
+  let hit_split = gd.hit_test(lay, 10, 3)
+  expect hit_split.found to be yes
+  expect hit_split.kind to be "splitter"
+  expect hit_split.id to be "main"
+  let miss = gd.hit_test(lay, 99, 99)
+  expect miss.found to be no
+  expect miss.kind to be "none"
+  expect miss.id to be ""
+  expect (miss.rect is nothing) to be yes
+  expect gd.hit_test(nothing, 0, 0).found to be no
+end
+
+test "resizing splitters respects direction and minimum sizes"
+  import gui_docking as gd
+  let a = gd.pane_with("a", "A", {min_width: 3, min_height: 2})
+  let b = gd.pane_with("b", "B", {min_width: 3, min_height: 2})
+  let root = gd.split_horizontal("main", 0.5, a, b)
+  let rect = {width: 21, height: 6}
+  let moved = gd.resize_by_splitter(root, rect, "main", 4)
+  expect moved.ratio to be 0.7
+  let lay = gd.compute_layout(moved, rect)
+  expect lay.panes[0].width to be 14
+  expect lay.panes[1].width to be 6
+  expect root.ratio to be 0.5
+  let min_left = gd.resize_by_splitter(root, rect, "main", -1000)
+  expect gd.compute_layout(min_left, rect).panes[0].width to be 3
+  let min_right = gd.resize_by_splitter(root, rect, "main", 1000)
+  expect gd.compute_layout(min_right, rect).panes[1].width to be 3
+  expect gd.drag_splitter(root, rect, "main", 1000, -1000).ratio to be 0.85
+  let vertical = gd.split_vertical("v", 0.5, gd.pane_with("t", "T", {min_height: 4}), gd.pane_with("b", "B", {min_height: 4}))
+  let vrect = {width: 10, height: 21}
+  let vmoved = gd.drag_splitter(vertical, vrect, "v", 100, 3)
+  expect vmoved.ratio to be 0.65
+  let vmin = gd.drag_splitter(vertical, vrect, "v", 100, -100)
+  expect gd.compute_layout(vmin, vrect).panes[0].height to be 4
+  let vmax = gd.drag_splitter(vertical, vrect, "v", 100, 100)
+  expect gd.compute_layout(vmax, vrect).panes[1].height to be 4
+  let same = gd.resize_by_splitter(root, rect, "missing", 5)
+  expect same.ratio to be 0.5
+  let bad_delta = gd.resize_by_splitter(root, rect, "main", "x")
+  expect bad_delta.ratio to be 0.5
+  let bad_id = gd.resize_by_splitter(root, rect, 5, 2)
+  expect bad_id.ratio to be 0.5
+  let target = gd.resize_splitter_to(root, rect, "main", 12)
+  expect target.ratio to be 0.6
+  expect gd.compute_layout(target, rect).panes[0].width to be 12
+end
+
+test "nested splitter resizing and empty spans"
+  import gui_docking as gd
+  let inner = gd.split_vertical("inner", 0.5, gd.pane_with("top", "Top", {min_height: 1}), gd.pane_with("bottom", "Bottom", {min_height: 1}))
+  let root = gd.split_horizontal("outer", 0.5, gd.pane("left", "Left"), inner)
+  let rect = {width: 42, height: 20}
+  let base = gd.compute_layout(root, rect)
+  expect base.splitters[0].id to be "outer"
+  expect base.splitters[1].id to be "inner"
+  expect base.panes[1].height to be 9
+  expect base.panes[2].height to be 10
+  let moved = gd.drag_splitter(root, rect, "inner", 0, 2)
+  let lay = gd.compute_layout(moved, rect)
+  expect lay.splitters[0].span to be 41
+  expect lay.splitters[1].span to be 19
+  expect lay.splitters[1].first_extent to be 11
+  expect lay.panes[1].height to be 11
+  expect lay.panes[2].height to be 8
+  let collapsed = gd.compute_layout(gd.split_horizontal("zero", 0.5, gd.pane("x", "X"), gd.pane("y", "Y")), {width: 0, height: 4})
+  expect gd.resize_by_splitter(gd.split_horizontal("zero", 0.5, gd.pane("x", "X"), gd.pane("y", "Y")), {width: 0, height: 4}, "zero", 3).ratio to be 0.5
+  expect collapsed.splitters[0].span to be 0
+end
+
+test "ratio, divider, and orientation updates are immutable"
+  import gui_docking as gd
+  let root = gd.split_horizontal("s", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let r1 = gd.set_ratio(root, "s", 0.25)
+  expect r1.ratio to be 0.25
+  expect root.ratio to be 0.5
+  expect gd.set_ratio(root, "s", 5).ratio to be 1
+  expect gd.set_ratio(root, "s", -5).ratio to be 0
+  expect gd.set_ratio(root, "s", "bad").ratio to be 0.5
+  expect gd.set_ratio(root, "a", 0.2).ratio to be 0.5
+  expect gd.set_ratio(root, "missing", 0.2).ratio to be 0.5
+  let d1 = gd.set_divider(root, "s", 4)
+  expect d1.divider to be 4
+  expect root.divider to be 1
+  expect gd.set_divider(root, "s", 100).divider to be 8
+  expect gd.set_divider(root, "s", -1).divider to be 0
+  expect gd.set_divider(root, "s", "x").divider to be 1
+  expect gd.set_divider(root, "a", 3).divider to be 1
+  let o1 = gd.set_orientation(root, "s", "vertical")
+  expect o1.orientation to be "vertical"
+  expect root.orientation to be "horizontal"
+end
+
+test "layout serialization is deterministic and round-trips"
+  import gui_docking as gd
+  let p = gd.pane("main", "Main")
+  expect gd.serialize_layout(p) to be "{\"version\":1,\"root\":{\"kind\":\"pane\",\"id\":\"main\",\"title\":\"Main\",\"min_width\":4,\"min_height\":2}}"
+  let root = gd.split_with("root", "horizontal", 0.25, 2, gd.pane_with("left", "Left", {min_width: 7, min_height: 3}), gd.split_vertical("right", 0.5, gd.pane("top", "Top"), gd.pane("bottom", "Bottom")))
+  let encoded = gd.serialize_layout(root)
+  let parsed = gd.parse_layout(encoded)
+  expect parsed.ok to be yes
+  expect parsed.error to be ""
+  expect gd.serialize_layout(parsed.root) to be encoded
+  expect gd.serialize_layout(parsed.root) to be gd.serialize_layout(root)
+  expect parsed.root.ratio to be 0.25
+  expect parsed.root.divider to be 2
+  expect gd.find_pane(parsed.root, "left").min_width to be 7
+  expect gd.find_split(parsed.root, "right").orientation to be "vertical"
+  expect gd.deserialize_layout(encoded).id to be "root"
+  let again = gd.deserialize_layout(gd.serialize_layout(parsed.root))
+  expect gd.serialize_layout(again) to be gd.serialize_layout(root)
+end
+
+test "serialization escapes quotes, backslashes, and UTF-8"
+  import gui_docking as gd
+  let weird = gd.pane("id\"é", "T中\"\\\nend")
+  let encoded = gd.serialize_layout(weird)
+  let res = gd.parse_layout(encoded)
+  expect res.ok to be yes
+  expect res.root.id to be "id\"é"
+  expect res.root.title to be "T中\"\\ end"
+  expect gd.serialize_layout(res.root) to be encoded
+  let split = gd.split("s\"1", "vertical", 0.125, weird, gd.pane("b", "B"))
+  let sres = gd.parse_layout(gd.serialize_layout(split))
+  expect sres.ok to be yes
+  expect sres.root.orientation to be "vertical"
+  expect sres.root.ratio to be 0.125
+  expect sres.root.children[0].title to be "T中\"\\ end"
+end
+
+test "serialization rejects malformed payloads with default fallback"
+  import gui_docking as gd
+  let cases = ["", "{", "not json", "[]", "null", "{\"version\":2,\"root\":{\"kind\":\"pane\"}}", "{\"version\":1}", "{\"version\":1,\"root\":{\"kind\":\"tabs\"}}", "{\"version\":1,\"root\":{\"kind\":\"split\",\"id\":\"s\",\"children\":[]}}", "{\"version\":1,\"root\":{\"kind\":\"split\",\"id\":\"s\",\"children\":[{\"kind\":\"pane\"}]}}", "{\"version\":1,\"root\":{\"kind\":\"split\",\"id\":\"s\",\"children\":[{\"kind\":\"pane\"},{\"kind\":\"pane\"},{\"kind\":\"pane\"}]}}"]
+  let i = 0
+  while i < length of cases
+    let res = gd.parse_layout(cases[i])
+    expect res.ok to be no
+    expect res.root.id to be "main"
+    expect (gd.deserialize_layout(cases[i]).kind) to be "pane"
+    set i to i + 1
+  end
+  expect gd.parse_layout(nothing).ok to be no
+  expect gd.parse_layout(42).ok to be no
+  expect gd.parse_layout([]).ok to be no
+  let too_long = "x"
+  let k = 0
+  while k < 19
+    set too_long to too_long + too_long
+    set k to k + 1
+  end
+  let big = gd.parse_layout(too_long)
+  expect big.ok to be no
+  expect big.error to be "layout text is too large"
+end
+
+test "serialization enforces depth and node budgets"
+  import gui_docking as gd
+  let deep_node = "{\"kind\":\"pane\",\"id\":\"p\"}"
+  let i = 0
+  while i < 45
+    set deep_node to "{\"kind\":\"split\",\"id\":\"s" + to_text(i) + "\",\"children\":[" + deep_node + ",{\"kind\":\"pane\",\"id\":\"b" + to_text(i) + "\"}]}"
+    set i to i + 1
+  end
+  let deep_json = "{\"version\":1,\"root\":" + deep_node + "}"
+  let deep_parsed = gd.parse_layout(deep_json)
+  expect deep_parsed.ok to be no
+  expect deep_parsed.error to be "layout nesting exceeds maximum depth"
+  let deep_tree = gd.pane("p0", "P0")
+  let j = 1
+  while j <= 40
+    set deep_tree to gd.split("s" + to_text(j), "horizontal", 0.5, gd.pane("p" + to_text(j), "P"), deep_tree)
+    set j to j + 1
+  end
+  let shot = gd.serialize_layout(deep_tree)
+  expect gd.parse_layout(shot).ok to be yes
+  expect (gd.node_count(deep_tree) <= 2 * gd.max_depth_limit() + 1) to be yes
+  let nodes = []
+  let n = 0
+  while n < 260
+    set nodes to push(nodes, gd.pane("leaf" + to_text(n), "Leaf"))
+    set n to n + 1
+  end
+  let round = 0
+  while length of nodes > 1
+    let next = []
+    let q = 0
+    while q < length of nodes
+      if q + 1 < length of nodes then
+        set next to push(next, gd.split("r" + to_text(round) + "_" + to_text(q), "horizontal", 0.5, nodes[q], nodes[q + 1]))
+      else
+        set next to push(next, nodes[q])
+      end
+      set q to q + 2
+    end
+    set nodes to next
+    set round to round + 1
+  end
+  let balanced = gd.normalize_node(nodes[0])
+  expect gd.node_count(balanced) to be 511
+  expect gd.pane_count(balanced) to be 256
+  expect gd.split_count(balanced) to be 255
+  expect (gd.node_count(balanced) <= gd.max_nodes_limit()) to be yes
+  expect gd.parse_layout(gd.serialize_layout(balanced)).ok to be yes
+end
+
+test "TUI frame rendering uses grapheme-safe borders and titles"
+  import gui_docking as gd
+  let root = gd.split_horizontal("main", 0.5, gd.pane("left", "L"), gd.pane("right", "R"))
+  let rect = {width: 11, height: 4}
+  let text = gd.render_tui(root, rect)
+  let lines = gd.tui_lines(root, rect, {})
+  expect (length of lines) to be 4
+  expect lines[0] to be "+L--+|+R--+"
+  expect lines[1] to be "|   |||   |"
+  expect lines[2] to be "|   |||   |"
+  expect lines[3] to be "+---+|+---+"
+  expect text to be "+L--+|+R--+\n|   |||   |\n|   |||   |\n+---+|+---+"
+  expect (length of lines[0]) to be 11
+  expect gd.text_width(lines[0]) to be 11
+  let no_titles = gd.render_tui_with(root, rect, {show_titles: no})
+  expect no_titles to be "+---+|+---+\n|   |||   |\n|   |||   |\n+---+|+---+"
+  let no_borders = gd.render_tui_with(root, rect, {borders: no})
+  expect no_borders to be "L    |R    \n     |     \n     |     \n     |     "
+  let vert = gd.split_vertical("v", 0.5, gd.pane("top", "T"), gd.pane("bottom", "B"))
+  let vlines = gd.tui_lines(vert, {width: 7, height: 5}, {})
+  expect (length of vlines) to be 5
+  expect vlines[0] to be "+T----+" 
+  expect (length of vlines[2]) to be 7
+  expect vlines[2] to be "-------"
+end
+
+test "TUI UTF-8 titles, thin panes, and clipped canvases"
+  import gui_docking as gd
+  let root = gd.split_horizontal("s", 0.5, gd.pane("a", "中🙂x"), gd.pane("b", "Bé"))
+  let lines = gd.tui_lines(root, {width: 21, height: 3}, {})
+  expect (length of lines) to be 3
+  expect gd.text_width(lines[0]) to be 21
+  expect (length of lines[0]) to be 21
+  expect lines[0] to be "+中🙂x-----+|+Bé------+"
+  let thin = gd.render_tui(root, {width: 3, height: 2})
+  expect thin to be "#|#\n#|#"
+  let zero = gd.tui_frame(root, {width: 0, height: 5}, {})
+  expect zero.width to be 0
+  expect zero.height to be 0
+  expect zero.lines to be []
+  expect gd.render_tui(root, {width: 10, height: 0}) to be ""
+  expect gd.tui_lines(root, nothing, nothing) to be []
+  let huge = gd.tui_frame(gd.default_layout(), {x: 0, y: 0, width: 1e308, height: 1e308}, {})
+  expect huge.width to be 160
+  expect huge.height to be 80
+  expect (length of huge.lines) to be 80
+  expect gd.text_width(huge.lines[0]) to be 160
+end
+
+test "rbos framebuffer command stream geometry and colors"
+  import gui_docking as gd
+  let root = gd.split_horizontal("main", 0.5, gd.pane("left", "Left"), gd.pane("right", "Right"))
+  let rect = {x: 10, y: 20, width: 21, height: 6}
+  let frame = gd.render_rbos_fb(root, rect, {})
+  expect frame.target to be "rbos-fb"
+  expect frame.x to be 10
+  expect frame.y to be 20
+  expect frame.width to be 21
+  expect frame.height to be 6
+  expect frame.pane_count to be 2
+  expect frame.splitter_count to be 1
+  expect frame.command_count to be 14
+  expect (length of frame.commands) to be 14
+  let cmds = frame.commands
+  expect cmds[0].op to be "fill_rect"
+  expect cmds[0].x to be 10
+  expect cmds[0].y to be 20
+  expect cmds[0].width to be 21
+  expect cmds[0].height to be 6
+  expect cmds[0].color to be "#101418"
+  expect cmds[1].op to be "fill_rect"
+  expect cmds[1].x to be 10
+  expect cmds[1].width to be 10
+  expect cmds[1].height to be 6
+  expect cmds[1].color to be "#161c22"
+  expect cmds[2].color to be "#2d3748"
+  expect cmds[2].x to be 10
+  expect cmds[2].y to be 20
+  expect cmds[2].width to be 10
+  expect cmds[2].height to be 1
+  expect cmds[3].y to be 25
+  expect cmds[4].x to be 10
+  expect cmds[4].y to be 21
+  expect cmds[4].width to be 1
+  expect cmds[4].height to be 4
+  expect cmds[5].x to be 19
+  expect cmds[5].y to be 21
+  expect cmds[5].width to be 1
+  expect cmds[5].height to be 4
+  expect cmds[6].op to be "draw_text"
+  expect cmds[6].x to be 11
+  expect cmds[6].y to be 21
+  expect cmds[6].width to be 8
+  expect cmds[6].text to be "Left    "
+  expect cmds[6].color to be "#e6edf3"
+  expect cmds[7].color to be "#1c232b"
+  expect cmds[7].x to be 21
+  expect cmds[7].width to be 10
+  expect cmds[12].op to be "draw_text"
+  expect cmds[12].text to be "Right   "
+  expect cmds[12].x to be 22
+  expect cmds[13].op to be "fill_rect"
+  expect cmds[13].x to be 20
+  expect cmds[13].y to be 20
+  expect cmds[13].width to be 1
+  expect cmds[13].height to be 6
+  expect cmds[13].color to be "#4a5568"
+end
+
+test "framebuffer option sanitization and minimal command sets"
+  import gui_docking as gd
+  let root = gd.default_layout()
+  let rect = {width: 20, height: 5}
+  let full = gd.render_rbos_fb(root, rect, {})
+  expect full.command_count to be 7
+  expect full.commands[6].text to be "Main              "
+  expect gd.fb_frame(root, rect, {}).target to be "rbos-fb"
+  let plain = gd.render_rbos_fb(root, rect, {border_size: 0, show_titles: no})
+  expect plain.command_count to be 2
+  expect plain.commands[0].color to be "#101418"
+  expect plain.commands[1].color to be "#161c22"
+  let colors = gd.render_rbos_fb(root, rect, {background: "#000000", pane_background: "#111111", border_color: "#222222", title_color: "#333333", border_size: 99, title_padding: -4})
+  expect colors.commands[0].color to be "#000000"
+  expect colors.commands[1].color to be "#111111"
+  expect colors.commands[2].color to be "#222222"
+  expect colors.commands[2].height to be 4
+  expect colors.command_count to be 5
+  expect colors.commands[4].color to be "#333333"
+  expect colors.commands[4].y to be 0
+  let fallback = gd.render_rbos_fb(root, rect, {background: "", pane_background: 7, border_color: "", title_color: [], border_size: "x", title_padding: 1e308, show_titles: yes})
+  expect fallback.commands[0].color to be "#101418"
+  expect fallback.commands[1].color to be "#161c22"
+  expect fallback.commands[2].color to be "#2d3748"
+  expect fallback.commands[6].color to be "#e6edf3"
+  let opts = gd.sanitize_render_options(nothing)
+  expect opts.border_size to be 1
+  expect opts.title_padding to be 1
+  expect opts.show_titles to be yes
+  expect gd.sanitize_render_options({border_size: -5, title_padding: 99, show_titles: no}).border_size to be 0
+  expect gd.sanitize_render_options({border_size: -5, title_padding: 99, show_titles: no}).title_padding to be 8
+end
+
+test "framebuffer zero-size panes, tiny panes, and invalid commands"
+  import gui_docking as gd
+  let root = gd.split_horizontal("s", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let zero = gd.render_rbos_fb(root, {width: 0, height: 10}, {})
+  expect zero.width to be 0
+  expect zero.command_count to be 0
+  expect zero.commands to be []
+  let zero_h = gd.render_rbos_fb(root, {width: 20, height: -5}, {})
+  expect zero_h.height to be 0
+  expect zero_h.commands to be []
+  let tiny = gd.render_rbos_fb(gd.default_layout(), {width: 1, height: 1}, {})
+  expect tiny.command_count to be 4
+  let i = 0
+  while i < length of tiny.commands
+    let c = tiny.commands[i]
+    expect (c.width >= 0) to be yes
+    expect (c.height >= 0) to be yes
+    set i to i + 1
+  end
+  let tall = gd.render_rbos_fb(gd.default_layout(), {width: 10, height: 20}, {border_size: 4})
+  expect tall.commands[2].height to be 4
+  expect tall.commands[3].height to be 4
+  expect tall.commands[4].width to be 4
+  expect tall.commands[5].width to be 4
+  let huge = gd.render_rbos_fb(root, {width: 1e308, height: 1e308}, {})
+  expect huge.width to be 4096
+  expect huge.height to be 244
+  expect huge.pixel_count to be 999424
+  expect (huge.width * huge.height <= gd.max_fb_pixels_value()) to be yes
+  expect huge.pane_count to be 2
+  let huge_wasm = gd.render_wasm(root, {width: 1e308, height: 1e308}, {})
+  expect huge_wasm.width to be 4096
+  expect huge_wasm.height to be 244
+  expect (huge_wasm.pixel_count <= gd.max_fb_pixels_value()) to be yes
+end
+
+test "WASM target emits equivalent command stream"
+  import gui_docking as gd
+  let root = gd.split_vertical("main", 0.4, gd.pane("top", "Top"), gd.pane("bottom", "Bottom"))
+  let rect = {x: 2, y: 3, width: 24, height: 15}
+  let fb = gd.render_rbos_fb(root, rect, {splitter_color: "#abcdef"})
+  let wasm = gd.render_wasm(root, rect, {splitter_color: "#abcdef"})
+  expect wasm.target to be "wasm"
+  expect wasm.x to be 2
+  expect wasm.y to be 3
+  expect wasm.width to be 24
+  expect wasm.height to be 15
+  expect wasm.pane_count to be 2
+  expect wasm.splitter_count to be 1
+  expect wasm.command_count to be fb.command_count
+  expect wasm.commands to be fb.commands
+  expect wasm.commands[wasm.command_count - 1].color to be "#abcdef"
+  expect gd.wasm_frame(root, rect, {}).target to be "wasm"
+  let off = gd.render_wasm(root, {width: 0, height: 0}, {})
+  expect off.command_count to be 0
+  expect off.commands to be []
+  let splitter = wasm.splitters[0]
+  expect splitter.axis to be "y"
+  expect splitter.width to be 24
+  expect splitter.height to be 1
+  expect splitter.span to be 14
+end
+
+test "immutability and input aliasing isolation"
+  import gui_docking as gd
+  let a = gd.pane_with("a", "A", {min_width: 5, min_height: 2})
+  let b = gd.pane_with("b", "B", {min_width: 5, min_height: 2})
+  let root = gd.split_with("s", "horizontal", 0.5, 2, a, b)
+  let snap = gd.serialize_layout(root)
+  let rect = {x: 1, y: 2, width: 21, height: 8}
+  let rect_snap = {x: 1, y: 2, width: 21, height: 8}
+  let opts = {background: "#000000", border_size: 2}
+  let opts_snap = {background: "#000000", border_size: 2}
+  let lay = gd.compute_layout(root, rect)
+  let moved = gd.resize_by_splitter(root, rect, "s", 3)
+  let updated = gd.set_min_size(moved, "a", 8, 3)
+  let par = gd.parse_layout(gd.serialize_layout(updated))
+  let tui = gd.render_tui(root, rect)
+  let fb = gd.render_rbos_fb(root, rect, opts)
+  let wasm = gd.render_wasm(root, rect, opts)
+  expect gd.serialize_layout(root) to be snap
+  expect rect to be rect_snap
+  expect opts to be opts_snap
+  expect root.ratio to be 0.5
+  expect root.children[0].min_width to be 5
+  expect (moved.ratio > 0.5) to be yes
+  expect updated.children[0].min_width to be 8
+  expect par.ok to be yes
+  expect (length of tui > 0) to be yes
+  expect fb.pane_count to be 2
+  expect wasm.pane_count to be 2
+  expect lay.pane_count to be 2
+end
+
+test "malformed and boundary inputs never crash"
+  import gui_docking as gd
+  let lay = gd.compute_layout(nothing, nothing)
+  expect lay.pane_count to be 1
+  expect lay.width to be 0
+  expect lay.height to be 0
+  expect lay.panes[0].id to be "pane"
+  expect gd.render_rbos_fb(nothing, nothing, nothing).command_count to be 0
+  expect gd.render_wasm(nothing, nothing, "bad").command_count to be 0
+  expect gd.render_tui(nothing, nothing) to be ""
+  expect gd.min_size(nothing).width to be 4
+  expect gd.pane_ids(nothing) to be ["pane"]
+  expect gd.split_ids(nothing) to be []
+  expect gd.node_children(nothing) to be []
+  expect gd.find_node(nothing, nothing) to be nothing
+  expect gd.set_ratio(nothing, "pane", 0.5).kind to be "pane"
+  expect gd.set_divider(nothing, "pane", 2).kind to be "pane"
+  expect gd.set_title(nothing, "pane", "T").title to be "T"
+  expect gd.sanitize_tui_options(nothing).borders to be yes
+  expect gd.sanitize_tui_options({borders: no, show_titles: no}).show_titles to be no
+  expect gd.safe_text(nothing) to be ""
+  expect gd.safe_text(nothing) to be ""
+  expect gd.sanitize_line(nothing) to be ""
+  expect gd.fit_text(nothing, 3) to be "   "
+  expect gd.truncate_text("", 3) to be ""
+  expect gd.spaces(0) to be ""
+  expect gd.text_width("a\nb") to be 3
+  expect gd.clamp_whole("x", 7, 0, 10) to be 7
+  expect gd.clamp_whole(1e308, 7, 0, 10) to be 10
+  expect gd.clamp_whole(-1e308, 7, 0, 10) to be 0
+  expect gd.clamp_whole(3.9, 7, 0, 10) to be 3
+  expect gd.clamp_float("x", 0.5, 0, 1) to be 0.5
+  expect gd.clamp_float(5, 0.5, 0, 1) to be 1
+  expect gd.is_finite_number("1") to be no
+  expect gd.is_finite_number(1.5) to be yes
+  expect gd.min_value(2, 5) to be 2
+  expect gd.max_value(2, 5) to be 5
+end
+
+test "clamp helpers reject reversed bounds and invalid values"
+  import gui_docking as gd
+  expect gd.clamp_whole(5, 2, 10, 1) to be 2
+  expect gd.clamp_float(0.5, 0.25, 1, 0) to be 0.25
+  expect gd.is_finite_number(nothing) to be no
+  expect gd.is_finite_number(0) to be yes
+  expect gd.truncate_text("abc", -5) to be ""
+  expect gd.fit_text("é", 1) to be "é"
+  expect gd.fit_text("é", 2) to be "é "
+  let exact_spaces = " "
+  let s = 0
+  while s < 12
+    set exact_spaces to exact_spaces + exact_spaces
+    set s to s + 1
+  end
+  expect (length of exact_spaces) to be 4096
+  expect gd.spaces(4096) to be exact_spaces
+  expect gd.spaces(4097) to be exact_spaces
+  expect gd.spaces(5000) to be exact_spaces
+  expect gd.spaces(1e308) to be exact_spaces
+  expect gd.spaces(0 - 1e308) to be ""
+  expect gd.spaces(0 - 1) to be ""
+  expect gd.spaces("x") to be ""
+  expect gd.spaces(nothing) to be ""
+  expect gd.spaces("x") to be ""
+end
+
+test "non-finite, overflow, and invalid numeric inputs stay bounded"
+  import gui_docking as gd
+  let huge = 1e308
+  expect gd.is_finite_number(huge) to be yes
+  expect gd.is_finite_number("inf") to be no
+  expect gd.is_finite_number("NaN") to be no
+  expect gd.is_finite_number([]) to be no
+  expect gd.clamp_whole(huge, 3, 0, 20) to be 20
+  expect gd.clamp_whole(0 - huge, 3, 0, 20) to be 0
+  expect gd.clamp_float(huge, 0.5, 0, 1) to be 1
+  expect gd.clamp_float(0 - huge, 0.5, 0, 1) to be 0
+  let p = gd.pane_with("p", "P", {min_width: huge, min_height: 0 - huge})
+  expect p.min_width to be 100000
+  expect p.min_height to be 0
+  let s = gd.normalize_node({kind: "split", id: "s", ratio: 0 - huge, divider: huge, children: [p, p]})
+  expect s.ratio to be 0
+  expect s.divider to be 8
+  expect gd.split_sizes(huge, huge, huge, huge).span to be 1000000
+  expect gd.split_sizes(huge, 0 - huge, 0, 0).first to be 0
+  let lay = gd.compute_layout(s, {x: huge, y: 0 - huge, width: huge, height: huge})
+  expect lay.width to be 1000000
+  expect lay.height to be 1000000
+  expect (lay.panes[0].width >= 0) to be yes
+  expect (lay.panes[1].width >= 0) to be yes
+  expect (lay.panes[0].width + lay.panes[1].width) to be 999992
+  expect gd.set_ratio(s, "s", huge).ratio to be 1
+  expect gd.set_ratio(s, "s", 0 - huge).ratio to be 0
+  expect gd.set_divider(s, "s", huge).divider to be 8
+  expect gd.set_min_size(s, "p", huge, 0 - huge).children[0].min_width to be 100000
+  let overflow_json = "{\"version\":1,\"root\":{\"kind\":\"pane\",\"id\":\"p\",\"title\":\"T\",\"min_width\":1e400,\"min_height\":2}}"
+  let ov = gd.parse_layout(overflow_json)
+  expect ov.ok to be no
+  expect ov.root.id to be "main"
+  let nan_json = "{\"version\":1,\"root\":{\"kind\":\"split\",\"id\":\"s\",\"ratio\":NaN,\"children\":[{\"kind\":\"pane\"},{\"kind\":\"pane\"}]}}"
+  expect gd.parse_layout(nan_json).ok to be no
+end
+
+test "UTF-8 grapheme indexing and Unicode command widths"
+  import gui_docking as gd
+  let title = ""
+  let i = 0
+  while i < 70
+    set title to title + "é"
+    set i to i + 1
+  end
+  let p = gd.pane("id" + title, title)
+  expect gd.text_width(p.id) to be 64
+  expect gd.text_width(p.title) to be 70
+  expect (length of p.id) to be 64
+  expect gd.truncate_text("🙂中é", 2) to be "🙂中"
+  expect gd.fit_text("🙂中é", 4) to be "🙂中é "
+  let wide = gd.pane("wide", "🙂中é")
+  let lines = gd.tui_lines(wide, {width: 7, height: 3}, {})
+  expect (length of lines) to be 3
+  expect lines[0] to be "+🙂中é--+"
+  expect gd.text_width(lines[0]) to be 7
+  expect (length of lines[0]) to be 7
+  let clipped = gd.render_rbos_fb(wide, {width: 2, height: 2}, {border_size: 0, title_padding: 0})
+  let label = clipped.commands[clipped.command_count - 1]
+  expect label.op to be "draw_text"
+  expect label.text to be "🙂中"
+  expect label.width to be 2
+  let huge_fb = gd.render_rbos_fb(gd.default_layout(), {width: 1000000, height: 1000}, {border_size: 0, title_padding: 0})
+  let huge_label = huge_fb.commands[huge_fb.command_count - 1]
+  expect huge_label.op to be "draw_text"
+  expect huge_label.width to be gd.text_width(huge_label.text)
+  expect (huge_label.width <= 4096) to be yes
+end
+
+test "degenerate rects, zero dividers, and infeasible spans"
+  import gui_docking as gd
+  let left = gd.pane_with("l", "L", {min_width: 6, min_height: 3})
+  let right = gd.pane_with("r", "R", {min_width: 6, min_height: 3})
+  let root = gd.split_with("s", "horizontal", 1, 8, left, right)
+  let small = gd.compute_layout(root, {width: 5, height: 2})
+  expect small.splitters[0].divider to be 5
+  expect small.splitters[0].span to be 0
+  expect small.panes[0].width to be 0
+  expect small.panes[1].width to be 0
+  expect gd.resize_by_splitter(root, {width: 5, height: 2}, "s", 100).ratio to be 1
+  expect gd.resize_splitter_to(root, {width: 5, height: 2}, "s", 99).ratio to be 1
+  let vertical = gd.split_with("v", "vertical", 0, 8, left, right)
+  let vsmall = gd.compute_layout(vertical, {x: -3, y: -3, width: 4, height: 2})
+  expect vsmall.splitters[0].height to be 2
+  expect vsmall.splitters[0].span to be 0
+  expect vsmall.panes[0].height to be 0
+  expect vsmall.panes[1].height to be 0
+  expect gd.sanitize_rect({x: "bad", y: [], width: 0 - 1e308, height: 0 - 1e308}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect gd.fits_rect(root, {width: 0, height: 0}) to be no
+  expect gd.compute_layout(root, nothing).pane_count to be 2
+  let zero_div = gd.set_divider(root, "s", 0)
+  let zd_lay = gd.compute_layout(zero_div, {width: 15, height: 3})
+  expect zd_lay.splitters[0].width to be 0
+  expect zd_lay.panes[0].width to be 9
+  expect zd_lay.panes[1].x to be 9
+  expect zd_lay.panes[1].width to be 6
+end
+
+test "deep malformed trees and node budgets terminate within bounds"
+  import gui_docking as gd
+  let deep = "{\"kind\":\"pane\",\"id\":\"leaf\"}"
+  let i = 0
+  while i < 60
+    set deep to "{\"kind\":\"split\",\"id\":\"s" + to_text(i) + "\",\"children\":[" + deep + ",{\"kind\":\"pane\",\"id\":\"b" + to_text(i) + "\"}]}"
+    set i to i + 1
+  end
+  let res = gd.parse_layout("{\"version\":1,\"root\":" + deep + "}")
+  expect res.ok to be no
+  expect res.error to be "layout nesting exceeds maximum depth"
+  expect res.root.id to be "main"
+  let extra = 0
+  while extra < 90
+    set deep to "{\"kind\":\"split\",\"id\":\"x" + to_text(extra) + "\",\"children\":[" + deep + ",{\"kind\":\"pane\",\"id\":\"y" + to_text(extra) + "\"}]}"
+    set extra to extra + 1
+  end
+  expect gd.parse_layout("{\"version\":1,\"root\":" + deep + "}").ok to be no
+  let raw = {kind: "pane", id: "leaf"}
+  let j = 0
+  while j < 100
+    set raw to {kind: "split", id: "s", orientation: "vertical", ratio: 0.5, divider: 1, children: [raw, {kind: "pane", id: "b"}]}
+    set j to j + 1
+  end
+  let norm = gd.normalize_node(raw)
+  let depth = gd.max_depth_limit()
+  expect gd.node_count(norm) to be 2 * depth + 1
+  expect gd.pane_count(norm) to be depth + 1
+  expect gd.split_count(norm) to be depth
+  expect gd.node_min_width(norm) to be 4
+  expect gd.node_min_height(norm) to be 2 + depth * 3
+  let lay = gd.compute_layout(norm, {width: 40, height: 40})
+  expect lay.pane_count to be depth + 1
+  expect lay.splitter_count to be depth
+  expect (length of lay.panes) to be depth + 1
+  expect (length of lay.splitters) to be depth
+  expect gd.parse_layout(gd.serialize_layout(norm)).ok to be yes
+end
+
+test "shared children and record mutation stay isolated"
+  import gui_docking as gd
+  let child = {kind: "pane", id: "shared", title: "Original", min_width: 5, min_height: 2}
+  let kids = [child, child]
+  let raw = {kind: "split", id: "root", orientation: "horizontal", ratio: 0.5, divider: 1, children: kids}
+  let root = gd.normalize_node(raw)
+  let snap = gd.serialize_layout(root)
+  set child.title to "Mutated"
+  expect raw.children[0].title to be "Original"
+  expect gd.serialize_layout(root) to be snap
+  expect root.children[0].id to be "shared"
+  expect root.children[1].id to be "shared-2"
+  let first_only = gd.set_title(root, "shared", "Only First")
+  expect first_only.children[0].title to be "Only First"
+  expect first_only.children[1].title to be "Original"
+  expect root.children[0].title to be "Original"
+  let moved = gd.resize_by_splitter(root, {width: 21, height: 6}, "root", 3)
+  expect moved.ratio > root.ratio to be yes
+  expect root.ratio to be 0.5
+end
+
+test "command streams stay within layout bounds for every target"
+  import gui_docking as gd
+  let inner = gd.split_vertical("inner", 0.3, gd.pane_with("top", "🙂Top", {min_height: 2}), gd.pane("bottom", "Bottom"))
+  let root = gd.split_horizontal("outer", 0.6, gd.pane_with("left", "Left", {min_width: 3}), inner)
+  let rect = {x: -4, y: 7, width: 35, height: 20}
+  let fb = gd.render_rbos_fb(root, rect, {border_size: 2, title_padding: 2})
+  let wasm = gd.render_wasm(root, rect, {border_size: 2, title_padding: 2})
+  expect wasm.commands to be fb.commands
+  expect (fb.command_count > 0) to be yes
+  let i = 0
+  while i < fb.command_count
+    let c = fb.commands[i]
+    expect (c.x >= rect.x) to be yes
+    expect (c.y >= rect.y) to be yes
+    expect (c.x + c.width <= rect.x + rect.width) to be yes
+    expect (c.y + c.height <= rect.y + rect.height) to be yes
+    expect (c.width >= 0) to be yes
+    expect (c.height >= 0) to be yes
+    if c.op == "draw_text" then
+      expect c.width to be gd.text_width(c.text)
+    end
+    set i to i + 1
+  end
+end
+
+test "orientation normalization and strict text/control sanitization"
+  import gui_docking as gd
+  expect gd.normalize_orientation(" Vertical ") to be "vertical"
+  expect gd.normalize_orientation("COLUMN") to be "vertical"
+  expect gd.normalize_orientation("\tROW\n") to be "horizontal"
+  expect gd.normalize_orientation("H") to be "horizontal"
+  expect gd.normalize_orientation("Y") to be "vertical"
+  expect gd.normalize_orientation({}) to be "horizontal"
+  let oriented = gd.split("s", " Vertical ", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  expect oriented.orientation to be "vertical"
+  expect gd.safe_text([1, 2, 3]) to be ""
+  expect gd.safe_text({kind: "pane"}) to be ""
+  expect gd.safe_text(gd.pane("a", "A")) to be ""
+  expect gd.safe_text(yes) to be "yes"
+  expect gd.safe_text(12.5) to be "12.5"
+  let huge_text = "x"
+  let i = 0
+  while i < 15
+    set huge_text to huge_text + huge_text
+    set i to i + 1
+  end
+  expect (length of gd.safe_text(huge_text)) to be 4096
+  let dirty = gd.pane("id\u001b[31mred\u001b[0m", "T\u001b[1mX\u001b[0m\u202e\u200f\u0007\u0000bidi")
+  expect dirty.id to be "idred"
+  expect dirty.title to be "TXbidi"
+  expect gd.sanitize_line("a\rb\nc\td\u001b[31mred\u001b[0m") to be "a b c dred"
+  expect gd.sanitize_line("\u001b]0;title\u0007ok") to be "ok"
+  expect gd.sanitize_line("\u009b31mred\u009b0m") to be "red"
+  expect gd.sanitize_line("\u009d0;title\u009cok") to be "ok"
+  expect gd.sanitize_line("\u001bPignored\u001b\\ok") to be "ok"
+  expect gd.sanitize_line("x\u202ey\u200fz\u2066q") to be "xyzq"
+  let p = gd.pane("p", "ok")
+  expect gd.set_title(p, "p", "\u001b[31mRed\u001b[0m").title to be "Red"
+  expect gd.set_title(p, "p", "\u001b[31m\u202e").title to be ""
+  expect gd.sanitize_color("\u001b[31m#fff\u001b[0m") to be ""
+  expect gd.is_color("#AbC") to be yes
+  expect gd.sanitize_color(" #AbC ") to be "#aabbcc"
+  expect gd.sanitize_color("") to be ""
+  expect gd.sanitize_color("#12345678") to be ""
+  expect gd.sanitize_color("red") to be ""
+end
+
+test "strict render color validation and malformed fallbacks"
+  import gui_docking as gd
+  let root = gd.default_layout()
+  let frame = gd.render_rbos_fb(root, {width: 20, height: 5}, {background: "\u001b[41m#fff", pane_background: "#12", border_color: "#zzzzzz", splitter_color: "none", title_color: "#ABCDEF"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[1].color to be "#161c22"
+  expect frame.commands[2].color to be "#2d3748"
+  expect frame.commands[6].color to be "#abcdef"
+  let opts = gd.sanitize_render_options({background: " #AbC ", pane_background: "#000", alternate_background: "red", border_color: "transparent", splitter_color: [], title_color: nothing})
+  expect opts.bg to be "#aabbcc"
+  expect opts.pane_bg to be "#000000"
+  expect opts.alt_bg to be "#1c232b"
+  expect opts.border_color to be "#2d3748"
+  expect opts.splitter_color to be "#4a5568"
+  expect opts.title_color to be "#e6edf3"
+end
+
+test "hostile layouts fail closed in rect lookup and hit testing"
+  import gui_docking as gd
+  let hostile = {panes: ["bad", {id: "a", x: "x", y: 0, width: 10, height: 10}, {id: "b", x: nothing, y: 0, width: 10, height: 10}, {id: "c", x: 0, y: 0, width: 1e308, height: 10}, {id: "d", x: 0, y: 0, width: 0, height: 10}, {id: "e\n", x: 0, y: 0, width: 10, height: 10}, {id: "ok", x: 0, y: 0, width: 10, height: 10}], splitters: [{id: "sp", orientation: "weird", x: 0, y: 0, width: 1, height: 10}, {id: "sp2", orientation: "vertical", x: 10, y: 0, width: 1, height: 10}]}
+  expect gd.pane_at(hostile, 2, 2).id to be "ok"
+  expect gd.splitter_at(hostile, 10, 2).id to be "sp2"
+  expect (gd.pane_at(hostile, -1, -1) is nothing) to be yes
+  expect (gd.splitter_at(hostile, 0, 2) is nothing) to be yes
+  expect gd.hit_test(hostile, 2, 2).id to be "ok"
+  expect gd.hit_test(hostile, 10, 2).kind to be "splitter"
+  expect gd.hit_test(hostile, 99, 99).found to be no
+  expect (gd.pane_rect(hostile, "ok").width) to be 10
+  expect (gd.pane_rect(hostile, "a") is nothing) to be yes
+  expect (gd.splitter_rect(hostile, "sp") is nothing) to be yes
+  expect (gd.pane_at({panes: [{id: "x", x: 0, y: 0, width: 10, height: 10}]}, 1e308, 1) is nothing) to be yes
+  expect (gd.pane_at({panes: "bad"}, 0, 0) is nothing) to be yes
+  expect (gd.hit_test({panes: [5], splitters: ["x"]}, 0, 0).found) to be no
+  expect (gd.pane_at({panes: [{id: "a", x: 0, y: 0, width: 10, height: 10}]}, 1, 1).id) to be "a"
+end
+
+test "clamp helpers validate bounds and min/max are total"
+  import gui_docking as gd
+  expect gd.clamp_whole(5, 7, "x", 10) to be 7
+  expect gd.clamp_whole(5, 7, 0, "x") to be 7
+  expect gd.clamp_whole(5, 7, [], 10) to be 7
+  expect gd.clamp_whole(5, 7, nothing, 10) to be 7
+  expect gd.clamp_whole(5, 7, 0, nothing) to be 7
+  expect gd.clamp_whole("x", "bad", 0, 10) to be 0
+  expect gd.clamp_whole("5", 7, 0, 10) to be 7
+  expect gd.clamp_whole(5, 7, 10, 0) to be 7
+  expect gd.clamp_float(0.5, 0.25, "x", 1) to be 0.25
+  expect gd.clamp_float(0.5, 0.25, 0, []) to be 0.25
+  expect gd.clamp_float(0.5, 0.25, 1, 0) to be 0.25
+  expect gd.clamp_float("x", "bad", 0, 1) to be 0
+  expect gd.min_value(2, "x") to be 2
+  expect gd.min_value("x", 5) to be 5
+  expect gd.max_value("x", 5) to be 5
+  expect gd.max_value(2, []) to be 2
+  expect gd.min_value([], {}) to be 0
+  expect gd.max_value(nothing, "x") to be 0
+end
+
+test "shared subtree mutations after updates stay isolated"
+  import gui_docking as gd
+  let shared = {kind: "pane", id: "leaf", title: "Leaf", min_width: 5, min_height: 2}
+  let raw = {kind: "split", id: "root", orientation: "horizontal", ratio: 0.5, divider: 1, children: [shared, {kind: "split", id: "inner", orientation: "vertical", ratio: 0.5, divider: 1, children: [shared, shared]}]}
+  let root = gd.normalize_node(raw)
+  let updated = gd.set_title(root, "leaf-2", "Second")
+  expect gd.find_pane(root, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(updated, "leaf-2").title to be "Second"
+  let root_child = root.children[1].children[0]
+  let updated_child = updated.children[1].children[0]
+  set root_child.title to "Mutated Root"
+  expect gd.find_pane(updated, "leaf-2").title to be "Second"
+  set updated_child.title to "Mutated Updated"
+  expect gd.find_pane(root, "leaf-2").title to be "Leaf"
+  let moved = gd.set_ratio(updated, "inner", 0.25)
+  expect root.children[1].ratio to be 0.5
+  expect updated.children[1].ratio to be 0.5
+  expect moved.children[1].ratio to be 0.25
+  expect gd.find_pane(root, "leaf-3").title to be "Leaf"
+  expect gd.find_pane(moved, "leaf-3").title to be "Leaf"
+end
+
+test "JSON length and depth boundaries are exact"
+  import gui_docking as gd
+  let chunk = ""
+  let i = 0
+  while i < 100
+    set chunk to chunk + "0123456789"
+    set i to i + 1
+  end
+  let at_limit = ""
+  let j = 0
+  while j < 200
+    set at_limit to at_limit + chunk
+    set j to j + 1
+  end
+  expect (length of at_limit) to be 200000
+  let exact_len = gd.parse_layout(at_limit)
+  expect exact_len.ok to be no
+  expect exact_len.error to be "layout JSON is malformed"
+  let over_len = gd.parse_layout(at_limit + "x")
+  expect over_len.ok to be no
+  expect over_len.error to be "layout text is too large"
+  let ok_deep = "{\"kind\":\"pane\",\"id\":\"leaf\"}"
+  let k = 0
+  while k < gd.max_depth_limit()
+    set ok_deep to "{\"kind\":\"split\",\"id\":\"s" + to_text(k) + "\",\"children\":[" + ok_deep + ",{\"kind\":\"pane\",\"id\":\"b" + to_text(k) + "\"}]}"
+    set k to k + 1
+  end
+  let ok_deep_res = gd.parse_layout("{\"version\":1,\"root\":" + ok_deep + "}")
+  expect ok_deep_res.ok to be yes
+  expect gd.node_count(ok_deep_res.root) to be 2 * gd.max_depth_limit() + 1
+  let too_deep = "{\"kind\":\"split\",\"id\":\"top\",\"children\":[" + ok_deep + ",{\"kind\":\"pane\",\"id\":\"z\"}]}"
+  let too_deep_res = gd.parse_layout("{\"version\":1,\"root\":" + too_deep + "}")
+  expect too_deep_res.ok to be no
+  expect too_deep_res.error to be "layout nesting exceeds maximum depth"
+end
+
+test "JSON node budget and normalization caps fail closed"
+  import gui_docking as gd
+  let nodes = []
+  let i = 0
+  while i < 256
+    set nodes to push(nodes, "{\"kind\":\"pane\",\"id\":\"p" + to_text(i) + "\"}")
+    set i to i + 1
+  end
+  let round = 0
+  while length of nodes > 1
+    let next = []
+    let q = 0
+    while q < length of nodes
+      if q + 1 < length of nodes then
+        set next to push(next, "{\"kind\":\"split\",\"id\":\"r" + to_text(round) + "_" + to_text(q) + "\",\"children\":[" + nodes[q] + "," + nodes[q + 1] + "]}")
+      else
+        set next to push(next, nodes[q])
+      end
+      set q to q + 2
+    end
+    set nodes to next
+    set round to round + 1
+  end
+  let fit = gd.parse_layout("{\"version\":1,\"root\":" + nodes[0] + "}")
+  expect fit.ok to be yes
+  expect gd.node_count(fit.root) to be 511
+  let over = []
+  let j = 0
+  while j < 257
+    set over to push(over, "{\"kind\":\"pane\",\"id\":\"p" + to_text(j) + "\"}")
+    set j to j + 1
+  end
+  let round2 = 0
+  while length of over > 1
+    let next2 = []
+    let q2 = 0
+    while q2 < length of over
+      if q2 + 1 < length of over then
+        set next2 to push(next2, "{\"kind\":\"split\",\"id\":\"u" + to_text(round2) + "_" + to_text(q2) + "\",\"children\":[" + over[q2] + "," + over[q2 + 1] + "]}")
+      else
+        set next2 to push(next2, over[q2])
+      end
+      set q2 to q2 + 2
+    end
+    set over to next2
+    set round2 to round2 + 1
+  end
+  let too_many = gd.parse_layout("{\"version\":1,\"root\":" + over[0] + "}")
+  expect too_many.ok to be no
+  expect too_many.error to be "layout node budget exceeded"
+  let raw_nodes = []
+  let m = 0
+  while m < 300
+    set raw_nodes to push(raw_nodes, gd.pane("dup", "D"))
+    set m to m + 1
+  end
+  let level = 0
+  while length of raw_nodes > 1
+    let next3 = []
+    let r = 0
+    while r < length of raw_nodes
+      if r + 1 < length of raw_nodes then
+        set next3 to push(next3, gd.split("dup", "horizontal", 0.5, raw_nodes[r], raw_nodes[r + 1]))
+      else
+        set next3 to push(next3, raw_nodes[r])
+      end
+      set r to r + 2
+    end
+    set raw_nodes to next3
+    set level to level + 1
+  end
+  let capped = gd.normalize_node(raw_nodes[0])
+  expect gd.node_count(capped) to be 511
+  expect gd.pane_count(capped) to be 256
+  expect gd.split_count(capped) to be 255
+  expect (gd.node_count(capped) <= gd.max_nodes_limit()) to be yes
+end
+
+test "collision-heavy unique identifiers remain unique and bounded"
+  import gui_docking as gd
+  let nodes = []
+  let i = 0
+  while i < 200
+    set nodes to push(nodes, {kind: "pane", id: "dup", title: "D"})
+    set i to i + 1
+  end
+  let round = 0
+  while length of nodes > 1
+    let next = []
+    let q = 0
+    while q < length of nodes
+      if q + 1 < length of nodes then
+        set next to push(next, {kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [nodes[q], nodes[q + 1]]})
+      else
+        set next to push(next, nodes[q])
+      end
+      set q to q + 2
+    end
+    set nodes to next
+    set round to round + 1
+  end
+  let root = gd.normalize_node(nodes[0])
+  let ids = gd.node_ids(root)
+  expect length of ids to be gd.node_count(root)
+  expect (length of ids > 100) to be yes
+  expect ids[0] to be "dup"
+  expect ids[1] to be "dup-2"
+  expect ids[2] to be "dup-3"
+  let duplicate = no
+  let a = 0
+  while a < length of ids and not duplicate
+    let b = a + 1
+    while b < length of ids
+      if ids[a] == ids[b] then
+        set duplicate to yes
+      end
+      set b to b + 1
+    end
+    set a to a + 1
+  end
+  expect duplicate to be no
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+end
+
+test "bounded TUI and layout work on wide trees"
+  import gui_docking as gd
+  let nodes = []
+  let i = 0
+  while i < 250
+    set nodes to push(nodes, gd.pane("p" + to_text(i), "P" + to_text(i)))
+    set i to i + 1
+  end
+  let round = 0
+  while length of nodes > 1
+    let next = []
+    let q = 0
+    while q < length of nodes
+      if q + 1 < length of nodes then
+        set next to push(next, gd.split("s" + to_text(round) + "_" + to_text(q), "horizontal", 0.5, nodes[q], nodes[q + 1]))
+      else
+        set next to push(next, nodes[q])
+      end
+      set q to q + 2
+    end
+    set nodes to next
+    set round to round + 1
+  end
+  let root = nodes[0]
+  expect gd.pane_count(root) to be 250
+  expect gd.split_count(root) to be 249
+  let frame = gd.tui_frame(root, {x: -3, y: 2, width: 160, height: 80}, {})
+  expect frame.width to be 160
+  expect frame.height to be 80
+  expect (length of frame.lines) to be 80
+  let lines = gd.tui_lines(root, {x: -3, y: 2, width: 160, height: 80}, {})
+  expect lines to be frame.lines
+  let lay = gd.compute_layout(root, {width: 1000, height: 500})
+  expect lay.pane_count to be gd.pane_count(root)
+  expect lay.splitter_count to be gd.split_count(root)
+  expect (lay.min_width >= 0) to be yes
+  expect (lay.min_height >= 0) to be yes
+end
+
+test "whole clamps, long-input guards, and long-id collision caps"
+  import gui_docking as gd
+  expect gd.clamp_whole(10, 7.9, 0, 5.5) to be 5
+  expect gd.clamp_whole(0.2, 7, 1.9, 5.5) to be 1
+  expect gd.clamp_whole("x", 7.9, 0, 10) to be 7
+  expect gd.clamp_whole(3, 7, 0.5, 0.5) to be 0
+  expect gd.clamp_whole(3, 7, 5, 1) to be 7
+  let long_text = " "
+  let i = 0
+  while i < 16
+    set long_text to long_text + long_text
+    set i to i + 1
+  end
+  expect gd.normalize_orientation(long_text + "vertical") to be "horizontal"
+  expect gd.normalize_orientation(" \tCOLUMN\n ") to be "vertical"
+  expect gd.sanitize_color(long_text + "#fff") to be ""
+  expect gd.sanitize_color(" \t#ABC\r\n ") to be "#aabbcc"
+  let long_id = ""
+  set i to 0
+  while i < 64
+    set long_id to long_id + "z"
+    set i to i + 1
+  end
+  let a = gd.pane(long_id, "A")
+  let b = gd.pane(long_id, "B")
+  expect (length of a.id) to be 64
+  let root = gd.split_with(long_id, "horizontal", 0.5, 1, a, b)
+  expect (length of root.id) to be 64
+  expect (length of root.children[0].id <= 64) to be yes
+  expect (length of root.children[1].id <= 64) to be yes
+  expect (length of root.children[0].id >= 56) to be yes
+  expect (length of root.children[1].id >= 56) to be yes
+  expect (root.children[0].id == root.children[1].id) to be no
+  let ids = gd.node_ids(root)
+  expect (ids[0] == ids[1]) to be no
+  expect (ids[0] == ids[2]) to be no
+  expect (ids[1] == ids[2]) to be no
+  let long_entry = {id: long_id + "extra", x: 0, y: 0, width: 10, height: 10}
+  expect (gd.pane_at({panes: [long_entry]}, 1, 1) is nothing) to be yes
+  expect (gd.pane_rect({panes: [long_entry]}, long_id + "extra") is nothing) to be yes
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+end
+
+test "extended control stripping and strict orientation/color guards"
+  import gui_docking as gd
+  expect gd.sanitize_line("a\u200bb\u200cc\u200dd\u00ade\u2060f\u2065g\ufeffh") to be "abcdefgh"
+  expect gd.sanitize_line("\u001b[?25l\u001b[2Jok\u001b]0;t\u001b\\") to be "ok"
+  expect gd.normalize_orientation("\u001b[31mvertical\u001b[0m") to be "horizontal"
+  expect gd.normalize_orientation("VERTICAL\u0000") to be "horizontal"
+  expect gd.normalize_orientation(" \tCoLuMn\n ") to be "vertical"
+  expect gd.pane("p", ["bad"]).title to be ""
+  expect gd.sanitize_color("#12345") to be ""
+  expect gd.sanitize_color("#gggggg") to be ""
+  expect gd.sanitize_color("#12\n456") to be ""
+  expect gd.sanitize_color(" \t#ABC\r\n ") to be "#aabbcc"
+end
+
+test "hit testing rejects fractional or malformed layout geometry"
+  import gui_docking as gd
+  let hostile = {panes: [{id: "frac", x: 0.5, y: 0, width: 10, height: 10}, {id: "fracw", x: 0, y: 0, width: 10.5, height: 10}, {id: "ok", x: 20, y: 0, width: 10, height: 10}], splitters: [{id: "fracs", orientation: "horizontal", x: 12, y: 0, width: 1.5, height: 10}]}
+  expect (gd.pane_at(hostile, 1, 1) is nothing) to be yes
+  expect gd.pane_at(hostile, 20, 1).id to be "ok"
+  expect (gd.pane_rect(hostile, "frac") is nothing) to be yes
+  expect (gd.pane_rect(hostile, "fracw") is nothing) to be yes
+  expect (gd.splitter_at(hostile, 12, 1) is nothing) to be yes
+  expect (gd.splitter_rect(hostile, "fracs") is nothing) to be yes
+  expect gd.hit_test(hostile, 20, 1).id to be "ok"
+  expect gd.hit_test(hostile, 12, 1).found to be no
+end
+
+test "sparse colliding identifiers remain unique with bounded work"
+  import gui_docking as gd
+  let left = {kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [{kind: "pane", id: "dup-2", title: "A"}, {kind: "pane", id: "dup-100", title: "B"}]}
+  let right = {kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [{kind: "pane", id: "dup-x", title: "C"}, {kind: "pane", id: "dup", title: "D"}]}
+  let root = gd.normalize_node({kind: "split", id: "dup", orientation: "horizontal", ratio: 0.5, divider: 1, children: [left, right]})
+  let ids = gd.node_ids(root)
+  expect length of ids to be 7
+  expect length of ids to be gd.node_count(root)
+  expect ids[0] to be "dup"
+  expect ids[4] to be "dup-101"
+  let duplicate = no
+  let a = 0
+  while a < length of ids
+    let b = a + 1
+    while b < length of ids
+      if ids[a] == ids[b] then
+        set duplicate to yes
+      end
+      set b to b + 1
+    end
+    set a to a + 1
+  end
+  expect duplicate to be no
+  expect gd.parse_layout(gd.serialize_layout(root)).ok to be yes
+end
+
+test "framebuffer pixel budget symmetry and update isolation"
+  import gui_docking as gd
+  let root = gd.split_horizontal("main", 0.5, gd.pane("a", "A"), gd.pane("b", "B"))
+  let square = gd.render_rbos_fb(root, {width: 2000, height: 2000}, {})
+  expect square.width to be 2000
+  expect square.height to be 500
+  expect square.pixel_count to be 1000000
+  let tall = gd.render_wasm(root, {width: 3000, height: 5000}, {})
+  expect tall.width to be 244
+  expect tall.height to be 4096
+  expect tall.pixel_count to be 999424
+  expect (tall.width * tall.height <= gd.max_fb_pixels_value()) to be yes
+  expect (tall.command_count > 0) to be yes
+  let raw = {kind: "split", id: "outer", orientation: "horizontal", ratio: 0.5, divider: 1, children: [{kind: "split", id: "inner", orientation: "vertical", ratio: 0.5, divider: 1, children: [{kind: "pane", id: "a", title: "A", min_width: 4, min_height: 2}, {kind: "pane", id: "b", title: "B", min_width: 4, min_height: 2}]}, {kind: "pane", id: "c", title: "C", min_width: 4, min_height: 2}]}
+  let tree = gd.normalize_node(raw)
+  let snap = gd.serialize_layout(tree)
+  let moved = gd.set_ratio(tree, "inner", 0.2)
+  let oriented = gd.set_orientation(tree, "outer", "vertical")
+  let divided = gd.set_divider(tree, "outer", 3)
+  let swapped = gd.swap_children(tree, "outer")
+  let resized = gd.set_min_size(tree, "a", 9, 4)
+  let raw_pane = raw.children[0].children[0]
+  set raw_pane.title to "Mutated"
+  expect gd.serialize_layout(tree) to be snap
+  let tree_pane = tree.children[0].children[0]
+  set tree_pane.title to "Changed"
+  expect gd.find_pane(moved, "a").title to be "A"
+  expect gd.find_pane(oriented, "a").title to be "A"
+  expect gd.find_pane(divided, "a").title to be "A"
+  expect gd.find_pane(swapped, "a").title to be "A"
+  expect gd.find_pane(resized, "a").title to be "A"
+  expect moved.children[0].ratio to be 0.2
+  expect tree.children[0].ratio to be 0.5
+  expect oriented.orientation to be "vertical"
+  expect tree.orientation to be "horizontal"
+  expect divided.divider to be 3
+  expect tree.divider to be 1
+  expect resized.children[0].children[0].min_width to be 9
+  expect tree.children[0].children[0].min_width to be 4
+end

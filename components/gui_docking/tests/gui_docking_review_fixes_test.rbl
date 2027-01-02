@@ -1,0 +1,175 @@
+test "normalize_orientation handles case, whitespace, and aliases exactly"
+  import gui_docking as gd
+  expect gd.normalize_orientation("Vertical") to be "vertical"
+  expect gd.normalize_orientation("COLUMN") to be "vertical"
+  expect gd.normalize_orientation(" vertical ") to be "vertical"
+  expect gd.normalize_orientation("\tROW\n") to be "horizontal"
+  expect gd.normalize_orientation("H") to be "horizontal"
+  expect gd.normalize_orientation("V") to be "vertical"
+  expect gd.normalize_orientation("x") to be "horizontal"
+  expect gd.normalize_orientation("y") to be "vertical"
+  expect gd.normalize_orientation("") to be "horizontal"
+  expect gd.normalize_orientation("   ") to be "horizontal"
+  expect gd.normalize_orientation("vertical\u0000") to be "horizontal"
+  expect gd.normalize_orientation("vertical\u202e") to be "horizontal"
+  expect gd.normalize_orientation(nothing) to be "horizontal"
+  expect gd.normalize_orientation(1) to be "horizontal"
+  let root = gd.split_with("s", "Vertical", 0.5, 1, gd.pane("a", "A"), gd.pane("b", "B"))
+  expect root.orientation to be "vertical"
+  let root2 = gd.set_orientation(gd.split_horizontal("s2", 0.5, gd.pane("a", "A"), gd.pane("b", "B")), "s2", " COLUMN ")
+  expect root2.orientation to be "vertical"
+end
+
+test "safe_text rejects non-primitive records and lists"
+  import gui_docking as gd
+  expect gd.safe_text({id: "x"}) to be ""
+  expect gd.safe_text([1, 2]) to be ""
+  expect gd.safe_text(gd.pane("p", "P")) to be ""
+  expect gd.safe_text("ok") to be "ok"
+  expect gd.safe_text(3) to be "3"
+  expect gd.safe_text(yes) to be "yes"
+  expect gd.safe_text(no) to be "no"
+  expect gd.safe_text(nothing) to be ""
+  let nested = {a: {b: {c: {d: "deep"}}}}
+  expect gd.safe_text(nested) to be ""
+  let p = gd.pane({evil: "id"}, {evil: "title"})
+  expect p.id to be "pane"
+  expect p.title to be ""
+  let p2 = gd.set_title(gd.pane("ok", "Ok"), "ok", ["bad"])
+  expect p2.title to be ""
+end
+
+test "hit testing fails closed on malformed hostile layouts"
+  import gui_docking as gd
+  expect gd.hit_test(nothing, 0, 0).found to be no
+  expect gd.hit_test({}, 0, 0).found to be no
+  expect gd.hit_test({panes: "bad", splitters: []}, 0, 0).found to be no
+  expect gd.hit_test({panes: [], splitters: "bad"}, 0, 0).found to be no
+  let hostile = {panes: [{id: "p", x: 0, y: 0, width: 10, height: 10, extra: {nested: "x"}}], splitters: []}
+  expect gd.pane_at(hostile, 1, 1).id to be "p"
+  let bad = {panes: [{id: "p\nx", x: 0, y: 0, width: 10, height: 10}], splitters: []}
+  expect (gd.pane_at(bad, 1, 1) is nothing) to be yes
+  let bad2 = {panes: [{id: "p", x: "1", y: 0, width: 10, height: 10}], splitters: []}
+  expect (gd.pane_at(bad2, 1, 1) is nothing) to be yes
+  let bad3 = {panes: [{id: "p", x: 1.2, y: 0, width: 10, height: 10}], splitters: []}
+  expect (gd.pane_at(bad3, 1, 1) is nothing) to be yes
+  let bad4 = {panes: [{id: "p", x: 0, y: 0, width: 0, height: 10}], splitters: []}
+  expect (gd.pane_at(bad4, 0, 0) is nothing) to be yes
+  let bad5 = {panes: [{id: "p", x: 0, y: 0, width: 10, height: 10}], splitters: [{id: "s", orientation: "bad", x: 0, y: 0, width: 1, height: 10}]}
+  expect (gd.splitter_at(bad5, 0, 0) is nothing) to be yes
+  expect gd.hit_test({panes: [{id: "p", x: 0, y: 0, width: 10, height: 10}], splitters: []}, "x", 1).found to be no
+end
+
+test "color validation rejects control/ansi/malformed values"
+  import gui_docking as gd
+  expect gd.is_color("#abc") to be yes
+  expect gd.is_color("#aabbcc") to be yes
+  expect gd.is_color("#AABBCC") to be yes
+  expect gd.is_color("red") to be no
+  expect gd.is_color("#ggg") to be no
+  expect gd.is_color("#12") to be no
+  expect gd.is_color("\u001b[31m#fff\u001b[0m") to be no
+  expect gd.is_color("#12\n456") to be no
+  expect gd.is_color("none") to be no
+  expect gd.is_color("transparent") to be no
+  expect gd.is_color("") to be no
+  expect gd.is_color(nothing) to be no
+  expect gd.is_color(123) to be no
+  expect gd.sanitize_color("bad") to be ""
+  expect gd.sanitize_color("#abc") to be "#aabbcc"
+  let root = gd.pane("p", "P")
+  let frame = gd.render_rbos_fb(root, {width: 10, height: 4}, {background: "red", pane_background: "\u001b[31m#fff", border_color: "#12345", splitter_color: {}, title_color: "#zzzzzz"})
+  expect frame.commands[0].color to be "#101418"
+  let seen = 0
+  let i = 0
+  while i < length of frame.commands
+    let c = frame.commands[i]
+    if c.op == "fill_rect" then
+      expect gd.is_color(c.color) to be yes
+      set seen to seen + 1
+    end
+    if c.op == "draw_text" then
+      expect gd.is_color(c.color) to be yes
+      set seen to seen + 1
+    end
+    set i to i + 1
+  end
+  expect (seen > 0) to be yes
+end
+
+test "update/set operations do not alias unchanged shared subtrees"
+  import gui_docking as gd
+  let shared = gd.pane("leaf", "Leaf")
+  let root = gd.split_horizontal("root", 0.5, gd.split_vertical("inner", 0.5, shared, shared), shared)
+  let changed = gd.set_title(root, "leaf-2", "Changed")
+  expect gd.find_pane(root, "leaf-2").title to be "Leaf"
+  expect gd.find_pane(changed, "leaf-2").title to be "Changed"
+  let left = changed.children[0].children[0]
+  set left.title to "MUT"
+  expect gd.find_pane(changed, "leaf").title to be "Leaf"
+  expect gd.find_pane(root, "leaf").title to be "Leaf"
+  let changed2 = gd.set_ratio(root, "inner", 0.25)
+  let right = changed2.children[1]
+  set right.title to "MUT2"
+  expect gd.find_pane(root, "leaf-3").title to be "Leaf"
+  expect gd.find_pane(changed2, "leaf-3").title to be "Leaf"
+end
+
+test "framebuffer budget caps pixel count exactly"
+  import gui_docking as gd
+  let root = gd.pane("p", "P")
+  let frame = gd.render_rbos_fb(root, {width: 5000, height: 5000}, {})
+  expect (frame.width <= gd.max_fb_dimension_value()) to be yes
+  expect (frame.height <= gd.max_fb_dimension_value()) to be yes
+  expect (frame.pixel_count <= gd.max_fb_pixels_value()) to be yes
+  expect frame.pixel_count to be (frame.width * frame.height)
+end
+
+test "clamp bounds reject NaN/string/inf inputs and keep fallback safe"
+  import gui_docking as gd
+  expect gd.clamp_whole("NaN", 5, 0, 10) to be 5
+  expect gd.clamp_whole("12", 3, 0, 10) to be 3
+  expect gd.clamp_whole(5, "x", 0, 10) to be 5
+  expect gd.clamp_whole(5, 1, "x", 10) to be 1
+  expect gd.clamp_whole(5, 1, 0, "x") to be 1
+  expect gd.clamp_float("NaN", 0.25, 0, 1) to be 0.25
+  expect gd.clamp_float("0.5", 0.25, 0, 1) to be 0.25
+  expect gd.clamp_float(0.5, "x", 0, 1) to be 0.5
+  expect gd.clamp_float(0.5, 0.2, "x", 1) to be 0.2
+  expect gd.clamp_float(0.5, 0.2, 0, "x") to be 0.2
+end
+
+test "parse_layout rejects oversized json and hostile text payloads"
+  import gui_docking as gd
+  let big = "a"
+  let i = 0
+  while i < 18
+    set big to big + big
+    set i to i + 1
+  end
+  expect (length of big) > gd.max_json_length_value() to be yes
+  let res = gd.parse_layout(big)
+  expect res.ok to be no
+  expect res.error to be "layout text is too large"
+  expect res.root.id to be "main"
+  let bad = gd.parse_layout("{\"version\":1,\"root\":{\"kind\":\"pane\",\"id\":\"x\",\"title\":\"\u0000\"}}")
+  expect bad.ok to be yes
+  expect bad.root.title to be ""
+end
+
+test "unique id collisions stay deterministic and bounded"
+  import gui_docking as gd
+  let root = gd.normalize_node({kind: "split", id: "root", children: [
+    {kind: "pane", id: "p"},
+    {kind: "split", id: "root", children: [
+      {kind: "pane", id: "p"},
+      {kind: "pane", id: "p"}
+    ]}
+  ]})
+  let ids = gd.node_ids(root)
+  expect ids to be ["root", "p", "root-2", "p-2", "p-3"]
+  let many = {kind: "split", id: "s", children: [{kind: "pane", id: "x"}, {kind: "pane", id: "x"}]}
+  let n = gd.normalize_node(many)
+  expect n.children[0].id to be "x"
+  expect n.children[1].id to be "x-2"
+end
