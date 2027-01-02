@@ -1,0 +1,2773 @@
+import text
+import bytes
+import hex
+
+module gui_wasm_bridge
+  export max_commands_value, max_events_value, max_coord_value, max_dimension_value, max_pixels_value, max_text_bytes_value, max_wire_bytes_value, max_render_writes_value, is_finite_number, sanitize_whole, sanitize_float, sanitize_target, sanitize_color, sanitize_rect, rect_is_empty, rect_contains, intersect_rects, sanitize_modifiers, modifiers_empty, sanitize_draw_command, sanitize_draw_commands, encode_draw_command, encode_draw_commands, decode_draw_commands, encode_wasm_draw_commands, encode_rbos_draw_commands, encode_tui_draw_commands, encode_for_target, render_tui_frame, render_tui, normalize_event, encode_event, encode_events, decode_event, decode_events, encode_wasm_event_stream, decode_wasm_event_stream, decode_rbos_events, decode_tui_events
+
+  to max_commands_value()
+    give 4096
+  end
+
+  to max_events_value()
+    give 4096
+  end
+
+  to max_coord_value()
+    give 1000000
+  end
+
+  to max_dimension_value()
+    give 4096
+  end
+
+  to max_pixels_value()
+    give 1000000
+  end
+
+  to max_text_bytes_value()
+    give 1024
+  end
+
+  to max_wire_bytes_value()
+    give 4000000
+  end
+
+  to max_render_writes_value()
+    give 2000000
+  end
+
+  to max_blit_pixels_value()
+    give 65536
+  end
+
+  to max_blit_work_value()
+    give 131072
+  end
+
+  to max_timestamp_value()
+    give 1000000000000
+  end
+
+  to max_finite_number()
+    give 1.7976931348623157e308
+  end
+
+  to is_finite_number(v10_value)
+    if not (is_number(v10_value)) then
+      give no
+    end
+    if v10_value != v10_value then
+      give no
+    end
+    let v10_span = v10_value - v10_value
+    if v10_span != v10_span or v10_span != 0 then
+      give no
+    end
+    if v10_value < 0 - max_finite_number() then
+      give no
+    end
+    if v10_value > max_finite_number() then
+      give no
+    end
+    give yes
+  end
+
+  to bounded_fallback(vb_fb, vb_lo, vb_hi)
+    let vb_out = vb_fb
+    if not (is_finite_number(vb_out)) then
+      set vb_out to 0
+    end
+    let vb_has_lo = is_finite_number(vb_lo)
+    let vb_has_hi = is_finite_number(vb_hi)
+    if vb_has_lo and vb_has_hi then
+      let vb_least = vb_lo
+      let vb_most = vb_hi
+      if vb_least > vb_most then
+        set vb_least to vb_hi
+        set vb_most to vb_lo
+      end
+      if vb_out < vb_least then
+        set vb_out to vb_least
+      end
+      if vb_out > vb_most then
+        set vb_out to vb_most
+      end
+      give vb_out
+    end
+    if vb_has_lo then
+      if vb_out < vb_lo then
+        set vb_out to vb_lo
+      end
+    end
+    if vb_has_hi then
+      if vb_out > vb_hi then
+        set vb_out to vb_hi
+      end
+    end
+    give vb_out
+  end
+
+  to sanitize_whole(v11_value, v11_fallback, v11_least, v11_most)
+    let v11_lo = v11_least
+    let v11_hi = v11_most
+    if not (is_finite_number(v11_lo)) then
+      give bounded_fallback(v11_fallback, v11_lo, v11_hi)
+    end
+    if not (is_finite_number(v11_hi)) then
+      give bounded_fallback(v11_fallback, v11_lo, v11_hi)
+    end
+    if v11_lo > v11_hi then
+      give bounded_fallback(v11_fallback, v11_lo, v11_hi)
+    end
+    let v11_fb = bounded_fallback(v11_fallback, v11_lo, v11_hi)
+    let v11_chosen = v11_fb
+    if is_finite_number(v11_value) then
+      set v11_chosen to floor(v11_value)
+    end
+    if v11_chosen < v11_lo then
+      set v11_chosen to v11_lo
+    end
+    if v11_chosen > v11_hi then
+      set v11_chosen to v11_hi
+    end
+    give floor(v11_chosen)
+  end
+
+  to sanitize_float(v12_value, v12_fallback, v12_least, v12_most)
+    let v12_lo = v12_least
+    let v12_hi = v12_most
+    if not (is_finite_number(v12_lo)) then
+      give bounded_fallback(v12_fallback, v12_lo, v12_hi)
+    end
+    if not (is_finite_number(v12_hi)) then
+      give bounded_fallback(v12_fallback, v12_lo, v12_hi)
+    end
+    if v12_lo > v12_hi then
+      give bounded_fallback(v12_fallback, v12_lo, v12_hi)
+    end
+    let v12_fb = bounded_fallback(v12_fallback, v12_lo, v12_hi)
+    if not (is_finite_number(v12_value)) then
+      give v12_fb
+    end
+    if v12_value < v12_lo then
+      give v12_lo
+    end
+    if v12_value > v12_hi then
+      give v12_hi
+    end
+    give v12_value
+  end
+
+  to sanitize_target(v13_target)
+    if not (is_text(v13_target)) then
+      give "wasm"
+    end
+    if text.length(v13_target) > 32 then
+      give "wasm"
+    end
+    let v13_low = lowercase(text.trim(v13_target))
+    if v13_low == "wasm" then
+      give "wasm"
+    end
+    if v13_low == "rbos-fb" or v13_low == "rbos_fb" or v13_low == "rbosfb" or v13_low == "fb" then
+      give "rbos-fb"
+    end
+    if v13_low == "tui" then
+      give "tui"
+    end
+    give "wasm"
+  end
+
+  to is_target_exact(v14_target)
+    if v14_target == "wasm" or v14_target == "rbos-fb" or v14_target == "tui" then
+      give yes
+    end
+    give no
+  end
+
+  to normalize_hex_case(v15_value)
+    let v15_out = v15_value
+    set v15_out to text.replace(v15_out, "A", "a")
+    set v15_out to text.replace(v15_out, "B", "b")
+    set v15_out to text.replace(v15_out, "C", "c")
+    set v15_out to text.replace(v15_out, "D", "d")
+    set v15_out to text.replace(v15_out, "E", "e")
+    set v15_out to text.replace(v15_out, "F", "f")
+    give v15_out
+  end
+
+  to is_hex_body(v16_body)
+    if not (is_text(v16_body)) then
+      give no
+    end
+    let v16_len = text.length(v16_body)
+    if v16_len <= 0 then
+      give no
+    end
+    if v16_len > 64 then
+      let v16_rest = v16_body
+      let v16_allowed = text.graphemes("0123456789abcdef")
+      let v16_ai = 0
+      while v16_ai < length of v16_allowed
+        set v16_rest to text.replace(v16_rest, v16_allowed[v16_ai], "")
+        set v16_ai to v16_ai + 1
+      end
+      give text.length(v16_rest) == 0
+    end
+    let v16_bytes = bytes.from_text(v16_body)
+    if not (is_list(v16_bytes)) then
+      give no
+    end
+    let v16_i = 0
+    while v16_i < length of v16_bytes
+      let v16_b = v16_bytes[v16_i]
+      if not ((v16_b >= 48 and v16_b <= 57) or (v16_b >= 97 and v16_b <= 102)) then
+        give no
+      end
+      set v16_i to v16_i + 1
+    end
+    give yes
+  end
+
+  to sanitize_color(v17_value)
+    if not (is_text(v17_value)) then
+      give ""
+    end
+    if text.length(v17_value) > 64 then
+      give ""
+    end
+    let v17_low = lowercase(text.trim(v17_value))
+    if v17_low == "" or v17_low == "transparent" or v17_low == "none" or v17_low == "nothing" then
+      give ""
+    end
+    if text.length(v17_low) == 4 and text.slice(v17_low, 0, 1) == "#" then
+      let v17_body = text.slice(v17_low, 1, 3)
+      if is_hex_body(v17_body) then
+        let v17_a = text.slice(v17_body, 0, 1)
+        let v17_b = text.slice(v17_body, 1, 1)
+        let v17_c = text.slice(v17_body, 2, 1)
+        give "#" + v17_a + v17_a + v17_b + v17_b + v17_c + v17_c
+      end
+      give ""
+    end
+    if text.length(v17_low) == 7 and text.slice(v17_low, 0, 1) == "#" then
+      let v17_body = text.slice(v17_low, 1, 6)
+      if is_hex_body(v17_body) then
+        give "#" + v17_body
+      end
+      give ""
+    end
+    give ""
+  end
+
+  to rect_parts(v18_x, v18_y, v18_width, v18_height)
+    let v18_rx = sanitize_whole(v18_x, 0, 0 - max_coord_value(), max_coord_value())
+    let v18_ry = sanitize_whole(v18_y, 0, 0 - max_coord_value(), max_coord_value())
+    let v18_rw = sanitize_whole(v18_width, 0, 0, max_dimension_value())
+    let v18_rh = sanitize_whole(v18_height, 0, 0, max_dimension_value())
+    give {x: v18_rx, y: v18_ry, width: v18_rw, height: v18_rh}
+  end
+
+  to sanitize_rect(v19_rect)
+    if is_record(v19_rect) then
+      give rect_parts(v19_rect.x, v19_rect.y, v19_rect.width, v19_rect.height)
+    end
+    if is_list(v19_rect) then
+      let v19_rx = nothing
+      let v19_ry = nothing
+      let v19_rw = nothing
+      let v19_rh = nothing
+      if length of v19_rect > 0 then
+        set v19_rx to v19_rect[0]
+      end
+      if length of v19_rect > 1 then
+        set v19_ry to v19_rect[1]
+      end
+      if length of v19_rect > 2 then
+        set v19_rw to v19_rect[2]
+      end
+      if length of v19_rect > 3 then
+        set v19_rh to v19_rect[3]
+      end
+      give rect_parts(v19_rx, v19_ry, v19_rw, v19_rh)
+    end
+    give {x: 0, y: 0, width: 0, height: 0}
+  end
+
+  to rect_is_empty(v20_rect)
+    let v20_r = sanitize_rect(v20_rect)
+    give v20_r.width <= 0 or v20_r.height <= 0
+  end
+
+  to rect_contains(v21_rect, v21_px, v21_py)
+    if not (is_finite_number(v21_px)) or not (is_finite_number(v21_py)) then
+      give no
+    end
+    let v21_r = sanitize_rect(v21_rect)
+    if v21_r.width <= 0 or v21_r.height <= 0 then
+      give no
+    end
+    if v21_px < v21_r.x or v21_py < v21_r.y then
+      give no
+    end
+    if v21_px >= v21_r.x + v21_r.width or v21_py >= v21_r.y + v21_r.height then
+      give no
+    end
+    give yes
+  end
+
+  to intersect_rects(v22_a, v22_b)
+    let v22_ra = sanitize_rect(v22_a)
+    let v22_rb = sanitize_rect(v22_b)
+    let v22_x1 = v22_ra.x
+    if v22_rb.x > v22_x1 then
+      set v22_x1 to v22_rb.x
+    end
+    let v22_y1 = v22_ra.y
+    if v22_rb.y > v22_y1 then
+      set v22_y1 to v22_rb.y
+    end
+    let v22_ax2 = v22_ra.x + v22_ra.width
+    let v22_bx2 = v22_rb.x + v22_rb.width
+    let v22_x2 = v22_ax2
+    if v22_bx2 < v22_x2 then
+      set v22_x2 to v22_bx2
+    end
+    let v22_ay2 = v22_ra.y + v22_ra.height
+    let v22_by2 = v22_rb.y + v22_rb.height
+    let v22_y2 = v22_ay2
+    if v22_by2 < v22_y2 then
+      set v22_y2 to v22_by2
+    end
+    let v22_w = v22_x2 - v22_x1
+    let v22_h = v22_y2 - v22_y1
+    if v22_w < 0 then
+      set v22_w to 0
+    end
+    if v22_h < 0 then
+      set v22_h to 0
+    end
+    give {x: v22_x1, y: v22_y1, width: v22_w, height: v22_h}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Numeric text parsing and bounded text helpers
+  // ---------------------------------------------------------------------------
+
+  to is_canonical_number_syntax(v23r_raw)
+    if not (is_text(v23r_raw)) then
+      give no
+    end
+    let v23r_n = text.length(v23r_raw)
+    if v23r_n <= 0 or v23r_n > 384 then
+      give no
+    end
+    let v23r_i = 0
+    let v23r_digits = "0123456789"
+    if text.slice(v23r_raw, 0, 1) == "-" then
+      set v23r_i to 1
+    end
+    if v23r_i >= v23r_n then
+      give no
+    end
+    let v23r_int_start = v23r_i
+    while v23r_i < v23r_n
+      if text.index_of(v23r_digits, text.slice(v23r_raw, v23r_i, 1)) is nothing then
+        break
+      end
+      set v23r_i to v23r_i + 1
+    end
+    let v23r_int_len = v23r_i - v23r_int_start
+    if v23r_int_len <= 0 then
+      give no
+    end
+    if v23r_int_len > 1 and text.slice(v23r_raw, v23r_int_start, 1) == "0" then
+      give no
+    end
+    if v23r_i < v23r_n then
+      if text.slice(v23r_raw, v23r_i, 1) == "." then
+        set v23r_i to v23r_i + 1
+        let v23r_frac_start = v23r_i
+        while v23r_i < v23r_n
+          if text.index_of(v23r_digits, text.slice(v23r_raw, v23r_i, 1)) is nothing then
+            break
+          end
+          set v23r_i to v23r_i + 1
+        end
+        if v23r_i - v23r_frac_start <= 0 then
+          give no
+        end
+      end
+    end
+    if v23r_i < v23r_n then
+      let v23r_ech = text.slice(v23r_raw, v23r_i, 1)
+      if v23r_ech != "e" and v23r_ech != "E" then
+        give no
+      end
+      set v23r_i to v23r_i + 1
+      if v23r_i < v23r_n then
+        let v23r_sch = text.slice(v23r_raw, v23r_i, 1)
+        if v23r_sch == "+" or v23r_sch == "-" then
+          set v23r_i to v23r_i + 1
+        end
+      end
+      let v23r_exp_start = v23r_i
+      while v23r_i < v23r_n
+        if text.index_of(v23r_digits, text.slice(v23r_raw, v23r_i, 1)) is nothing then
+          break
+        end
+        set v23r_i to v23r_i + 1
+      end
+      if v23r_i - v23r_exp_start <= 0 then
+        give no
+      end
+    end
+    give v23r_i == v23r_n
+  end
+
+  to parse_number_text(v23_raw, v23_fallback)
+    if not (is_canonical_number_syntax(v23_raw)) then
+      give v23_fallback
+    end
+    let v23_parsed = v23_fallback
+    let v23_ok = yes
+    try
+      set v23_parsed to to_number(v23_raw)
+    catch v23_err
+      set v23_ok to no
+    end
+    if not v23_ok then
+      give v23_fallback
+    end
+    if not (is_finite_number(v23_parsed)) then
+      give v23_fallback
+    end
+    if to_text(v23_parsed) != v23_raw then
+      give v23_fallback
+    end
+    give v23_parsed
+  end
+
+  let unsafe_control_chars = "\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u000b\u000c\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f\u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f"
+
+  to text_has_unsafe_control(v24t_value)
+    if not (is_text(v24t_value)) then
+      give yes
+    end
+    let v24t_forbidden = text.graphemes(unsafe_control_chars)
+    let v24t_cleaned = v24t_value
+    let v24t_i = 0
+    while v24t_i < length of v24t_forbidden
+      set v24t_cleaned to text.replace(v24t_cleaned, v24t_forbidden[v24t_i], "")
+      set v24t_i to v24t_i + 1
+    end
+    give text.length(v24t_cleaned) != text.length(v24t_value)
+  end
+
+  to safe_text_from_bytes(v24sb_blist)
+    if not (is_list(v24sb_blist)) then
+      give nothing
+    end
+    if length of v24sb_blist > max_text_bytes_value() then
+      give nothing
+    end
+    let v24sb_text = ""
+    let v24sb_ok = yes
+    try
+      set v24sb_text to bytes.text(v24sb_blist)
+    catch v24sb_err
+      set v24sb_ok to no
+    end
+    if not v24sb_ok then
+      give nothing
+    end
+    if text_has_unsafe_control(v24sb_text) then
+      give nothing
+    end
+    give v24sb_text
+  end
+
+  to bytes_safe_payload(v24b_blist)
+    if not (is_list(v24b_blist)) then
+      give no
+    end
+    let v24b_text = nothing
+    let v24b_ok = yes
+    try
+      set v24b_text to bytes.text(v24b_blist)
+    catch v24b_err
+      set v24b_ok to no
+    end
+    if not v24b_ok or v24b_text is nothing then
+      give no
+    end
+    if text_has_unsafe_control(v24b_text) then
+      give no
+    end
+    give yes
+  end
+
+  to utf8_valid_byte_list(v24_blist)
+    if not (is_list(v24_blist)) then
+      give no
+    end
+    let v24_n = length of v24_blist
+    if v24_n > max_text_bytes_value() then
+      give no
+    end
+    let v24_i = 0
+    while v24_i < v24_n
+      let v24_b0 = v24_blist[v24_i]
+      if not (is_number(v24_b0)) then
+        give no
+      end
+      if v24_b0 != floor(v24_b0) or v24_b0 < 0 or v24_b0 > 255 then
+        give no
+      end
+      if v24_b0 < 128 then
+        set v24_i to v24_i + 1
+      else
+        if v24_b0 >= 194 and v24_b0 <= 223 then
+          if v24_i + 1 >= v24_n then
+            give no
+          end
+          let v24_b1 = v24_blist[v24_i + 1]
+          if not (is_number(v24_b1)) then
+            give no
+          end
+          if v24_b1 != floor(v24_b1) or v24_b1 < 128 or v24_b1 > 191 then
+            give no
+          end
+          set v24_i to v24_i + 2
+        else
+          if v24_b0 >= 224 and v24_b0 <= 239 then
+            if v24_i + 2 >= v24_n then
+              give no
+            end
+            let v24_b1 = v24_blist[v24_i + 1]
+            let v24_b2 = v24_blist[v24_i + 2]
+            if not (is_number(v24_b1)) then
+              give no
+            end
+            if v24_b1 != floor(v24_b1) or v24_b1 < 128 or v24_b1 > 191 then
+              give no
+            end
+            if not (is_number(v24_b2)) then
+              give no
+            end
+            if v24_b2 != floor(v24_b2) or v24_b2 < 128 or v24_b2 > 191 then
+              give no
+            end
+            if v24_b0 == 224 and v24_b1 < 160 then
+              give no
+            end
+            if v24_b0 == 237 and v24_b1 > 159 then
+              give no
+            end
+            set v24_i to v24_i + 3
+          else
+            if v24_b0 >= 240 and v24_b0 <= 244 then
+              if v24_i + 3 >= v24_n then
+                give no
+              end
+              let v24_b1 = v24_blist[v24_i + 1]
+              let v24_b2 = v24_blist[v24_i + 2]
+              let v24_b3 = v24_blist[v24_i + 3]
+              if not (is_number(v24_b1)) then
+                give no
+              end
+              if v24_b1 != floor(v24_b1) or v24_b1 < 128 or v24_b1 > 191 then
+                give no
+              end
+              if not (is_number(v24_b2)) then
+                give no
+              end
+              if v24_b2 != floor(v24_b2) or v24_b2 < 128 or v24_b2 > 191 then
+                give no
+              end
+              if not (is_number(v24_b3)) then
+                give no
+              end
+              if v24_b3 != floor(v24_b3) or v24_b3 < 128 or v24_b3 > 191 then
+                give no
+              end
+              if v24_b0 == 240 and v24_b1 < 144 then
+                give no
+              end
+              if v24_b0 == 244 and v24_b1 > 143 then
+                give no
+              end
+              set v24_i to v24_i + 4
+            else
+              give no
+            end
+          end
+        end
+      end
+    end
+    give yes
+  end
+
+  to utf8_safe_payload(v24s_blist)
+    if not (utf8_valid_byte_list(v24s_blist)) then
+      give no
+    end
+    if not (bytes_safe_payload(v24s_blist)) then
+      give no
+    end
+    give yes
+  end
+
+  to text_to_hex(v25_value)
+    if not (is_text(v25_value)) then
+      give ""
+    end
+    if text.length(v25_value) > max_text_bytes_value() then
+      give ""
+    end
+    let v25_raw = bytes.from_text(v25_value)
+    if not (is_list(v25_raw)) then
+      give ""
+    end
+    if length of v25_raw > max_text_bytes_value() then
+      give ""
+    end
+    give hex.encode(v25_raw)
+  end
+
+  to hex_to_text(v26_raw)
+    if not (is_text(v26_raw)) then
+      give nothing
+    end
+    if text.length(v26_raw) > max_text_bytes_value() * 2 then
+      give nothing
+    end
+    if text.length(v26_raw) == 0 then
+      give ""
+    end
+    if (text.length(v26_raw) % 2) != 0 then
+      give nothing
+    end
+    let v26_low = lowercase(v26_raw)
+    if not (is_hex_body(v26_low)) then
+      give nothing
+    end
+    let v26_bytes = hex.decode(v26_low)
+    if not (is_list(v26_bytes)) then
+      give nothing
+    end
+    if length of v26_bytes != text.length(v26_low) / 2 then
+      give nothing
+    end
+    give safe_text_from_bytes(v26_bytes)
+  end
+
+  // ---------------------------------------------------------------------------
+  // Draw command normalization, encoding, decoding
+  // ---------------------------------------------------------------------------
+
+  to sanitize_point(v27_x, v27_y)
+    give {
+      x: sanitize_whole(v27_x, 0, 0 - max_coord_value(), max_coord_value()),
+      y: sanitize_whole(v27_y, 0, 0 - max_coord_value(), max_coord_value())
+    }
+  end
+
+  to normalize_color_list(v28_pixels, v28_expected)
+    if not (is_list(v28_pixels)) then
+      give nothing
+    end
+    if length of v28_pixels != v28_expected or v28_expected > max_blit_pixels_value() then
+      give nothing
+    end
+    let v28_out = []
+    let v28_i = 0
+    while v28_i < v28_expected
+      let v28_raw = v28_pixels[v28_i]
+      if v28_raw is nothing then
+        set v28_out to push(v28_out, "")
+      else
+        let v28_is_blank = no
+        if is_text(v28_raw) then
+          let v28_trimmed = text.trim(v28_raw)
+          if v28_trimmed == "" or v28_trimmed == "-" then
+            set v28_is_blank to yes
+          end
+        end
+        if v28_is_blank then
+          set v28_out to push(v28_out, "")
+        else
+          set v28_out to push(v28_out, sanitize_color(v28_raw))
+        end
+      end
+      set v28_i to v28_i + 1
+    end
+    give v28_out
+  end
+
+  to sanitize_draw_command_budget(v29_cmd, v29_pixel_budget)
+    if not (is_record(v29_cmd)) then
+      give nothing
+    end
+    if not (is_text(v29_cmd.op)) then
+      give nothing
+    end
+    if text.length(v29_cmd.op) > 32 then
+      give nothing
+    end
+    let v29_op = lowercase(text.trim(v29_cmd.op))
+    if v29_op == "push_clip" or v29_op == "pushclip" then
+      let v29_r = sanitize_rect({x: v29_cmd.x, y: v29_cmd.y, width: v29_cmd.width, height: v29_cmd.height})
+      if v29_r.width <= 0 or v29_r.height <= 0 then
+        give nothing
+      end
+      give {op: "push_clip", x: v29_r.x, y: v29_r.y, width: v29_r.width, height: v29_r.height}
+    end
+    if v29_op == "pop_clip" or v29_op == "popclip" then
+      give {op: "pop_clip"}
+    end
+    if v29_op == "clear" then
+      let v29_c = sanitize_color(v29_cmd.color)
+      if v29_c == "" then
+        give nothing
+      end
+      give {op: "clear", color: v29_c}
+    end
+    if v29_op == "fill_rect" or v29_op == "fillrect" or v29_op == "stroke_rect" or v29_op == "strokerect" then
+      let v29_r = sanitize_rect({x: v29_cmd.x, y: v29_cmd.y, width: v29_cmd.width, height: v29_cmd.height})
+      if v29_r.width <= 0 or v29_r.height <= 0 then
+        give nothing
+      end
+      let v29_c = sanitize_color(v29_cmd.color)
+      if v29_c == "" then
+        give nothing
+      end
+      let v29_canon = "fill_rect"
+      if v29_op == "stroke_rect" or v29_op == "strokerect" then
+        set v29_canon to "stroke_rect"
+      end
+      give {op: v29_canon, x: v29_r.x, y: v29_r.y, width: v29_r.width, height: v29_r.height, color: v29_c}
+    end
+    if v29_op == "line" or v29_op == "draw_line" or v29_op == "drawline" then
+      let v29_p1 = sanitize_point(v29_cmd.x1, v29_cmd.y1)
+      let v29_p2 = sanitize_point(v29_cmd.x2, v29_cmd.y2)
+      let v29_c = sanitize_color(v29_cmd.color)
+      if v29_c == "" then
+        give nothing
+      end
+      give {op: "line", x1: v29_p1.x, y1: v29_p1.y, x2: v29_p2.x, y2: v29_p2.y, color: v29_c}
+    end
+    if v29_op == "fill_circle" or v29_op == "fillcircle" or v29_op == "circle" then
+      let v29_cx = sanitize_whole(v29_cmd.cx, 0, 0 - max_coord_value(), max_coord_value())
+      let v29_cy = sanitize_whole(v29_cmd.cy, 0, 0 - max_coord_value(), max_coord_value())
+      let v29_raw_r = v29_cmd.radius
+      if v29_raw_r is nothing then
+        set v29_raw_r to v29_cmd.r
+      end
+      if not (is_finite_number(v29_raw_r)) then
+        give nothing
+      end
+      if floor(v29_raw_r) < 0 or floor(v29_raw_r) > max_dimension_value() then
+        give nothing
+      end
+      let v29_rad = floor(v29_raw_r)
+      let v29_c = sanitize_color(v29_cmd.color)
+      if v29_c == "" then
+        give nothing
+      end
+      give {op: "fill_circle", cx: v29_cx, cy: v29_cy, radius: v29_rad, color: v29_c}
+    end
+    if v29_op == "blit" then
+      let v29_r = sanitize_rect({x: v29_cmd.x, y: v29_cmd.y, width: v29_cmd.width, height: v29_cmd.height})
+      if v29_r.width <= 0 or v29_r.height <= 0 then
+        give nothing
+      end
+      let v29_expected = v29_r.width * v29_r.height
+      if v29_expected > max_blit_pixels_value() or v29_expected > v29_pixel_budget then
+        give nothing
+      end
+      let v29_pixels = normalize_color_list(v29_cmd.pixels, v29_expected)
+      if v29_pixels is nothing then
+        give nothing
+      end
+      give {op: "blit", x: v29_r.x, y: v29_r.y, width: v29_r.width, height: v29_r.height, pixels: v29_pixels}
+    end
+    if v29_op == "text" then
+      let v29_x = sanitize_whole(v29_cmd.x, 0, 0 - max_coord_value(), max_coord_value())
+      let v29_y = sanitize_whole(v29_cmd.y, 0, 0 - max_coord_value(), max_coord_value())
+      let v29_c = sanitize_color(v29_cmd.color)
+      if v29_c == "" then
+        give nothing
+      end
+      if not (is_text(v29_cmd.text)) then
+        give nothing
+      end
+      if text.length(v29_cmd.text) > max_text_bytes_value() then
+        give nothing
+      end
+      let v29_raw = bytes.from_text(v29_cmd.text)
+      if not (is_list(v29_raw)) then
+        give nothing
+      end
+      if length of v29_raw <= 0 or length of v29_raw > max_text_bytes_value() then
+        give nothing
+      end
+      if text_has_unsafe_control(v29_cmd.text) then
+        give nothing
+      end
+      give {op: "text", x: v29_x, y: v29_y, color: v29_c, text: v29_cmd.text}
+    end
+    give nothing
+  end
+
+  to sanitize_draw_command(v73_cmd)
+    give sanitize_draw_command_budget(v73_cmd, max_blit_pixels_value())
+  end
+
+  to sanitize_draw_commands(v30_commands)
+    let v30_out = []
+    if not (is_list(v30_commands)) then
+      give v30_out
+    end
+    let v30_n = length of v30_commands
+    if v30_n > max_commands_value() * 4 then
+      set v30_n to max_commands_value() * 4
+    end
+    let v30_pixel_budget = max_blit_work_value()
+    let v30_i = 0
+    while v30_i < v30_n and length of v30_out < max_commands_value()
+      let v30_clean = sanitize_draw_command_budget(v30_commands[v30_i], v30_pixel_budget)
+      if v30_clean is not nothing then
+        if v30_clean.op == "blit" then
+          let v30_px = v30_clean.width * v30_clean.height
+          if v30_px <= v30_pixel_budget then
+            set v30_pixel_budget to v30_pixel_budget - v30_px
+            set v30_out to push(v30_out, v30_clean)
+          end
+        else
+          set v30_out to push(v30_out, v30_clean)
+        end
+      end
+      set v30_i to v30_i + 1
+    end
+    give v30_out
+  end
+
+  to encode_color_field(v31_color)
+    give v31_color
+  end
+
+  to encode_pixels_field(v32_pixels)
+    let v32_parts = []
+    let v32_i = 0
+    while v32_i < length of v32_pixels
+      let v32_px = v32_pixels[v32_i]
+      if v32_px == "" then
+        set v32_parts to push(v32_parts, "-")
+      else
+        set v32_parts to push(v32_parts, v32_px)
+      end
+      set v32_i to v32_i + 1
+    end
+    give join(v32_parts, ",")
+  end
+
+  to encode_clean_command(w_clean)
+    if w_clean is nothing then
+      give ""
+    end
+    if w_clean.op == "pop_clip" then
+      give "pop_clip"
+    end
+    if w_clean.op == "push_clip" then
+      give "push_clip|" + to_text(w_clean.x) + "|" + to_text(w_clean.y) + "|" + to_text(w_clean.width) + "|" + to_text(w_clean.height)
+    end
+    if w_clean.op == "clear" then
+      give "clear|" + w_clean.color
+    end
+    if w_clean.op == "fill_rect" then
+      give "fill_rect|" + to_text(w_clean.x) + "|" + to_text(w_clean.y) + "|" + to_text(w_clean.width) + "|" + to_text(w_clean.height) + "|" + w_clean.color
+    end
+    if w_clean.op == "stroke_rect" then
+      give "stroke_rect|" + to_text(w_clean.x) + "|" + to_text(w_clean.y) + "|" + to_text(w_clean.width) + "|" + to_text(w_clean.height) + "|" + w_clean.color
+    end
+    if w_clean.op == "line" then
+      give "line|" + to_text(w_clean.x1) + "|" + to_text(w_clean.y1) + "|" + to_text(w_clean.x2) + "|" + to_text(w_clean.y2) + "|" + w_clean.color
+    end
+    if w_clean.op == "fill_circle" then
+      give "fill_circle|" + to_text(w_clean.cx) + "|" + to_text(w_clean.cy) + "|" + to_text(w_clean.radius) + "|" + w_clean.color
+    end
+    if w_clean.op == "blit" then
+      give "blit|" + to_text(w_clean.x) + "|" + to_text(w_clean.y) + "|" + to_text(w_clean.width) + "|" + to_text(w_clean.height) + "|" + to_text(length of w_clean.pixels) + "|" + encode_pixels_field(w_clean.pixels)
+    end
+    if w_clean.op == "text" then
+      give "text|" + to_text(w_clean.x) + "|" + to_text(w_clean.y) + "|" + w_clean.color + "|" + text_to_hex(w_clean.text)
+    end
+    give ""
+  end
+
+  to encode_draw_command(v33_cmd)
+    let v33_clean = sanitize_draw_command(v33_cmd)
+    give encode_clean_command(v33_clean)
+  end
+
+  to encode_draw_commands(v34_target, v34_commands)
+    let v34_safe_target = sanitize_target(v34_target)
+    let v34_cleaned = sanitize_draw_commands(v34_commands)
+    let v34_body = []
+    let v34_i = 0
+    let v34_total_bytes = 0
+    while v34_i < length of v34_cleaned and v34_total_bytes + 65 < max_wire_bytes_value()
+      let v34_line = encode_clean_command(v34_cleaned[v34_i])
+      if v34_line != "" then
+        let v34_line_bytes = length of bytes.from_text(v34_line)
+        if v34_total_bytes + v34_line_bytes + 64 < max_wire_bytes_value() then
+          set v34_body to push(v34_body, v34_line)
+          set v34_total_bytes to v34_total_bytes + v34_line_bytes + 1
+        end
+      end
+      set v34_i to v34_i + 1
+    end
+    let v34_lines = ["GW1|" + v34_safe_target + "|" + to_text(length of v34_body)]
+    set v34_i to 0
+    while v34_i < length of v34_body
+      set v34_lines to push(v34_lines, v34_body[v34_i])
+      set v34_i to v34_i + 1
+    end
+    give join(v34_lines, "\n")
+  end
+
+  to encode_for_target(v35_target, v35_commands)
+    give encode_draw_commands(v35_target, v35_commands)
+  end
+
+  to encode_wasm_draw_commands(v36_commands)
+    give encode_draw_commands("wasm", v36_commands)
+  end
+
+  to encode_rbos_draw_commands(v37_commands)
+    give encode_draw_commands("rbos-fb", v37_commands)
+  end
+
+  to encode_tui_draw_commands(v38_commands)
+    give encode_draw_commands("tui", v38_commands)
+  end
+
+  to wire_bytes_within_cap(v75_text)
+    if not (is_text(v75_text)) then
+      give no
+    end
+    let v75_n = text.length(v75_text)
+    if v75_n > max_wire_bytes_value() then
+      give no
+    end
+    let v75_total = 0
+    let v75_i = 0
+    let v75_chunk = 1000000
+    while v75_i < v75_n
+      let v75_end = v75_i + v75_chunk
+      if v75_end > v75_n then
+        set v75_end to v75_n
+      end
+      let v75_part = text.slice(v75_text, v75_i, v75_end - v75_i)
+      let v75_bytes = bytes.from_text(v75_part)
+      if not (is_list(v75_bytes)) then
+        give no
+      end
+      set v75_total to v75_total + length of v75_bytes
+      if v75_total > max_wire_bytes_value() then
+        give no
+      end
+      set v75_i to v75_end
+    end
+    give yes
+  end
+
+  to split_ascii_delimited_bounded(v38b_raw, v38b_delim, v38b_max_fields)
+    if not (is_text(v38b_raw)) then
+      give nothing
+    end
+    if v38b_max_fields <= 0 then
+      give nothing
+    end
+    if text.length(v38b_raw) > 600000 then
+      give nothing
+    end
+    let v38b_sep = ","
+    if v38b_delim == 124 then
+      set v38b_sep to "|"
+    end
+    let v38b_bytes = bytes.from_text(v38b_raw)
+    if not (is_list(v38b_bytes)) then
+      give nothing
+    end
+    if length of v38b_bytes != text.length(v38b_raw) then
+      give nothing
+    end
+    let v38b_count = (text.length(v38b_raw) - text.length(text.replace(v38b_raw, v38b_sep, ""))) + 1
+    if v38b_count > v38b_max_fields then
+      give nothing
+    end
+    let v38b_fields = text.split(v38b_raw, v38b_sep)
+    if length of v38b_fields != v38b_count then
+      give nothing
+    end
+    give v38b_fields
+  end
+
+  to decode_exact_int_field(v39_raw)
+    if not (is_text(v39_raw)) then
+      give nothing
+    end
+    if text.length(v39_raw) <= 0 or text.length(v39_raw) > 16 then
+      give nothing
+    end
+    let v39_digits = "0123456789"
+    let v39_neg = no
+    let v39_i = 0
+    if text.slice(v39_raw, 0, 1) == "-" then
+      set v39_neg to yes
+      set v39_i to 1
+    end
+    if v39_i >= text.length(v39_raw) then
+      give nothing
+    end
+    let v39_value = 0
+    while v39_i < text.length(v39_raw)
+      let v39_d = text.index_of(v39_digits, text.slice(v39_raw, v39_i, 1))
+      if v39_d is nothing then
+        give nothing
+      end
+      set v39_value to v39_value * 10 + v39_d
+      set v39_i to v39_i + 1
+    end
+    if v39_neg then
+      set v39_value to 0 - v39_value
+    end
+    give v39_value
+  end
+
+  to decode_pixels_field(v40_raw, v40_expected)
+    if not (is_text(v40_raw)) then
+      give nothing
+    end
+    if v40_expected <= 0 or v40_expected > max_blit_pixels_value() then
+      give nothing
+    end
+    if text.length(v40_raw) < v40_expected * 2 - 1 or text.length(v40_raw) > v40_expected * 8 then
+      give nothing
+    end
+    let v40_parts = split_ascii_delimited_bounded(v40_raw, 44, v40_expected)
+    if v40_parts is nothing then
+      give nothing
+    end
+    if length of v40_parts != v40_expected then
+      give nothing
+    end
+    let v40_out = []
+    let v40_i = 0
+    while v40_i < v40_expected
+      let v40_p = v40_parts[v40_i]
+      if v40_p == "-" then
+        set v40_out to push(v40_out, "")
+      else
+        let v40_c = sanitize_color(v40_p)
+        if v40_c == "" then
+          give nothing
+        end
+        if v40_c != v40_p then
+          give nothing
+        end
+        set v40_out to push(v40_out, v40_c)
+      end
+      set v40_i to v40_i + 1
+    end
+    give v40_out
+  end
+
+  to decode_draw_line_budget(v41_line, v41_pixel_budget)
+    if not (is_text(v41_line)) then
+      give nothing
+    end
+    if text.length(v41_line) <= 0 or text.length(v41_line) > 600000 then
+      give nothing
+    end
+    let v41_f = split_ascii_delimited_bounded(v41_line, 124, 7)
+    if v41_f is nothing then
+      give nothing
+    end
+    let v41_op = v41_f[0]
+    if v41_op == "pop_clip" then
+      if length of v41_f != 1 then
+        give nothing
+      end
+      give {op: "pop_clip"}
+    end
+    if v41_op == "push_clip" then
+      if length of v41_f != 5 then
+        give nothing
+      end
+      let v41_x = decode_exact_int_field(v41_f[1])
+      let v41_y = decode_exact_int_field(v41_f[2])
+      let v41_w = decode_exact_int_field(v41_f[3])
+      let v41_h = decode_exact_int_field(v41_f[4])
+      if v41_x is nothing or v41_y is nothing or v41_w is nothing or v41_h is nothing then
+        give nothing
+      end
+      if v41_w <= 0 or v41_h <= 0 or v41_w > max_dimension_value() or v41_h > max_dimension_value() then
+        give nothing
+      end
+      if v41_x < 0 - max_coord_value() or v41_x > max_coord_value() or v41_y < 0 - max_coord_value() or v41_y > max_coord_value() then
+        give nothing
+      end
+      give {op: "push_clip", x: v41_x, y: v41_y, width: v41_w, height: v41_h}
+    end
+    if v41_op == "clear" then
+      if length of v41_f != 2 then
+        give nothing
+      end
+      let v41_c = sanitize_color(v41_f[1])
+      if v41_c == "" or v41_c != v41_f[1] then
+        give nothing
+      end
+      give {op: "clear", color: v41_c}
+    end
+    if v41_op == "fill_rect" or v41_op == "stroke_rect" then
+      if length of v41_f != 6 then
+        give nothing
+      end
+      let v41_x = decode_exact_int_field(v41_f[1])
+      let v41_y = decode_exact_int_field(v41_f[2])
+      let v41_w = decode_exact_int_field(v41_f[3])
+      let v41_h = decode_exact_int_field(v41_f[4])
+      if v41_x is nothing or v41_y is nothing or v41_w is nothing or v41_h is nothing then
+        give nothing
+      end
+      if v41_w <= 0 or v41_h <= 0 or v41_w > max_dimension_value() or v41_h > max_dimension_value() then
+        give nothing
+      end
+      if v41_x < 0 - max_coord_value() or v41_x > max_coord_value() or v41_y < 0 - max_coord_value() or v41_y > max_coord_value() then
+        give nothing
+      end
+      let v41_c = sanitize_color(v41_f[5])
+      if v41_c == "" or v41_c != v41_f[5] then
+        give nothing
+      end
+      give {op: v41_op, x: v41_x, y: v41_y, width: v41_w, height: v41_h, color: v41_c}
+    end
+    if v41_op == "line" then
+      if length of v41_f != 6 then
+        give nothing
+      end
+      let v41_x1 = decode_exact_int_field(v41_f[1])
+      let v41_y1 = decode_exact_int_field(v41_f[2])
+      let v41_x2 = decode_exact_int_field(v41_f[3])
+      let v41_y2 = decode_exact_int_field(v41_f[4])
+      if v41_x1 is nothing or v41_y1 is nothing or v41_x2 is nothing or v41_y2 is nothing then
+        give nothing
+      end
+      if v41_x1 < 0 - max_coord_value() or v41_x1 > max_coord_value() or v41_x2 < 0 - max_coord_value() or v41_x2 > max_coord_value() then
+        give nothing
+      end
+      if v41_y1 < 0 - max_coord_value() or v41_y1 > max_coord_value() or v41_y2 < 0 - max_coord_value() or v41_y2 > max_coord_value() then
+        give nothing
+      end
+      let v41_c = sanitize_color(v41_f[5])
+      if v41_c == "" or v41_c != v41_f[5] then
+        give nothing
+      end
+      give {op: "line", x1: v41_x1, y1: v41_y1, x2: v41_x2, y2: v41_y2, color: v41_c}
+    end
+    if v41_op == "fill_circle" then
+      if length of v41_f != 5 then
+        give nothing
+      end
+      let v41_cx = decode_exact_int_field(v41_f[1])
+      let v41_cy = decode_exact_int_field(v41_f[2])
+      let v41_rad = decode_exact_int_field(v41_f[3])
+      if v41_cx is nothing or v41_cy is nothing or v41_rad is nothing then
+        give nothing
+      end
+      if v41_rad < 0 or v41_rad > max_dimension_value() then
+        give nothing
+      end
+      if v41_cx < 0 - max_coord_value() or v41_cx > max_coord_value() or v41_cy < 0 - max_coord_value() or v41_cy > max_coord_value() then
+        give nothing
+      end
+      let v41_c = sanitize_color(v41_f[4])
+      if v41_c == "" or v41_c != v41_f[4] then
+        give nothing
+      end
+      give {op: "fill_circle", cx: v41_cx, cy: v41_cy, radius: v41_rad, color: v41_c}
+    end
+    if v41_op == "blit" then
+      if length of v41_f != 7 then
+        give nothing
+      end
+      let v41_x = decode_exact_int_field(v41_f[1])
+      let v41_y = decode_exact_int_field(v41_f[2])
+      let v41_w = decode_exact_int_field(v41_f[3])
+      let v41_h = decode_exact_int_field(v41_f[4])
+      let v41_count = decode_exact_int_field(v41_f[5])
+      if v41_x is nothing or v41_y is nothing or v41_w is nothing or v41_h is nothing or v41_count is nothing then
+        give nothing
+      end
+      if v41_w <= 0 or v41_h <= 0 or v41_w > max_dimension_value() or v41_h > max_dimension_value() then
+        give nothing
+      end
+      if v41_x < 0 - max_coord_value() or v41_x > max_coord_value() or v41_y < 0 - max_coord_value() or v41_y > max_coord_value() then
+        give nothing
+      end
+      if v41_count != v41_w * v41_h then
+        give nothing
+      end
+      if v41_count > v41_pixel_budget then
+        give nothing
+      end
+      let v41_pixels = decode_pixels_field(v41_f[6], v41_count)
+      if v41_pixels is nothing then
+        give nothing
+      end
+      give {op: "blit", x: v41_x, y: v41_y, width: v41_w, height: v41_h, pixels: v41_pixels}
+    end
+    if v41_op == "text" then
+      if length of v41_f != 5 then
+        give nothing
+      end
+      let v41_x = decode_exact_int_field(v41_f[1])
+      let v41_y = decode_exact_int_field(v41_f[2])
+      if v41_x is nothing or v41_y is nothing then
+        give nothing
+      end
+      if v41_x < 0 - max_coord_value() or v41_x > max_coord_value() or v41_y < 0 - max_coord_value() or v41_y > max_coord_value() then
+        give nothing
+      end
+      let v41_c = sanitize_color(v41_f[3])
+      if v41_c == "" or v41_c != v41_f[3] then
+        give nothing
+      end
+      let v41_decoded_text = hex_to_text(v41_f[4])
+      if v41_decoded_text is nothing then
+        give nothing
+      end
+      if text.length(v41_decoded_text) <= 0 then
+        give nothing
+      end
+      give {op: "text", x: v41_x, y: v41_y, color: v41_c, text: v41_decoded_text}
+    end
+    give nothing
+  end
+
+  to decode_draw_line(v74_line)
+    give decode_draw_line_budget(v74_line, max_blit_pixels_value())
+  end
+
+  to decode_draw_commands(v42_wire)
+    let v42_result = {ok: no, target: "", commands: [], count: 0, error: "empty_wire"}
+    if not (is_text(v42_wire)) then
+      set v42_result.error to "not_text"
+      give v42_result
+    end
+    if text.length(v42_wire) <= 0 then
+      give v42_result
+    end
+    if text.length(v42_wire) > max_wire_bytes_value() then
+      set v42_result.error to "wire_too_large"
+      give v42_result
+    end
+    if not (wire_bytes_within_cap(v42_wire)) then
+      set v42_result.error to "wire_too_large"
+      give v42_result
+    end
+    let v42_raw_bytes = bytes.from_text(v42_wire)
+    if not (is_list(v42_raw_bytes)) then
+      give v42_result
+    end
+    if length of v42_raw_bytes <= 0 then
+      give v42_result
+    end
+    if length of v42_raw_bytes > max_wire_bytes_value() then
+      set v42_result.error to "wire_too_large"
+      give v42_result
+    end
+    let v42_nl = text.length(v42_wire) - text.length(text.replace(v42_wire, "\n", ""))
+    if v42_nl > max_commands_value() + 2 then
+      set v42_result.error to "too_many_lines"
+      give v42_result
+    end
+    let v42_lines = text.split(v42_wire, "\n")
+    let v42_trimming = yes
+    while length of v42_lines > 1 and v42_trimming
+      let v42_tail = v42_lines[(length of v42_lines) - 1]
+      if v42_tail == "" or v42_tail == "\r" then
+        set v42_lines to take(v42_lines, (length of v42_lines) - 1)
+      else
+        set v42_trimming to no
+      end
+    end
+    if length of v42_lines <= 0 or length of v42_lines > max_commands_value() + 1 then
+      set v42_result.error to "too_many_lines"
+      give v42_result
+    end
+    let v42_header_line = v42_lines[0]
+    if text.length(v42_header_line) > 0 and text.slice(v42_header_line, text.length(v42_header_line) - 1, 1) == "\r" then
+      set v42_header_line to text.slice(v42_header_line, 0, text.length(v42_header_line) - 1)
+    end
+    if text.length(v42_header_line) > 128 then
+      set v42_result.error to "bad_header"
+      give v42_result
+    end
+    let v42_header = split_ascii_delimited_bounded(v42_header_line, 124, 4)
+    if v42_header is nothing then
+      set v42_result.error to "bad_header"
+      give v42_result
+    end
+    if length of v42_header != 3 or v42_header[0] != "GW1" then
+      set v42_result.error to "bad_header"
+      give v42_result
+    end
+    if not (is_target_exact(v42_header[1])) then
+      set v42_result.error to "bad_target"
+      give v42_result
+    end
+    let v42_declared = decode_exact_int_field(v42_header[2])
+    if v42_declared is nothing then
+      set v42_result.error to "bad_count"
+      give v42_result
+    end
+    if v42_declared < 0 or v42_declared > max_commands_value() then
+      set v42_result.error to "bad_count"
+      give v42_result
+    end
+    if (length of v42_lines) - 1 != v42_declared then
+      set v42_result.error to "count_mismatch"
+      give v42_result
+    end
+    let v42_commands = []
+    let v42_pixel_budget = max_blit_work_value()
+    let v42_i = 1
+    while v42_i < length of v42_lines
+      let v42_line = v42_lines[v42_i]
+      if text.length(v42_line) > 0 and text.slice(v42_line, text.length(v42_line) - 1, 1) == "\r" then
+        set v42_line to text.slice(v42_line, 0, text.length(v42_line) - 1)
+      end
+      let v42_decoded = decode_draw_line_budget(v42_line, v42_pixel_budget)
+      if v42_decoded is nothing then
+        set v42_result.error to "malformed_command"
+        set v42_result.target to v42_header[1]
+        give v42_result
+      end
+      if v42_decoded.op == "blit" then
+        set v42_pixel_budget to v42_pixel_budget - v42_decoded.width * v42_decoded.height
+      end
+      set v42_commands to push(v42_commands, v42_decoded)
+      set v42_i to v42_i + 1
+    end
+    give {ok: yes, target: v42_header[1], commands: v42_commands, count: length of v42_commands, error: ""}
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI raster target
+  // ---------------------------------------------------------------------------
+
+  to glyph_cell(v43_color)
+    if v43_color == "" then
+      give " "
+    end
+    give "#"
+  end
+
+  to repeat_glyph_text(v43r_unit, v43r_count)
+    if v43r_count <= 0 then
+      give ""
+    end
+    let v43r_out = ""
+    let v43r_chunk = v43r_unit
+    let v43r_left = v43r_count
+    while v43r_left > 0
+      if v43r_left % 2 == 1 then
+        set v43r_out to v43r_out + v43r_chunk
+      end
+      set v43r_left to floor(v43r_left / 2)
+      if v43r_left > 0 then
+        set v43r_chunk to v43r_chunk + v43r_chunk
+      end
+    end
+    give v43r_out
+  end
+
+  to list_replace(v44_items, v44_index, v44_value)
+    if v44_index < 0 or v44_index >= length of v44_items then
+      give v44_items
+    end
+    let v44_out = []
+    let v44_i = 0
+    while v44_i < length of v44_items
+      if v44_i == v44_index then
+        set v44_out to push(v44_out, v44_value)
+      else
+        set v44_out to push(v44_out, v44_items[v44_i])
+      end
+      set v44_i to v44_i + 1
+    end
+    give v44_out
+  end
+
+  to grid_index_for(v45_width, v45_height, v45_clip, v45_px, v45_py)
+    if v45_px < v45_clip.x or v45_py < v45_clip.y then
+      give 0 - 1
+    end
+    if v45_px >= v45_clip.x + v45_clip.width or v45_py >= v45_clip.y + v45_clip.height then
+      give 0 - 1
+    end
+    if v45_px < 0 or v45_py < 0 or v45_px >= v45_width or v45_py >= v45_height then
+      give 0 - 1
+    end
+    give v45_py * v45_width + v45_px
+  end
+
+  to grid_clip_bounds(v45c_width, v45c_height, v45c_clip)
+    let v45c_x1 = v45c_clip.x
+    if v45c_x1 < 0 then
+      set v45c_x1 to 0
+    end
+    let v45c_y1 = v45c_clip.y
+    if v45c_y1 < 0 then
+      set v45c_y1 to 0
+    end
+    let v45c_x2 = v45c_clip.x + v45c_clip.width
+    if v45c_x2 > v45c_width then
+      set v45c_x2 to v45c_width
+    end
+    let v45c_y2 = v45c_clip.y + v45c_clip.height
+    if v45c_y2 > v45c_height then
+      set v45c_y2 to v45c_height
+    end
+    if v45c_x1 < 0 or v45c_y1 < 0 or v45c_x1 > v45c_width or v45c_y1 > v45c_height then
+      set v45c_x1 to 0
+      set v45c_x2 to 0
+      set v45c_y1 to 0
+      set v45c_y2 to 0
+    end
+    if v45c_x2 < v45c_x1 then
+      set v45c_x2 to v45c_x1
+    end
+    if v45c_y2 < v45c_y1 then
+      set v45c_y2 to v45c_y1
+    end
+    give {x1: v45c_x1, y1: v45c_y1, x2: v45c_x2, y2: v45c_y2}
+  end
+
+  to grid_paint_row_span(v45s_grid, v45s_width, v45s_row, v45s_x1, v45s_x2, v45s_glyph, v45s_budget)
+    if v45s_budget <= 0 or v45s_x2 <= v45s_x1 then
+      give {grid: v45s_grid, used: 0, budget: v45s_budget}
+    end
+    if v45s_x1 < 0 then
+      set v45s_x1 to 0
+    end
+    if v45s_x2 > v45s_width then
+      set v45s_x2 to v45s_width
+    end
+    if v45s_x2 <= v45s_x1 then
+      give {grid: v45s_grid, used: 0, budget: v45s_budget}
+    end
+    let v45s_count = v45s_x2 - v45s_x1
+    if v45s_count > v45s_budget then
+      set v45s_count to v45s_budget
+      set v45s_x2 to v45s_x1 + v45s_count
+    end
+    if v45s_row < 0 or v45s_row >= length of v45s_grid then
+      give {grid: v45s_grid, used: 0, budget: v45s_budget}
+    end
+    let v45s_old = v45s_grid[v45s_row]
+    let v45s_new = text.slice(v45s_old, 0, v45s_x1) + repeat_glyph_text(v45s_glyph, v45s_count) + text.slice(v45s_old, v45s_x2, v45s_width - v45s_x2)
+    give {grid: list_replace(v45s_grid, v45s_row, v45s_new), used: v45s_count, budget: v45s_budget - v45s_count}
+  end
+
+  to grid_clear(v45cl_grid, v45cl_width, v45cl_height, v45cl_clip, v45cl_budget)
+    let v45cl_b = grid_clip_bounds(v45cl_width, v45cl_height, v45cl_clip)
+    if v45cl_b.x2 <= v45cl_b.x1 or v45cl_b.y2 <= v45cl_b.y1 or v45cl_budget <= 0 then
+      give {grid: v45cl_grid, budget: v45cl_budget}
+    end
+    let v45cl_blank = repeat_glyph_text(" ", v45cl_width)
+    let v45cl_out = []
+    let v45cl_y = 0
+    while v45cl_y < v45cl_height
+      if v45cl_y >= v45cl_b.y1 and v45cl_y < v45cl_b.y2 and v45cl_budget > 0 then
+        let v45cl_span = v45cl_b.x2 - v45cl_b.x1
+        if v45cl_span > v45cl_budget then
+          set v45cl_span to v45cl_budget
+        end
+        let v45cl_old = v45cl_grid[v45cl_y]
+        if v45cl_span == v45cl_width and v45cl_b.x1 == 0 then
+          set v45cl_out to push(v45cl_out, v45cl_blank)
+        else
+          let v45cl_new = text.slice(v45cl_old, 0, v45cl_b.x1) + repeat_glyph_text(" ", v45cl_span) + text.slice(v45cl_old, v45cl_b.x1 + v45cl_span, v45cl_width - v45cl_b.x1 - v45cl_span)
+          set v45cl_out to push(v45cl_out, v45cl_new)
+        end
+        set v45cl_budget to v45cl_budget - v45cl_span
+      else
+        set v45cl_out to push(v45cl_out, v45cl_grid[v45cl_y])
+      end
+      set v45cl_y to v45cl_y + 1
+    end
+    give {grid: v45cl_out, budget: v45cl_budget}
+  end
+
+  to grid_fill_rect(v46_grid, v46_width, v46_height, v46_clip, v46_rect, v46_glyph, v46_budget)
+    let v46_b = grid_clip_bounds(v46_width, v46_height, v46_clip)
+    let v46_x1 = v46_rect.x
+    if v46_b.x1 > v46_x1 then
+      set v46_x1 to v46_b.x1
+    end
+    let v46_y1 = v46_rect.y
+    if v46_b.y1 > v46_y1 then
+      set v46_y1 to v46_b.y1
+    end
+    let v46_x2 = v46_rect.x + v46_rect.width
+    if v46_b.x2 < v46_x2 then
+      set v46_x2 to v46_b.x2
+    end
+    let v46_y2 = v46_rect.y + v46_rect.height
+    if v46_b.y2 < v46_y2 then
+      set v46_y2 to v46_b.y2
+    end
+    if v46_x2 <= v46_x1 or v46_y2 <= v46_y1 or v46_budget <= 0 then
+      give {grid: v46_grid, painted: 0, budget: v46_budget}
+    end
+    let v46_out = []
+    let v46_painted = 0
+    let v46_y = 0
+    while v46_y < v46_height
+      if v46_y >= v46_y1 and v46_y < v46_y2 and v46_budget > 0 then
+        let v46_span = v46_x2 - v46_x1
+        if v46_span > v46_budget then
+          set v46_span to v46_budget
+        end
+        if v46_span > 0 then
+          let v46_old = v46_grid[v46_y]
+          let v46_new = text.slice(v46_old, 0, v46_x1) + repeat_glyph_text(v46_glyph, v46_span) + text.slice(v46_old, v46_x1 + v46_span, v46_width - v46_x1 - v46_span)
+          set v46_out to push(v46_out, v46_new)
+          set v46_painted to v46_painted + v46_span
+          set v46_budget to v46_budget - v46_span
+        else
+          set v46_out to push(v46_out, v46_grid[v46_y])
+        end
+      else
+        set v46_out to push(v46_out, v46_grid[v46_y])
+      end
+      set v46_y to v46_y + 1
+    end
+    give {grid: v46_out, painted: v46_painted, budget: v46_budget}
+  end
+
+  to grid_paint_row_text(v47r_row, v47r_width, v47r_x1, v47r_x2, v47r_glyph, v47r_budget)
+    if v47r_budget <= 0 or v47r_x2 <= v47r_x1 then
+      give {row: v47r_row, used: 0, budget: v47r_budget}
+    end
+    if v47r_x1 < 0 then
+      set v47r_x1 to 0
+    end
+    if v47r_x2 > v47r_width then
+      set v47r_x2 to v47r_width
+    end
+    if v47r_x2 <= v47r_x1 then
+      give {row: v47r_row, used: 0, budget: v47r_budget}
+    end
+    let v47r_count = v47r_x2 - v47r_x1
+    if v47r_count > v47r_budget then
+      set v47r_count to v47r_budget
+      set v47r_x2 to v47r_x1 + v47r_count
+    end
+    let v47r_new = text.slice(v47r_row, 0, v47r_x1) + repeat_glyph_text(v47r_glyph, v47r_count) + text.slice(v47r_row, v47r_x2, v47r_width - v47r_x2)
+    give {row: v47r_new, used: v47r_count, budget: v47r_budget - v47r_count}
+  end
+
+  to grid_stroke_rect(v47_grid, v47_width, v47_height, v47_clip, v47_rect, v47_glyph, v47_budget)
+    if v47_rect.width <= 0 or v47_rect.height <= 0 or v47_budget <= 0 then
+      give {grid: v47_grid, painted: 0, budget: v47_budget}
+    end
+    let v47_b = grid_clip_bounds(v47_width, v47_height, v47_clip)
+    if v47_b.x2 <= v47_b.x1 or v47_b.y2 <= v47_b.y1 then
+      give {grid: v47_grid, painted: 0, budget: v47_budget}
+    end
+    let v47_x1 = v47_rect.x
+    let v47_y1 = v47_rect.y
+    let v47_x2 = v47_rect.x + v47_rect.width - 1
+    let v47_y2 = v47_rect.y + v47_rect.height - 1
+    if v47_x2 < v47_b.x1 or v47_x1 >= v47_b.x2 or v47_y2 < v47_b.y1 or v47_y1 >= v47_b.y2 then
+      give {grid: v47_grid, painted: 0, budget: v47_budget}
+    end
+    let v47_out = []
+    let v47_painted = 0
+    let v47_y = 0
+    while v47_y < v47_height
+      let v47_row = v47_grid[v47_y]
+      let v47_changed = no
+      if v47_budget > 0 and v47_y >= v47_b.y1 and v47_y < v47_b.y2 then
+        // Horizontal edges, deduplicated for height == 1.
+        if v47_y == v47_y1 or v47_y == v47_y2 then
+          let v47_sx = v47_x1
+          if v47_b.x1 > v47_sx then
+            set v47_sx to v47_b.x1
+          end
+          let v47_ex = v47_x2 + 1
+          if v47_b.x2 < v47_ex then
+            set v47_ex to v47_b.x2
+          end
+          if v47_ex > v47_sx and v47_budget > 0 then
+            let v47_p = grid_paint_row_text(v47_row, v47_width, v47_sx, v47_ex, v47_glyph, v47_budget)
+            if v47_p.used > 0 then
+              set v47_row to v47_p.row
+              set v47_changed to yes
+            end
+            set v47_painted to v47_painted + v47_p.used
+            set v47_budget to v47_p.budget
+          end
+        end
+        // Vertical edges (excluding corners), deduplicated for width == 1.
+        if v47_y > v47_y1 and v47_y < v47_y2 and v47_budget > 0 then
+          if v47_x1 >= v47_b.x1 and v47_x1 < v47_b.x2 and v47_budget > 0 then
+            let v47_pv = grid_paint_row_text(v47_row, v47_width, v47_x1, v47_x1 + 1, v47_glyph, v47_budget)
+            if v47_pv.used > 0 then
+              set v47_row to v47_pv.row
+              set v47_changed to yes
+            end
+            set v47_painted to v47_painted + v47_pv.used
+            set v47_budget to v47_pv.budget
+          end
+          if v47_x2 != v47_x1 and v47_x2 >= v47_b.x1 and v47_x2 < v47_b.x2 and v47_budget > 0 then
+            let v47_pv2 = grid_paint_row_text(v47_row, v47_width, v47_x2, v47_x2 + 1, v47_glyph, v47_budget)
+            if v47_pv2.used > 0 then
+              set v47_row to v47_pv2.row
+              set v47_changed to yes
+            end
+            set v47_painted to v47_painted + v47_pv2.used
+            set v47_budget to v47_pv2.budget
+          end
+        end
+      end
+      if v47_changed then
+        set v47_out to push(v47_out, v47_row)
+      else
+        set v47_out to push(v47_out, v47_grid[v47_y])
+      end
+      set v47_y to v47_y + 1
+    end
+    give {grid: v47_out, painted: v47_painted, budget: v47_budget}
+  end
+
+  to grid_line(v48_grid, v48_width, v48_height, v48_clip, v48_cmd, v48_glyph, v48_budget)
+    let v48_b = grid_clip_bounds(v48_width, v48_height, v48_clip)
+    if v48_b.x2 <= v48_b.x1 or v48_b.y2 <= v48_b.y1 or v48_budget <= 0 then
+      give {grid: v48_grid, painted: 0, budget: v48_budget}
+    end
+    let v48_xmin = v48_b.x1
+    let v48_xmax = v48_b.x2 - 1
+    let v48_ymin = v48_b.y1
+    let v48_ymax = v48_b.y2 - 1
+    let v48_x0 = v48_cmd.x1
+    let v48_y0 = v48_cmd.y1
+    let v48_x1 = v48_cmd.x2
+    let v48_y1 = v48_cmd.y2
+    let v48_dx = v48_x1 - v48_x0
+    let v48_dy = v48_y1 - v48_y0
+    if v48_dx == 0 and v48_dy == 0 then
+      if v48_x0 >= v48_xmin and v48_x0 <= v48_xmax and v48_y0 >= v48_ymin and v48_y0 <= v48_ymax then
+        let v48_p0 = grid_paint_row_span(v48_grid, v48_width, v48_y0, v48_x0, v48_x0 + 1, v48_glyph, v48_budget)
+        give {grid: v48_p0.grid, painted: v48_p0.used, budget: v48_p0.budget}
+      end
+      give {grid: v48_grid, painted: 0, budget: v48_budget}
+    end
+    let v48_t0 = 0.0
+    let v48_t1 = 1.0
+    let v48_keep = yes
+    let v48_fdx = v48_dx * 1.0
+    let v48_fdy = v48_dy * 1.0
+    let v48_fx0 = v48_x0 * 1.0
+    let v48_fy0 = v48_y0 * 1.0
+    if v48_dx == 0 then
+      if v48_x0 < v48_xmin or v48_x0 > v48_xmax then
+        set v48_keep to no
+      end
+    else
+      let v48_ta = (v48_xmin - v48_fx0) / v48_fdx
+      let v48_tb = (v48_xmax - v48_fx0) / v48_fdx
+      if v48_ta > v48_tb then
+        let v48_tt = v48_ta
+        set v48_ta to v48_tb
+        set v48_tb to v48_tt
+      end
+      if v48_ta > v48_t0 then
+        set v48_t0 to v48_ta
+      end
+      if v48_tb < v48_t1 then
+        set v48_t1 to v48_tb
+      end
+      if v48_t0 > v48_t1 then
+        set v48_keep to no
+      end
+    end
+    if v48_dy == 0 then
+      if v48_y0 < v48_ymin or v48_y0 > v48_ymax then
+        set v48_keep to no
+      end
+    else
+      if v48_keep then
+        let v48_tc = (v48_ymin - v48_fy0) / v48_fdy
+        let v48_td = (v48_ymax - v48_fy0) / v48_fdy
+        if v48_tc > v48_td then
+          let v48_tt2 = v48_tc
+          set v48_tc to v48_td
+          set v48_td to v48_tt2
+        end
+        if v48_tc > v48_t0 then
+          set v48_t0 to v48_tc
+        end
+        if v48_td < v48_t1 then
+          set v48_t1 to v48_td
+        end
+        if v48_t0 > v48_t1 then
+          set v48_keep to no
+        end
+      end
+    end
+    if not v48_keep then
+      give {grid: v48_grid, painted: 0, budget: v48_budget}
+    end
+    let v48_sx = round(v48_fx0 + v48_t0 * v48_fdx)
+    let v48_sy = round(v48_fy0 + v48_t0 * v48_fdy)
+    let v48_ex = round(v48_fx0 + v48_t1 * v48_fdx)
+    let v48_ey = round(v48_fy0 + v48_t1 * v48_fdy)
+    if v48_sx < v48_xmin then
+      set v48_sx to v48_xmin
+    end
+    if v48_sx > v48_xmax then
+      set v48_sx to v48_xmax
+    end
+    if v48_ex < v48_xmin then
+      set v48_ex to v48_xmin
+    end
+    if v48_ex > v48_xmax then
+      set v48_ex to v48_xmax
+    end
+    if v48_sy < v48_ymin then
+      set v48_sy to v48_ymin
+    end
+    if v48_sy > v48_ymax then
+      set v48_sy to v48_ymax
+    end
+    if v48_ey < v48_ymin then
+      set v48_ey to v48_ymin
+    end
+    if v48_ey > v48_ymax then
+      set v48_ey to v48_ymax
+    end
+    let v48_ldx = v48_ex - v48_sx
+    if v48_ldx < 0 then
+      set v48_ldx to 0 - v48_ldx
+    end
+    let v48_ldy = v48_ey - v48_sy
+    if v48_ldy < 0 then
+      set v48_ldy to 0 - v48_ldy
+    end
+    let v48_dirx = 1
+    if v48_ex < v48_sx then
+      set v48_dirx to 0 - 1
+    end
+    let v48_diry = 1
+    if v48_ey < v48_sy then
+      set v48_diry to 0 - 1
+    end
+    let v48_err = v48_ldx - v48_ldy
+    let v48_cx = v48_sx
+    let v48_cy = v48_sy
+    let v48_painted = 0
+    let v48_guard = 0
+    let v48_max_steps = v48_width + v48_height + 4
+    while v48_guard < v48_max_steps and v48_budget > 0
+      let v48_p = grid_paint_row_span(v48_grid, v48_width, v48_cy, v48_cx, v48_cx + 1, v48_glyph, v48_budget)
+      set v48_grid to v48_p.grid
+      set v48_painted to v48_painted + v48_p.used
+      set v48_budget to v48_p.budget
+      if v48_cx == v48_ex and v48_cy == v48_ey then
+        give {grid: v48_grid, painted: v48_painted, budget: v48_budget}
+      end
+      let v48_e2 = v48_err * 2
+      if v48_e2 > 0 - v48_ldy then
+        set v48_err to v48_err - v48_ldy
+        set v48_cx to v48_cx + v48_dirx
+      end
+      if v48_e2 < v48_ldx then
+        set v48_err to v48_err + v48_ldx
+        set v48_cy to v48_cy + v48_diry
+      end
+      set v48_guard to v48_guard + 1
+    end
+    give {grid: v48_grid, painted: v48_painted, budget: v48_budget}
+  end
+
+  to grid_circle(v49_grid, v49_width, v49_height, v49_clip, v49_cmd, v49_glyph, v49_stroke_only, v49_budget)
+    let v49_cx = v49_cmd.cx
+    let v49_cy = v49_cmd.cy
+    let v49_r = v49_cmd.radius
+    if v49_r < 0 or v49_budget <= 0 then
+      give {grid: v49_grid, painted: 0, budget: v49_budget}
+    end
+    let v49_b = grid_clip_bounds(v49_width, v49_height, v49_clip)
+    let v49_rx1 = v49_cx - v49_r
+    let v49_ry1 = v49_cy - v49_r
+    let v49_rx2 = v49_cx + v49_r + 1
+    let v49_ry2 = v49_cy + v49_r + 1
+    let v49_x1 = v49_rx1
+    if v49_b.x1 > v49_x1 then
+      set v49_x1 to v49_b.x1
+    end
+    let v49_y1 = v49_ry1
+    if v49_b.y1 > v49_y1 then
+      set v49_y1 to v49_b.y1
+    end
+    let v49_x2 = v49_rx2
+    if v49_b.x2 < v49_x2 then
+      set v49_x2 to v49_b.x2
+    end
+    let v49_y2 = v49_ry2
+    if v49_b.y2 < v49_y2 then
+      set v49_y2 to v49_b.y2
+    end
+    if v49_x2 <= v49_x1 or v49_y2 <= v49_y1 then
+      give {grid: v49_grid, painted: 0, budget: v49_budget}
+    end
+    let v49_r2 = v49_r * v49_r
+    let v49_inner = (v49_r - 1) * (v49_r - 1)
+    let v49_painted = 0
+    let v49_y = v49_y1
+    while v49_y < v49_y2 and v49_budget > 0
+      let v49_row = v49_grid[v49_y]
+      let v49_changed = no
+      let v49_run_start = 0 - 1
+      let v49_x = v49_x1
+      while v49_x < v49_x2 and v49_budget > 0
+        set v49_budget to v49_budget - 1
+        let v49_ddx = v49_x - v49_cx
+        let v49_ddy = v49_y - v49_cy
+        let v49_dist = v49_ddx * v49_ddx + v49_ddy * v49_ddy
+        let v49_draw = no
+        if v49_stroke_only then
+          if v49_dist <= v49_r2 and (v49_r <= 0 or v49_dist >= v49_inner) then
+            set v49_draw to yes
+          end
+        else
+          if v49_dist <= v49_r2 then
+            set v49_draw to yes
+          end
+        end
+        if v49_draw then
+          if v49_run_start < 0 then
+            set v49_run_start to v49_x
+          end
+          set v49_painted to v49_painted + 1
+        else
+          if v49_run_start >= 0 then
+            let v49_cnt = v49_x - v49_run_start
+            set v49_row to text.slice(v49_row, 0, v49_run_start) + repeat_glyph_text(v49_glyph, v49_cnt) + text.slice(v49_row, v49_x, v49_width - v49_x)
+            set v49_changed to yes
+            set v49_run_start to 0 - 1
+          end
+        end
+        set v49_x to v49_x + 1
+      end
+      if v49_run_start >= 0 then
+        let v49_cnt2 = v49_x - v49_run_start
+        if v49_cnt2 > 0 then
+          set v49_row to text.slice(v49_row, 0, v49_run_start) + repeat_glyph_text(v49_glyph, v49_cnt2) + text.slice(v49_row, v49_x, v49_width - v49_x)
+          set v49_changed to yes
+        end
+      end
+      if v49_changed then
+        set v49_grid to list_replace(v49_grid, v49_y, v49_row)
+      end
+      set v49_y to v49_y + 1
+    end
+    give {grid: v49_grid, painted: v49_painted, budget: v49_budget}
+  end
+
+  to grid_blit(v50_grid, v50_width, v50_height, v50_clip, v50_cmd, v50_glyph, v50_budget)
+    let v50_sw = v50_cmd.width
+    let v50_sh = v50_cmd.height
+    if v50_sw <= 0 or v50_sh <= 0 or v50_budget <= 0 then
+      give {grid: v50_grid, painted: 0, budget: v50_budget}
+    end
+    let v50_b = grid_clip_bounds(v50_width, v50_height, v50_clip)
+    let v50_x1 = v50_cmd.x
+    if v50_b.x1 > v50_x1 then
+      set v50_x1 to v50_b.x1
+    end
+    let v50_y1 = v50_cmd.y
+    if v50_b.y1 > v50_y1 then
+      set v50_y1 to v50_b.y1
+    end
+    let v50_x2 = v50_cmd.x + v50_sw
+    if v50_b.x2 < v50_x2 then
+      set v50_x2 to v50_b.x2
+    end
+    let v50_y2 = v50_cmd.y + v50_sh
+    if v50_b.y2 < v50_y2 then
+      set v50_y2 to v50_b.y2
+    end
+    if v50_x2 <= v50_x1 or v50_y2 <= v50_y1 then
+      give {grid: v50_grid, painted: 0, budget: v50_budget}
+    end
+    let v50_painted = 0
+    let v50_y = v50_y1
+    while v50_y < v50_y2 and v50_budget > 0
+      let v50_row = v50_grid[v50_y]
+      let v50_changed = no
+      let v50_run_start = 0 - 1
+      let v50_x = v50_x1
+      while v50_x < v50_x2 and v50_budget > 0
+        set v50_budget to v50_budget - 1
+        let v50_sx = v50_x - v50_cmd.x
+        let v50_sy = v50_y - v50_cmd.y
+        let v50_pidx = v50_sy * v50_sw + v50_sx
+        let v50_opaque = no
+        if v50_pidx >= 0 and v50_pidx < length of v50_cmd.pixels then
+          if v50_cmd.pixels[v50_pidx] != "" then
+            set v50_opaque to yes
+          end
+        end
+        if v50_opaque then
+          if v50_run_start < 0 then
+            set v50_run_start to v50_x
+          end
+          set v50_painted to v50_painted + 1
+        else
+          if v50_run_start >= 0 then
+            let v50_cnt = v50_x - v50_run_start
+            set v50_row to text.slice(v50_row, 0, v50_run_start) + repeat_glyph_text(v50_glyph, v50_cnt) + text.slice(v50_row, v50_x, v50_width - v50_x)
+            set v50_changed to yes
+            set v50_run_start to 0 - 1
+          end
+        end
+        set v50_x to v50_x + 1
+      end
+      if v50_run_start >= 0 then
+        let v50_cnt2 = v50_x - v50_run_start
+        if v50_cnt2 > 0 then
+          set v50_row to text.slice(v50_row, 0, v50_run_start) + repeat_glyph_text(v50_glyph, v50_cnt2) + text.slice(v50_row, v50_x, v50_width - v50_x)
+          set v50_changed to yes
+        end
+      end
+      if v50_changed then
+        set v50_grid to list_replace(v50_grid, v50_y, v50_row)
+      end
+      set v50_y to v50_y + 1
+    end
+    give {grid: v50_grid, painted: v50_painted, budget: v50_budget}
+  end
+
+  to grid_text(v51_grid, v51_width, v51_height, v51_clip, v51_cmd, v51_glyph, v51_budget)
+    let v51_b = grid_clip_bounds(v51_width, v51_height, v51_clip)
+    if v51_b.x2 <= v51_b.x1 or v51_b.y2 <= v51_b.y1 or v51_budget <= 0 then
+      give {grid: v51_grid, painted: 0, budget: v51_budget}
+    end
+    if v51_cmd.y < v51_b.y1 or v51_cmd.y >= v51_b.y2 then
+      give {grid: v51_grid, painted: 0, budget: v51_budget}
+    end
+    let v51_gs = text.graphemes(v51_cmd.text)
+    let v51_limit = length of v51_gs
+    if v51_limit > max_text_bytes_value() then
+      set v51_limit to max_text_bytes_value()
+    end
+    // Only visit glyph indices that intersect the active clip.
+    let v51_i = v51_b.x1 - v51_cmd.x
+    if v51_i < 0 then
+      set v51_i to 0
+    end
+    let v51_end = v51_b.x2 - v51_cmd.x
+    if v51_end > v51_limit then
+      set v51_end to v51_limit
+    end
+    if v51_end <= v51_i then
+      give {grid: v51_grid, painted: 0, budget: v51_budget}
+    end
+    let v51_row = v51_grid[v51_cmd.y]
+    let v51_changed = no
+    let v51_painted = 0
+    while v51_i < v51_end and v51_budget > 0
+      let v51_g = v51_gs[v51_i]
+      if text.grapheme_count(v51_g) > 0 then
+        let v51_px = v51_cmd.x + v51_i
+        set v51_row to text.slice(v51_row, 0, v51_px) + v51_glyph + text.slice(v51_row, v51_px + 1, v51_width - v51_px - 1)
+        set v51_changed to yes
+        set v51_painted to v51_painted + 1
+        set v51_budget to v51_budget - 1
+      end
+      set v51_i to v51_i + 1
+    end
+    if v51_changed then
+      set v51_grid to list_replace(v51_grid, v51_cmd.y, v51_row)
+    end
+    give {grid: v51_grid, painted: v51_painted, budget: v51_budget}
+  end
+
+  to render_tui_frame(v52_commands, v52_width, v52_height)
+    let v52_w = sanitize_whole(v52_width, 0, 0, max_dimension_value())
+    let v52_h = sanitize_whole(v52_height, 0, 0, max_dimension_value())
+    if v52_w <= 0 or v52_h <= 0 or v52_w * v52_h > max_pixels_value() then
+      give {width: 0, height: 0, rows: [], text: "", command_count: 0, painted: 0}
+    end
+    let v52_grid = []
+    let v52_blank = repeat_glyph_text(" ", v52_w)
+    let v52_init_i = 0
+    while v52_init_i < v52_h
+      set v52_grid to push(v52_grid, v52_blank)
+      set v52_init_i to v52_init_i + 1
+    end
+    let v52_full = {x: 0, y: 0, width: v52_w, height: v52_h}
+    let v52_clip = v52_full
+    let v52_clips = []
+    let v52_cleaned = sanitize_draw_commands(v52_commands)
+    let v52_painted = 0
+    let v52_budget = max_render_writes_value()
+    let v52_i = 0
+    while v52_i < length of v52_cleaned
+      let v52_cmd = v52_cleaned[v52_i]
+      if v52_cmd.op == "push_clip" then
+        set v52_clip to intersect_rects(v52_clip, v52_cmd)
+        set v52_clips to push(v52_clips, v52_clip)
+      else
+        if v52_cmd.op == "pop_clip" then
+          if length of v52_clips > 0 then
+            set v52_clips to take(v52_clips, (length of v52_clips) - 1)
+            if length of v52_clips > 0 then
+              set v52_clip to v52_clips[(length of v52_clips) - 1]
+            else
+              set v52_clip to v52_full
+            end
+          else
+            set v52_clip to v52_full
+          end
+        else
+          if v52_budget > 0 then
+            if v52_cmd.op == "clear" then
+              let v52_cl = grid_clear(v52_grid, v52_w, v52_h, v52_clip, v52_budget)
+              set v52_grid to v52_cl.grid
+              set v52_budget to v52_cl.budget
+            end
+            if v52_cmd.op == "fill_rect" then
+              let v52_fr = grid_fill_rect(v52_grid, v52_w, v52_h, v52_clip, v52_cmd, glyph_cell(v52_cmd.color), v52_budget)
+              set v52_grid to v52_fr.grid
+              set v52_painted to v52_painted + v52_fr.painted
+              set v52_budget to v52_fr.budget
+            end
+            if v52_cmd.op == "stroke_rect" then
+              let v52_sr = grid_stroke_rect(v52_grid, v52_w, v52_h, v52_clip, v52_cmd, glyph_cell(v52_cmd.color), v52_budget)
+              set v52_grid to v52_sr.grid
+              set v52_painted to v52_painted + v52_sr.painted
+              set v52_budget to v52_sr.budget
+            end
+            if v52_cmd.op == "line" then
+              let v52_ln = grid_line(v52_grid, v52_w, v52_h, v52_clip, v52_cmd, glyph_cell(v52_cmd.color), v52_budget)
+              set v52_grid to v52_ln.grid
+              set v52_painted to v52_painted + v52_ln.painted
+              set v52_budget to v52_ln.budget
+            end
+            if v52_cmd.op == "fill_circle" then
+              let v52_ci = grid_circle(v52_grid, v52_w, v52_h, v52_clip, v52_cmd, glyph_cell(v52_cmd.color), no, v52_budget)
+              set v52_grid to v52_ci.grid
+              set v52_painted to v52_painted + v52_ci.painted
+              set v52_budget to v52_ci.budget
+            end
+            if v52_cmd.op == "blit" then
+              let v52_bl = grid_blit(v52_grid, v52_w, v52_h, v52_clip, v52_cmd, glyph_cell("#ffffff"), v52_budget)
+              set v52_grid to v52_bl.grid
+              set v52_painted to v52_painted + v52_bl.painted
+              set v52_budget to v52_bl.budget
+            end
+            if v52_cmd.op == "text" then
+              let v52_tx = grid_text(v52_grid, v52_w, v52_h, v52_clip, v52_cmd, glyph_cell(v52_cmd.color), v52_budget)
+              set v52_grid to v52_tx.grid
+              set v52_painted to v52_painted + v52_tx.painted
+              set v52_budget to v52_tx.budget
+            end
+          end
+        end
+      end
+      set v52_i to v52_i + 1
+    end
+    give {width: v52_w, height: v52_h, rows: v52_grid, text: join(v52_grid, "\n"), command_count: length of v52_cleaned, painted: v52_painted}
+  end
+
+  to render_tui(v53_commands, v53_width, v53_height)
+    let v53_frame = render_tui_frame(v53_commands, v53_width, v53_height)
+    give v53_frame.text
+  end
+
+  // ---------------------------------------------------------------------------
+  // Event normalization, encoding, decoding
+  // ---------------------------------------------------------------------------
+
+  to sanitize_modifiers(v54_mods)
+    let v54_out = {alt: no, ctrl: no, meta: no, shift: no}
+    if is_text(v54_mods) then
+      if text.length(v54_mods) > 128 then
+        give v54_out
+      end
+      let v54_low = lowercase(text.trim(v54_mods))
+      if v54_low != "" and v54_low != "-" then
+        let v54_parts = text.split(v54_low, ",")
+        let v54_i = 0
+        while v54_i < length of v54_parts and v54_i < 64
+          let v54_tok = text.trim(v54_parts[v54_i])
+          if v54_tok == "alt" then
+            set v54_out.alt to yes
+          end
+          if v54_tok == "ctrl" or v54_tok == "control" then
+            set v54_out.ctrl to yes
+          end
+          if v54_tok == "meta" or v54_tok == "cmd" or v54_tok == "command" then
+            set v54_out.meta to yes
+          end
+          if v54_tok == "shift" then
+            set v54_out.shift to yes
+          end
+          set v54_i to v54_i + 1
+        end
+      end
+      give v54_out
+    end
+    if is_list(v54_mods) then
+      let v54_i = 0
+      while v54_i < length of v54_mods and v54_i < 64
+        let v54_tok = v54_mods[v54_i]
+        if is_text(v54_tok) then
+          let v54_low = lowercase(text.trim(v54_tok))
+          if v54_low == "alt" then
+            set v54_out.alt to yes
+          end
+          if v54_low == "ctrl" or v54_low == "control" then
+            set v54_out.ctrl to yes
+          end
+          if v54_low == "meta" or v54_low == "cmd" or v54_low == "command" then
+            set v54_out.meta to yes
+          end
+          if v54_low == "shift" then
+            set v54_out.shift to yes
+          end
+        end
+        set v54_i to v54_i + 1
+      end
+      give v54_out
+    end
+    if is_record(v54_mods) then
+      if v54_mods.alt == yes or v54_mods.alt == 1 then
+        set v54_out.alt to yes
+      end
+      if v54_mods.ctrl == yes or v54_mods.ctrl == 1 then
+        set v54_out.ctrl to yes
+      end
+      if v54_mods.meta == yes or v54_mods.meta == 1 then
+        set v54_out.meta to yes
+      end
+      if v54_mods.shift == yes or v54_mods.shift == 1 then
+        set v54_out.shift to yes
+      end
+      give v54_out
+    end
+    give v54_out
+  end
+
+  to modifiers_empty(v55_mods)
+    let v55_m = sanitize_modifiers(v55_mods)
+    if v55_m.alt or v55_m.ctrl or v55_m.meta or v55_m.shift then
+      give no
+    end
+    give yes
+  end
+
+  to modifiers_to_text(v56_mods)
+    let v56_m = sanitize_modifiers(v56_mods)
+    let v56_parts = []
+    if v56_m.alt then
+      set v56_parts to push(v56_parts, "alt")
+    end
+    if v56_m.ctrl then
+      set v56_parts to push(v56_parts, "ctrl")
+    end
+    if v56_m.meta then
+      set v56_parts to push(v56_parts, "meta")
+    end
+    if v56_m.shift then
+      set v56_parts to push(v56_parts, "shift")
+    end
+    if length of v56_parts == 0 then
+      give "-"
+    end
+    give join(v56_parts, ",")
+  end
+
+  to bool_from_value(v57_value)
+    if v57_value == yes or v57_value == 1 or v57_value == "1" or v57_value == "yes" or v57_value == "true" then
+      give yes
+    end
+    give no
+  end
+
+  to pointer_phase(v58_value)
+    if not (is_text(v58_value)) then
+      give ""
+    end
+    if text.length(v58_value) > 24 then
+      give ""
+    end
+    let v58_low = lowercase(text.trim(v58_value))
+    if v58_low == "down" or v58_low == "pointerdown" then
+      give "down"
+    end
+    if v58_low == "up" or v58_low == "pointerup" then
+      give "up"
+    end
+    if v58_low == "move" or v58_low == "pointermove" then
+      give "move"
+    end
+    if v58_low == "cancel" or v58_low == "pointercancel" then
+      give "cancel"
+    end
+    if v58_low == "enter" or v58_low == "pointerenter" then
+      give "enter"
+    end
+    if v58_low == "leave" or v58_low == "pointerleave" then
+      give "leave"
+    end
+    give ""
+  end
+
+  to normalize_event(v59_raw)
+    if not (is_record(v59_raw)) then
+      give nothing
+    end
+    if not (is_text(v59_raw.type)) then
+      give nothing
+    end
+    if text.length(v59_raw.type) > 32 then
+      give nothing
+    end
+    let v59_etype = lowercase(text.trim(v59_raw.type))
+    if v59_etype == "pointer" or v59_etype == "pointerdown" or v59_etype == "pointerup" or v59_etype == "pointermove" or v59_etype == "pointercancel" or v59_etype == "pointerenter" or v59_etype == "pointerleave" then
+      let v59_phase = pointer_phase(v59_raw.phase)
+      if v59_phase == "" then
+        set v59_phase to pointer_phase(v59_etype)
+      end
+      if v59_phase == "" then
+        give nothing
+      end
+      let v59_pid = sanitize_whole(v59_raw.pointer_id, 0, 0, max_coord_value())
+      let v59_px = sanitize_float(v59_raw.x, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_py = sanitize_float(v59_raw.y, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_btn = sanitize_whole(v59_raw.button, 0 - 1, 0 - 1, 255)
+      let v59_btns = sanitize_whole(v59_raw.buttons, 0, 0, 2147483647)
+      let v59_ts = sanitize_whole(v59_raw.timestamp, 0, 0, max_timestamp_value())
+      give {type: "pointer" + v59_phase, phase: v59_phase, pointer_id: v59_pid, x: v59_px, y: v59_py, button: v59_btn, buttons: v59_btns, modifiers: sanitize_modifiers(v59_raw.modifiers), timestamp: v59_ts}
+    end
+    if v59_etype == "key" or v59_etype == "keydown" or v59_etype == "keyup" then
+      let v59_phase = ""
+      if v59_etype == "keydown" then
+        set v59_phase to "down"
+      end
+      if v59_etype == "keyup" then
+        set v59_phase to "up"
+      end
+      if v59_etype == "key" then
+        let v59_tmp = v59_raw.phase
+        if not (is_text(v59_tmp)) then
+          set v59_tmp to v59_raw.action
+        end
+        if is_text(v59_tmp) then
+          let v59_low = lowercase(text.trim(v59_tmp))
+          if v59_low == "down" or v59_low == "keydown" then
+            set v59_phase to "down"
+          end
+          if v59_low == "up" or v59_low == "keyup" then
+            set v59_phase to "up"
+          end
+        end
+      end
+      if v59_phase == "" then
+        give nothing
+      end
+      if not (is_text(v59_raw.key)) then
+        give nothing
+      end
+      let v59_key_text = v59_raw.key
+      if text.length(v59_key_text) > max_text_bytes_value() then
+        give nothing
+      end
+      let v59_key_raw = bytes.from_text(v59_key_text)
+      if not (is_list(v59_key_raw)) then
+        give nothing
+      end
+      if length of v59_key_raw <= 0 or length of v59_key_raw > max_text_bytes_value() then
+        give nothing
+      end
+      if text_has_unsafe_control(v59_key_text) then
+        give nothing
+      end
+      let v59_code = ""
+      if v59_raw.code is not nothing then
+        if not (is_text(v59_raw.code)) then
+          give nothing
+        end
+        if text.length(v59_raw.code) > max_text_bytes_value() then
+          give nothing
+        end
+        set v59_code to v59_raw.code
+      end
+      let v59_code_raw = bytes.from_text(v59_code)
+      if length of v59_code_raw > max_text_bytes_value() then
+        give nothing
+      end
+      if text_has_unsafe_control(v59_code) then
+        give nothing
+      end
+      let v59_ts = sanitize_whole(v59_raw.timestamp, 0, 0, max_timestamp_value())
+      give {type: "key" + v59_phase, phase: v59_phase, key: v59_key_text, code: v59_code, modifiers: sanitize_modifiers(v59_raw.modifiers), repeated: bool_from_value(v59_raw.repeated), timestamp: v59_ts}
+    end
+    if v59_etype == "wheel" then
+      let v59_wx = sanitize_float(v59_raw.x, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_wy = sanitize_float(v59_raw.y, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_dx = sanitize_float(v59_raw.delta_x, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_dy = sanitize_float(v59_raw.delta_y, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_ts = sanitize_whole(v59_raw.timestamp, 0, 0, max_timestamp_value())
+      give {type: "wheel", x: v59_wx, y: v59_wy, delta_x: v59_dx, delta_y: v59_dy, modifiers: sanitize_modifiers(v59_raw.modifiers), timestamp: v59_ts}
+    end
+    if v59_etype == "resize" then
+      let v59_rw = sanitize_whole(v59_raw.width, 0, 0, max_dimension_value())
+      let v59_rh = sanitize_whole(v59_raw.height, 0, 0, max_dimension_value())
+      give {type: "resize", width: v59_rw, height: v59_rh}
+    end
+    if v59_etype == "focus" then
+      let v59_focused = bool_from_value(v59_raw.focused)
+      let v59_ts = sanitize_whole(v59_raw.timestamp, 0, 0, max_timestamp_value())
+      give {type: "focus", focused: v59_focused, timestamp: v59_ts}
+    end
+    if v59_etype == "text" or v59_etype == "input" then
+      if not (is_text(v59_raw.text)) then
+        give nothing
+      end
+      let v59_t = v59_raw.text
+      if text.length(v59_t) > max_text_bytes_value() then
+        give nothing
+      end
+      let v59_tb = bytes.from_text(v59_t)
+      if not (is_list(v59_tb)) then
+        give nothing
+      end
+      if length of v59_tb <= 0 or length of v59_tb > max_text_bytes_value() then
+        give nothing
+      end
+      if text_has_unsafe_control(v59_t) then
+        give nothing
+      end
+      let v59_tx = sanitize_whole(v59_raw.x, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_ty = sanitize_whole(v59_raw.y, 0, 0 - max_coord_value(), max_coord_value())
+      let v59_ts = sanitize_whole(v59_raw.timestamp, 0, 0, max_timestamp_value())
+      give {type: "text", text: v59_t, x: v59_tx, y: v59_ty, timestamp: v59_ts}
+    end
+    give nothing
+  end
+
+  to float_field_text(v60_value)
+    let v60_v = sanitize_float(v60_value, 0, 0 - max_coord_value(), max_coord_value())
+    give to_text(v60_v)
+  end
+
+  to encode_event(v61_event)
+    let v61_ev = normalize_event(v61_event)
+    if v61_ev is nothing then
+      give ""
+    end
+    if v61_ev.type == "pointerdown" or v61_ev.type == "pointerup" or v61_ev.type == "pointermove" or v61_ev.type == "pointercancel" or v61_ev.type == "pointerenter" or v61_ev.type == "pointerleave" then
+      give "pointer|" + v61_ev.phase + "|" + to_text(v61_ev.pointer_id) + "|" + float_field_text(v61_ev.x) + "|" + float_field_text(v61_ev.y) + "|" + to_text(v61_ev.button) + "|" + to_text(v61_ev.buttons) + "|" + modifiers_to_text(v61_ev.modifiers) + "|" + to_text(v61_ev.timestamp)
+    end
+    if v61_ev.type == "keydown" or v61_ev.type == "keyup" then
+      give "key|" + v61_ev.phase + "|" + text_to_hex(v61_ev.key) + "|" + text_to_hex(v61_ev.code) + "|" + modifiers_to_text(v61_ev.modifiers) + "|" + bool_to_digit(v61_ev.repeated) + "|" + to_text(v61_ev.timestamp)
+    end
+    if v61_ev.type == "wheel" then
+      give "wheel|" + float_field_text(v61_ev.x) + "|" + float_field_text(v61_ev.y) + "|" + float_field_text(v61_ev.delta_x) + "|" + float_field_text(v61_ev.delta_y) + "|" + modifiers_to_text(v61_ev.modifiers) + "|" + to_text(v61_ev.timestamp)
+    end
+    if v61_ev.type == "resize" then
+      give "resize|" + to_text(v61_ev.width) + "|" + to_text(v61_ev.height)
+    end
+    if v61_ev.type == "focus" then
+      give "focus|" + bool_to_digit(v61_ev.focused) + "|" + to_text(v61_ev.timestamp)
+    end
+    if v61_ev.type == "text" then
+      give "text|" + text_to_hex(v61_ev.text) + "|" + to_text(v61_ev.x) + "|" + to_text(v61_ev.y) + "|" + to_text(v61_ev.timestamp)
+    end
+    give ""
+  end
+
+  to bool_to_digit(v62_value)
+    if v62_value == yes then
+      give "1"
+    end
+    give "0"
+  end
+
+  to encode_events(v63_events)
+    if not (is_list(v63_events)) then
+      give "GE1|0"
+    end
+    let v63_lines = []
+    let v63_limit = length of v63_events
+    if v63_limit > max_events_value() then
+      set v63_limit to max_events_value()
+    end
+    let v63_total = 0
+    let v63_i = 0
+    while v63_i < v63_limit and v63_total + 65 < max_wire_bytes_value()
+      let v63_line = encode_event(v63_events[v63_i])
+      if v63_line != "" then
+        let v63_line_bytes = length of bytes.from_text(v63_line)
+        if v63_total + v63_line_bytes + 64 < max_wire_bytes_value() then
+          set v63_lines to push(v63_lines, v63_line)
+          set v63_total to v63_total + v63_line_bytes + 1
+        end
+      end
+      set v63_i to v63_i + 1
+    end
+    let v63_out = ["GE1|" + to_text(length of v63_lines)]
+    set v63_i to 0
+    while v63_i < length of v63_lines
+      set v63_out to push(v63_out, v63_lines[v63_i])
+      set v63_i to v63_i + 1
+    end
+    give join(v63_out, "\n")
+  end
+
+  to encode_wasm_event_stream(v64_events)
+    give encode_events(v64_events)
+  end
+
+  to decode_mods_field(v65_raw)
+    if not (is_text(v65_raw)) then
+      give nothing
+    end
+    if text.length(v65_raw) > 128 then
+      give nothing
+    end
+    if v65_raw == "-" or v65_raw == "" then
+      give {alt: no, ctrl: no, meta: no, shift: no}
+    end
+    let v65_return_set = sanitize_modifiers(v65_raw)
+    if v65_raw != "-" and v65_raw != "" and modifiers_to_text(v65_return_set) == "-" then
+      // Unknown tokens are rejected rather than silently accepted as "no mods".
+      give nothing
+    end
+    // Reject any unknown token mixed with known tokens as well.
+    let v65_tokens = text.split(lowercase(v65_raw), ",")
+    let v65_i = 0
+    while v65_i < length of v65_tokens and v65_i < 64
+      let v65_t = text.trim(v65_tokens[v65_i])
+      if v65_t != "alt" and v65_t != "ctrl" and v65_t != "control" and v65_t != "meta" and v65_t != "cmd" and v65_t != "command" and v65_t != "shift" then
+        give nothing
+      end
+      set v65_i to v65_i + 1
+    end
+    if length of v65_tokens > 64 then
+      give nothing
+    end
+    give v65_return_set
+  end
+
+  to decode_bool_digit(v66_raw)
+    if not (is_text(v66_raw)) then
+      give nothing
+    end
+    if v66_raw == "1" or v66_raw == "yes" or v66_raw == "true" then
+      give yes
+    end
+    if v66_raw == "0" or v66_raw == "no" or v66_raw == "false" then
+      give no
+    end
+    give nothing
+  end
+
+  to decode_event(v67_line)
+    if not (is_text(v67_line)) then
+      give nothing
+    end
+    if text.length(v67_line) <= 0 or text.length(v67_line) > 8192 then
+      give nothing
+    end
+    let v67_f = split_ascii_delimited_bounded(v67_line, 124, 10)
+    if v67_f is nothing then
+      give nothing
+    end
+    let v67_kind = v67_f[0]
+    if v67_kind == "pointer" then
+      if length of v67_f != 9 then
+        give nothing
+      end
+      let v67_phase = pointer_phase(v67_f[1])
+      if v67_phase == "" then
+        give nothing
+      end
+      let v67_pid = decode_exact_int_field(v67_f[2])
+      let v67_px = parse_number_text(v67_f[3], nothing)
+      let v67_py = parse_number_text(v67_f[4], nothing)
+      let v67_btn = decode_exact_int_field(v67_f[5])
+      let v67_btns = decode_exact_int_field(v67_f[6])
+      let v67_mods = decode_mods_field(v67_f[7])
+      let v67_ts = decode_exact_int_field(v67_f[8])
+      if v67_pid is nothing or v67_px is nothing or v67_py is nothing or v67_btn is nothing or v67_btns is nothing or v67_mods is nothing or v67_ts is nothing then
+        give nothing
+      end
+      if v67_pid < 0 or v67_pid > max_coord_value() or v67_btn < 0 - 1 or v67_btn > 255 or v67_btns < 0 or v67_btns > 2147483647 then
+        give nothing
+      end
+      if v67_px < 0 - max_coord_value() or v67_px > max_coord_value() or v67_py < 0 - max_coord_value() or v67_py > max_coord_value() then
+        give nothing
+      end
+      if v67_ts < 0 or v67_ts > max_timestamp_value() then
+        give nothing
+      end
+      give normalize_event({type: "pointer" + v67_phase, pointer_id: v67_pid, x: v67_px, y: v67_py, button: v67_btn, buttons: v67_btns, modifiers: v67_mods, timestamp: v67_ts})
+    end
+    if v67_kind == "key" then
+      if length of v67_f != 7 then
+        give nothing
+      end
+      let v67_phase = ""
+      if v67_f[1] == "down" then
+        set v67_phase to "down"
+      end
+      if v67_f[1] == "up" then
+        set v67_phase to "up"
+      end
+      if v67_phase == "" then
+        give nothing
+      end
+      let v67_key_text = hex_to_text(v67_f[2])
+      let v67_code_text = hex_to_text(v67_f[3])
+      let v67_mods = decode_mods_field(v67_f[4])
+      let v67_rep = decode_bool_digit(v67_f[5])
+      let v67_ts = decode_exact_int_field(v67_f[6])
+      if v67_key_text is nothing or v67_code_text is nothing or v67_mods is nothing or v67_rep is nothing or v67_ts is nothing then
+        give nothing
+      end
+      if text.length(v67_key_text) <= 0 or v67_ts < 0 or v67_ts > max_timestamp_value() then
+        give nothing
+      end
+      give normalize_event({type: "key" + v67_phase, key: v67_key_text, code: v67_code_text, modifiers: v67_mods, repeated: v67_rep, timestamp: v67_ts})
+    end
+    if v67_kind == "wheel" then
+      if length of v67_f != 7 then
+        give nothing
+      end
+      let v67_wx = parse_number_text(v67_f[1], nothing)
+      let v67_wy = parse_number_text(v67_f[2], nothing)
+      let v67_dx = parse_number_text(v67_f[3], nothing)
+      let v67_dy = parse_number_text(v67_f[4], nothing)
+      let v67_mods = decode_mods_field(v67_f[5])
+      let v67_ts = decode_exact_int_field(v67_f[6])
+      if v67_wx is nothing or v67_wy is nothing or v67_dx is nothing or v67_dy is nothing or v67_mods is nothing or v67_ts is nothing then
+        give nothing
+      end
+      if v67_wx < 0 - max_coord_value() or v67_wx > max_coord_value() or v67_wy < 0 - max_coord_value() or v67_wy > max_coord_value() then
+        give nothing
+      end
+      if v67_dx < 0 - max_coord_value() or v67_dx > max_coord_value() or v67_dy < 0 - max_coord_value() or v67_dy > max_coord_value() then
+        give nothing
+      end
+      if v67_ts < 0 or v67_ts > max_timestamp_value() then
+        give nothing
+      end
+      give normalize_event({type: "wheel", x: v67_wx, y: v67_wy, delta_x: v67_dx, delta_y: v67_dy, modifiers: v67_mods, timestamp: v67_ts})
+    end
+    if v67_kind == "resize" then
+      if length of v67_f != 3 then
+        give nothing
+      end
+      let v67_rw = decode_exact_int_field(v67_f[1])
+      let v67_rh = decode_exact_int_field(v67_f[2])
+      if v67_rw is nothing or v67_rh is nothing then
+        give nothing
+      end
+      if v67_rw < 0 or v67_rh < 0 or v67_rw > max_dimension_value() or v67_rh > max_dimension_value() then
+        give nothing
+      end
+      give {type: "resize", width: v67_rw, height: v67_rh}
+    end
+    if v67_kind == "focus" then
+      if length of v67_f != 3 then
+        give nothing
+      end
+      let v67_focused = decode_bool_digit(v67_f[1])
+      let v67_ts = decode_exact_int_field(v67_f[2])
+      if v67_focused is nothing or v67_ts is nothing then
+        give nothing
+      end
+      if v67_ts < 0 or v67_ts > max_timestamp_value() then
+        give nothing
+      end
+      give {type: "focus", focused: v67_focused, timestamp: v67_ts}
+    end
+    if v67_kind == "text" then
+      if length of v67_f != 5 then
+        give nothing
+      end
+      let v67_t = hex_to_text(v67_f[1])
+      let v67_tx = decode_exact_int_field(v67_f[2])
+      let v67_ty = decode_exact_int_field(v67_f[3])
+      let v67_ts = decode_exact_int_field(v67_f[4])
+      if v67_t is nothing or v67_tx is nothing or v67_ty is nothing or v67_ts is nothing then
+        give nothing
+      end
+      if text.length(v67_t) <= 0 or v67_ts < 0 or v67_ts > max_timestamp_value() then
+        give nothing
+      end
+      if v67_tx < 0 - max_coord_value() or v67_tx > max_coord_value() or v67_ty < 0 - max_coord_value() or v67_ty > max_coord_value() then
+        give nothing
+      end
+      give {type: "text", text: v67_t, x: v67_tx, y: v67_ty, timestamp: v67_ts}
+    end
+    give nothing
+  end
+
+  to count_newlines_bounded(v68_payload, v68_max_lines)
+    if not (is_text(v68_payload)) then
+      give -1
+    end
+    let v68_count = text.length(v68_payload) - text.length(text.replace(v68_payload, "\n", ""))
+    if v68_count > v68_max_lines then
+      give -1
+    end
+    give v68_count
+  end
+
+  to decode_events(v69_payload)
+    let v69_result = {ok: no, events: [], count: 0, skipped: 0, declared: 0, error: "not_text"}
+    if not (is_text(v69_payload)) then
+      give v69_result
+    end
+    if text.length(v69_payload) > max_wire_bytes_value() then
+      set v69_result.error to "wire_too_large"
+      give v69_result
+    end
+    if not (wire_bytes_within_cap(v69_payload)) then
+      set v69_result.error to "wire_too_large"
+      give v69_result
+    end
+    let v69_raw = bytes.from_text(v69_payload)
+    if not (is_list(v69_raw)) then
+      give v69_result
+    end
+    if length of v69_raw > max_wire_bytes_value() then
+      set v69_result.error to "wire_too_large"
+      give v69_result
+    end
+    if length of v69_raw == 0 then
+      give {ok: yes, events: [], count: 0, skipped: 0, declared: 0, error: ""}
+    end
+    if count_newlines_bounded(v69_payload, max_events_value() * 2 + 4) < 0 then
+      set v69_result.error to "too_many_lines"
+      give v69_result
+    end
+    let v69_lines = text.split(v69_payload, "\n")
+    let v69_start = 0
+    let v69_declared = 0
+    let v69_has_header = no
+    let vhdr_flag = no
+    if length of v69_lines > 0 then
+      if text.length(v69_lines[0]) >= 4 then
+        if text.slice(v69_lines[0], 0, 4) == "GE1|" then
+          set vhdr_flag to yes
+        end
+      end
+    end
+    if vhdr_flag then
+      if text.length(text.trim(v69_lines[0])) > 128 then
+        set v69_result.error to "bad_header"
+        give v69_result
+      end
+      let v69_h = split_ascii_delimited_bounded(text.trim(v69_lines[0]), 124, 3)
+      if v69_h is nothing then
+        set v69_result.error to "bad_header"
+        give v69_result
+      end
+      if length of v69_h != 2 then
+        set v69_result.error to "bad_header"
+        give v69_result
+      end
+      let v69_n = decode_exact_int_field(v69_h[1])
+      if v69_n is nothing then
+        set v69_result.error to "bad_header"
+        give v69_result
+      end
+      if v69_n < 0 or v69_n > max_events_value() then
+        set v69_result.error to "bad_header"
+        give v69_result
+      end
+      set v69_declared to v69_n
+      set v69_has_header to yes
+      set v69_start to 1
+    end
+    let v69_events = []
+    let v69_skipped = 0
+    let v69_i = v69_start
+    let v69_line_count = 0
+    while v69_i < length of v69_lines
+      let v69_line = v69_lines[v69_i]
+      if v69_line != "" then
+        set v69_line_count to v69_line_count + 1
+        if v69_line_count > max_events_value() * 2 then
+          set v69_result.error to "too_many_lines"
+          give v69_result
+        end
+        let v69_trimmed = text.trim(v69_line)
+        if v69_trimmed != "" then
+          let v69_ev = decode_event(v69_trimmed)
+          if v69_ev is nothing then
+            set v69_skipped to v69_skipped + 1
+          else
+            if length of v69_events >= max_events_value() then
+              set v69_result.error to "too_many_events"
+              give v69_result
+            end
+            set v69_events to push(v69_events, v69_ev)
+          end
+        end
+      end
+      set v69_i to v69_i + 1
+    end
+    if v69_has_header then
+      if v69_declared != length of v69_events or v69_skipped != 0 then
+        set v69_result.error to "count_mismatch"
+        set v69_result.skipped to v69_skipped
+        set v69_result.declared to v69_declared
+        give v69_result
+      end
+    end
+    give {ok: yes, events: v69_events, count: length of v69_events, skipped: v69_skipped, declared: v69_declared, error: ""}
+  end
+
+  to decode_wasm_event_stream(v70_payload)
+    give decode_events(v70_payload)
+  end
+
+  to decode_rbos_events(v71_payload)
+    give decode_events(v71_payload)
+  end
+
+  to decode_tui_events(v72_payload)
+    give decode_events(v72_payload)
+  end
+end
+test "gui_wasm_bridge module loads"
+  import gui_wasm_bridge as gwb
+  expect gwb.max_commands_value() to be 4096
+  expect gwb.encode_draw_commands("wasm", []) to be "GW1|wasm|0"
+end

@@ -1,0 +1,1052 @@
+import text
+test "numeric and geometry sanitizers clamp non-finite and negative inputs"
+  import gui_wasm_bridge as gwb
+  expect gwb.max_commands_value() to be 4096
+  expect gwb.max_events_value() to be 4096
+  expect gwb.max_coord_value() to be 1000000
+  expect gwb.max_dimension_value() to be 4096
+  expect gwb.max_pixels_value() to be 1000000
+  expect gwb.is_finite_number(0) to be yes
+  expect gwb.is_finite_number(-12.5) to be yes
+  expect gwb.is_finite_number(1e308) to be yes
+  expect gwb.is_finite_number("1") to be no
+  expect gwb.is_finite_number(nothing) to be no
+  expect gwb.is_finite_number(yes) to be no
+  expect gwb.sanitize_whole(2.9, 0, 0, 10) to be 2
+  expect gwb.sanitize_whole("bad", 7, 0, 10) to be 7
+  expect gwb.sanitize_whole(99, 0, 0, 10) to be 10
+  expect gwb.sanitize_whole(-5, 0, 0, 10) to be 0
+  expect gwb.sanitize_whole(nothing, 3, 0, 10) to be 3
+  expect gwb.sanitize_whole(5, 1, 10, 0) to be 1
+  expect gwb.sanitize_float(2.5, 0, 0, 10) to be 2.5
+  expect gwb.sanitize_float(1e308, 0, 0, 10) to be 10
+  expect gwb.sanitize_float("x", 4, 0, 10) to be 4
+  expect gwb.sanitize_float(nothing, 3, 10, 0) to be 3
+  expect gwb.sanitize_rect(nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  expect gwb.sanitize_rect("bad") to be {x: 0, y: 0, width: 0, height: 0}
+  expect gwb.sanitize_rect({}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect gwb.sanitize_rect({x: 2.9, y: -2.9, width: 10.8, height: -4}) to be {x: 2, y: -3, width: 10, height: 0}
+  expect gwb.sanitize_rect({x: -1e308, y: 1e308, width: 1e308, height: 99999}) to be {x: -1000000, y: 1000000, width: 4096, height: 4096}
+  expect gwb.sanitize_rect([1, 2, 3, 4]) to be {x: 1, y: 2, width: 3, height: 4}
+  expect gwb.sanitize_rect([7, 8]) to be {x: 7, y: 8, width: 0, height: 0}
+  expect gwb.rect_is_empty({x: 0, y: 0, width: 0, height: 4}) to be yes
+  expect gwb.rect_is_empty({x: 0, y: 0, width: 3, height: 4}) to be no
+  expect gwb.rect_contains({x: 2, y: 3, width: 4, height: 5}, 2, 3) to be yes
+  expect gwb.rect_contains({x: 2, y: 3, width: 4, height: 5}, 6, 8) to be no
+  expect gwb.rect_contains({x: 2, y: 3, width: 4, height: 5}, "2", 3) to be no
+  expect gwb.intersect_rects({x: 0, y: 0, width: 10, height: 10}, {x: 5, y: 5, width: 10, height: 10}) to be {x: 5, y: 5, width: 5, height: 5}
+  expect gwb.intersect_rects({x: 0, y: 0, width: 2, height: 2}, {x: 9, y: 9, width: 2, height: 2}) to be {x: 9, y: 9, width: 0, height: 0}
+  expect gwb.intersect_rects(nothing, {x: 1, y: 2, width: 3, height: 4}) to be {x: 1, y: 2, width: 0, height: 0}
+end
+
+test "color and target normalization"
+  import gui_wasm_bridge as gwb
+  expect gwb.sanitize_color("#ABC") to be "#aabbcc"
+  expect gwb.sanitize_color(" #FF00AA ") to be "#ff00aa"
+  expect gwb.sanitize_color("transparent") to be ""
+  expect gwb.sanitize_color("NONE") to be ""
+  expect gwb.sanitize_color("nothing") to be ""
+  expect gwb.sanitize_color(nothing) to be ""
+  expect gwb.sanitize_color("") to be ""
+  expect gwb.sanitize_color("#12") to be ""
+  expect gwb.sanitize_color("#ggg") to be ""
+  expect gwb.sanitize_color("#1234567") to be ""
+  expect gwb.sanitize_color(123) to be ""
+  expect gwb.sanitize_color("#000") to be "#000000"
+  expect gwb.sanitize_target("wasm") to be "wasm"
+  expect gwb.sanitize_target(" WASM ") to be "wasm"
+  expect gwb.sanitize_target("rbos-fb") to be "rbos-fb"
+  expect gwb.sanitize_target("rbos_fb") to be "rbos-fb"
+  expect gwb.sanitize_target("fb") to be "rbos-fb"
+  expect gwb.sanitize_target("tui") to be "tui"
+  expect gwb.sanitize_target(nothing) to be "wasm"
+  expect gwb.sanitize_target("unknown-target") to be "wasm"
+  expect gwb.sanitize_target("tui-extra-long-name-that-is-over-limit") to be "wasm"
+end
+
+test "draw command sanitization rejects malformed and empty geometry"
+  import gui_wasm_bridge as gwb
+  expect gwb.sanitize_draw_command(nothing) to be nothing
+  expect gwb.sanitize_draw_command("bad") to be nothing
+  expect gwb.sanitize_draw_command({}) to be nothing
+  expect gwb.sanitize_draw_command({op: "unknown"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "push_clip", x: 1, y: 2, width: 0, height: 3}) to be nothing
+  expect gwb.sanitize_draw_command({op: "push_clip", x: 1, y: 2, width: -3, height: 3}) to be nothing
+  expect gwb.sanitize_draw_command({op: "fill_rect", x: 0, y: 0, width: 2, height: 2, color: "bad"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "fill_rect", x: 0, y: 0, width: 2, height: 2, color: "transparent"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "fill_rect", x: 1.9, y: 2.9, width: 3.9, height: 4.9, color: "#AbC"}) to be {op: "fill_rect", x: 1, y: 2, width: 3, height: 4, color: "#aabbcc"}
+  expect gwb.sanitize_draw_command({op: "FILL_RECT", x: 1, y: 2, width: 3, height: 4, color: "#fff"}) to be {op: "fill_rect", x: 1, y: 2, width: 3, height: 4, color: "#ffffff"}
+  expect gwb.sanitize_draw_command({op: "fillrect", x: 1, y: 2, width: 3, height: 4, color: "#fff"}) to be {op: "fill_rect", x: 1, y: 2, width: 3, height: 4, color: "#ffffff"}
+  expect gwb.sanitize_draw_command({op: "stroke_rect", x: 0, y: 0, width: 4, height: 4, color: "#000"}) to be {op: "stroke_rect", x: 0, y: 0, width: 4, height: 4, color: "#000000"}
+  expect gwb.sanitize_draw_command({op: "clear", color: "#FFF"}) to be {op: "clear", color: "#ffffff"}
+  expect gwb.sanitize_draw_command({op: "clear", color: ""}) to be nothing
+  expect gwb.sanitize_draw_command({op: "pop_clip"}) to be {op: "pop_clip"}
+  expect gwb.sanitize_draw_command({op: "line", x1: 0, y1: 1, x2: 4, y2: 5, color: "#123"}) to be {op: "line", x1: 0, y1: 1, x2: 4, y2: 5, color: "#112233"}
+  expect gwb.sanitize_draw_command({op: "line", x1: 0, y1: 1, x2: 4, y2: 5, color: "none"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "fill_circle", cx: 5, cy: 6, radius: 0, color: "#fff"}) to be {op: "fill_circle", cx: 5, cy: 6, radius: 0, color: "#ffffff"}
+  expect gwb.sanitize_draw_command({op: "fill_circle", cx: 5, cy: 6, radius: -1, color: "#fff"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "fill_circle", cx: 5, cy: 6, radius: 5000, color: "#fff"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "blit", x: 0, y: 0, width: 2, height: 1, pixels: ["#fff", "-"]}) to be {op: "blit", x: 0, y: 0, width: 2, height: 1, pixels: ["#ffffff", ""]}
+  expect gwb.sanitize_draw_command({op: "blit", x: 0, y: 0, width: 2, height: 1, pixels: ["#fff"]}) to be nothing
+  expect gwb.sanitize_draw_command({op: "blit", x: 0, y: 0, width: 2, height: 1, pixels: "bad"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "text", x: 1, y: 2, color: "#abc", text: "hé"}) to be {op: "text", x: 1, y: 2, color: "#aabbcc", text: "hé"}
+  expect gwb.sanitize_draw_command({op: "text", x: 1, y: 2, color: "#abc", text: ""}) to be nothing
+  expect gwb.sanitize_draw_command({op: "text", x: 1, y: 2, color: "#abc", text: 42}) to be nothing
+  expect gwb.sanitize_draw_commands(nothing) to be []
+  expect gwb.sanitize_draw_commands("bad") to be []
+  expect gwb.sanitize_draw_commands([{op: "pop_clip"}, nothing, {op: "bad"}, {op: "clear", color: "#000"}]) to be [{op: "pop_clip"}, {op: "clear", color: "#000000"}]
+end
+
+test "draw commands encode deterministically and roundtrip without mutating inputs"
+  import gui_wasm_bridge as gwb
+  let pixels = ["#fff", "-", "#123456", "transparent"]
+  let cmds = [
+    {op: "push_clip", x: 1, y: 2, width: 8, height: 6},
+    {op: "clear", color: "#ABC"},
+    {op: "fill_rect", x: 2, y: 3, width: 4, height: 2, color: "#f00"},
+    {op: "stroke_rect", x: 0, y: 0, width: 5, height: 5, color: "#0f0"},
+    {op: "line", x1: 1, y1: 2, x2: 9, y2: 7, color: "#00F"},
+    {op: "fill_circle", cx: 5, cy: 5, radius: 2, color: "#FFF"},
+    {op: "blit", x: 3, y: 1, width: 2, height: 2, pixels: pixels},
+    {op: "text", x: 0, y: 4, color: "#111", text: "hé|llo\n😀"},
+    {op: "pop_clip"}
+  ]
+  let before = "push_clip|clear|fill_rect|stroke_rect|line|fill_circle|blit|text|pop_clip"
+  let wire = gwb.encode_wasm_draw_commands(cmds)
+  expect text.contains(wire, "GW1|wasm|9\n") to be yes
+  expect text.contains(wire, "fill_rect|2|3|4|2|#ff0000") to be yes
+  expect text.contains(wire, "blit|3|1|2|2|4|#ffffff,-,#123456,-") to be yes
+  expect text.contains(wire, "text|0|4|#111111|68c3a97c6c6c6f0af09f9880") to be yes
+  expect gwb.encode_wasm_draw_commands(cmds) to be wire
+  expect gwb.encode_rbos_draw_commands(cmds) to be text.replace(wire, "GW1|wasm|", "GW1|rbos-fb|")
+  expect gwb.encode_tui_draw_commands(cmds) to be text.replace(wire, "GW1|wasm|", "GW1|tui|")
+  expect gwb.encode_for_target("rbos_fb", cmds) to be gwb.encode_rbos_draw_commands(cmds)
+  expect gwb.encode_for_target("nonsense", cmds) to be wire
+  // Input command records and pixel list must not be mutated or aliased.
+  expect cmds[0].op to be "push_clip"
+  expect cmds[8].op to be "pop_clip"
+  expect pixels[0] to be "#fff"
+  expect pixels[3] to be "transparent"
+  let decoded = gwb.decode_draw_commands(wire)
+  expect decoded.ok to be yes
+  expect decoded.target to be "wasm"
+  expect decoded.count to be 9
+  expect decoded.error to be ""
+  expect decoded.commands[2] to be {op: "fill_rect", x: 2, y: 3, width: 4, height: 2, color: "#ff0000"}
+  expect decoded.commands[6].pixels to be ["#ffffff", "", "#123456", ""]
+  expect decoded.commands[7].text to be "hé|llo\n😀"
+  expect decoded.commands[8] to be {op: "pop_clip"}
+  // Re-encoding decoded output is byte-identical.
+  expect gwb.encode_wasm_draw_commands(decoded.commands) to be wire
+  // Empty and invalid command lists still produce valid empty streams.
+  expect gwb.encode_draw_commands("tui", []) to be "GW1|tui|0"
+  expect gwb.encode_draw_commands("wasm", nothing) to be "GW1|wasm|0"
+  let empty_decoded = gwb.decode_draw_commands("GW1|rbos-fb|0")
+  expect empty_decoded.ok to be yes
+  expect empty_decoded.commands to be []
+  expect before to be "push_clip|clear|fill_rect|stroke_rect|line|fill_circle|blit|text|pop_clip"
+end
+
+test "draw wire decoder fails closed on malformed input"
+  import gui_wasm_bridge as gwb
+  expect gwb.decode_draw_commands(nothing).ok to be no
+  expect gwb.decode_draw_commands("").error to be "empty_wire"
+  expect gwb.decode_draw_commands("BAD|wasm|0").error to be "bad_header"
+  expect gwb.decode_draw_commands("GW1|unknown|0").error to be "bad_target"
+  expect gwb.decode_draw_commands("GW1|wasm|abc").error to be "bad_count"
+  expect gwb.decode_draw_commands("GW1|wasm|-1").error to be "bad_count"
+  expect gwb.decode_draw_commands("GW1|wasm|2\npop_clip").error to be "count_mismatch"
+  expect gwb.decode_draw_commands("GW1|wasm|1\npop_clip|extra").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\npush_clip|0|0|0|2").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\npush_clip|0|0|9999|2").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\nfill_rect|0|0|2|2|#FFFFFF").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\nfill_rect|0|0|2|2|#fff").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\nblit|0|0|2|1|2|#ffffff").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\nblit|0|0|2|1|2|#ffffff,bad").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|zz").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|fffe").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|c0af").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|eda080").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\nclear|#000").target to be "wasm"
+end
+
+test "TUI frame renders bounded clipped primitives and text"
+  import gui_wasm_bridge as gwb
+  let cmds = [
+    {op: "clear", color: "#000000"},
+    {op: "fill_rect", x: 1, y: 1, width: 3, height: 2, color: "#ffffff"},
+    {op: "push_clip", x: 2, y: 1, width: 2, height: 1},
+    {op: "fill_rect", x: 0, y: 0, width: 10, height: 10, color: "#ff0000"},
+    {op: "pop_clip"},
+    {op: "stroke_rect", x: 0, y: 2, width: 5, height: 2, color: "#00ff00"},
+    {op: "text", x: 1, y: 2, color: "#ffffff", text: "é"}
+  ]
+  let frame = gwb.render_tui_frame(cmds, 6, 4)
+  expect frame.width to be 6
+  expect frame.height to be 4
+  expect frame.command_count to be 7
+  expect frame.rows to be ["      ", " ###  ", "##### ", "##### "]
+  expect frame.text to be "      \n ###  \n##### \n##### "
+  expect gwb.render_tui(cmds, 6, 4) to be frame.text
+  // Clip stack inside the frame bounds, line and circle drawing.
+  let line_frame = gwb.render_tui_frame([
+    {op: "line", x1: 0, y1: 0, x2: 3, y2: 0, color: "#ffffff"},
+    {op: "fill_circle", cx: 1, cy: 2, radius: 1, color: "#ffffff"}
+  ], 4, 4)
+  expect line_frame.rows[0] to be "####"
+  expect line_frame.rows[1] to be " #  "
+  expect line_frame.rows[2] to be "### "
+  expect line_frame.rows[3] to be " #  "
+  // Blit skips transparent cells.
+  let blit_frame = gwb.render_tui_frame([
+    {op: "blit", x: 0, y: 0, width: 2, height: 2, pixels: ["#fff", "-", "-", "#000"]}
+  ], 2, 2)
+  expect blit_frame.rows to be ["# ", " #"]
+  // Zero-size and oversized frames collapse cleanly; input stays unchanged.
+  expect gwb.render_tui_frame(cmds, 0, 4).width to be 0
+  expect gwb.render_tui_frame(cmds, -3, 4).text to be ""
+  let oversized = gwb.render_tui_frame(cmds, 4096, 4096)
+  expect oversized.width to be 0
+  expect oversized.height to be 0
+  expect oversized.rows to be []
+  expect oversized.text to be ""
+  expect oversized.painted to be 0
+  expect cmds[2].op to be "push_clip"
+  expect cmds[2].width to be 2
+  // Clipped rasterization paints only the visible bounded span (no full-line walk).
+  let line = gwb.render_tui_frame([{op: "line", x1: -1000000, y1: 0, x2: 1000000, y2: 0, color: "#fff"}], 4, 1)
+  expect line.width to be 4
+  expect line.painted to be 4
+  expect line.rows to be ["####"]
+  let diag = gwb.render_tui_frame([{op: "line", x1: -1000000, y1: -1000000, x2: 1000000, y2: 1000000, color: "#fff"}], 4, 4)
+  expect diag.painted to be 4
+  expect diag.rows to be ["#   ", " #  ", "  # ", "   #"]
+end
+
+test "modifier and event normalization"
+  import gui_wasm_bridge as gwb
+  let none = gwb.sanitize_modifiers(nothing)
+  expect none to be {alt: no, ctrl: no, meta: no, shift: no}
+  expect gwb.modifiers_empty(nothing) to be yes
+  expect gwb.modifiers_empty({shift: yes}) to be no
+  expect gwb.sanitize_modifiers({alt: yes, ctrl: 1, meta: no, shift: "1"}) to be {alt: yes, ctrl: yes, meta: no, shift: no}
+  expect gwb.sanitize_modifiers("SHIFT,ctrl,control,alt,meta,cmd,bogus") to be {alt: yes, ctrl: yes, meta: yes, shift: yes}
+  expect gwb.sanitize_modifiers(["shift", "alt", "meta", "ctrl"]) to be {alt: yes, ctrl: yes, meta: yes, shift: yes}
+  let p = gwb.normalize_event({type: "pointerdown", pointer_id: 2, x: 12.5, y: 8, button: 0, buttons: 1, modifiers: {shift: yes}, timestamp: 99})
+  expect p.type to be "pointerdown"
+  expect p.phase to be "down"
+  expect p.pointer_id to be 2
+  expect p.x to be 12.5
+  expect p.y to be 8
+  expect p.button to be 0
+  expect p.buttons to be 1
+  expect p.modifiers.shift to be yes
+  expect p.timestamp to be 99
+  let alias = gwb.normalize_event({type: "pointer", phase: "move", x: 1, y: 2})
+  expect alias.type to be "pointermove"
+  expect alias.phase to be "move"
+  expect gwb.normalize_event({type: "pointer", phase: "bogus"}) to be nothing
+  expect gwb.normalize_event({type: "pointerdown", x: 1e308, y: -1e308, pointer_id: 1e308, button: 99, buttons: -5, timestamp: 1e308}) to be {type: "pointerdown", phase: "down", pointer_id: 1000000, x: 1000000, y: -1000000, button: 99, buttons: 0, modifiers: {alt: no, ctrl: no, meta: no, shift: no}, timestamp: 1000000000000}
+  expect gwb.normalize_event({type: "keydown", key: "é", code: "KeyE", repeated: yes, modifiers: "ctrl"}) to be {type: "keydown", phase: "down", key: "é", code: "KeyE", modifiers: {alt: no, ctrl: yes, meta: no, shift: no}, repeated: yes, timestamp: 0}
+  expect gwb.normalize_event({type: "keydown", key: ""}) to be nothing
+  expect gwb.normalize_event({type: "keydown", key: 1}) to be nothing
+  expect gwb.normalize_event({type: "key", phase: "up", key: "a"}) to be {type: "keyup", phase: "up", key: "a", code: "", modifiers: {alt: no, ctrl: no, meta: no, shift: no}, repeated: no, timestamp: 0}
+  expect gwb.normalize_event({type: "resize", width: -10, height: 99999}) to be {type: "resize", width: 0, height: 4096}
+  expect gwb.normalize_event({type: "focus", focused: yes, timestamp: 5}) to be {type: "focus", focused: yes, timestamp: 5}
+  expect gwb.normalize_event({type: "wheel", x: 1, y: 2, delta_x: 3, delta_y: -4, modifiers: "shift", timestamp: 7}) to be {type: "wheel", x: 1, y: 2, delta_x: 3, delta_y: -4, modifiers: {alt: no, ctrl: no, meta: no, shift: yes}, timestamp: 7}
+  expect gwb.normalize_event({type: "text", text: "hé😀", x: 3, y: 4, timestamp: 9}) to be {type: "text", text: "hé😀", x: 3, y: 4, timestamp: 9}
+  expect gwb.normalize_event({type: "text", text: ""}) to be nothing
+  expect gwb.normalize_event({type: "text", text: "a"}) to be {type: "text", text: "a", x: 0, y: 0, timestamp: 0}
+  expect gwb.normalize_event(nothing) to be nothing
+  expect gwb.normalize_event({}) to be nothing
+  expect gwb.normalize_event({type: "unknown"}) to be nothing
+  expect gwb.normalize_event({type: "focus", focused: "true"}) to be {type: "focus", focused: yes, timestamp: 0}
+end
+
+test "event streams encode canonically and decode all event kinds"
+  import gui_wasm_bridge as gwb
+  let events = [
+    {type: "pointerdown", pointer_id: 2, x: 12, y: 8, button: 0, buttons: 1, modifiers: {shift: yes}, timestamp: 100},
+    {type: "pointerup", pointer_id: 2, x: -3.5, y: 20, button: 0, buttons: 0, timestamp: 101},
+    {type: "keydown", key: "é", code: "KeyE", modifiers: "ctrl,alt", repeated: yes, timestamp: 102},
+    {type: "keyup", key: " ", code: "", modifiers: "-", repeated: no, timestamp: 103},
+    {type: "wheel", x: 5, y: 6, delta_x: -1, delta_y: 120, modifiers: "shift", timestamp: 104},
+    {type: "resize", width: 320, height: 200},
+    {type: "focus", focused: yes, timestamp: 105},
+    {type: "text", text: "hé|llo\n😀", x: 1, y: 2, timestamp: 106}
+  ]
+  let wire = gwb.encode_events(events)
+  expect text.contains(wire, "GE1|8\n") to be yes
+  expect text.contains(wire, "pointer|down|2|12|8|0|1|shift|100") to be yes
+  expect text.contains(wire, "key|down|c3a9|4b657945|alt,ctrl|1|102") to be yes
+  expect text.contains(wire, "key|up|20||-|0|103") to be yes
+  expect text.contains(wire, "wheel|5|6|-1|120|shift|104") to be yes
+  expect text.contains(wire, "resize|320|200") to be yes
+  expect text.contains(wire, "focus|1|105") to be yes
+  expect gwb.encode_wasm_event_stream(events) to be wire
+  // Encoding is deterministic and does not mutate the source records.
+  expect gwb.encode_events(events) to be wire
+  expect events[0].type to be "pointerdown"
+  expect events[2].key to be "é"
+  let decoded = gwb.decode_events(wire)
+  expect decoded.ok to be yes
+  expect decoded.count to be 8
+  expect decoded.skipped to be 0
+  expect decoded.declared to be 8
+  expect decoded.error to be ""
+  expect decoded.events[0].type to be "pointerdown"
+  expect decoded.events[0].x to be 12
+  expect decoded.events[0].modifiers.shift to be yes
+  expect decoded.events[1].x to be -3.5
+  expect decoded.events[2].key to be "é"
+  expect decoded.events[2].code to be "KeyE"
+  expect decoded.events[2].repeated to be yes
+  expect decoded.events[2].modifiers to be {alt: yes, ctrl: yes, meta: no, shift: no}
+  expect decoded.events[3].key to be " "
+  expect decoded.events[3].code to be ""
+  expect decoded.events[4].delta_y to be 120
+  expect decoded.events[5] to be {type: "resize", width: 320, height: 200}
+  expect decoded.events[6] to be {type: "focus", focused: yes, timestamp: 105}
+  expect decoded.events[7].text to be "hé|llo\n😀"
+  // Re-encoding the decoded list reproduces the exact stream.
+  expect gwb.encode_events(decoded.events) to be wire
+  // Target aliases and empty streams.
+  expect gwb.encode_events([]) to be "GE1|0"
+  expect gwb.decode_events("GE1|0").ok to be yes
+  expect gwb.decode_events("").ok to be yes
+  expect gwb.decode_events(123).ok to be no
+  expect gwb.decode_events("GE1|0").events to be []
+  expect gwb.decode_wasm_event_stream(wire).count to be 8
+  expect gwb.decode_rbos_events(wire).count to be 8
+  expect gwb.decode_tui_events(wire).count to be 8
+  expect gwb.encode_event(nothing) to be ""
+  expect gwb.encode_event({type: "unknown"}) to be ""
+  expect gwb.decode_event(nothing) to be nothing
+  expect gwb.decode_event("") to be nothing
+end
+
+test "event decoder handles malformed frames, invalid UTF-8, and bounds"
+  import gui_wasm_bridge as gwb
+  // Bare stream tolerates and counts malformed lines.
+  let bare = "pointer|down|1|2|3|0|1|-|4\nbad|line\n\nfocus|1|5\nblit|1|2"
+  let r = gwb.decode_events(bare)
+  expect r.ok to be yes
+  expect r.count to be 2
+  expect r.skipped to be 2
+  expect r.declared to be 0
+  expect r.events[0].type to be "pointerdown"
+  expect r.events[1] to be {type: "focus", focused: yes, timestamp: 5}
+  // Header framing is strict about declared count and malformed lines.
+  expect gwb.decode_events("GE1|2\npop_clip").ok to be no
+  expect gwb.decode_events("GE1|x\nfocus|1|1").error to be "bad_header"
+  expect gwb.decode_events("GE1|99999\nfocus|1|1").error to be "bad_header"
+  expect gwb.decode_events("GE1|1\nfocus|1|1\nbad").error to be "count_mismatch"
+  // Individual bad records are skipped.
+  let bad = gwb.decode_events("GE1|6\npointer|down|1|x|3|0|1|-|4\nkey|down|zz||-|0|1\nkey|down|c0af||-|0|1\nkey|down|eda080||-|0|1\nfocus|maybe|1\nwheel|1|2|3|4|bogus|5")
+  expect bad.ok to be no
+  expect bad.error to be "count_mismatch"
+  expect bad.skipped to be 6
+  let only_bad = gwb.decode_events("pointer|sideways|1|2|3|0|1|-|4\nkey|down|zz||-|0|1\nresize|-1|2\nresize|99999|2\nfocus|2|1")
+  expect only_bad.ok to be yes
+  expect only_bad.count to be 0
+  expect only_bad.skipped to be 5
+  // Bounds and non-text inputs fail closed.
+  expect gwb.decode_events(nothing).error to be "not_text"
+  expect gwb.decode_events("a\n" + "b\n").count to be 0
+  let many = []
+  let i = 0
+  while i < 4100
+    set many to push(many, "focus|1|1")
+    set i to i + 1
+  end
+  let too_many = gwb.decode_events(join(many, "\n"))
+  expect too_many.ok to be no
+  expect too_many.error to be "too_many_events"
+  // A single malformed event line is rejected directly.
+  expect gwb.decode_event("pointer|down|1|2|3|0|1|-|4|extra") to be nothing
+  expect gwb.decode_event("key|down|61||ctrl|0|1") to be {type: "keydown", phase: "down", key: "a", code: "", modifiers: {alt: no, ctrl: yes, meta: no, shift: no}, repeated: no, timestamp: 1}
+  expect gwb.decode_event("key|down|61||alt,bogus|0|1") to be nothing
+  expect gwb.decode_event("resize|4097|2") to be nothing
+  expect gwb.decode_event("text|00|1|2|3") to be nothing
+end
+
+test "command caps and wire size limits are deterministic"
+  import gui_wasm_bridge as gwb
+  let many = []
+  let i = 0
+  while i < 4100
+    set many to push(many, {op: "fill_rect", x: 0, y: 0, width: 1, height: 1, color: "#fff"})
+    set i to i + 1
+  end
+  let clean = gwb.sanitize_draw_commands(many)
+  expect length of clean to be 4096
+  let wire = gwb.encode_wasm_draw_commands(many)
+  expect text.contains(wire, "GW1|wasm|4096\n") to be yes
+  let decoded = gwb.decode_draw_commands(wire)
+  expect decoded.ok to be yes
+  expect decoded.count to be 4096
+  // Oversized blit geometry is rejected before any pixel-list allocation.
+  expect gwb.sanitize_draw_command({op: "blit", x: 0, y: 0, width: 257, height: 256, pixels: []}) to be nothing
+  expect gwb.sanitize_draw_command({op: "blit", x: 0, y: 0, width: 100, height: 100, pixels: []}) to be nothing
+  let huge_pixels = ["#fff"]
+  let hp = 0
+  while hp < 17
+    set huge_pixels to chain(huge_pixels, huge_pixels)
+    set hp to hp + 1
+  end
+  expect length of huge_pixels to be 131072
+  expect gwb.sanitize_draw_command({op: "blit", x: 0, y: 0, width: 256, height: 256, pixels: huge_pixels}) to be nothing
+  // Non-finite and alias command fields sanitize to safe defaults.
+  let sanitized = gwb.sanitize_draw_command({op: "fill_rect", x: "bad", y: -1e308, width: 2, height: 2, color: "#abc"})
+  expect sanitized to be {op: "fill_rect", x: 0, y: -1000000, width: 2, height: 2, color: "#aabbcc"}
+  expect gwb.encode_draw_command({op: "bad"}) to be ""
+end
+
+test "degenerate stroke_rect counts each edge cell exactly once"
+  import gui_wasm_bridge as gwb
+  let one = gwb.render_tui_frame([{op: "stroke_rect", x: 0, y: 0, width: 1, height: 1, color: "#fff"}], 4, 4)
+  expect one.painted to be 1
+  expect one.rows[0] to be "#   "
+  let col = gwb.render_tui_frame([{op: "stroke_rect", x: 1, y: 0, width: 1, height: 4, color: "#fff"}], 4, 6)
+  expect col.painted to be 4
+  expect col.rows[0] to be " #  "
+  expect col.rows[1] to be " #  "
+  expect col.rows[2] to be " #  "
+  expect col.rows[3] to be " #  "
+  let row = gwb.render_tui_frame([{op: "stroke_rect", x: 0, y: 1, width: 4, height: 1, color: "#fff"}], 4, 4)
+  expect row.painted to be 4
+  expect row.rows[1] to be "####"
+  let big = gwb.render_tui_frame([{op: "stroke_rect", x: 0, y: 0, width: 5, height: 3, color: "#fff"}], 6, 4)
+  expect big.painted to be 12
+  expect big.rows[0] to be "##### "
+  expect big.rows[1] to be "#   # "
+  expect big.rows[2] to be "##### "
+end
+
+test "TUI render work budget bounds worst-case grids and many commands"
+  import gui_wasm_bridge as gwb
+  let budget = gwb.max_render_writes_value()
+  expect budget to be 2000000
+  let full = gwb.render_tui_frame([
+    {op: "fill_rect", x: 0, y: 0, width: 1000, height: 1000, color: "#fff"}
+  ], 1000, 1000)
+  expect full.width to be 1000
+  expect full.height to be 1000
+  expect full.painted to be 1000000
+  expect text.length(full.rows[0]) to be 1000
+  expect text.slice(full.rows[999], 0, 4) to be "####"
+  let cleared = gwb.render_tui_frame([
+    {op: "clear", color: "#000000"},
+    {op: "fill_rect", x: 0, y: 0, width: 1000, height: 1000, color: "#fff"}
+  ], 1000, 1000)
+  expect cleared.width to be 1000
+  expect cleared.painted to be 1000000
+  let many = []
+  let i = 0
+  while i < 4096
+    set many to push(many, {op: "fill_rect", x: 0, y: 0, width: 1000, height: 1000, color: "#fff"})
+    set i to i + 1
+  end
+  let capped = gwb.render_tui_frame(many, 1000, 1000)
+  expect capped.painted to be 2000000
+  expect (capped.painted <= budget) to be yes
+  expect capped.command_count to be 4096
+  // Repeated worst-case clears consume the same global grid-write budget.
+  let clears = []
+  let ci = 0
+  while ci < 4095
+    set clears to push(clears, {op: "clear", color: "#000000"})
+    set ci to ci + 1
+  end
+  set clears to push(clears, {op: "fill_rect", x: 0, y: 0, width: 1000, height: 1000, color: "#fff"})
+  let after_clears = gwb.render_tui_frame(clears, 1000, 1000)
+  expect after_clears.command_count to be 4096
+  expect after_clears.painted to be 0
+  expect after_clears.rows[0] to be text.replace(after_clears.rows[0], "#", " ")
+  // A small clip bounds work: 4096 full-grid fills inside a single-cell clip paint one cell each.
+  let tiny_clip = [
+    {op: "push_clip", x: 3, y: 4, width: 1, height: 1},
+    {op: "fill_rect", x: 0, y: 0, width: 100, height: 100, color: "#fff"}
+  ]
+  let clipped_many = []
+  let ti = 0
+  while ti < 4095
+    set clipped_many to push(clipped_many, {op: "fill_rect", x: 0, y: 0, width: 100, height: 100, color: "#fff"})
+    set ti to ti + 1
+  end
+  let clipped_frame = gwb.render_tui_frame(chain(tiny_clip, clipped_many), 100, 100)
+  expect clipped_frame.command_count to be 4096
+  expect clipped_frame.painted to be 4095
+  expect clipped_frame.rows[4] to be text.slice(clipped_frame.rows[4], 0, 3) + "#" + text.slice(clipped_frame.rows[4], 4, 96)
+  expect clipped_frame.rows[0] to be text.replace(clipped_frame.rows[0], "#", " ")
+end
+
+test "circle bounds are not clipped by rectangle dimension limits"
+  import gui_wasm_bridge as gwb
+  let edge = gwb.render_tui_frame([{op: "fill_circle", cx: 0, cy: 0, radius: 2048, color: "#fff"}], 4096, 1)
+  expect text.slice(edge.rows[0], 2048, 1) to be "#"
+  expect edge.painted to be 2049
+  let huge = gwb.render_tui_frame([{op: "fill_circle", cx: 0, cy: 0, radius: 4096, color: "#fff"}], 4096, 1)
+  expect text.slice(huge.rows[0], 0, 1) to be "#"
+  expect text.slice(huge.rows[0], 4095, 1) to be "#"
+  expect huge.painted to be 4096
+  expect gwb.sanitize_draw_command({op: "fill_circle", cx: 0, cy: 0, radius: 2048, color: "#fff"}).radius to be 2048
+  expect gwb.sanitize_draw_command({op: "fill_circle", cx: 0, cy: 0, radius: 4096, color: "#fff"}).radius to be 4096
+  expect gwb.sanitize_draw_command({op: "fill_circle", cx: 0, cy: 0, radius: 4097, color: "#fff"}) to be nothing
+  let point = gwb.render_tui_frame([{op: "fill_circle", cx: 2, cy: 1, radius: 0, color: "#fff"}], 4, 3)
+  expect point.painted to be 1
+  expect point.rows[1] to be "  # "
+end
+
+test "float codec is canonical and preserves precision and subnormals"
+  import gui_wasm_bridge as gwb
+  let vals = [0.30000000000000004, 1.2345678901234567, -0.00000012345678901234566, 999999.9999999999, 1e-309]
+  let i = 0
+  while i < length of vals
+    let ev = {type: "pointerdown", pointer_id: 1, x: vals[i], y: 0, button: 0, buttons: 1}
+    let wire = gwb.encode_event(ev)
+    let decoded = gwb.decode_events(wire)
+    expect decoded.ok to be yes
+    expect decoded.count to be 1
+    expect decoded.events[0].x to be vals[i]
+    expect gwb.encode_event(decoded.events[0]) to be wire
+    set i to i + 1
+  end
+  expect gwb.decode_event("pointer|down|1|+1|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|01|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|1.000|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|-0|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|nan|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|inf|0|0|1|-|1") to be nothing
+  expect gwb.encode_event({type: "pointerdown", pointer_id: 1, x: -0.0, y: 0.0, button: 0, buttons: 1}) to be "pointer|down|1|0|0|0|1|-|0"
+  let neg_zero = gwb.decode_event(gwb.encode_event({type: "pointerdown", pointer_id: 1, x: -0.0, y: 0.0, button: 0, buttons: 1}))
+  expect neg_zero.x to be 0
+  let bounds = [1000000, -1000000, 999999.9999999999, 1e-300, 5e-324]
+  let bi = 0
+  while bi < length of bounds
+    let ev = {type: "pointerdown", pointer_id: 1, x: bounds[bi], y: 0 - bounds[bi], button: 0, buttons: 1}
+    let wire = gwb.encode_event(ev)
+    let dec = gwb.decode_events(wire)
+    expect dec.ok to be yes
+    expect dec.events[0].x to be bounds[bi]
+    expect dec.events[0].y to be 0 - bounds[bi]
+    expect gwb.encode_event(dec.events[0]) to be wire
+    set bi to bi + 1
+  end
+  expect gwb.decode_event("pointer|down|1|1e|0|0|1|-|1") to be nothing
+end
+
+test "event wire decoder rejects out-of-range geometry and malformed numbers"
+  import gui_wasm_bridge as gwb
+  expect gwb.decode_event("pointer|down|1|1000001|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|-1000001|0|1|-|1") to be nothing
+  expect gwb.decode_event("wheel|1000001|0|0|0|-|1") to be nothing
+  expect gwb.decode_event("wheel|0|-1000001|0|0|-|1") to be nothing
+  expect gwb.decode_event("wheel|0|0|1000001|0|-|1") to be nothing
+  expect gwb.decode_event("wheel|0|0|0|-1000001|-|1") to be nothing
+  expect (gwb.decode_event("pointer|down|1|1000000|-1000000|0|1|-|1") is not nothing) to be yes
+  expect gwb.decode_event("pointer|down|-1|0|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1000001|0|0|0|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|0|-2|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|0|256|1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|0|0|-1|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|0|0|2147483648|-|1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|0|0|1|-|-1") to be nothing
+  expect gwb.decode_event("pointer|down|1|0|0|0|1|-|1000000000001") to be nothing
+  expect (gwb.decode_event("pointer|down|1|0|0|-1|0|-|0") is not nothing) to be yes
+  expect gwb.decode_event("wheel|0|0|0|0|-|-1") to be nothing
+  expect gwb.decode_event("wheel|0|0|0|0|-|1000000000001") to be nothing
+  expect gwb.decode_event("key|down|61||-|0|-1") to be nothing
+  expect gwb.decode_event("focus|1|1000000000001") to be nothing
+  expect gwb.decode_event("text|61|-1000001|0|1") to be nothing
+  expect (gwb.decode_event("text|61|1000000|-1000000|1000000000000") is not nothing) to be yes
+end
+
+test "control character policy rejects NUL/ESC/C0/C1 but allows text whitespace"
+  import gui_wasm_bridge as gwb
+  expect gwb.decode_event("text|00|0|0|1") to be nothing
+  expect gwb.decode_event("text|1b|0|0|1") to be nothing
+  expect gwb.decode_event("text|01|0|0|1") to be nothing
+  expect gwb.decode_event("text|7f|0|0|1") to be nothing
+  expect gwb.decode_event("text|c280|0|0|1") to be nothing
+  expect gwb.decode_event("key|down|00||-|0|1") to be nothing
+  expect (gwb.decode_event("text|09|0|0|1") is not nothing) to be yes
+  expect (gwb.decode_event("text|0a|0|0|1") is not nothing) to be yes
+  expect (gwb.decode_event("text|0d|0|0|1") is not nothing) to be yes
+  expect gwb.sanitize_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: "a\u0000b"}) to be nothing
+  expect gwb.sanitize_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: "a\u001bb"}) to be nothing
+  expect gwb.encode_event({type: "text", text: "a\u0000b"}) to be ""
+  expect text.contains(gwb.encode_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: "ok\n\t"}), "text|0|0|#ffffff|6f6b0a09") to be yes
+end
+
+test "wire-size and split/allocation caps reject adversarial payloads"
+  import gui_wasm_bridge as gwb
+  let huge = "a"
+  let i = 0
+  while i < 22
+    set huge to huge + huge
+    set i to i + 1
+  end
+  expect (length of huge > 4000000) to be yes
+  expect gwb.sanitize_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: huge}) to be nothing
+  expect gwb.encode_event({type: "text", text: huge}) to be ""
+  expect gwb.normalize_event({type: "text", text: huge}) to be nothing
+  expect gwb.decode_draw_commands("GW1|wasm|0\n" + huge).error to be "wire_too_large"
+  expect gwb.decode_events(huge).error to be "wire_too_large"
+  let commas = ","
+  let j = 0
+  while j < 17
+    set commas to commas + commas
+    set j to j + 1
+  end
+  expect gwb.decode_draw_commands("GW1|wasm|1\nblit|0|0|2|1|2|" + commas).error to be "malformed_command"
+  let pipes = "|"
+  let k = 0
+  while k < 20
+    set pipes to pipes + pipes
+    set k to k + 1
+  end
+  expect gwb.decode_event("pointer" + pipes) to be nothing
+  expect gwb.decode_draw_commands("GW1|wasm|1\npop_clip" + pipes).error to be "malformed_command"
+  // Field-count caps fire before splitting even when the line is under the size cap.
+  let many_pipes = "pointer"
+  let mp = 0
+  while mp < 20
+    set many_pipes to many_pipes + "|"
+    set mp to mp + 1
+  end
+  expect gwb.decode_event(many_pipes) to be nothing
+  let many_header = "GW1"
+  let mh = 0
+  while mh < 20
+    set many_header to many_header + "|"
+    set mh to mh + 1
+  end
+  expect gwb.decode_draw_commands(many_header).error to be "bad_header"
+  expect gwb.decode_draw_commands("GW1|wasm|1\nblit|0|0|2|1|2|#fff,#fff,#fff").error to be "malformed_command"
+  // Multibyte text that fits in characters but exceeds the 1024-byte cap fails closed.
+  let multibyte = "é"
+  let mi = 0
+  while mi < 9
+    set multibyte to multibyte + multibyte
+    set mi to mi + 1
+  end
+  expect text.length(multibyte) to be 512
+  expect gwb.sanitize_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: multibyte + multibyte}) to be nothing
+  expect gwb.normalize_event({type: "text", text: multibyte + multibyte}) to be nothing
+  expect gwb.normalize_event({type: "keydown", key: multibyte + multibyte}) to be nothing
+  // Exactly 1024 ASCII bytes is accepted at the boundary.
+  let max_text = "a"
+  let mt = 0
+  while mt < 10
+    set max_text to max_text + max_text
+    set mt to mt + 1
+  end
+  expect text.length(max_text) to be 1024
+  expect (gwb.sanitize_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: max_text}) is not nothing) to be yes
+end
+
+test "event stream encoding caps at wire budget and round-trips"
+  import gui_wasm_bridge as gwb
+  let payload = "a"
+  let j = 0
+  while j < 10
+    set payload to payload + payload
+    set j to j + 1
+  end
+  expect length of payload to be 1024
+  let events = []
+  let i = 0
+  while i < 3000
+    set events to push(events, {type: "text", text: payload, x: i, y: 0, timestamp: i})
+    set i to i + 1
+  end
+  let wire = gwb.encode_events(events)
+  expect (text.length(wire) <= gwb.max_wire_bytes_value()) to be yes
+  expect (text.length(wire) > 3900000) to be yes
+  let decoded = gwb.decode_events(wire)
+  expect decoded.ok to be yes
+  expect decoded.skipped to be 0
+  expect (decoded.count > 1500) to be yes
+  expect (decoded.count < 3000) to be yes
+  expect gwb.encode_events(decoded.events) to be wire
+end
+
+test "draw wire decoder accepts CRLF and trailing newlines"
+  import gui_wasm_bridge as gwb
+  let crlf = gwb.decode_draw_commands("GW1|wasm|2\r\nfill_rect|0|0|2|2|#ffffff\r\npop_clip\r\n")
+  expect crlf.ok to be yes
+  expect crlf.count to be 2
+  let trailing = gwb.decode_draw_commands("GW1|wasm|1\npop_clip\n\n")
+  expect trailing.ok to be yes
+  expect trailing.commands to be [{op: "pop_clip"}]
+  let ev = gwb.decode_events("GE1|1\r\nfocus|1|5\r\n")
+  expect ev.ok to be yes
+  expect ev.events to be [{type: "focus", focused: yes, timestamp: 5}]
+  let crlf_more = gwb.decode_draw_commands("GW1|wasm|1\r\npop_clip\r\n\r\n\r\n")
+  expect crlf_more.ok to be yes
+  expect crlf_more.count to be 1
+  let ev_more = gwb.decode_events("GE1|1\r\nfocus|1|5\r\n\r\n")
+  expect ev_more.ok to be yes
+  expect ev_more.count to be 1
+  expect gwb.encode_events(ev_more.events) to be "GE1|1\nfocus|1|5"
+end
+
+test "degenerate stroke_rect deduplicates clipped cells as well"
+  import gui_wasm_bridge as gwb
+  let tall = gwb.render_tui_frame([{op: "stroke_rect", x: 1, y: -1, width: 1, height: 4, color: "#fff"}], 4, 4)
+  expect tall.painted to be 3
+  expect tall.rows[0] to be " #  "
+  expect tall.rows[1] to be " #  "
+  expect tall.rows[2] to be " #  "
+  expect tall.rows[3] to be "    "
+  let wide = gwb.render_tui_frame([{op: "stroke_rect", x: -1, y: 1, width: 4, height: 1, color: "#fff"}], 4, 4)
+  expect wide.painted to be 3
+  expect wide.rows[1] to be "### "
+  let clipped = gwb.render_tui_frame([
+    {op: "push_clip", x: 1, y: 1, width: 2, height: 2},
+    {op: "stroke_rect", x: 0, y: 1, width: 5, height: 1, color: "#fff"},
+    {op: "pop_clip"}
+  ], 4, 4)
+  expect clipped.painted to be 2
+  expect clipped.rows[1] to be " ## "
+  let outside = gwb.render_tui_frame([{op: "stroke_rect", x: 0, y: 0, width: 1, height: 1, color: "#fff"}], 4, 4)
+  expect outside.painted to be 1
+end
+
+test "global render work budget bounds repeated transparent blits"
+  import gui_wasm_bridge as gwb
+  let blank = ["-"]
+  let b = 0
+  while b < 16
+    set blank to chain(blank, blank)
+    set b to b + 1
+  end
+  expect length of blank to be 65536
+  let many = []
+  let i = 0
+  while i < 4096
+    set many to push(many, {op: "blit", x: 0, y: 0, width: 256, height: 256, pixels: blank})
+    set i to i + 1
+  end
+  set many to push(many, {op: "fill_rect", x: 0, y: 0, width: 512, height: 512, color: "#fff"})
+  let blit_frame = gwb.render_tui_frame(many, 512, 512)
+  expect blit_frame.command_count to be 3
+  expect blit_frame.painted to be 262144
+  expect text.slice(blit_frame.rows[511], 0, 4) to be "####"
+end
+
+test "global render work budget bounds repeated huge circles"
+  import gui_wasm_bridge as gwb
+  let circles = []
+  let c = 0
+  while c < 2048
+    set circles to push(circles, {op: "fill_circle", cx: 0, cy: 0, radius: 4096, color: "#fff"})
+    set c to c + 1
+  end
+  set circles to push(circles, {op: "fill_rect", x: 0, y: 0, width: 4096, height: 1, color: "#fff"})
+  let circle_frame = gwb.render_tui_frame(circles, 4096, 1)
+  expect circle_frame.command_count to be 2049
+  expect circle_frame.painted to be 2000000
+  expect text.slice(circle_frame.rows[0], 0, 4) to be "####"
+  expect text.slice(circle_frame.rows[0], 4090, 6) to be "######"
+  // Normal sparse work still leaves budget for subsequent writes.
+  let control = gwb.render_tui_frame([
+    {op: "fill_circle", cx: 0, cy: 0, radius: 4096, color: "#fff"},
+    {op: "fill_rect", x: 0, y: 0, width: 1000, height: 1, color: "#fff"}
+  ], 4096, 1)
+  expect control.painted to be 5096
+end
+
+test "global blit pixel budget bounds sanitization and encoding"
+  import gui_wasm_bridge as gwb
+  let blank = ["-"]
+  let b = 0
+  while b < 16
+    set blank to chain(blank, blank)
+    set b to b + 1
+  end
+  let many = []
+  let i = 0
+  while i < 4096
+    set many to push(many, {op: "blit", x: 0, y: 0, width: 256, height: 256, pixels: blank})
+    set i to i + 1
+  end
+  let clean = gwb.sanitize_draw_commands(many)
+  expect length of clean to be 2
+  expect text.contains(gwb.encode_wasm_draw_commands(clean), "GW1|wasm|2\n") to be yes
+end
+
+test "global blit pixel budget bounds wire decoding"
+  import gui_wasm_bridge as gwb
+  let row_pixels = "-"
+  let q = 0
+  while q < 16
+    set row_pixels to row_pixels + "," + row_pixels
+    set q to q + 1
+  end
+  let blit_line = "blit|0|0|256|256|65536|" + row_pixels
+  expect gwb.decode_draw_commands("GW1|wasm|1\n" + blit_line).ok to be yes
+  let lines = ["GW1|wasm|20"]
+  let n = 0
+  while n < 20
+    set lines to push(lines, blit_line)
+    set n to n + 1
+  end
+  expect gwb.decode_draw_commands(join(lines, "\n")).error to be "malformed_command"
+end
+
+test "header and modifier length caps bound adversarial framing"
+  import gui_wasm_bridge as gwb
+  let pad = " "
+  let i = 0
+  while i < 8
+    set pad to pad + pad
+    set i to i + 1
+  end
+  expect length of pad to be 256
+  expect gwb.decode_events("GE1|0" + pad + "x").error to be "bad_header"
+  expect gwb.sanitize_modifiers("shift," + pad) to be {alt: no, ctrl: no, meta: no, shift: no}
+  expect gwb.decode_event("pointer|down|1|0|0|0|1|" + pad + "|1") to be nothing
+  expect gwb.decode_draw_commands("GW1|wasm|0\n" + pad).error to be "count_mismatch"
+  expect gwb.decode_draw_commands("GW1|wasm|1\n" + pad).error to be "malformed_command"
+end
+
+test "max-size key and code event round-trips despite combined line length"
+  import gui_wasm_bridge as gwb
+  let payload = "a"
+  let i = 0
+  while i < 10
+    set payload to payload + payload
+    set i to i + 1
+  end
+  expect text.length(payload) to be 1024
+  let wire = gwb.encode_events([{type: "keydown", key: payload, code: payload, modifiers: "ctrl", repeated: yes, timestamp: 12}])
+  expect (text.length(wire) > 4096) to be yes
+  expect (text.length(wire) < 8192) to be yes
+  let decoded = gwb.decode_events(wire)
+  expect decoded.ok to be yes
+  expect decoded.count to be 1
+  expect decoded.events[0].key to be payload
+  expect decoded.events[0].code to be payload
+  expect gwb.encode_events(decoded.events) to be wire
+  let text_wire = gwb.encode_events([{type: "text", text: payload, x: 1, y: 2, timestamp: 3}])
+  let text_decoded = gwb.decode_events(text_wire)
+  expect text_decoded.ok to be yes
+  expect text_decoded.events[0].text to be payload
+  expect gwb.encode_events(text_decoded.events) to be text_wire
+end
+
+test "clip-bounded text and long offscreen lines do not exhaust render budget"
+  import gui_wasm_bridge as gwb
+  let text_short = "abcdefghij"
+  let clipped = gwb.render_tui_frame([
+    {op: "push_clip", x: 2, y: 0, width: 3, height: 1},
+    {op: "text", x: 0, y: 0, color: "#fff", text: text_short},
+    {op: "pop_clip"},
+    {op: "text", x: (0 - 1024), y: 0, color: "#fff", text: "abcdefghij"}
+  ], 8, 2)
+  expect clipped.painted to be 3
+  expect clipped.rows[0] to be "  ###   "
+  let long_text = "a"
+  let i = 0
+  while i < 10
+    set long_text to long_text + long_text
+    set i to i + 1
+  end
+  expect text.length(long_text) to be 1024
+  let offscreen = gwb.render_tui_frame([{op: "text", x: 2000, y: 0, color: "#fff", text: long_text}], 4, 1)
+  expect offscreen.painted to be 0
+  let line = gwb.render_tui_frame([{op: "line", x1: -1000000, y1: -1000000, x2: 1000000, y2: 1000000, color: "#fff"}], 8, 8)
+  expect (line.painted <= 64) to be yes
+  expect line.rows[0] to be "#       "
+  expect line.rows[7] to be "       #"
+end
+
+test "float codec round-trips boundary and subnormal values canonically"
+  import gui_wasm_bridge as gwb
+  let vals = [0.0, 0.1, 0.2, 0.3, 1.0, -1.0, 1000000, -1000000, 999999.9999999999, 1e-300, 1e-308, 1e-309, 1e-320, 5e-324, 123.45678901234567]
+  let i = 0
+  while i < length of vals
+    let ev = {type: "wheel", x: vals[i], y: 0 - vals[i], delta_x: vals[i], delta_y: 0}
+    let wire = gwb.encode_event(ev)
+    let decoded = gwb.decode_events(wire)
+    expect decoded.ok to be yes
+    expect decoded.count to be 1
+    expect decoded.events[0].x to be vals[i]
+    expect decoded.events[0].y to be 0 - vals[i]
+    expect decoded.events[0].delta_x to be vals[i]
+    expect gwb.encode_event(decoded.events[0]) to be wire
+    set i to i + 1
+  end
+end
+
+test "control-character policy also covers key codes and draw text"
+  import gui_wasm_bridge as gwb
+  expect gwb.decode_event("key|down|61|00|-|0|1") to be nothing
+  expect gwb.decode_event("key|down|61|c280|-|0|1") to be nothing
+  expect gwb.decode_event("key|down|61|7f|-|0|1") to be nothing
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|610062").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|611b62").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|610962").ok to be yes
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|617f62").error to be "malformed_command"
+  expect gwb.decode_draw_commands("GW1|wasm|1\ntext|0|0|#ffffff|61c28062").error to be "malformed_command"
+  expect gwb.sanitize_draw_command({op: "text", x: 0, y: 0, color: "#fff", text: "a\u007fb"}) to be nothing
+  expect gwb.encode_event({type: "keydown", key: "a\u0000b"}) to be ""
+  expect gwb.encode_event({type: "keydown", key: "a", code: "c\u0085d"}) to be ""
+  expect gwb.encode_event({type: "text", text: "a\u009fb"}) to be ""
+end
+
+test "encoded CRLF and trailing newline streams decode identically"
+  import gui_wasm_bridge as gwb
+  let cmds = [
+    {op: "clear", color: "#000000"},
+    {op: "stroke_rect", x: 0, y: 0, width: 1, height: 1, color: "#ffffff"}
+  ]
+  let w = gwb.encode_wasm_draw_commands(cmds)
+  let d = gwb.decode_draw_commands(text.replace(w, "\n", "\r\n") + "\r\n")
+  expect d.ok to be yes
+  expect d.count to be 2
+  expect gwb.encode_wasm_draw_commands(d.commands) to be w
+  let evs = [
+    {type: "focus", focused: yes, timestamp: 7},
+    {type: "text", text: "a\nb", x: 1, y: 2, timestamp: 8}
+  ]
+  let ew = gwb.encode_events(evs)
+  let de = gwb.decode_events(text.replace(ew, "\n", "\r\n") + "\r\n\r\n")
+  expect de.ok to be yes
+  expect de.count to be 2
+  expect gwb.encode_events(de.events) to be ew
+end
+
+test "byte-level wire caps reject multibyte payloads before full allocation"
+  import gui_wasm_bridge as gwb
+  let emoji = "😀"
+  let wide = "😀"
+  let i = 0
+  while i < 21
+    set wide to wide + wide
+    set i to i + 1
+  end
+  expect text.length(wide) to be 2097152
+  expect (length of bytes.from_text(wide) > gwb.max_wire_bytes_value()) to be yes
+  expect gwb.decode_events(wide).error to be "wire_too_large"
+  expect gwb.decode_draw_commands("GW1|wasm|0\n" + wide).error to be "wire_too_large"
+  // Valid near-cap 4-byte text within the byte limit still decodes structurally.
+  let small = "😀"
+  let j = 0
+  while j < 18
+    set small to small + small
+    set j to j + 1
+  end
+  expect (length of bytes.from_text(small) <= gwb.max_wire_bytes_value()) to be yes
+  let small_decoded = gwb.decode_events(small)
+  expect small_decoded.ok to be yes
+  expect small_decoded.skipped to be 1
+end
+
+test "mixed worst-case TUI primitives stay inside the global render-work budget"
+  import gui_wasm_bridge as gwb
+  let budget = gwb.max_render_writes_value()
+  let blank = ["-"]
+  let b = 0
+  while b < 16
+    set blank to chain(blank, blank)
+    set b to b + 1
+  end
+  let cmds = [
+    {op: "fill_rect", x: 0, y: 0, width: 512, height: 512, color: "#fff"},
+    {op: "stroke_rect", x: 0, y: 0, width: 512, height: 512, color: "#000"},
+    {op: "line", x1: -1000000, y1: -1000000, x2: 1000000, y2: 1000000, color: "#f00"},
+    {op: "fill_circle", cx: 256, cy: 256, radius: 4096, color: "#0f0"},
+    {op: "blit", x: 0, y: 0, width: 256, height: 256, pixels: blank},
+    {op: "text", x: 0, y: 0, color: "#00f", text: "abcdefghij"},
+    {op: "clear", color: "#000000"},
+    {op: "fill_rect", x: 0, y: 0, width: 512, height: 512, color: "#fff"}
+  ]
+  let frame = gwb.render_tui_frame(cmds, 512, 512)
+  expect frame.command_count to be 8
+  expect (frame.painted <= budget) to be yes
+  expect (frame.painted > 262144) to be yes
+  expect text.length(frame.rows) to be 512
+  expect text.contains(frame.text, "#") to be yes
+  // A tight clip caps work for every primitive class including huge circles and blits.
+  let clipped_cmds = chain([{op: "push_clip", x: 5, y: 6, width: 2, height: 1}], cmds)
+  let clipped = gwb.render_tui_frame(clipped_cmds, 32, 32)
+  expect clipped.command_count to be 9
+  expect clipped.painted to be 7
+  expect (clipped.painted <= 8) to be yes
+  expect text.slice(clipped.rows[6], 5, 2) to be "##"
+end
+
+test "degenerate stroke rects with clipped offsets never overdraw cells"
+  import gui_wasm_bridge as gwb
+  let thin_col = gwb.render_tui_frame([
+    {op: "push_clip", x: 1, y: 1, width: 2, height: 3},
+    {op: "stroke_rect", x: 1, y: 0, width: 1, height: 5, color: "#fff"},
+    {op: "pop_clip"}
+  ], 4, 5)
+  expect thin_col.painted to be 3
+  expect thin_col.rows[0] to be "    "
+  expect thin_col.rows[1] to be " #  "
+  expect thin_col.rows[2] to be " #  "
+  expect thin_col.rows[3] to be " #  "
+  expect thin_col.rows[4] to be "    "
+  let thin_row = gwb.render_tui_frame([
+    {op: "push_clip", x: 1, y: 2, width: 3, height: 1},
+    {op: "stroke_rect", x: 0, y: 2, width: 5, height: 1, color: "#fff"},
+    {op: "pop_clip"}
+  ], 5, 4)
+  expect thin_row.painted to be 3
+  expect thin_row.rows[2] to be " ### "
+  let tiny_clipped = gwb.render_tui_frame([
+    {op: "push_clip", x: 2, y: 2, width: 1, height: 1},
+    {op: "stroke_rect", x: 2, y: 2, width: 1, height: 1, color: "#fff"},
+    {op: "pop_clip"}
+  ], 4, 4)
+  expect tiny_clipped.painted to be 1
+  expect tiny_clipped.rows[2] to be "  # "
+end
+
+test "event wire caps bound oversized batches and adversarial framing"
+  import gui_wasm_bridge as gwb
+  let payload = "a"
+  let i = 0
+  while i < 10
+    set payload to payload + payload
+    set i to i + 1
+  end
+  expect text.length(payload) to be 1024
+  let events = []
+  let j = 0
+  while j < 1000
+    set events to push(events, {type: "keydown", key: payload, code: payload, modifiers: "alt,ctrl,meta,shift", repeated: yes, timestamp: 1000000000000})
+    set j to j + 1
+  end
+  let wire = gwb.encode_events(events)
+  expect (text.length(wire) <= gwb.max_wire_bytes_value()) to be yes
+  expect (text.length(wire) > 3900000) to be yes
+  let decoded = gwb.decode_events(wire)
+  expect decoded.ok to be yes
+  expect decoded.skipped to be 0
+  expect gwb.encode_events(decoded.events) to be wire
+  // Header field-count cap fires before splitting a huge pipe field.
+  let pipes = "|"
+  let k = 0
+  while k < 16
+    set pipes to pipes + pipes
+    set k to k + 1
+  end
+  expect gwb.decode_events("GE1" + pipes).error to be "bad_header"
+  expect gwb.decode_events("GE1|1" + pipes).error to be "bad_header"
+  // Wire byte cap rejects payloads just over 4MB even with valid framing.
+  let pad = "aaaaaa"
+  let p = 0
+  while p < 20
+    set pad to pad + pad
+    set p to p + 1
+  end
+  let exact_pad = text.slice(pad, 0, gwb.max_wire_bytes_value())
+  expect text.length(exact_pad) to be gwb.max_wire_bytes_value()
+  expect gwb.decode_events("GE1|0\n" + exact_pad).error to be "wire_too_large"
+end
