@@ -1,0 +1,135 @@
+import text
+
+test "handler, delivery, and wasm stream budgets are bounded"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let handlers = []
+  let hi = 0
+  while hi < 300
+    set handlers to push(handlers, ge.handler_with("h" + to_text(hi), "click", "bubble", noop))
+    set hi to hi + 1
+  end
+  let cap_root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: handlers})
+  expect (length of cap_root.handlers) to be 256
+  let added = ge.add_handler(cap_root, ge.handler_with("extra", "click", "bubble", noop))
+  expect (length of added.handlers) to be 256
+  let r = ge.dispatch(cap_root, ge.pointer_event("click", 1, 1))
+  expect r.delivered_count to be 256
+  expect r.delivered[0].handler_id to be "h0"
+  expect r.delivered[255].handler_id to be "h255"
+
+  let chain_handlers = []
+  let chi = 0
+  while chi < 64
+    set chain_handlers to push(chain_handlers, ge.handler_with("c" + to_text(chi), "click", "bubble", noop))
+    set chi to chi + 1
+  end
+  let deep = ge.make_node("deep", {x: 0, y: 0, width: 20, height: 20}, {handlers: chain_handlers})
+  let pi = 0
+  while pi < 4
+    set deep to ge.make_node("p" + to_text(pi), {x: 0, y: 0, width: 20, height: 20}, {children: [deep], handlers: chain_handlers})
+    set pi to pi + 1
+  end
+  let deep_res = ge.dispatch_to(deep, ge.pointer_event("click", 1, 1), "deep")
+  expect (deep_res.delivered_count > 0) to be yes
+  expect (deep_res.delivered_count <= 4096) to be yes
+
+  let ptr_handlers = []
+  let phi = 0
+  while phi < 64
+    set ptr_handlers to push(ptr_handlers, ge.handler_with("p" + to_text(phi), "pointerdown", "bubble", noop))
+    set phi to phi + 1
+  end
+  let stream_root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: ptr_handlers})
+  let many_events = []
+  let ei = 0
+  while ei < 20
+    set many_events to push(many_events, ge.pointer_event("pointerdown", 1, 1))
+    set ei to ei + 1
+  end
+  let stream = ge.wasm_event_stream(stream_root, many_events)
+  expect (stream.count >= 0) to be yes
+  expect ((length of stream.commands) <= 8192) to be yes
+  let many_results = ge.dispatch_many(stream_root, many_events)
+  let last = many_results[(length of many_results) - 1]
+  if last.op == "truncated" then
+    expect (last.emitted <= 20) to be yes
+  else
+    expect (length of many_results) to be 20
+  end
+end
+
+test "malformed wasm result delivered entries are rejected"
+  import gui_events as ge
+  let wr = {event: ge.key_event("keydown", "x"), target_id: "btn", delivered: [nothing, "bad", 5, {phase: "evil", node_id: "n", handler_id: "h", order: 1}, {phase: "bubble", node_id: 3, handler_id: "h", order: 2}, {phase: "bubble", node_id: "n", handler_id: 4, order: 3}, {phase: "bubble", node_id: "n", order: 4}, {phase: "capture", node_id: "n", handler_id: "noorder"}, {phase: "capture", node_id: "n", handler_id: "badorder", order: "evil"}, {phase: "capture", node_id: "n", handler_id: "negorder", order: -3}, {phase: "capture", node_id: "n", handler_id: "fraction", order: 2.9}, {phase: "capture", node_id: "n", handler_id: "good", order: 2}], delivered_count: -5, stopped: "yes", default_prevented: 5, handled: "yes"}
+  let wc = ge.wasm_commands(wr)
+  expect (length of wc) to be 3
+  expect wc[0].op to be "event"
+  expect wc[1].op to be "deliver"
+  expect wc[1].phase to be "capture"
+  expect wc[1].node_id to be "n"
+  expect wc[1].handler_id to be "good"
+  expect wc[1].order to be 2
+  expect wc[2].op to be "result"
+  expect wc[2].delivered_count to be 1
+  expect wc[2].stopped to be no
+  expect wc[2].default_prevented to be no
+  expect wc[2].handled to be no
+  expect ge.wasm_commands({event: 5}) to be []
+end
+
+test "oversized text fields are capped before normalization and rendering"
+  import gui_events as ge
+  let big = ""
+  let i = 0
+  while i < 600
+    set big to big + "a"
+    set i to i + 1
+  end
+  let ev = ge.normalize_event({type: big, kind: big, key: big, code: big, text: big, target: big})
+  expect text.grapheme_count(ev.type) to be 64
+  expect text.grapheme_count(ev.code) to be 64
+  expect text.grapheme_count(ev.key) to be 256
+  expect text.grapheme_count(ev.text) to be 256
+  expect text.grapheme_count(ev.target) to be 256
+  let noop = to(e, ctx)
+    give nothing
+  end
+  let n = ge.make_node(big, {x: 0, y: 0, width: 50, height: 50}, {pointer_events: big, handlers: [ge.handler_with(big, big, "bubble", noop)]})
+  expect text.grapheme_count(n.id) to be 256
+  expect n.pointer_events to be "none"
+  expect text.grapheme_count(n.handlers[0].id) to be 256
+  expect text.grapheme_count(n.handlers[0].type) to be 64
+  let t = ge.tui_event_line(ev)
+  expect (text.grapheme_count(t) <= 256) to be yes
+  let cmds = ge.wasm_commands({event: ev, target_id: big, delivered: [], delivered_count: 0})
+  expect text.grapheme_count(cmds[0].target) to be 256
+  expect text.grapheme_count(cmds[0].key) to be 256
+  let frame = ge.render_rbos_fb(n, ge.key_event_with("keydown", big, {target: big}), {width: 100, height: 50})
+  let last = frame.commands[(length of frame.commands) - 1]
+  expect last.op to be "draw_text"
+  expect (text.grapheme_count(last.text) <= 256) to be yes
+end
+
+test "unicode control, separator, bidi, and quote sanitization"
+  import gui_events as ge
+  expect ge.tui_event_line(ge.key_event("keydown", "a\u009b31mb\u0085c\u2028d\u2029e\u202ef")) to be "keydown key=\"a 31mb c d e f\" -> none"
+  expect ge.tui_event_line(ge.key_event_with("keydown", "q\"\u2066", {target: "x\" -> evil\\y"})) to be "keydown key=\"q  \" -> \"x  -> evil y\""
+  let n = ge.make_node("bad\u009b\u2028\u202eid", {x: 0, y: 0, width: 10, height: 10}, {handlers: [ge.handler_with("h\u0085\u2069", "keydown", "bubble", to(ev, ctx) give nothing end)]})
+  let res = ge.dispatch(n, ge.key_event_with("keydown", "x", {target: "bad\u009b\u2028\u202eid"}))
+  expect res.target_id to be "bad   id"
+  expect res.delivered[0].handler_id to be "h  "
+  let mapped = ""
+  let t = ge.tui_event_line(res.event)
+  let ti = 0
+  let tgs = text.graphemes(t)
+  while ti < length of tgs
+    if tgs[ti] != "\u009b" and tgs[ti] != "\u0085" and tgs[ti] != "\u2028" and tgs[ti] != "\u2029" and tgs[ti] != "\u202e" and tgs[ti] != "\u2066" and tgs[ti] != "\u2069" then
+      set mapped to mapped + tgs[ti]
+    end
+    set ti to ti + 1
+  end
+  expect mapped to be t
+end

@@ -1,0 +1,99 @@
+import text
+
+test "more than eight equal-z hits preserve deterministic order tie-breaking"
+  import gui_events as ge
+  let kids = []
+  let i = 0
+  while i < 12
+    set kids to push(kids, ge.make_node("c" + to_text(i), {x: 0, y: 0, width: 20, height: 20}))
+    set i to i + 1
+  end
+  let root = ge.make_node("root", {x: -10, y: -10, width: 50, height: 50}, {z: -10, children: kids})
+  let hits = ge.hit_test_all(root, 5, 5)
+  expect (length of hits) to be 13
+  expect hits[0].id to be "c11"
+  expect hits[1].id to be "c10"
+  expect hits[11].id to be "c0"
+  expect hits[12].id to be "root"
+  expect ge.hit_test(root, 5, 5).id to be "c11"
+end
+
+test "4097 delivered entries are flagged untrusted by TUI and WASM adapters"
+  import gui_events as ge
+  let delivered = []
+  let i = 0
+  while i < 4097
+    set delivered to push(delivered, {phase: "bubble", node_id: "n", handler_id: "h", order: i})
+    set i to i + 1
+  end
+  let result = {event: ge.key_event("keydown", "a"), target_id: "n", delivered: delivered, delivered_count: 4097, stopped: no, default_prevented: no, handled: no}
+  let tui = ge.render_tui_dispatch(result)
+  expect (text.contains(tui, "delivered=4096")) to be yes
+  expect (text.contains(tui, "untrusted=yes")) to be yes
+  let cmds = ge.wasm_commands(result)
+  expect (length of cmds) to be 4098
+  let last = cmds[(length of cmds) - 1]
+  expect last.op to be "result"
+  expect last.delivered_count to be 4096
+  expect last.untrusted to be yes
+  expect last.truncated to be yes
+  let claimed_result = {event: ge.key_event("keydown", "a"), target_id: "n", delivered: [], delivered_count: 4097, stopped: no, default_prevented: no, handled: no}
+  expect (text.contains(ge.render_tui_dispatch(claimed_result), "untrusted=yes")) to be yes
+  let claimed_cmds = ge.wasm_commands(claimed_result)
+  expect claimed_cmds[(length of claimed_cmds) - 1].untrusted to be yes
+end
+
+test "deep zero-handler wasm stream charges traversal budget"
+  import gui_events as ge
+  let deep = ge.make_node("leaf", {x: 0, y: 0, width: 10, height: 10})
+  let pi = 0
+  while pi < 64
+    set deep to ge.make_node("p" + to_text(pi), {x: 0, y: 0, width: 10, height: 10}, {children: [deep]})
+    set pi to pi + 1
+  end
+  let ev = ge.key_event_with("keydown", "a", {target: "leaf"})
+  let events = []
+  let ei = 0
+  while ei < 400
+    set events to push(events, ev)
+    set ei to ei + 1
+  end
+  let stream = ge.wasm_event_stream(deep, events)
+  expect stream.truncated to be yes
+  expect (stream.count < 400) to be yes
+  let last = stream.commands[(length of stream.commands) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "batch_budget"
+end
+
+test "reentrant dispatch_many and wasm stream use per-call work deltas"
+  import gui_events as ge
+  let deep = ge.make_node("leaf", {x: 0, y: 0, width: 10, height: 10})
+  let pi = 0
+  while pi < 64
+    set deep to ge.make_node("p" + to_text(pi), {x: 0, y: 0, width: 10, height: 10}, {children: [deep]})
+    set pi to pi + 1
+  end
+  let ev = ge.key_event_with("keydown", "a", {target: "leaf"})
+  let events = []
+  let ei = 0
+  while ei < 400
+    set events to push(events, ev)
+    set ei to ei + 1
+  end
+  let state = {many_last: nothing, stream: nothing}
+  let nested = to(e, ctx)
+    let many = ge.dispatch_many(deep, events)
+    set state.many_last to many[(length of many) - 1]
+    set state.stream to ge.wasm_event_stream(deep, events)
+    give nothing
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("nested", "pointerdown", "target", nested)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.delivered_count to be 1
+  expect state.many_last.op to be "truncated"
+  expect state.many_last.reason to be "batch_budget"
+  expect (state.many_last.emitted < 400) to be yes
+  expect state.stream.truncated to be yes
+  expect (state.stream.count < 400) to be yes
+end

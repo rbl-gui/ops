@@ -1,0 +1,188 @@
+import text
+
+test "handler context root, path, and node graphs are isolated deep copies"
+  import gui_events as ge
+  let seen = {node_ok: no, path_len: 0, root_id: ""}
+  let evil = to(ev, ctx)
+    set seen.node_ok to (ctx.node.id == "leaf")
+    set seen.path_len to length of ctx.path
+    set seen.root_id to ctx.root.id
+    let n = ctx.node
+    set n.id to "evil-node"
+    let nr = n.rect
+    set nr.x to 999
+    let nk = n.children
+    set nk to push(nk, ge.make_node("injected", {x: 0, y: 0, width: 1, height: 1}))
+    set n.children to nk
+    let nh = n.handlers
+    set nh to push(nh, ge.handler("keydown", "bubble", to(e, c) give nothing end))
+    set n.handlers to nh
+    let r = ctx.root
+    set r.id to "evil-root"
+    let rr = r.rect
+    set rr.width to 1
+    let rk = r.children
+    set rk to push(rk, ge.make_node("ghost", {x: 0, y: 0, width: 1, height: 1}))
+    set r.children to rk
+    let p = ctx.path
+    let pn = p[0]
+    set pn.id to "evil-path-root"
+    let pleaf = p[1]
+    let pr = pleaf.rect
+    set pr.y to 777
+    give {handled: yes}
+  end
+  let leaf_rect = {x: 0, y: 0, width: 20, height: 20}
+  let leaf = ge.make_node("leaf", leaf_rect, {handlers: [ge.handler_with("deep-mut", "pointerdown", "bubble", evil)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [leaf]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.target_id to be "leaf"
+  expect res.delivered_count to be 1
+  expect res.handled to be yes
+  expect seen.node_ok to be yes
+  expect seen.path_len to be 2
+  expect seen.root_id to be "root"
+  expect root.id to be "root"
+  expect root.rect.width to be 100
+  expect (length of root.children) to be 1
+  expect root.children[0].id to be "leaf"
+  expect leaf.id to be "leaf"
+  expect leaf.rect.x to be 0
+  expect leaf.rect.y to be 0
+  expect leaf.rect.width to be 20
+  expect (length of leaf.children) to be 0
+  expect (length of leaf.handlers) to be 1
+  expect ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5)).target_id to be "leaf"
+end
+
+test "dispatch_with_budget sanitizes malformed, fractional, and out-of-range budgets"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let hs = []
+  let i = 0
+  while i < 8
+    set hs to push(hs, ge.handler_with("h" + to_text(i), "pointerdown", "bubble", noop))
+    set i to i + 1
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: hs})
+  let ev = ge.pointer_event("pointerdown", 5, 5)
+  expect ge.dispatch_with_budget(root, ev, 0).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, -3).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, -0.5).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, "NaN").delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, "Infinity").delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, nothing).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, yes).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, [1, 2]).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, {budget: 4}).delivered_count to be 0
+  expect ge.dispatch_with_budget(root, ev, 1.9).delivered_count to be 1
+  expect ge.dispatch_with_budget(root, ev, 3.9).delivered_count to be 3
+  expect ge.dispatch_with_budget(root, ev, 999999999).delivered_count to be 8
+  expect ge.dispatch_with_budget(root, ev, 1e308).delivered_count to be 8
+  expect ge.dispatch_with_budget(nothing, ev, 4).delivered_count to be 0
+  expect ge.estimate_dispatch_deliveries(root, ev, -1, 100).estimate to be 0
+  expect ge.estimate_dispatch_deliveries(root, ev, "NaN", 100).estimate to be 0
+  expect ge.estimate_dispatch_deliveries(root, ev, 1e308, 100).estimate to be 8
+  let half_budget = ge.estimate_dispatch_deliveries(root, ev, 0.5, 100)
+  expect half_budget.estimate to be 0
+  expect half_budget.traversal to be 0
+  let frac_budget = ge.estimate_dispatch_deliveries(root, ev, 2.9, 100)
+  expect frac_budget.estimate to be 2
+  expect (frac_budget.estimate == floor(frac_budget.estimate)) to be yes
+  expect (frac_budget.estimate >= 0 and frac_budget.estimate <= 2) to be yes
+  let zero_work = ge.estimate_dispatch_deliveries(root, ev, 100, 0)
+  expect zero_work.estimate to be 0
+  expect zero_work.exhausted to be yes
+  let frac_work = ge.estimate_dispatch_deliveries(root, ev, 100, 0.5)
+  expect frac_work.estimate to be 0
+  expect frac_work.exhausted to be yes
+  let neg_work = ge.estimate_dispatch_deliveries(root, ev, 100, -5)
+  expect neg_work.estimate to be 0
+  expect neg_work.exhausted to be yes
+  let two_work = ge.estimate_dispatch_deliveries(root, ev, 100, 2.9)
+  expect two_work.estimate to be 2
+  expect (two_work.estimate == floor(two_work.estimate)) to be yes
+end
+
+test "malformed explicit target types fail closed without pointer hit-testing"
+  import gui_events as ge
+  let state = {calls: 0}
+  let noop = to(ev, ctx)
+    set state.calls to state.calls + 1
+    give nothing
+  end
+  let btn = ge.make_node("btn", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("btn-h", "pointerdown", "bubble", noop)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [btn], handlers: [ge.handler_with("root-h", "pointerdown", "bubble", noop)]})
+  let malformed = [{target: {id: "btn"}}, {target: ["btn"]}, {target: yes}, {target: no}, {target: {}}, {target: []}]
+  let mi = 0
+  while mi < length of malformed
+    let raw = malformed[mi]
+    set raw.type to "pointerdown"
+    set raw.x to 5
+    set raw.y to 5
+    let ev = ge.normalize_event(raw)
+    expect ev.target_explicit to be yes
+    expect ev.target_invalid to be yes
+    expect (ev.target is nothing) to be yes
+    let res = ge.dispatch(root, ev)
+    expect res.target_id to be ""
+    expect (res.target is nothing) to be yes
+    expect res.target_source to be "none"
+    expect res.delivered_count to be 0
+    set mi to mi + 1
+  end
+  expect state.calls to be 0
+  let bad_to = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), {id: "btn"})
+  expect bad_to.target_id to be ""
+  expect bad_to.target_source to be "none"
+  expect bad_to.delivered_count to be 0
+  let bad_at = ge.dispatch_at(root, {type: "pointerdown", target: ["btn"]}, 5, 5)
+  expect bad_at.target_id to be ""
+  expect bad_at.target_source to be "none"
+  expect bad_at.delivered_count to be 0
+  expect state.calls to be 0
+  let ex = ge.normalize_event({type: "pointerdown", target_explicit: yes})
+  expect ex.target_explicit to be yes
+  expect ex.target_invalid to be no
+  expect ge.dispatch(root, ex).target_id to be ""
+end
+
+test "batch and wasm stream fail closed when handlers fault or events are malformed"
+  import gui_events as ge
+  let boom = to(ev, ctx)
+    give 1 / 0
+  end
+  let good = to(ev, ctx)
+    give {handled: yes}
+  end
+  let btn = ge.make_node("btn", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("boom", "pointerdown", "bubble", boom), ge.handler_with("good", "pointerdown", "bubble", good)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [btn]})
+  let ev = ge.pointer_event("pointerdown", 5, 5)
+  let events = [ev, nothing, {type: "pointerdown", target: {id: "btn"}, x: 5, y: 5}, ev]
+  let many = ge.dispatch_many(root, events)
+  expect (length of many) to be 4
+  expect many[0].target_id to be "btn"
+  expect many[0].delivered_count to be 1
+  expect many[0].delivered[0].handler_id to be "good"
+  expect many[0].handled to be yes
+  expect many[1].delivered_count to be 0
+  expect many[2].target_id to be ""
+  expect many[2].target_source to be "none"
+  expect many[2].delivered_count to be 0
+  expect many[3].delivered_count to be 1
+  let stream = ge.wasm_event_stream(root, events)
+  expect stream.count to be 4
+  expect stream.truncated to be no
+  expect ((length of stream.commands) > 0) to be yes
+  let di = 0
+  let dispatch_count = 0
+  while di < length of stream.commands
+    if stream.commands[di].op == "dispatch" then
+      set dispatch_count to dispatch_count + 1
+    end
+    set di to di + 1
+  end
+  expect dispatch_count to be 4
+end

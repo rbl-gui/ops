@@ -1,0 +1,89 @@
+import text
+
+test "hit result cap preserves topmost z-order after 1024 overlaps"
+  import gui_events as ge
+  let kids = []
+  let i = 0
+  while i < 1200
+    let z = 0
+    if i == 1199 then
+      set z to 500
+    end
+    set kids to push(kids, ge.make_node("n" + to_text(i), {x: 0, y: 0, width: 20, height: 20}, {z: z}))
+    set i to i + 1
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 20, height: 20}, {children: kids})
+  let hits = ge.hit_test_all(root, 5, 5)
+  expect (length of hits <= 1024) to be yes
+  expect hits[0].id to be "n1199"
+  expect ge.hit_test(root, 5, 5).id to be "n1199"
+end
+
+test "wide fanout traversal and huge emoji text remain bounded"
+  import gui_events as ge
+  let wide = []
+  let i = 0
+  while i < 1200
+    set wide to push(wide, ge.make_node("w" + to_text(i), {x: 0, y: 0, width: 10, height: 10}))
+    set i to i + 1
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 10, height: 10}, {children: wide})
+  expect ge.tree_depth(root) to be 2
+  expect ge.hit_test(root, 5, 5).found to be yes
+  let parts = []
+  let ei = 0
+  while ei < 320
+    set parts to push(parts, "🙂")
+    set ei to ei + 1
+  end
+  let huge = join(parts, "")
+  let ev = ge.normalize_event({type: huge, key: huge, code: huge, target: huge})
+  expect text.grapheme_count(ev.type) to be 64
+  expect text.grapheme_count(ev.key) to be 256
+  let longpath = []
+  let pi = 0
+  while pi < 100
+    set longpath to push(longpath, ge.make_node("p" + to_text(pi), {x: 0, y: 0, width: 1, height: 1}))
+    set pi to pi + 1
+  end
+  expect (length of ge.path_ids(longpath)) to be 65
+end
+
+test "Unicode sanitizer rejects CRLF clusters and invisible format code points"
+  import gui_events as ge
+  import bytes
+  expect ge.tui_event_line(ge.key_event("keydown", "a\r\nb")) to be "keydown key=\"a b\" -> none"
+  expect ge.tui_event_line({type: "focus", target: "x\r\ny"}) to be "focus -> x y"
+  let tag = bytes.text([243, 160, 128, 129])
+  let tag32 = bytes.text([243, 160, 128, 160])
+  let tag0 = bytes.text([243, 160, 128, 128])
+  let tag2 = bytes.text([243, 160, 128, 130])
+  let tag1f = bytes.text([243, 160, 128, 159])
+  expect ge.tui_event_line(ge.key_event_with("keydown", "k" + tag, {target: "t" + tag32})) to be "keydown key=\"k \" -> t "
+  expect ge.tui_event_line(ge.key_event_with("keydown", "k" + tag0, {target: "t" + tag0})) to be "keydown key=\"k \" -> t "
+  expect ge.tui_event_line(ge.key_event_with("keydown", "k" + tag2, {target: "t" + tag2})) to be "keydown key=\"k \" -> t "
+  expect ge.tui_event_line(ge.key_event_with("keydown", "k" + tag1f, {target: "t" + tag1f})) to be "keydown key=\"k \" -> t "
+  let tag_node = ge.make_node("id" + tag0, {x: 0, y: 0, width: 10, height: 10})
+  expect tag_node.id to be "id "
+  let invis = "\u200b\u200c\u200d\u200e\u200f\u2060\u00ad\u180e\ufff9\ufffa\ufffb\ufeff\u034f\u061c"
+  expect ge.tui_event_line(ge.key_event_with("keydown", "a" + invis + "b", {target: "t" + invis + "z"})) to be "keydown key=\"a b\" -> t z"
+  let cluster = ge.tui_event_line(ge.key_event("keydown", "e\u0001\u0301x"))
+  expect cluster to be "keydown key=\"e x\" -> none"
+  let n = ge.make_node("id" + tag + "\u200b", {x: 0, y: 0, width: 10, height: 10}, {handlers: [ge.handler_with("h" + invis, "keydown", "bubble", to(ev, ctx) give nothing end)]})
+  expect n.id to be "id  "
+  expect n.handlers[0].id to be "h "
+  let res = ge.dispatch(n, ge.key_event_with("keydown", "a\r\nb", {target: "id" + tag + "\u200b"}))
+  expect res.target_id to be "id  "
+  expect res.event.key to be "a b"
+  expect res.event.target to be "id  "
+end
+
+test "union_rect rejects unrepresentable spans and saturates bounds"
+  import gui_events as ge
+  expect ge.union_rect({x: -1000000, y: 0, width: 1000000, height: 1}, {x: 1000000, y: 0, width: 1000000, height: 1}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect ge.union_rect({x: -1e308, y: 0, width: 1e308, height: 1}, {x: 1e308, y: 0, width: 1e308, height: 1}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect ge.union_rect({x: 900000, y: 0, width: 100000, height: 100}, {x: 1000000, y: 0, width: 500000, height: 100}) to be {x: 900000, y: 0, width: 600000, height: 100}
+  expect ge.union_rect({x: -1000000, y: 0, width: 1000000, height: 1}, {x: 0, y: 0, width: 1000000, height: 1}) to be {x: 0, y: 0, width: 0, height: 0}
+  expect ge.union_rect({x: -1000000, y: 0, width: 1000000, height: 1}, {x: 1000000, y: 0, width: 0, height: 1}) to be {x: -1000000, y: 0, width: 1000000, height: 1}
+  expect ge.union_rect({x: 0, y: -1000000, width: 10, height: 1000000}, {x: 0, y: 1000000, width: 10, height: 1000000}) to be {x: 0, y: 0, width: 0, height: 0}
+end

@@ -1,0 +1,151 @@
+// gui_split_pane - Resizable split-pane layout engine with min/max clamping, collapse/restore, and divider rects.
+module gui_split_pane
+    to create(direction, initial_ratio, min_first, min_second, divider_size)
+        if direction is not "horizontal" and direction is not "vertical" then
+            give back {ok: no, error: "direction must be 'horizontal' or 'vertical'"}
+        end
+        if not is_number(initial_ratio) or initial_ratio < 0 or initial_ratio > 1 then
+            give back {ok: no, error: "initial_ratio must be in [0, 1]"}
+        end
+        set _cr_mf to 0
+        if is_number(min_first) and min_first > 0 then
+            set _cr_mf to floor(min_first)
+        end
+        set _cr_ms to 0
+        if is_number(min_second) and min_second > 0 then
+            set _cr_ms to floor(min_second)
+        end
+        set _cr_div to 1
+        if is_number(divider_size) and divider_size >= 0 then
+            set _cr_div to floor(divider_size)
+        end
+        give back {
+            ok: yes,
+            pane: {
+                direction: direction,
+                ratio: initial_ratio * 1.0,
+                saved_ratio: initial_ratio * 1.0,
+                min_first: _cr_mf,
+                min_second: _cr_ms,
+                divider_size: _cr_div,
+                collapsed: "none"
+            }
+        }
+    end
+
+    to compute_rects(pane, x, y, width, height)
+        if not is_record(pane) or width < 0 or height < 0 then
+            give back {ok: no, error: "invalid pane or bounds"}
+        end
+        set _cm_total to width
+        if pane.direction is "vertical" then
+            set _cm_total to height
+        end
+        set _cm_div to pane.divider_size
+        if _cm_div > _cm_total then
+            set _cm_div to _cm_total
+        end
+        set _cm_avail to _cm_total - _cm_div
+
+        set _cm_first_sz to 0
+        set _cm_second_sz to 0
+        if pane.collapsed is "first" then
+            set _cm_first_sz to 0
+            set _cm_second_sz to _cm_avail
+        else if pane.collapsed is "second" then
+            set _cm_first_sz to _cm_avail
+            set _cm_second_sz to 0
+        else
+            set _cm_first_sz to floor(_cm_avail * pane.ratio)
+            if _cm_first_sz < pane.min_first then
+                set _cm_first_sz to pane.min_first
+            end
+            if _cm_first_sz > _cm_avail - pane.min_second then
+                set _cm_first_sz to _cm_avail - pane.min_second
+            end
+            if _cm_first_sz < 0 then
+                set _cm_first_sz to 0
+            end
+            if _cm_first_sz > _cm_avail then
+                set _cm_first_sz to _cm_avail
+            end
+            set _cm_second_sz to _cm_avail - _cm_first_sz
+        end
+
+        if pane.direction is "horizontal" then
+            give back {
+                ok: yes,
+                first: {x: x, y: y, w: _cm_first_sz, h: height},
+                divider: {x: x + _cm_first_sz, y: y, w: _cm_div, h: height},
+                second: {x: x + _cm_first_sz + _cm_div, y: y, w: _cm_second_sz, h: height}
+            }
+        end
+        give back {
+            ok: yes,
+            first: {x: x, y: y, w: width, h: _cm_first_sz},
+            divider: {x: x, y: y + _cm_first_sz, w: width, h: _cm_div},
+            second: {x: x, y: y + _cm_first_sz + _cm_div, w: width, h: _cm_second_sz}
+        }
+    end
+
+    to drag_divider(pane, delta_px, total_span)
+        if not is_record(pane) or not is_number(delta_px) or not is_number(total_span) or total_span <= 0 then
+            give back {ok: no, error: "invalid pane, delta, or total_span"}
+        end
+        set _dd_avail to total_span - pane.divider_size
+        if _dd_avail <= 0 then
+            give back {ok: yes, pane: pane}
+        end
+        set _dd_cur_px to floor(_dd_avail * pane.ratio) + delta_px
+        if _dd_cur_px < pane.min_first then
+            set _dd_cur_px to pane.min_first
+        end
+        if _dd_cur_px > _dd_avail - pane.min_second then
+            set _dd_cur_px to _dd_avail - pane.min_second
+        end
+        if _dd_cur_px < 0 then
+            set _dd_cur_px to 0
+        end
+        if _dd_cur_px > _dd_avail then
+            set _dd_cur_px to _dd_avail
+        end
+        set _dd_new_ratio to _dd_cur_px / _dd_avail
+        give back {
+            ok: yes,
+            pane: {
+                direction: pane.direction,
+                ratio: _dd_new_ratio,
+                saved_ratio: _dd_new_ratio,
+                min_first: pane.min_first,
+                min_second: pane.min_second,
+                divider_size: pane.divider_size,
+                collapsed: "none"
+            }
+        }
+    end
+
+    to set_collapsed(pane, which)
+        if not is_record(pane) then
+            give back {ok: no, error: "invalid pane"}
+        end
+        if which is not "none" and which is not "first" and which is not "second" then
+            give back {ok: no, error: "collapsed must be none, first, or second"}
+        end
+        set _sc_r to pane.ratio
+        if which is "none" then
+            set _sc_r to pane.saved_ratio
+        end
+        give back {
+            ok: yes,
+            pane: {
+                direction: pane.direction,
+                ratio: _sc_r,
+                saved_ratio: pane.saved_ratio,
+                min_first: pane.min_first,
+                min_second: pane.min_second,
+                divider_size: pane.divider_size,
+                collapsed: which
+            }
+        }
+    end
+end

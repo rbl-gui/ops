@@ -1,0 +1,116 @@
+import text
+
+test "pointer dispatch, explicit targets, and outside points"
+  import gui_events as ge
+  let btn = ge.make_node("btn", {x: 10, y: 10, width: 30, height: 20})
+  let other = ge.make_node("other", {x: 50, y: 50, width: 20, height: 20})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [btn, other]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 15, 15))
+  expect res.target_id to be "btn"
+  expect res.path_ids to be ["root", "btn"]
+  expect res.target_source to be "hit"
+  let outside = ge.dispatch(root, ge.pointer_event("pointerdown", 200, 200))
+  expect (outside.target is nothing) to be yes
+  expect outside.target_id to be ""
+  expect outside.delivered_count to be 0
+  expect outside.target_source to be "none"
+  let explicit = ge.dispatch_to(root, ge.pointer_event("pointerdown", 15, 15), "other")
+  expect explicit.target_id to be "other"
+  expect explicit.path_ids to be ["root", "other"]
+  expect explicit.target_source to be "explicit"
+  let moved = ge.dispatch_at(root, ge.pointer_event("pointerdown", 0, 0), 55, 55)
+  expect moved.target_id to be "other"
+  expect moved.event.x to be 55
+  let moved2 = ge.dispatch_pointer(root, ge.pointer_event("pointerdown", 0, 0), 15, 15)
+  expect moved2.target_id to be "btn"
+  let missing_target = ge.dispatch_to(root, ge.pointer_event("pointerdown", 15, 15), "missing")
+  expect missing_target.target_id to be ""
+  expect (missing_target.target is nothing) to be yes
+  expect missing_target.delivered_count to be 0
+  expect missing_target.target_source to be "none"
+  let bad_point = ge.dispatch(root, ge.pointer_event("pointerdown", nothing, 3))
+  expect bad_point.delivered_count to be 0
+  let huge_out = ge.dispatch(root, ge.pointer_event("pointerdown", 1e308, 1e308))
+  expect (huge_out.target is nothing) to be yes
+  let wheel = ge.pointer_event_with("wheel", 20, 20, {delta_y: 12})
+  let wres = ge.dispatch(root, wheel)
+  expect wres.target_id to be "btn"
+  expect wres.event.delta_y to be 12
+end
+
+test "keyboard dispatch, focus target, and fallback to root"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let input = ge.make_node("input", {x: 10, y: 10, width: 40, height: 20}, {handlers: [ge.handler_with("input-key", "keydown", "bubble", noop)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [input], handlers: [ge.handler_with("root-key", "keydown", "bubble", noop)]})
+  let focused = ge.dispatch(root, ge.key_event_with("keydown", "a", {target: "input", text: "a"}))
+  expect focused.target_id to be "input"
+  expect focused.path_ids to be ["root", "input"]
+  expect focused.delivered_count to be 2
+  expect focused.event.text to be "a"
+  let unfocused = ge.dispatch(root, ge.key_event("keydown", "b"))
+  expect unfocused.target_id to be "root"
+  expect unfocused.path_ids to be ["root"]
+  expect unfocused.target_source to be "root"
+  let keyed = ge.dispatch_key(root, ge.key_event("keydown", "c"), "input")
+  expect keyed.target_id to be "input"
+  expect keyed.delivered_count to be 2
+  let missing_focus = ge.dispatch_key(root, ge.key_event("keydown", "d"), "nope")
+  expect missing_focus.target_id to be ""
+  expect (missing_focus.target is nothing) to be yes
+  expect missing_focus.delivered_count to be 0
+  expect missing_focus.target_source to be "none"
+  let keyup = ge.dispatch(root, ge.key_event_with("keyup", "Enter", {target: "input"}))
+  expect keyup.target_id to be "input"
+  let orig = ge.key_event("keydown", "z")
+  let orig_target = orig.target
+  expect (orig_target is nothing) to be yes
+  let after = ge.dispatch_key(root, orig, "input")
+  expect after.target_id to be "input"
+  expect (orig.target is nothing) to be yes
+end
+
+test "dispatch flags are immutable and input event stays clean"
+  import gui_events as ge
+  let fn = to(ev, ctx)
+    give {prevent_default: yes, stop_propagation: yes, handled: yes}
+  end
+  let child = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler("pointerdown", "bubble", fn)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [child]})
+  let inp = ge.pointer_event("pointerdown", 5, 5)
+  let res = ge.dispatch(root, inp)
+  expect inp.default_prevented to be no
+  expect inp.handled to be no
+  expect inp.stopped to be no
+  expect res.default_prevented to be yes
+  expect res.handled to be yes
+  expect res.stopped to be yes
+  expect res.event.default_prevented to be yes
+  let again = ge.dispatch(root, res.event)
+  expect again.delivered_count to be 0
+  let again2 = ge.dispatch(root, inp)
+  expect again2.delivered_count to be 1
+  expect (length of root.children) to be 1
+  expect (length of child.handlers) to be 1
+end
+
+test "malformed dispatch inputs do not crash"
+  import gui_events as ge
+  let root = ge.make_node("root", {x: 0, y: 0, width: 10, height: 10})
+  let a = ge.dispatch(nothing, ge.pointer_event("pointerdown", 1, 1))
+  expect a.delivered_count to be 0
+  expect a.target_id to be ""
+  let b = ge.dispatch(root, nothing)
+  expect b.event.type to be "unknown"
+  expect b.delivered_count to be 0
+  let c = ge.dispatch(root, {type: "click", x: "bad", y: nothing})
+  expect c.delivered_count to be 0
+  let d = ge.dispatch(root, {type: "keydown", key: "q"})
+  expect d.target_id to be "root"
+  let e = ge.dispatch(root, ge.pointer_event("pointerdown", -1, -1))
+  expect e.delivered_count to be 0
+  let f = ge.dispatch({}, ge.pointer_event("pointerdown", 0, 0))
+  expect f.delivered_count to be 0
+end

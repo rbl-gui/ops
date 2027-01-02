@@ -1,0 +1,126 @@
+import text
+
+test "dispatch work exhaustion reports explicit exhausted and failed status"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let long_id = ""
+  let ii = 0
+  while ii < 3000
+    set long_id to long_id + "x"
+    set ii to ii + 1
+  end
+  let handlers = []
+  let hi = 0
+  while hi < 256
+    set handlers to push(handlers, {id: long_id, type: "keydown", phase: "bubble", fn: noop})
+    set hi to hi + 1
+  end
+  let rect = {x: 0, y: 0, width: 10, height: 10}
+  let tree = {id: "leaf", rect: rect, children: [], handlers: handlers, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let pi = 0
+  while pi < 15
+    set tree to {id: long_id, rect: rect, children: [tree], handlers: handlers, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+    set pi to pi + 1
+  end
+  let res = ge.dispatch(tree, ge.key_event_with("keydown", "a", {target: "leaf"}))
+  expect res.exhausted to be yes
+  expect res.truncated to be yes
+  expect res.failed to be yes
+  expect res.error to be "work_budget"
+  expect (res.delivered_count < 4096) to be yes
+  let cmds = ge.wasm_commands(res)
+  let last = cmds[(length of cmds) - 1]
+  expect last.failed to be yes
+  expect last.error to be "work_budget"
+end
+
+test "empty-path and explicit-target work exhaustion reports failed status"
+  import gui_events as ge
+  let long_id = "a"
+  while text.length(long_id) < 4096
+    set long_id to long_id + long_id
+  end
+  let rect = {x: 0, y: 0, width: 10, height: 10}
+  let kids = []
+  let ki = 0
+  while ki < 480
+    set kids to push(kids, {id: long_id, rect: rect, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no})
+    set ki to ki + 1
+  end
+  let tree = {id: "root", rect: rect, children: kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let res = ge.dispatch(tree, ge.key_event_with("keydown", "a", {target: "missing"}))
+  expect res.delivered_count to be 0
+  expect res.exhausted to be yes
+  expect res.truncated to be yes
+  expect res.failed to be yes
+  expect res.error to be "work_budget"
+  let ev = ge.normalize_event({type: "pointerdown", x: 1000000, y: 1000000, target_explicit: "yes", stop: "yes", default_prevented: "yes"})
+  expect ev.target_explicit to be no
+  expect ev.stopped to be yes
+  expect ev.default_prevented to be yes
+  let at_edge = ge.with_event_point(ev, 1000000, 1000000)
+  expect at_edge.valid_point to be yes
+  let over_edge = ge.with_event_point(ev, 1000000, 1000001)
+  expect over_edge.valid_point to be no
+end
+
+test "oversized fanout fails closed instead of silently truncating"
+  import gui_events as ge
+  let rect = {x: 0, y: 0, width: 10, height: 10}
+  let decoy = ge.make_node("decoy", {x: 20, y: 20, width: 10, height: 10})
+  let target = ge.make_node("target", {x: 0, y: 0, width: 10, height: 10})
+  let kids = []
+  let i = 0
+  while i < 16384
+    set kids to push(kids, decoy)
+    set i to i + 1
+  end
+  set kids to push(kids, target)
+  expect (length of kids) to be 16385
+  let raw_root = {id: "root", rect: rect, children: kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let raw_hit = ge.hit_test(raw_root, 5, 5)
+  expect raw_hit.found to be no
+  expect raw_hit.exhausted to be yes
+  expect ge.hit_test_all(raw_root, 5, 5) to be []
+  expect ge.tree_find_path(raw_root, "target") to be []
+  let raw_res = ge.dispatch(raw_root, ge.pointer_event("pointerdown", 5, 5))
+  expect raw_res.failed to be yes
+  expect raw_res.exhausted to be yes
+  expect raw_res.error to be "tree_limit"
+  expect raw_res.target_id to be ""
+  let made_root = ge.make_node("root", rect, {children: kids})
+  expect (length of made_root.children) to be 16384
+  expect made_root.children_overflow to be yes
+  let made_hit = ge.hit_test(made_root, 5, 5)
+  expect made_hit.found to be no
+  expect made_hit.exhausted to be yes
+  expect ge.tree_find_path(made_root, "target") to be []
+  let made_res = ge.dispatch(made_root, ge.pointer_event("pointerdown", 5, 5))
+  expect made_res.failed to be yes
+  expect made_res.exhausted to be yes
+  expect made_res.error to be "tree_limit"
+end
+
+test "shared skipped child lists are charged against traversal limits"
+  import gui_events as ge
+  let rect = {x: 0, y: 0, width: 10, height: 10}
+  let skip_kids = []
+  let i = 0
+  while i < 15386
+    set skip_kids to push(skip_kids, 0)
+    set i to i + 1
+  end
+  let parents = []
+  let pi = 0
+  while pi < 13
+    set parents to push(parents, {id: "p" + to_text(pi), rect: rect, children: skip_kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no})
+    set pi to pi + 1
+  end
+  let root = {id: "root", rect: rect, children: parents, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let hit = ge.hit_test(root, 5, 5)
+  expect hit.found to be no
+  expect hit.exhausted to be yes
+  expect ge.hit_test_all(root, 5, 5) to be []
+end

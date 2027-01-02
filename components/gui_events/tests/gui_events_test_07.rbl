@@ -1,0 +1,96 @@
+import text
+
+test "dispatch_many and batch bounds"
+  import gui_events as ge
+  let btn = ge.make_node("btn", {x: 0, y: 0, width: 20, height: 20})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [btn]})
+  let events = [ge.pointer_event("pointerdown", 5, 5), ge.pointer_event("pointerup", 50, 50), ge.key_event("keydown", "a")]
+  let results = ge.dispatch_many(root, events)
+  expect (length of results) to be 3
+  expect results[0].target_id to be "btn"
+  expect results[1].target_id to be "root"
+  expect results[2].target_id to be "root"
+  expect ge.dispatch_many(root, nothing) to be []
+  expect ge.dispatch_many(root, []) to be []
+  let batch = []
+  let bi = 0
+  while bi < 4097
+    set batch to push(batch, ge.pointer_event("pointerdown", 5, 5))
+    set bi to bi + 1
+  end
+  let batch_results = ge.dispatch_many(root, batch)
+  let last = batch_results[(length of batch_results) - 1]
+  expect last.op to be "truncated"
+  expect (last.reason == "batch_events" or last.reason == "batch_budget") to be yes
+  expect (last.emitted >= 0 and last.emitted <= 4096) to be yes
+  if not (last.requested is nothing) then
+    expect last.requested to be 4097
+  end
+  expect (length of batch_results) to be (last.emitted + 1)
+end
+
+test "multi-event pointer sequence and state isolation"
+  import gui_events as ge
+  let log = ge.make_node("log", {x: 0, y: 0, width: 100, height: 100}, {handlers: [ge.handler_with("down", "pointerdown", "bubble", to(ev, ctx) give {handled: yes} end)]})
+  let down = ge.dispatch(log, ge.pointer_event_with("pointerdown", 10, 10, {pointer_id: 1, button: 0, buttons: 1}))
+  let move = ge.dispatch(log, ge.pointer_event_with("pointermove", 11, 12, {pointer_id: 1, buttons: 1, delta_x: 1, delta_y: 2}))
+  let up = ge.dispatch(log, ge.pointer_event_with("pointerup", 11, 12, {pointer_id: 1, button: 0, buttons: 0}))
+  expect down.event.handled to be yes
+  expect move.event.handled to be no
+  expect move.target_id to be "log"
+  expect up.target_id to be "log"
+  expect down.event.x to be 10
+  expect move.event.x to be 11
+  expect move.event.delta_y to be 2
+  let double = ge.dispatch(log, ge.pointer_event("dblclick", 10, 10))
+  expect double.target_id to be "log"
+  let cancel = ge.dispatch(log, ge.pointer_event_with("pointercancel", 10, 10, {pointer_id: 1}))
+  expect cancel.target_id to be "log"
+end
+
+test "UTF-8 ids, keys, and text fields remain intact"
+  import gui_events as ge
+  let node = ge.make_node("按钮🙂", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("处理", "keydown", "target", to(ev, ctx) give {handled: yes} end)]})
+  let ev = ge.key_event_with("keydown", "é🙂", {target: "按钮🙂", text: "é🙂", modifiers: ["alt"]})
+  let res = ge.dispatch(node, ev)
+  expect res.target_id to be "按钮🙂"
+  expect res.event.key to be "é🙂"
+  expect res.event.text to be "é🙂"
+  expect res.delivered[0].handler_id to be "处理"
+  expect ge.tui_event_line(res.event) to be "keydown key=\"é🙂\" -> 按钮🙂"
+  expect ge.path_ids(ge.tree_find_path(node, "按钮🙂")) to be ["按钮🙂"]
+end
+
+test "explicit target dispatch validates node state and fails closed"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let hidden = ge.make_node("hidden", {x: 0, y: 0, width: 20, height: 20}, {visible: no, handlers: [ge.handler_with("hidden-h", "pointerdown", "bubble", noop)]})
+  let disabled = ge.make_node("disabled", {x: 0, y: 0, width: 20, height: 20}, {enabled: no, handlers: [ge.handler_with("disabled-h", "pointerdown", "bubble", noop)]})
+  let none = ge.make_node("none", {x: 0, y: 0, width: 20, height: 20}, {pointer_events: "none", handlers: [ge.handler_with("none-h", "pointerdown", "bubble", noop)]})
+  let inner = ge.make_node("inner", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("inner-h", "pointerdown", "bubble", noop)]})
+  let hidden_parent = ge.make_node("hidden_parent", {x: 0, y: 0, width: 40, height: 40}, {visible: no, children: [inner]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [hidden, disabled, none, hidden_parent], handlers: [ge.handler_with("root-h", "pointerdown", "bubble", noop)]})
+  let ev = ge.pointer_event_with("pointerdown", 5, 5, {target: "hidden"})
+  let r1 = ge.dispatch(root, ev)
+  expect r1.target_id to be ""
+  expect (r1.target is nothing) to be yes
+  expect r1.delivered_count to be 0
+  expect r1.target_source to be "none"
+  let r2 = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "disabled")
+  expect r2.target_id to be ""
+  expect r2.delivered_count to be 0
+  let r3 = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "none")
+  expect r3.target_id to be ""
+  expect r3.delivered_count to be 0
+  let r4 = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "inner")
+  expect r4.target_id to be ""
+  expect r4.delivered_count to be 0
+  let r5 = ge.dispatch_key(root, ge.key_event("keydown", "a"), "hidden")
+  expect r5.target_id to be ""
+  expect r5.delivered_count to be 0
+  let r6 = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "root")
+  expect r6.target_id to be "root"
+  expect r6.delivered_count to be 1
+end

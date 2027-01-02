@@ -1,0 +1,157 @@
+import text
+
+test "tree path lookup, duplicate ids, and depth cap"
+  import gui_events as ge
+  let one = ge.make_node("same", {x: 1, y: 1, width: 2, height: 2})
+  let two = ge.make_node("two", {x: 3, y: 3, width: 2, height: 2})
+  let mid = ge.make_node("mid", {x: 0, y: 0, width: 50, height: 50}, {children: [one, two]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [mid]})
+  let p = ge.find_path(root, "same")
+  expect ge.path_ids(p) to be ["root", "mid", "same"]
+  expect p[2].rect.x to be 1
+  expect ge.node_by_id(root, "two").rect.x to be 3
+  expect (ge.node_by_id(root, "nope") is nothing) to be yes
+  expect ge.tree_find_path(root, "nope") to be []
+  expect ge.tree_find_path(root, 123) to be []
+  expect (length of ge.tree_find_path(root, "root")) to be 1
+  let dup1 = ge.make_node("dup", {x: 1, y: 1, width: 5, height: 5})
+  let dup2 = ge.make_node("dup", {x: 9, y: 9, width: 5, height: 5})
+  let dup_root = ge.make_node("dup_root", {x: 0, y: 0, width: 20, height: 20}, {children: [dup1, dup2]})
+  let dup_path = ge.tree_find_path(dup_root, "dup")
+  expect dup_path to be []
+  expect (ge.node_by_id(dup_root, "dup") is nothing) to be yes
+  let ctrl_node = ge.make_node("dup\u0001id", {x: 1, y: 1, width: 5, height: 5}, {handlers: [ge.handler("pointerdown", "bubble", to(ev, ctx) give {handled: yes} end)]})
+  let plain_node = ge.make_node("dup id", {x: 1, y: 1, width: 5, height: 5}, {handlers: [ge.handler("pointerdown", "bubble", to(ev, ctx) give {handled: yes} end)]})
+  let collision_root = ge.make_node("collision_root", {x: 0, y: 0, width: 20, height: 20}, {children: [ctrl_node, plain_node]})
+  expect ge.tree_find_path(collision_root, "dup\u0001id") to be []
+  expect (ge.node_by_id(collision_root, "dup id") is nothing) to be yes
+  let collision_res = ge.dispatch_to(collision_root, ge.pointer_event("pointerdown", 2, 2), "dup id")
+  expect collision_res.target_id to be ""
+  expect collision_res.delivered_count to be 0
+  expect ge.tree_depth(root) to be 3
+  expect ge.tree_depth(nothing) to be 0
+  let node = ge.make_node("n0", {x: 0, y: 0, width: 10, height: 10})
+  let i = 0
+  while i < 70
+    set node to ge.make_node("n" + to_text(i + 1), {x: 0, y: 0, width: 10, height: 10}, {children: [node]})
+    set i to i + 1
+  end
+  expect ge.tree_depth(node) to be 64
+  expect ge.tree_find_path(node, "n0") to be []
+  expect (ge.node_by_id(node, "n0") is nothing) to be yes
+  let deep_hit = ge.hit_test(node, 5, 5)
+  expect deep_hit.found to be no
+  expect deep_hit.exhausted to be yes
+  expect ge.hit_test_all(node, 5, 5) to be []
+  let deep_res = ge.dispatch(node, ge.pointer_event("pointerdown", 5, 5))
+  expect deep_res.failed to be yes
+  expect deep_res.exhausted to be yes
+  expect deep_res.error to be "tree_limit"
+  expect deep_res.target_id to be ""
+end
+
+test "capture, target, and bubble ordering"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let hs_cap = ge.handler_with("cap", "pointerdown", "capture", noop)
+  let hs_tgt = ge.handler_with("tgt", "pointerdown", "target", noop)
+  let hs_bub = ge.handler_with("bub", "pointerdown", "bubble", noop)
+  let button = ge.make_node("button", {x: 20, y: 20, width: 30, height: 30}, {handlers: [ge.handler_with("btn-cap", "pointerdown", "capture", noop), ge.handler_with("btn-tgt", "pointerdown", "target", noop), ge.handler_with("btn-bub", "pointerdown", "bubble", noop)]})
+  let panel = ge.make_node("panel", {x: 10, y: 10, width: 50, height: 50}, {children: [button], handlers: [ge.handler_with("panel-bub", "pointerdown", "bubble", noop), ge.handler_with("panel-cap", "pointerdown", "capture", noop)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [panel], handlers: [hs_cap, hs_bub, hs_tgt]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 25, 25))
+  expect res.target_id to be "button"
+  expect res.path_ids to be ["root", "panel", "button"]
+  expect res.delivered_count to be 7
+  expect res.delivered[0].node_id to be "root"
+  expect res.delivered[0].phase to be "capture"
+  expect res.delivered[0].handler_id to be "cap"
+  expect res.delivered[1].node_id to be "panel"
+  expect res.delivered[1].phase to be "capture"
+  expect res.delivered[1].handler_id to be "panel-cap"
+  expect res.delivered[2].node_id to be "button"
+  expect res.delivered[2].phase to be "target"
+  expect res.delivered[2].handler_id to be "btn-cap"
+  expect res.delivered[3].handler_id to be "btn-tgt"
+  expect res.delivered[4].handler_id to be "btn-bub"
+  expect res.delivered[5].node_id to be "panel"
+  expect res.delivered[5].phase to be "bubble"
+  expect res.delivered[5].handler_id to be "panel-bub"
+  expect res.delivered[6].node_id to be "root"
+  expect res.delivered[6].phase to be "bubble"
+  expect res.delivered[6].handler_id to be "bub"
+  expect res.hit.found to be yes
+  expect res.target_source to be "hit"
+  let no_bubble = ge.dispatch(root, ge.pointer_event_with("pointerdown", 25, 25, {bubbles: no}))
+  expect no_bubble.delivered_count to be 5
+  expect no_bubble.delivered[4].phase to be "target"
+end
+
+test "handler flags, stop propagation, and stop immediate"
+  import gui_events as ge
+  let prevent = to(ev, ctx)
+    give {prevent_default: yes, handled: yes}
+  end
+  let stop_prop = to(ev, ctx)
+    give {stop_propagation: yes}
+  end
+  let stop_now = to(ev, ctx)
+    give {stop_immediate: yes}
+  end
+  let child = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("prevent", "pointerdown", "bubble", prevent)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [child], handlers: [ge.handler_with("root-bub", "pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.default_prevented to be yes
+  expect res.handled to be yes
+  expect res.stopped to be no
+  expect res.delivered_count to be 2
+  let child2 = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("sp1", "pointerdown", "bubble", stop_prop), ge.handler_with("sp2", "pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let root2 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [child2], handlers: [ge.handler_with("root-bub", "pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let res2 = ge.dispatch(root2, ge.pointer_event("pointerdown", 5, 5))
+  expect res2.stopped to be yes
+  expect res2.delivered_count to be 2
+  expect res2.delivered[0].handler_id to be "sp1"
+  expect res2.delivered[1].handler_id to be "sp2"
+  let child3 = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("si1", "pointerdown", "bubble", stop_now), ge.handler_with("si2", "pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let root3 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [child3], handlers: [ge.handler_with("root-bub", "pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let res3 = ge.dispatch(root3, ge.pointer_event("pointerdown", 5, 5))
+  expect res3.stopped to be yes
+  expect res3.stop_immediate to be yes
+  expect res3.delivered_count to be 1
+  expect res3.delivered[0].handler_id to be "si1"
+  let cap_stop = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {handlers: [ge.handler_with("root-cap", "pointerdown", "capture", stop_prop)]})
+  let kid = ge.make_node("kid", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("kid-bub", "pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  set cap_stop to ge.add_child(cap_stop, kid)
+  let res4 = ge.dispatch(cap_stop, ge.pointer_event("pointerdown", 5, 5))
+  expect res4.delivered_count to be 1
+  expect res4.delivered[0].handler_id to be "root-cap"
+  expect res4.stopped to be yes
+end
+
+test "handler results can patch events and malformed handlers are skipped"
+  import gui_events as ge
+  let patch_fn = to(ev, ctx)
+    give {event: {type: ev.type, x: ev.x, y: ev.y, valid_point: yes, text: "patched", key: "k", bubbles: no, handled: yes}, stop: yes}
+  end
+  let child = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler("pointerdown", "bubble", patch_fn), ge.handler("pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [child], handlers: [ge.handler("pointerdown", "bubble", to(ev, ctx) give nothing end)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.event.text to be "patched"
+  expect res.event.key to be "k"
+  expect res.event.bubbles to be no
+  expect res.event.handled to be yes
+  expect res.stopped to be yes
+  expect res.delivered_count to be 2
+  let bad_handlers = [nothing, "bad", {id: "nofn", type: "click", phase: "bubble"}, {id: "numfn", type: "click", phase: "bubble", fn: 5}, ge.handler_with("ok", "click", "bubble", to(ev, ctx) give nothing end)]
+  let root_bad = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: bad_handlers})
+  let res_bad = ge.dispatch(root_bad, ge.pointer_event("click", 1, 1))
+  expect res_bad.delivered_count to be 1
+  expect res_bad.delivered[0].handler_id to be "ok"
+  let wild = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("any", "*", "bubble", to(ev, ctx) give nothing end), {id: "default-phase", type: "keydown", fn: to(ev, ctx) give nothing end}]})
+  let res_wild = ge.dispatch(wild, ge.key_event("keydown", "a"))
+  expect res_wild.delivered_count to be 2
+  expect res_wild.delivered[0].handler_id to be "any"
+  expect res_wild.delivered[1].handler_id to be "default-phase"
+end

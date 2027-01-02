@@ -1,0 +1,152 @@
+import text
+
+test "keyboard event builders and modifiers"
+  import gui_events as ge
+  let k = ge.key_event_with("keydown", "é", {code: "KeyE", text: "é", is_repeat: yes, modifiers: ["ctrl", "shift"], target: 7})
+  expect k.type to be "keydown"
+  expect k.key to be "é"
+  expect k.code to be "KeyE"
+  expect k.text to be "é"
+  expect k.is_repeat to be yes
+  expect k.modifiers.ctrl to be yes
+  expect k.modifiers.shift to be yes
+  expect k.modifiers.meta to be no
+  expect k.target to be "7"
+  expect k.valid_point to be no
+  expect ge.event_has_modifier(k, "ctrl") to be yes
+  expect ge.event_has_modifier(k, "shift") to be yes
+  expect ge.event_has_modifier(k, "alt") to be no
+  expect ge.event_has_modifier(k, "unknown") to be no
+  let m = ge.sanitize_modifiers({control: yes, option: yes, cmd: yes})
+  expect m.ctrl to be yes
+  expect m.alt to be yes
+  expect m.meta to be yes
+  expect m.shift to be no
+  let one = ge.key_event("keyup", " Enter ")
+  expect one.key to be " Enter "
+  expect one.is_repeat to be no
+  expect one.bubbles to be yes
+  let bad = ge.key_event("keydown", 123)
+  expect bad.key to be ""
+  expect ge.is_key_type("keyup") to be yes
+  expect ge.is_key_type("pointerup") to be no
+  expect ge.is_key_event(k) to be yes
+  expect ge.is_pointer_event(k) to be no
+end
+
+test "event normalization handles malformed inputs"
+  import gui_events as ge
+  let n = ge.normalize_event(nothing)
+  expect n.type to be "unknown"
+  expect n.kind to be "unknown"
+  expect n.x to be 0
+  expect n.y to be 0
+  expect n.valid_point to be no
+  expect n.bubbles to be yes
+  expect n.stopped to be no
+  expect n.default_prevented to be no
+  let by_kind = ge.normalize_event({kind: "keydown", key: "a", modifiers: "meta", prevent_default: yes, handled: yes, stop_propagation: yes})
+  expect by_kind.type to be "keydown"
+  expect by_kind.modifiers.meta to be yes
+  expect by_kind.default_prevented to be yes
+  expect by_kind.handled to be yes
+  expect by_kind.stopped to be yes
+  expect by_kind.propagation_stopped to be yes
+  let pt = ge.normalize_event({type: "click", point: {x: 4, y: 5}, shift: yes})
+  expect pt.valid_point to be yes
+  expect pt.x to be 4
+  expect pt.y to be 5
+  expect pt.modifiers.shift to be yes
+  let nanish = ge.normalize_event({type: "click", x: "no", y: 4})
+  expect nanish.valid_point to be no
+  expect nanish.x to be 0
+  expect nanish.y to be 0
+  let partial_x = ge.normalize_event({type: "click", x: 4, y: "bad", point: {x: 100, y: 200}})
+  expect partial_x.valid_point to be no
+  expect partial_x.x to be 0
+  expect partial_x.y to be 0
+  let partial_y = ge.normalize_event({type: "click", y: 5, point: {x: 100, y: 200}})
+  expect partial_y.valid_point to be no
+  expect partial_y.x to be 0
+  expect partial_y.y to be 0
+  let primaries = ge.normalize_event({type: "click", x: 4, y: 5, point: {x: 100, y: 200}})
+  expect primaries.valid_point to be yes
+  expect primaries.x to be 4
+  expect primaries.y to be 5
+  let imm = ge.sanitize_event({type: "keydown", key: "z"})
+  expect imm.key to be "z"
+  let immediate = ge.normalize_event({type: "click", stop_immediate: yes})
+  expect immediate.stop_immediate to be yes
+  expect immediate.stopped to be yes
+end
+
+test "node construction, helper accessors, and immutability"
+  import gui_events as ge
+  let leaf = ge.make_node("leaf", {x: 1, y: 2, width: 3, height: 4})
+  expect leaf.id to be "leaf"
+  expect leaf.rect to be {x: 1, y: 2, width: 3, height: 4}
+  expect leaf.children to be []
+  expect leaf.handlers to be []
+  expect leaf.z to be 0
+  expect leaf.enabled to be yes
+  expect leaf.visible to be yes
+  expect leaf.pointer_events to be "auto"
+  expect leaf.clip to be no
+  expect ge.node_id(leaf) to be "leaf"
+  expect ge.node_id({id: 42}) to be "42"
+  expect ge.node_id(nothing) to be ""
+  expect ge.node_rect(nothing) to be {x: 0, y: 0, width: 0, height: 0}
+  expect ge.node_children(nothing) to be []
+  expect ge.node_handlers(nothing) to be []
+  let fn = to(ev, ctx)
+    give nothing
+  end
+  let h = ge.handler_with("h1", "click", "capture", fn)
+  expect h.id to be "h1"
+  expect h.type to be "click"
+  expect h.phase to be "capture"
+  expect ge.handler("", "weird", nothing).phase to be "bubble"
+  expect ge.handler(nothing, nothing, fn).type to be "*"
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {z: 2, enabled: yes, visible: yes, clip: yes, pointer_events: "none", children: [], handlers: [h]})
+  expect root.clip to be yes
+  expect root.pointer_events to be "none"
+  let added_child = ge.add_child(root, leaf)
+  expect (length of root.children) to be 0
+  expect root.children to be []
+  expect added_child.children[0].id to be "leaf"
+  expect (length of root.handlers) to be 1
+  let added_h = ge.add_handler(added_child, ge.handler("keydown", "bubble", fn))
+  expect (length of added_h.handlers) to be 2
+  expect (length of added_child.handlers) to be 1
+  expect added_h.z to be 2
+  let bad = ge.make_node("x", {}, {enabled: no, visible: no, z: 1e308, pointer_events: 5, clip: "yes"})
+  expect bad.enabled to be no
+  expect bad.visible to be no
+  expect bad.z to be 1000000
+  expect bad.pointer_events to be "none"
+  expect bad.clip to be no
+  let hidden = ge.make_node("h", {}, {hidden: yes, disabled: yes})
+  expect hidden.visible to be no
+  expect hidden.enabled to be no
+  expect ge.sanitize_node(nothing).id to be "node"
+end
+
+test "hit testing topmost, z-order, and cumulative z"
+  import gui_events as ge
+  let a = ge.make_node("a", {x: 10, y: 10, width: 40, height: 40})
+  let b = ge.make_node("b", {x: 10, y: 10, width: 40, height: 40})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [a, b]})
+  expect ge.hit_test(root, 20, 20).id to be "b"
+  expect ge.hit_test(root, 20, 20).found to be yes
+  let az = ge.make_node("a", {x: 10, y: 10, width: 40, height: 40}, {z: 5})
+  let bz = ge.make_node("b", {x: 10, y: 10, width: 40, height: 40}, {z: 1})
+  let zroot = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [az, bz]})
+  expect ge.hit_test(zroot, 20, 20).id to be "a"
+  let deep = ge.make_node("deep", {x: 15, y: 15, width: 10, height: 10}, {z: 10})
+  let parent = ge.make_node("parent", {x: 10, y: 10, width: 40, height: 40}, {children: [deep]})
+  let sib = ge.make_node("sib", {x: 10, y: 10, width: 40, height: 40}, {z: 5})
+  let croots = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [parent, sib]})
+  expect ge.hit_test(croots, 20, 20).id to be "deep"
+  expect ge.hit_test(root, 200, 200).found to be no
+  expect ge.hit_test(nothing, 20, 20).found to be no
+end

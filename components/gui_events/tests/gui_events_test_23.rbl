@@ -1,0 +1,123 @@
+import text
+
+test "boundary copy supports supported tree sizes"
+  import gui_events as ge
+  let leaf = {id: "leaf", rect: {x: 0, y: 0, width: 10, height: 10}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let base_kids = []
+  let bi = 0
+  while bi < 32
+    set base_kids to push(base_kids, leaf)
+    set bi to bi + 1
+  end
+  let shared = {id: "base", rect: {x: 0, y: 0, width: 100, height: 100}, children: base_kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let level = 0
+  while level < 6
+    set shared to {id: "l" + to_text(level), rect: {x: 0, y: 0, width: 100, height: 100}, children: [shared, shared], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+    set level to level + 1
+  end
+  let shared_res = ge.dispatch(shared, ge.pointer_event("pointerdown", 5, 5))
+  expect shared_res.failed to be no
+  expect shared_res.target_id to be "leaf"
+  expect shared_res.delivered_count to be 0
+  let branch_kids = []
+  let bj = 0
+  while bj < 32
+    set branch_kids to push(branch_kids, leaf)
+    set bj to bj + 1
+  end
+  let branch = {id: "branch", rect: {x: 0, y: 0, width: 100, height: 100}, children: branch_kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let wide_kids = []
+  let wi = 0
+  while wi < 64
+    set wide_kids to push(wide_kids, branch)
+    set wi to wi + 1
+  end
+  let wide_root = {id: "wide-root", rect: {x: 0, y: 0, width: 100, height: 100}, children: wide_kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let wide_res = ge.dispatch(wide_root, ge.key_event("keydown", "a"))
+  expect wide_res.failed to be no
+  expect wide_res.target_id to be "wide-root"
+  expect wide_res.delivered_count to be 0
+  let small_branch = {id: "small-branch", rect: {x: 0, y: 0, width: 10, height: 10}, children: [leaf], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let small_root = {id: "small-root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [small_branch], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.dispatch(small_root, ge.pointer_event("pointerdown", 5, 5)).target_id to be "leaf"
+  expect ge.dispatch_with_budget(small_root, ge.pointer_event("pointerdown", 5, 5), 100).delivered_count to be 0
+end
+
+test "dispatch boundary copy truncates depth-overflow children instead of aliasing them"
+  import gui_events as ge
+  let rect = {x: 0, y: 0, width: 20, height: 20}
+  let deep_leaf = {id: "deep-leaf", rect: rect, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let node = deep_leaf
+  let depth_i = 0
+  while depth_i < 70
+    set node to {id: "d" + to_text(depth_i), rect: rect, children: [node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+    set depth_i to depth_i + 1
+  end
+  let res = ge.dispatch(node, ge.pointer_event("pointerdown", 5, 5))
+  expect res.target_id != "deep-leaf" to be yes
+  expect (length of res.path_ids <= 65) to be yes
+  expect res.delivered_count to be 0
+  let root_depth = 0
+  let shallow = deep_leaf
+  set shallow to {id: "top", rect: rect, children: [deep_leaf], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let ok = ge.dispatch(shallow, ge.pointer_event("pointerdown", 5, 5))
+  expect ok.target_id to be "deep-leaf"
+  expect ok.path_ids to be ["top", "deep-leaf"]
+end
+
+test "wasm event payload preserves complete normalized fields"
+  import gui_events as ge
+  let pev = ge.pointer_event_with("wheel", 12, -4, {pointer_id: 7, button: 2, buttons: 4, delta_x: -1.5, delta_y: 2.5, modifiers: {ctrl: yes, alt: yes}, timestamp: 123.5, bubbles: no, stopped: yes, prevent_default: yes, handled: yes})
+  let pcmds = ge.wasm_commands({event: pev, target_id: "canvas", delivered: [], delivered_count: 0})
+  let pcmd = pcmds[0]
+  expect pcmd.op to be "event"
+  expect pcmd.type to be "wheel"
+  expect pcmd.pointer_id to be 7
+  expect pcmd.button to be 2
+  expect pcmd.buttons to be 4
+  expect pcmd.delta_x to be -1.5
+  expect pcmd.delta_y to be 2.5
+  expect pcmd.modifiers to be {shift: no, ctrl: yes, alt: yes, meta: no}
+  expect pcmd.target to be "canvas"
+  expect pcmd.timestamp to be 123.5
+  expect pcmd.bubbles to be no
+  expect pcmd.stopped to be yes
+  expect pcmd.propagation_stopped to be yes
+  expect pcmd.default_prevented to be yes
+  expect pcmd.handled to be yes
+  let kev = ge.key_event_with("keydown", "A", {code: "KeyA", text: "a", is_repeat: yes, modifiers: ["shift", "meta"], bubbles: no})
+  let kcmd = ge.wasm_commands({event: kev, target_id: "input", delivered: [], delivered_count: 0})[0]
+  expect kcmd.op to be "event"
+  expect kcmd.key to be "A"
+  expect kcmd.code to be "KeyA"
+  expect kcmd.text to be "a"
+  expect kcmd.is_repeat to be yes
+  expect kcmd.modifiers to be {shift: yes, ctrl: no, alt: no, meta: yes}
+  expect kcmd.bubbles to be no
+end
+
+test "repeated top-level estimates reset scan work and keep integer invariants"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("h", "keydown", "bubble", noop)]})
+  let ev = ge.key_event("keydown", "a")
+  let i = 0
+  let bad = no
+  while i < 200
+    let est = ge.estimate_dispatch_deliveries(root, ev, 100, 1000)
+    if est.estimate != floor(est.estimate) or est.traversal != floor(est.traversal) or est.traversal < 0 or est.estimate < 0 then
+      set bad to yes
+    end
+    if not (is_number(est.traversal)) or est.traversal > 1000000000000000 then
+      set bad to yes
+    end
+    let hit = ge.hit_test(root, 5, 5)
+    if hit.found != yes then
+      set bad to yes
+    end
+    set i to i + 1
+  end
+  expect bad to be no
+end

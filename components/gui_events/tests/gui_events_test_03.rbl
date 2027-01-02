@@ -1,0 +1,83 @@
+import text
+
+test "hit test paths, local coordinates, and all candidates"
+  import gui_events as ge
+  let label = ge.make_node("label", {x: 30, y: 30, width: 20, height: 20})
+  let button = ge.make_node("button", {x: 20, y: 20, width: 40, height: 40}, {children: [label]})
+  let panel = ge.make_node("panel", {x: 10, y: 10, width: 80, height: 80}, {children: [button]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [panel]})
+  let hit = ge.hit_test(root, 35, 33)
+  expect hit.found to be yes
+  expect hit.id to be "label"
+  expect hit.ids to be ["root", "panel", "button", "label"]
+  expect hit.local_x to be 5
+  expect hit.local_y to be 3
+  expect hit.x to be 35
+  expect hit.y to be 33
+  let all = ge.hit_test_all(root, 35, 33)
+  expect (length of all) to be 4
+  expect all[0].id to be "label"
+  expect all[1].id to be "button"
+  expect all[2].id to be "panel"
+  expect all[3].id to be "root"
+  expect ge.hit_test_point(root, {x: 35, y: 33}).id to be "label"
+  expect ge.hit_test_point(root, [35, 33]).id to be "label"
+  expect ge.hit_test_point(root, nothing).found to be no
+  expect ge.hit_test_all(root, "x", 33) to be []
+  expect ge.path_ids(hit.path) to be ["root", "panel", "button", "label"]
+  expect ge.path_ids(nothing) to be []
+end
+
+test "hit testing respects clipping"
+  import gui_events as ge
+  let outside = ge.make_node("outside", {x: 70, y: 70, width: 20, height: 20})
+  let inside = ge.make_node("inside", {x: 30, y: 30, width: 10, height: 10})
+  let panel = ge.make_node("panel", {x: 10, y: 10, width: 50, height: 50}, {clip: yes, children: [outside, inside]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [panel]})
+  expect ge.hit_test(root, 75, 75).id to be "root"
+  expect ge.hit_test(root, 35, 35).id to be "inside"
+  let unclipped = ge.make_node("panel", {x: 10, y: 10, width: 50, height: 50}, {clip: no, children: [outside]})
+  let root2 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [unclipped]})
+  expect ge.hit_test(root2, 75, 75).id to be "outside"
+  let zero_clip = ge.make_node("panel", {x: 10, y: 10, width: 0, height: 50}, {clip: yes, children: [inside]})
+  let root3 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [zero_clip]})
+  expect ge.hit_test(root3, 35, 35).id to be "root"
+  let inner = ge.make_node("inner", {x: 40, y: 10, width: 50, height: 50}, {clip: yes, children: [outside]})
+  let mid = ge.make_node("mid", {x: 0, y: 0, width: 50, height: 50}, {clip: yes, children: [inner]})
+  let root4 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [mid]})
+  expect ge.hit_test(root4, 75, 75).id to be "root"
+end
+
+test "hit testing ignores hidden, disabled, and pointer-events none"
+  import gui_events as ge
+  let child = ge.make_node("child", {x: 10, y: 10, width: 20, height: 20})
+  let skip_node = ge.make_node("skip_node", {x: 0, y: 0, width: 50, height: 50}, {pointer_events: "none", children: [child]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [skip_node]})
+  expect ge.hit_test(root, 5, 5).id to be "root"
+  expect ge.hit_test(root, 15, 15).id to be "child"
+  let disabled = ge.make_node("disabled", {x: 0, y: 0, width: 50, height: 50}, {enabled: no, children: [child]})
+  let root2 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [disabled]})
+  expect ge.hit_test(root2, 15, 15).id to be "root"
+  let hidden = ge.make_node("hidden", {x: 0, y: 0, width: 50, height: 50}, {visible: no, children: [child]})
+  let root3 = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [hidden]})
+  expect ge.hit_test(root3, 15, 15).id to be "root"
+  let malformed = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [nothing, "bad", 5, child]})
+  expect ge.hit_test(malformed, 15, 15).id to be "child"
+  let none_root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {pointer_events: "none"})
+  expect ge.hit_test(none_root, 5, 5).found to be no
+end
+
+test "hit testing invalid points and negative rects"
+  import gui_events as ge
+  let child = ge.make_node("child", {x: 0, y: 0, width: 10, height: 10})
+  let neg = ge.make_node("neg", {x: 20, y: 20, width: -10, height: 10}, {children: [child]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [neg]})
+  expect ge.hit_test(root, 5, 5).id to be "child"
+  expect ge.hit_test(root, 25, 25).id to be "root"
+  expect ge.hit_test(root, "x", 5).found to be no
+  expect ge.hit_test(root, 5, nothing).found to be no
+  expect ge.hit_test(root, 1e308, 1e308).found to be no
+  expect ge.hit_test(root, -100, -100).found to be no
+  let missing_rect = ge.make_node("m", nothing)
+  expect ge.hit_test(missing_rect, 0, 0).found to be no
+end

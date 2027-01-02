@@ -1,0 +1,154 @@
+import text
+
+test "complex multi-codepoint graphemes respect text caps"
+  import gui_events as ge
+  let complex = ""
+  let i = 0
+  while i < 600
+    set complex to complex + "e\u0301"
+    set i to i + 1
+  end
+  let ev = ge.normalize_event({type: complex, key: complex, code: complex, text: complex, target: complex})
+  expect (text.grapheme_count(ev.type) > 0 and text.grapheme_count(ev.type) <= 64) to be yes
+  expect (text.grapheme_count(ev.code) > 0 and text.grapheme_count(ev.code) <= 64) to be yes
+  expect (text.grapheme_count(ev.key) > 0 and text.grapheme_count(ev.key) <= 256) to be yes
+  expect (text.grapheme_count(ev.text) > 0 and text.grapheme_count(ev.text) <= 256) to be yes
+  expect (text.grapheme_count(ev.target) > 0 and text.grapheme_count(ev.target) <= 256) to be yes
+  let gs = text.graphemes(ev.key)
+  let gi = 0
+  while gi < length of gs
+    expect (text.length(gs[gi]) <= 8) to be yes
+    set gi to gi + 1
+  end
+end
+
+test "wasm stream command-budget truncation never invokes discarded handlers"
+  import gui_events as ge
+  let calls = {filler: 0, promote: 0, bubble: 0}
+  let filler_fn = to(ev, ctx)
+    set calls.filler to calls.filler + 1
+    give nothing
+  end
+  let promote_fn = to(ev, ctx)
+    set calls.promote to calls.promote + 1
+    give {bubbles: yes}
+  end
+  let bubble_fn = to(ev, ctx)
+    set calls.bubble to calls.bubble + 1
+    give nothing
+  end
+  let child = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {
+    children: [child],
+    handlers: [
+      ge.handler_with("filler", "keydown", "bubble", filler_fn),
+      ge.handler_with("promote", "pointerdown", "capture", promote_fn),
+      ge.handler_with("bubble", "pointerdown", "bubble", bubble_fn)
+    ]
+  })
+  let events = []
+  let i = 0
+  while i < 2047
+    set events to push(events, ge.key_event("keydown", "a"))
+    set i to i + 1
+  end
+  expect (ge.wasm_event_stream(root, [ge.key_event("keydown", "a")]).commands) to be [
+    {op: "dispatch", index: 0},
+    {op: "event", type: "keydown", kind: "keydown", x: 0, y: 0, valid_point: no, pointer_id: 0, button: 0, buttons: 0, delta_x: 0, delta_y: 0, key: "a", code: "", text: "", is_repeat: no, modifiers: {shift: no, ctrl: no, alt: no, meta: no}, target: "root", target_explicit: no, target_invalid: no, timestamp: 0, bubbles: yes, stopped: no, propagation_stopped: no, stop_immediate: no, default_prevented: no, handled: no},
+    {op: "deliver", phase: "target", node_id: "root", handler_id: "filler", order: 0},
+    {op: "result", stopped: no, default_prevented: no, handled: no, delivered_count: 1, failed: no, error: ""}
+  ]
+  set calls.filler to 0
+  set events to push(events, ge.pointer_event("pointerdown", 5, 5))
+  let stream = ge.wasm_event_stream(root, events)
+  expect stream.truncated to be yes
+  expect stream.count to be 2047
+  expect ((length of stream.commands) <= 8192) to be yes
+  expect calls.filler to be 2047
+  expect calls.promote to be 0
+  expect calls.bubble to be 0
+  let last = stream.commands[(length of stream.commands) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "command_budget"
+  expect last.emitted to be 2047
+end
+
+test "malformed node records fail closed in hit testing and explicit dispatch"
+  import gui_events as ge
+  let calls = {n: 0}
+  let noop = to(ev, ctx)
+    set calls.n to calls.n + 1
+    give nothing
+  end
+  let good_rect = {x: 0, y: 0, width: 20, height: 20}
+  let good_handlers = [ge.handler_with("h", "pointerdown", "bubble", noop)]
+  let bad_visible = {id: "bad-visible", rect: good_rect, children: [], handlers: good_handlers, z: 0, enabled: yes, visible: "no", pointer_events: "auto", clip: no}
+  let bad_enabled = {id: "bad-enabled", rect: good_rect, children: [], handlers: good_handlers, z: 0, enabled: "no", visible: yes, pointer_events: "auto", clip: no}
+  let bad_pe = {id: "bad-pe", rect: good_rect, children: [], handlers: good_handlers, z: 0, enabled: yes, visible: yes, pointer_events: 5, clip: no}
+  let bad_children = {id: "bad-children", rect: good_rect, children: "no", handlers: good_handlers, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let bad_handlers = {id: "bad-handlers", rect: good_rect, children: [], handlers: "no", z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let bad_z = {id: "bad-z", rect: good_rect, children: [], handlers: good_handlers, z: "evil", enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let bad_rect = {id: "bad-rect", rect: "evil", children: [], handlers: good_handlers, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let bad_id = {id: [], rect: good_rect, children: [], handlers: good_handlers, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let bads = [bad_visible, bad_enabled, bad_pe, bad_children, bad_handlers, bad_z, bad_rect, bad_id]
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: bads, handlers: good_handlers})
+  expect ge.hit_test(bad_visible, 5, 5).found to be no
+  expect ge.hit_test(bad_z, 5, 5).found to be no
+  expect ge.hit_test(root, 5, 5).id to be "root"
+  let ev = ge.pointer_event("pointerdown", 5, 5)
+  let r = ge.dispatch(root, ev)
+  expect r.target_id to be "root"
+  expect r.delivered_count to be 1
+  expect calls.n to be 1
+  set calls.n to 0
+  let r_bad = ge.dispatch(root, ge.pointer_event_with("pointerdown", 5, 5, {target: "bad-visible"}))
+  expect r_bad.target_source to be "none"
+  expect r_bad.target_id to be ""
+  expect r_bad.delivered_count to be 0
+  expect calls.n to be 0
+  let r_bad2 = ge.dispatch_to(root, ev, "bad-z")
+  expect r_bad2.target_source to be "none"
+  expect r_bad2.delivered_count to be 0
+  expect calls.n to be 0
+end
+
+test "oversized text, targets, and combination clusters use bounded scans"
+  import gui_events as ge
+  let huge = "a"
+  let hi = 0
+  while hi < 18
+    set huge to huge + huge
+    set hi to hi + 1
+  end
+  expect text.length(huge) to be 262144
+  let ev = ge.normalize_event({type: huge, code: huge, key: huge, text: huge, target: huge})
+  expect text.grapheme_count(ev.type) to be 64
+  expect text.grapheme_count(ev.code) to be 64
+  expect text.grapheme_count(ev.key) to be 256
+  expect text.grapheme_count(ev.text) to be 256
+  expect text.grapheme_count(ev.target) to be 256
+  let n = ge.make_node(huge, {x: 0, y: 0, width: 20, height: 20})
+  expect text.grapheme_count(n.id) to be 256
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [n]})
+  let found = ge.tree_find_path(root, huge)
+  expect (length of found) to be 2
+  expect ge.node_id(found[0]) to be "root"
+  expect text.grapheme_count(ge.node_id(found[1])) to be 256
+  expect ge.tree_find_path(root, "missing-" + huge) to be []
+  let combo = "e\u0301"
+  let ci = 0
+  while ci < 16
+    set combo to combo + combo
+    set ci to ci + 1
+  end
+  let cev = ge.normalize_event({type: combo, code: combo, key: combo, text: combo, target: combo})
+  expect text.grapheme_count(cev.type) to be 64
+  expect text.grapheme_count(cev.code) to be 64
+  expect text.grapheme_count(cev.key) to be 256
+  expect text.grapheme_count(cev.text) to be 256
+  expect text.grapheme_count(cev.target) to be 256
+  let cn = ge.make_node(combo, {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with(combo, combo, "bubble", to(e, ctx) give nothing end)]})
+  expect text.grapheme_count(cn.id) to be 256
+  expect text.grapheme_count(cn.handlers[0].id) to be 256
+  expect text.grapheme_count(cn.handlers[0].type) to be 64
+end

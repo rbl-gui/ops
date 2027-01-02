@@ -1,0 +1,132 @@
+import text
+
+test "wasm stream estimator charges deep nonmatching handler scans"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let handlers = []
+  let hi = 0
+  while hi < 256
+    set handlers to push(handlers, ge.handler_with("h" + to_text(hi), "click", "bubble", noop))
+    set hi to hi + 1
+  end
+  let deep = ge.make_node("leaf", {x: 0, y: 0, width: 10, height: 10}, {handlers: handlers})
+  let pi = 0
+  while pi < 64
+    set deep to ge.make_node("p" + to_text(pi), {x: 0, y: 0, width: 10, height: 10}, {children: [deep], handlers: handlers})
+    set pi to pi + 1
+  end
+  let ev = ge.key_event_with("keydown", "a", {target: "leaf"})
+  let events = []
+  let ei = 0
+  while ei < 100
+    set events to push(events, ev)
+    set ei to ei + 1
+  end
+  let stream = ge.wasm_event_stream(deep, events)
+  expect stream.truncated to be yes
+  expect (stream.count < 10) to be yes
+  expect ((length of stream.commands) <= 8192) to be yes
+  let last = stream.commands[(length of stream.commands) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "batch_budget"
+end
+
+test "wasm stream budgets handler-driven bubble promotion without overrun"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let nonmatch = []
+  let ni = 0
+  while ni < 256
+    set nonmatch to push(nonmatch, ge.handler_with("n" + to_text(ni), "click", "bubble", noop))
+    set ni to ni + 1
+  end
+  let child = ge.make_node("leaf", {x: 0, y: 0, width: 20, height: 20}, {handlers: nonmatch})
+  let pi = 0
+  while pi < 6
+    set child to ge.make_node("p" + to_text(pi), {x: 0, y: 0, width: 20, height: 20}, {children: [child], handlers: nonmatch})
+    set pi to pi + 1
+  end
+  let promote = to(ev, ctx)
+    give {bubbles: yes}
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {children: [child], handlers: [ge.handler_with("promote", "pointerdown", "capture", promote)]})
+  let ev = ge.pointer_event_with("pointerdown", 1, 1, {bubbles: no})
+  let promoted = ge.dispatch(root, ev)
+  expect promoted.event.bubbles to be yes
+  expect promoted.delivered_count to be 1
+  let events = [ev, ev, ev, ev]
+  let stream = ge.wasm_event_stream(root, events)
+  expect stream.truncated to be yes
+  expect (stream.count >= 1) to be yes
+  expect (stream.count < 4) to be yes
+  expect ((length of stream.commands) <= 8192) to be yes
+  let last = stream.commands[(length of stream.commands) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "batch_budget"
+end
+
+test "TUI batch renderer never emits blank entries under tight residual budget"
+  import gui_events as ge
+  let chosen_pad = 0
+  let chosen_n = 0
+  let chosen_len = 0
+  let found = no
+  let pad = 50
+  while pad <= 300 and found == no
+    let tgt = ""
+    let k = 0
+    while k < pad
+      set tgt to tgt + "x"
+      set k to k + 1
+    end
+    let base = {event: ge.key_event("keydown", "a"), target_id: tgt, delivered: [], delivered_count: 0, stopped: no, default_prevented: no, handled: no}
+    let single = ge.render_tui_dispatch(base)
+    let slen = text.grapheme_count(single)
+    if slen > 0 then
+      let n = floor(65541 / (slen + 1))
+      let rem = 65541 - n * (slen + 1)
+      if rem >= 33 and rem <= 41 and n >= 1 and n <= 4096 then
+        set found to yes
+        set chosen_pad to pad
+        set chosen_n to n
+        set chosen_len to slen
+      end
+    end
+    set pad to pad + 1
+  end
+  expect found to be yes
+  let tgt2 = ""
+  let k2 = 0
+  while k2 < chosen_pad
+    set tgt2 to tgt2 + "x"
+    set k2 to k2 + 1
+  end
+  let base2 = {event: ge.key_event("keydown", "a"), target_id: tgt2, delivered: [], delivered_count: 0, stopped: no, default_prevented: no, handled: no}
+  let results = []
+  let ri = 0
+  while ri < chosen_n
+    set results to push(results, base2)
+    set ri to ri + 1
+  end
+  let batch = ge.render_tui_dispatch_many(results)
+  expect (text.grapheme_count(batch) > 0) to be yes
+  expect text.graphemes(batch)[0] to be "e"
+  expect (text.contains(batch, "\n\n")) to be no
+  expect (text.contains(batch, "truncated reason=batch_budget")) to be yes
+  expect (text.contains(batch, "emitted=" + to_text(chosen_n))) to be yes
+end
+
+test "newer Unicode format controls are sanitized and collapsed"
+  import gui_events as ge
+  import bytes
+  let formats = "\u0600\u0601\u0605\u06dd\u070f\u0890\u0891\u08e2"
+  expect ge.tui_event_line(ge.key_event_with("keydown", "a" + formats + "b", {target: "t" + formats + "z"})) to be "keydown key=\"a b\" -> t z"
+  let musical = bytes.text([240, 157, 133, 179])
+  expect ge.tui_event_line(ge.key_event("keydown", "m" + musical + "n")) to be "keydown key=\"m n\" -> none"
+  let n = ge.make_node("id" + formats + musical, {x: 0, y: 0, width: 10, height: 10})
+  expect n.id to be "id  "
+end

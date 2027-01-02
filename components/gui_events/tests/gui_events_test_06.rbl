@@ -1,0 +1,169 @@
+import text
+
+test "TUI event traces and response rendering"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let child = ge.make_node("btn", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("clicked", "pointerdown", "bubble", to(ev, ctx) give {prevent_default: yes, handled: yes} end)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [child], handlers: [ge.handler_with("root-cap", "pointerdown", "capture", noop)]})
+  expect ge.tui_event_line(ge.pointer_event("pointerdown", 5, 6)) to be "pointerdown (5,6) -> none"
+  expect ge.tui_event_line(ge.key_event_with("keydown", "é", {target: "btn"})) to be "keydown key=\"é\" -> btn"
+  expect ge.tui_event_line({type: "focus", target: "btn"}) to be "focus -> btn"
+  expect ge.tui_event_line(ge.key_event("keydown", "a\nb\tc")) to be "keydown key=\"a b c\" -> none"
+  expect ge.tui_event_line(ge.key_event("keydown", "a\u001b[31mb\u0007c\u007fd")) to be "keydown key=\"a [31mb c d\" -> none"
+  expect ge.tui_event_line({type: "focus", target: "x\ny\u001b[2J"}) to be "focus -> x y [2J"
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  let text = ge.render_tui_dispatch(res)
+  expect text to be "event pointerdown (5,5) -> btn\n  capture:root:root-cap\n  target:btn:clicked\nresult stopped=no default_prevented=yes handled=yes delivered=2"
+  expect ge.render_tui_dispatch(nothing) to be ""
+  expect ge.render_tui_dispatch({}) to be ""
+  let many = ge.render_tui_dispatch_many([res])
+  expect many to be text
+  expect ge.render_tui_dispatch_many(nothing) to be ""
+  expect ge.render_tui_dispatch_many([]) to be ""
+  let bad_result = {event: ge.key_event("keydown", "a"), target_id: "btn", delivered: [nothing, "bad", 5, {phase: "evil", node_id: "n", handler_id: "h"}, {phase: "bubble", node_id: 5, handler_id: "h"}, {phase: "bubble", node_id: "n", handler_id: 7}, {phase: "bubble", node_id: "n"}, {phase: "target", node_id: "n", handler_id: "ok", order: 0}], delivered_count: 999999999, stopped: no, default_prevented: no, handled: no}
+  expect ge.render_tui_dispatch(bad_result) to be "event keydown key=\"a\" -> btn\n  target:n:ok\nresult stopped=no default_prevented=no handled=no delivered=1 untrusted=yes"
+  expect ge.render_tui_dispatch({event: 5, delivered: []}) to be ""
+end
+
+test "rbos framebuffer overlay command stream"
+  import gui_events as ge
+  let btn = ge.make_node("btn", {x: 10, y: 10, width: 30, height: 20}, {handlers: [ge.handler("pointerdown", "bubble", to(ev, ctx) give {handled: yes} end)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [btn]})
+  let event = ge.pointer_event("pointerdown", 15, 15)
+  let frame = ge.render_rbos_fb(root, event, {x: 10, y: 20, width: 120, height: 80, border: 1, marker_size: 3, padding: 2, background: "#000000", hit_color: "#ff0000"})
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 120
+  expect frame.height to be 80
+  expect frame.x to be 10
+  expect frame.y to be 20
+  expect frame.hit_found to be yes
+  expect frame.target_id to be "btn"
+  expect frame.path_ids to be ["root", "btn"]
+  expect frame.delivered_count to be 1
+  expect frame.event.handled to be yes
+  expect (length of frame.commands) to be 11
+  expect frame.commands[0].op to be "fill_rect"
+  expect frame.commands[0].x to be 10
+  expect frame.commands[0].y to be 20
+  expect frame.commands[0].width to be 120
+  expect frame.commands[0].height to be 80
+  expect frame.commands[0].color to be "#000000"
+  expect frame.commands[1].op to be "fill_rect"
+  expect frame.commands[1].x to be 10
+  expect frame.commands[1].y to be 20
+  expect frame.commands[1].width to be 100
+  expect frame.commands[1].height to be 1
+  expect frame.commands[1].color to be "#f6ad55"
+  expect frame.commands[5].x to be 20
+  expect frame.commands[5].y to be 30
+  expect frame.commands[5].width to be 30
+  expect frame.commands[5].height to be 1
+  expect frame.commands[5].color to be "#ff0000"
+  expect frame.commands[9].op to be "fill_rect"
+  expect frame.commands[9].x to be 24
+  expect frame.commands[9].y to be 34
+  expect frame.commands[9].width to be 3
+  expect frame.commands[9].height to be 3
+  expect frame.commands[9].color to be "#ff0000"
+  expect frame.commands[10].op to be "draw_text"
+  expect frame.commands[10].x to be 12
+  expect frame.commands[10].y to be 22
+  expect frame.commands[10].text to be "pointerdown (15,15) -> btn"
+  expect frame.commands[10].color to be "#e6edf3"
+  expect ge.fb_frame(root, event, {width: 20}).target to be "rbos-fb"
+  let zero = ge.render_rbos_fb(root, event, {width: 0, height: 20})
+  expect zero.width to be 0
+  expect (length of zero.commands) to be 0
+  let neg = ge.render_rbos_fb(root, event, {width: -5, height: -2})
+  expect neg.width to be 0
+  expect neg.height to be 0
+  expect (length of neg.commands) to be 0
+  let no_bg = ge.render_rbos_fb(root, ge.key_event("keydown", "a"), {width: 50, height: 50, show_background: no, border: 0})
+  expect no_bg.commands[0].op to be "draw_text"
+  expect (length of no_bg.commands) to be 1
+  let default_lay = ge.sanitize_overlay_layout(nothing)
+  expect default_lay.x to be 0
+  expect default_lay.y to be 0
+  expect default_lay.width to be 320
+  expect default_lay.height to be 200
+  expect default_lay.padding to be 4
+  expect default_lay.border to be 1
+  expect default_lay.marker_size to be 5
+  expect default_lay.show_background to be yes
+  expect default_lay.bg to be "#101418"
+  expect default_lay.hit_color to be "#2b6cb0"
+  let alias_color = ge.sanitize_overlay_layout({hit_color: "", target_color: "#123456", border: 99, marker_size: -5, padding: 100, x: 1e308, width: 1e308})
+  expect alias_color.hit_color to be "#123456"
+  expect alias_color.border to be 8
+  expect alias_color.marker_size to be 0
+  expect alias_color.padding to be 64
+  expect alias_color.x to be 1000000
+  expect alias_color.width to be 4096
+end
+
+test "framebuffer overlay clipping and key events"
+  import gui_events as ge
+  let off = ge.make_node("off", {x: 200, y: 200, width: 20, height: 20})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [off]})
+  let f = ge.render_rbos_fb(root, ge.pointer_event("pointerdown", 205, 205), {width: 50, height: 50})
+  expect f.hit_found to be yes
+  expect f.target_id to be "off"
+  expect f.commands[0].op to be "fill_rect"
+  expect f.commands[1].op to be "fill_rect"
+  expect f.commands[2].op to be "fill_rect"
+  expect f.commands[3].op to be "fill_rect"
+  expect f.commands[4].op to be "fill_rect"
+  expect f.commands[5].op to be "draw_text"
+  expect f.commands[5].text to be "pointerdown (205,205) -> off"
+  expect (length of f.commands) to be 6
+  let key_root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50})
+  let kf = ge.render_rbos_fb(key_root, ge.key_event("keydown", "a"), {width: 60, height: 30, marker_size: 5})
+  expect kf.target_id to be "root"
+  expect kf.commands[0].op to be "fill_rect"
+  expect kf.commands[1].op to be "fill_rect"
+  expect kf.commands[5].op to be "draw_text"
+  expect kf.commands[5].text to be "keydown key=\"a\" -> root"
+end
+
+test "WASM overlay and command streams"
+  import gui_events as ge
+  let btn = ge.make_node("btn", {x: 5, y: 5, width: 20, height: 20}, {handlers: [ge.handler_with("h1", "pointerdown", "target", to(ev, ctx) give {handled: yes} end)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [btn]})
+  let event = ge.pointer_event_with("pointerdown", 10, 10, {pointer_id: 3})
+  let frame = ge.render_wasm(root, event, {width: 80, height: 40})
+  expect frame.target to be "wasm"
+  expect frame.width to be 80
+  expect frame.height to be 40
+  expect frame.hit_found to be yes
+  expect frame.target_id to be "btn"
+  expect frame.path_ids to be ["root", "btn"]
+  expect frame.delivered_count to be 1
+  expect ge.wasm_frame(root, event, {width: 80}).target to be "wasm"
+  let cmds = ge.wasm_commands(frame.dispatch)
+  expect (length of cmds) to be 3
+  expect cmds[0].op to be "event"
+  expect cmds[0].type to be "pointerdown"
+  expect cmds[0].x to be 10
+  expect cmds[0].y to be 10
+  expect cmds[0].target to be "btn"
+  expect cmds[1].op to be "deliver"
+  expect cmds[1].phase to be "target"
+  expect cmds[1].node_id to be "btn"
+  expect cmds[1].handler_id to be "h1"
+  expect cmds[2].op to be "result"
+  expect cmds[2].handled to be yes
+  expect cmds[2].delivered_count to be 1
+  expect ge.wasm_commands(nothing) to be []
+  let batch = ge.wasm_event_stream(root, [event, ge.key_event("keydown", "x")])
+  expect batch.target to be "wasm"
+  expect batch.count to be 2
+  expect batch.commands[0].op to be "dispatch"
+  expect batch.commands[0].index to be 0
+  expect batch.commands[1].op to be "event"
+  expect batch.commands[4].op to be "dispatch"
+  expect batch.commands[4].index to be 1
+  expect ge.wasm_event_stream(root, nothing).count to be 0
+  expect ge.wasm_event_stream(root, []).commands to be []
+end

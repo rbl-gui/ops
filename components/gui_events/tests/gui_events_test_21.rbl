@@ -1,0 +1,78 @@
+import text
+
+test "utf8 decode rejects fractional bytes at every sequence position"
+  import gui_events as ge
+  let invalids = [[65.9], [0.5], [-0.5], [226.9, 130, 172], [226, 130.2, 172], [226, 130, 172.7], [194.9, 128], [194, 128.1], [224.9, 160, 128], [224, 160.9, 128], [224, 160, 128.1], [240.9, 144, 128, 128], [240, 144.9, 128, 128], [240, 144, 128.9, 128], [240, 144, 128, 128.1]]
+  let i = 0
+  while i < length of invalids
+    let dec = ge.utf8_decode_at(invalids[i], 0)
+    expect dec.valid to be no
+    expect dec.cp to be -1
+    expect dec.step to be 1
+    set i to i + 1
+  end
+end
+
+test "non-finite numeric ids and targets cannot alias literal ids"
+  import gui_events as ge
+  let threw = no
+  try
+    let impossible = 1e308 * 10
+    expect impossible to be impossible
+  catch e
+    set threw to yes
+  end
+  expect threw to be yes
+  let nan_node = ge.make_node("NaN", {x: 0, y: 0, width: 10, height: 10})
+  let inf_node = ge.make_node("inf", {x: 0, y: 0, width: 10, height: 10})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [nan_node, inf_node]})
+  expect ge.node_by_id(root, "NaN").id to be "NaN"
+  expect ge.node_by_id(root, "inf").id to be "inf"
+  expect ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "NaN").target_id to be "NaN"
+  expect ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "inf").target_id to be "inf"
+  let numeric_node = ge.make_node(1e308, {x: 0, y: 0, width: 10, height: 10})
+  expect (is_text(numeric_node.id) and text.length(numeric_node.id) > 0) to be yes
+  let raw_numeric_node = {id: 1e308, rect: {x: 0, y: 0, width: 10, height: 10}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect (is_text(ge.node_id(raw_numeric_node)) and text.length(ge.node_id(raw_numeric_node)) > 0) to be yes
+  let ev_num = ge.normalize_event({type: "pointerdown", x: 5, y: 5, target: 1e308})
+  expect ev_num.target_explicit to be yes
+  expect (is_text(ev_num.target) and text.length(ev_num.target) > 0) to be yes
+  let bad_ev = ge.normalize_event({type: "pointerdown", x: 5, y: 5, target: {id: "NaN"}})
+  expect bad_ev.target_invalid to be yes
+  expect (bad_ev.target is nothing) to be yes
+  expect ge.dispatch(root, bad_ev).target_id to be ""
+end
+
+test "fractional delivery order is rejected rather than truncated"
+  import gui_events as ge
+  let result = {event: ge.key_event("keydown", "a"), target_id: "n", delivered: [{phase: "capture", node_id: "n", handler_id: "frac", order: 2.9}], delivered_count: 1, stopped: no, default_prevented: no, handled: no}
+  let cmds = ge.wasm_commands(result)
+  expect (length of cmds) to be 2
+  expect cmds[0].op to be "event"
+  expect cmds[1].op to be "result"
+  expect cmds[1].delivered_count to be 0
+  expect cmds[1].untrusted to be yes
+end
+
+test "tree lookup fails closed when duplicate detection is cut off by traversal cap"
+  import gui_events as ge
+  let target = ge.make_node("target", {x: 0, y: 0, width: 5, height: 5})
+  let late_dup = ge.make_node("target", {x: 5, y: 5, width: 5, height: 5})
+  let huge = "a"
+  while text.length(huge) < 4096
+    set huge to huge + huge
+  end
+  // Each oversized id charges the traversal work cap; 2048 decoys exhaust it before the late duplicate.
+  let decoy = {id: huge, rect: {x: 0, y: 0, width: 1, height: 1}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let decoy_kids = []
+  let di = 0
+  while di < 2048
+    set decoy_kids to push(decoy_kids, decoy)
+    set di to di + 1
+  end
+  let children = [target, {id: "branch", rect: {x: 0, y: 0, width: 10, height: 10}, children: decoy_kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}, late_dup]
+  let root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: children, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.tree_find_path(root, "target") to be []
+  expect (ge.node_by_id(root, "target") is nothing) to be yes
+  expect ge.dispatch_to(root, ge.pointer_event("pointerdown", 1, 1), "target").target_id to be ""
+end

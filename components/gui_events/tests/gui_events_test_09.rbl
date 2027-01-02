@@ -1,0 +1,92 @@
+import text
+
+test "hidden, disabled, and pointer-events-none root rejects keyboard fallback"
+  import gui_events as ge
+  let noop = to(ev, ctx) give nothing end
+  let kh = ge.handler("keydown", "bubble", noop)
+  let hidden = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {visible: no, handlers: [kh]})
+  let hidden_res = ge.dispatch(hidden, ge.key_event("keydown", "a"))
+  expect hidden_res.target_id to be ""
+  expect hidden_res.target_source to be "none"
+  expect hidden_res.delivered_count to be 0
+  let disabled = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {enabled: no, handlers: [kh]})
+  expect ge.dispatch(disabled, ge.key_event("keydown", "a")).delivered_count to be 0
+  let none = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {pointer_events: "none", handlers: [kh]})
+  expect ge.dispatch(none, ge.key_event("keydown", "a")).delivered_count to be 0
+  let ok = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [kh]})
+  expect ge.dispatch(ok, ge.key_event("keydown", "a")).target_source to be "root"
+end
+
+test "overlay coordinates clip without saturating offsets into false markers"
+  import gui_events as ge
+  let hi_root = ge.make_node("root", {x: 1000000, y: 0, width: 40, height: 40})
+  let hi_frame = ge.render_rbos_fb(hi_root, ge.pointer_event("pointerdown", 1000000, 10), {x: 1000000, y: 0, width: 40, height: 40, show_background: no, border: 1, marker_size: 5})
+  expect hi_frame.hit_found to be yes
+  expect (length of hi_frame.commands) to be 1
+  expect hi_frame.commands[0].op to be "draw_text"
+  let lo_root = ge.make_node("root", {x: -1000000, y: 0, width: 40, height: 40})
+  let lo_frame = ge.render_rbos_fb(lo_root, ge.pointer_event("pointerdown", -1000000, 10), {x: -1000000, y: 0, width: 40, height: 40, show_background: no, border: 1, marker_size: 5})
+  expect lo_frame.hit_found to be yes
+  expect (length of lo_frame.commands) to be 1
+  expect lo_frame.commands[0].op to be "draw_text"
+end
+
+test "modifier list scan and fallback bounds validation are bounded"
+  import gui_events as ge
+  let mods = []
+  let i = 0
+  while i < 200
+    set mods to push(mods, "shift")
+    set i to i + 1
+  end
+  let flags = ge.sanitize_modifiers(mods)
+  expect flags.shift to be yes
+  expect flags.ctrl to be no
+  let late = []
+  let li = 0
+  while li < 80
+    set late to push(late, "ctrl")
+    set li to li + 1
+  end
+  set late to push(late, "meta")
+  expect ge.sanitize_modifiers(late).meta to be no
+  let all = ["shift", "ctrl", "alt", "meta"]
+  let j = 0
+  while j < 200
+    set all to push(all, "junk")
+    set j to j + 1
+  end
+  let full = ge.sanitize_modifiers(all)
+  expect full.shift to be yes
+  expect full.ctrl to be yes
+  expect full.alt to be yes
+  expect full.meta to be yes
+  expect ge.sanitize_float("x", 99, 0, 10) to be 10
+  expect ge.sanitize_float("x", -5, 0, 10) to be 0
+  expect ge.sanitize_float("x", nothing, 0, 10) to be 0
+  expect ge.sanitize_whole("x", 99, 0, 10) to be 10
+  expect ge.sanitize_whole("x", -3.7, 0, 10) to be 0
+  expect ge.sanitize_whole("x", 3.7, 0, 10) to be 3
+end
+
+test "overlay colors require strict hex grammar"
+  import gui_events as ge
+  let lay = ge.sanitize_overlay_layout({background: "#fff;evil", hit_color: "#AbCdEf", target_color: "red", capture_color: "#abcd", bubble_color: "#12345", text_color: "#12345678"})
+  expect lay.bg to be "#101418"
+  expect lay.hit_color to be "#AbCdEf"
+  expect lay.capture_color to be "#abcd"
+  expect lay.bubble_color to be "#4fd1c5"
+  expect lay.text_color to be "#12345678"
+  let fallback = ge.sanitize_overlay_layout({hit_color: "#gggggg", target_color: "#12"})
+  expect fallback.hit_color to be "#2b6cb0"
+  expect fallback.bg to be "#101418"
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50})
+  let frame = ge.render_rbos_fb(root, ge.pointer_event("pointerdown", 5, 5), {width: 50, height: 50, background: "#101418\nfill", text_color: "blue"})
+  let ci = 0
+  while ci < length of frame.commands
+    let col = frame.commands[ci].color
+    expect (text.grapheme_count(col) >= 4) to be yes
+    expect text.graphemes(col)[0] to be "#"
+    set ci to ci + 1
+  end
+end

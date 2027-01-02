@@ -1,0 +1,84 @@
+import text
+
+test "recursive dispatch from a handler is depth-bounded"
+  import gui_events as ge
+  let state = {calls: 0}
+  let recur = to(ev, ctx)
+    set state.calls to state.calls + 1
+    ge.dispatch(ctx.root, ev)
+    give nothing
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("recur", "pointerdown", "bubble", recur)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.target_id to be "root"
+  expect state.calls to be 8
+end
+
+test "recursive render from a handler shares the reentrancy guard"
+  import gui_events as ge
+  let state = {calls: 0}
+  let recur = to(ev, ctx)
+    set state.calls to state.calls + 1
+    ge.render_rbos_fb(ctx.root, ev, {width: 20, height: 20, show_background: no, border: 0, marker_size: 0})
+    give nothing
+  end
+  let root = ge.make_node("render-root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("render-recur", "pointerdown", "bubble", recur)]})
+  let frame = ge.render_rbos_fb(root, ge.pointer_event("pointerdown", 5, 5), {width: 20, height: 20, show_background: no, border: 0, marker_size: 0})
+  expect state.calls to be 8
+  expect frame.delivered_count to be 1
+  expect frame.dispatch.target_id to be "render-root"
+  expect frame.width to be 20
+  expect frame.height to be 20
+end
+
+test "nested dispatch from handler preserves outer dispatch state"
+  import gui_events as ge
+  let nested_seen = {id: ""}
+  let inner = ge.make_node("inner", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("inner-h", "pointerdown", "target", to(ev, ctx) give {handled: yes} end)]})
+  let inner_root = ge.make_node("inner-root", {x: 0, y: 0, width: 40, height: 40}, {children: [inner]})
+  let outer = ge.make_node("outer", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("outer-h", "click", "target", to(ev, ctx)
+    let r = ge.dispatch(ctx.root, ge.pointer_event("pointerdown", 5, 5))
+    set nested_seen.id to r.target_id
+    give {handled: yes}
+  end)]})
+  let res = ge.dispatch(outer, ge.pointer_event("click", 5, 5))
+  expect nested_seen.id to be "outer"
+  expect res.target_id to be "outer"
+  expect res.event.type to be "click"
+  expect res.delivered_count to be 1
+  expect res.delivered[0].node_id to be "outer"
+  expect res.delivered[0].handler_id to be "outer-h"
+  let cross_seen = {id: ""}
+  let cross_outer = ge.make_node("cross-outer", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("cross-h", "click", "target", to(ev, ctx)
+    let r = ge.dispatch(inner_root, ge.pointer_event("pointerdown", 5, 5))
+    set cross_seen.id to r.target_id
+    give {handled: yes}
+  end)]})
+  let cross_res = ge.dispatch(cross_outer, ge.pointer_event("click", 5, 5))
+  expect cross_seen.id to be "inner"
+  expect cross_res.target_id to be "cross-outer"
+  expect cross_res.event.type to be "click"
+  expect cross_res.path_ids to be ["cross-outer"]
+  expect cross_res.delivered_count to be 1
+  expect cross_res.delivered[0].node_id to be "cross-outer"
+end
+
+test "zero-size overlay surfaces do not dispatch events"
+  import gui_events as ge
+  let state = {calls: 0}
+  let hit = to(ev, ctx)
+    set state.calls to state.calls + 1
+    give {handled: yes}
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("hit", "pointerdown", "bubble", hit)]})
+  let event = ge.pointer_event("pointerdown", 5, 5)
+  let zero = ge.render_rbos_fb(root, event, {width: 0, height: 20})
+  let neg = ge.render_wasm(root, event, {width: 20, height: -1})
+  expect state.calls to be 0
+  expect zero.delivered_count to be 0
+  expect zero.dispatch.delivered_count to be 0
+  expect neg.delivered_count to be 0
+  let ok = ge.render_rbos_fb(root, event, {width: 20, height: 20})
+  expect state.calls to be 1
+  expect ok.delivered_count to be 1
+end

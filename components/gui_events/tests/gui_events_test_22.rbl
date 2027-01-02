@@ -1,0 +1,138 @@
+import text
+
+test "raw boundary copies canonicalize node, pointer, and handler text"
+  import gui_events as ge
+  let big = ""
+  let i = 0
+  while i < 600
+    set big to big + "a"
+    set i to i + 1
+  end
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let copied = ge.node_handlers({handlers: [{id: big, type: big, phase: "evil", fn: noop}]})
+  expect text.grapheme_count(copied[0].id) to be 256
+  expect text.grapheme_count(copied[0].type) to be 64
+  expect copied[0].phase to be "bubble"
+  expect ge.make_node("p", {}, {pointer_events: "none "}).pointer_events to be "none"
+  expect ge.make_node("p", {}, {pointer_events: "evil"}).pointer_events to be "none"
+  expect ge.make_node("p", {}, {pointer_events: nothing}).pointer_events to be "auto"
+  let malformed_raw = {id: "raw", rect: {x: 0, y: 0, width: 100, height: 100}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "evil", clip: no}
+  let malformed_res = ge.dispatch(malformed_raw, ge.key_event("keydown", "a"))
+  expect malformed_res.target_id to be ""
+  expect malformed_res.delivered_count to be 0
+  let nontext_raw = {id: "raw-num", rect: {x: 0, y: 0, width: 100, height: 100}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: 5, clip: no}
+  expect ge.hit_test(nontext_raw, 5, 5).id to be ""
+  expect ge.dispatch(nontext_raw, ge.key_event("keydown", "a")).target_id to be ""
+  let seen = {id_len: 0}
+  let spy = to(ev, ctx)
+    set seen.id_len to text.grapheme_count(ctx.handler.id)
+    give {handled: yes}
+  end
+  let raw_match = {id: 1e308, rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [{id: big, type: "pointerdown", phase: "capture", fn: spy}], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let match_res = ge.dispatch(raw_match, ge.pointer_event("pointerdown", 5, 5))
+  expect match_res.delivered_count to be 1
+  expect text.grapheme_count(match_res.delivered[0].handler_id) to be 256
+  expect seen.id_len to be 256
+  expect (is_text(match_res.target_id) and text.length(match_res.target_id) > 0) to be yes
+  let raw_bad_type = {id: "badtype", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [{id: big, type: big, phase: "evil", fn: spy}], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.dispatch(raw_bad_type, ge.pointer_event("pointerdown", 5, 5)).delivered_count to be 0
+end
+
+test "dispatch work and estimators account for raw oversized handler text"
+  import gui_events as ge
+  let big = ""
+  let i = 0
+  while i < 1000
+    set big to big + "a"
+    set i to i + 1
+  end
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let hs = []
+  let hi = 0
+  while hi < 16
+    set hs to push(hs, {id: big, type: big, phase: big, fn: noop})
+    set hi to hi + 1
+  end
+  let root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [], handlers: hs, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let ev = ge.key_event("keydown", "a")
+  let est = ge.estimate_dispatch_deliveries(root, ev, 100, 10000)
+  expect est.exhausted to be yes
+  expect est.estimate to be 0
+  let single = ge.dispatch_with_budget(root, ev, 100)
+  expect single.delivered_count to be 0
+  let stream = ge.wasm_event_stream(root, [ev, ev, ev, ev])
+  expect stream.truncated to be yes
+  expect (stream.count < 4) to be yes
+  expect ((length of stream.commands) <= 8192) to be yes
+end
+
+test "raw hidden and disabled aliases survive dispatch boundary copy"
+  import gui_events as ge
+  let calls = {n: 0}
+  let noop = to(ev, ctx)
+    set calls.n to calls.n + 1
+    give nothing
+  end
+  let rect = {x: 0, y: 0, width: 20, height: 20}
+  let hs = [ge.handler_with("h", "pointerdown", "bubble", noop), ge.handler_with("kh", "keydown", "bubble", noop)]
+  let child = {id: "child", rect: rect, children: [], handlers: hs, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let hidden_node = {id: "hidden", rect: rect, children: [child], handlers: hs, z: 0, enabled: yes, visible: yes, hidden: yes, pointer_events: "auto", clip: no}
+  let root_hidden = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [hidden_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(hidden_node, 5, 5).found to be no
+  expect ge.hit_test(root_hidden, 5, 5).id to be "root"
+  let ph = ge.dispatch(root_hidden, ge.pointer_event("pointerdown", 5, 5))
+  expect ph.target_id to be "root"
+  expect ph.delivered_count to be 0
+  expect ge.dispatch_to(root_hidden, ge.pointer_event("pointerdown", 5, 5), "hidden").target_id to be ""
+  expect ge.dispatch_to(root_hidden, ge.pointer_event("pointerdown", 5, 5), "child").target_id to be ""
+  expect ge.dispatch(hidden_node, ge.key_event("keydown", "a")).target_id to be ""
+  let disabled_node = {id: "disabled", rect: rect, children: [child], handlers: hs, z: 0, enabled: yes, visible: yes, disabled: yes, pointer_events: "auto", clip: no}
+  let root_disabled = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [disabled_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(disabled_node, 5, 5).found to be no
+  expect ge.hit_test(root_disabled, 5, 5).id to be "root"
+  let pd = ge.dispatch(root_disabled, ge.pointer_event("pointerdown", 5, 5))
+  expect pd.target_id to be "root"
+  expect pd.delivered_count to be 0
+  expect ge.dispatch_to(root_disabled, ge.pointer_event("pointerdown", 5, 5), "disabled").target_id to be ""
+  expect ge.dispatch(disabled_node, ge.key_event("keydown", "a")).target_id to be ""
+  let bad_hidden = {id: "bad-hidden", rect: rect, children: [child], handlers: hs, z: 0, enabled: yes, visible: yes, hidden: "yes", pointer_events: "auto", clip: no}
+  expect ge.hit_test(bad_hidden, 5, 5).found to be no
+  expect ge.dispatch(bad_hidden, ge.pointer_event("pointerdown", 5, 5)).target_id to be ""
+  expect ge.dispatch(bad_hidden, ge.key_event("keydown", "a")).target_id to be ""
+  expect ge.dispatch_to(bad_hidden, ge.pointer_event("pointerdown", 5, 5), "child").target_id to be ""
+  let bad_disabled = {id: "bad-disabled", rect: rect, children: [child], handlers: hs, z: 0, enabled: yes, visible: yes, disabled: "no", pointer_events: "auto", clip: no}
+  expect ge.hit_test(bad_disabled, 5, 5).found to be no
+  expect ge.dispatch(bad_disabled, ge.pointer_event("pointerdown", 5, 5)).target_id to be ""
+  expect ge.dispatch_to(bad_disabled, ge.pointer_event("pointerdown", 5, 5), "child").target_id to be ""
+  expect calls.n to be 0
+end
+
+test "dispatch boundary copy prunes malformed pointer_events subtree like hit testing"
+  import gui_events as ge
+  let calls = {n: 0}
+  let noop = to(ev, ctx)
+    set calls.n to calls.n + 1
+    give nothing
+  end
+  let rect = {x: 0, y: 0, width: 20, height: 20}
+  let hs = [ge.handler_with("h", "pointerdown", "bubble", noop)]
+  let grandchild = {id: "grandchild", rect: rect, children: [], handlers: hs, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let bad_child = {id: "bad-child", rect: rect, children: [grandchild], handlers: hs, z: 0, enabled: yes, visible: yes, pointer_events: 7, clip: no}
+  let root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [bad_child], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(root, 5, 5).id to be "root"
+  let r = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect r.target_id to be "root"
+  expect r.delivered_count to be 0
+  expect ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "bad-child").target_id to be ""
+  expect ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "grandchild").target_id to be ""
+  expect calls.n to be 0
+  let bad_handler = {id: "bad-handler", rect: rect, children: [grandchild], handlers: "no", z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let root2 = {id: "root2", rect: {x: 0, y: 0, width: 100, height: 100}, children: [bad_handler], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(root2, 5, 5).id to be "root2"
+  expect ge.dispatch(root2, ge.pointer_event("pointerdown", 5, 5)).target_id to be "root2"
+  expect ge.dispatch_to(root2, ge.pointer_event("pointerdown", 5, 5), "grandchild").target_id to be ""
+end

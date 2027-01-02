@@ -1,0 +1,104 @@
+import text
+
+test "dispatch boundary copy supports fanout above 2048 nodes"
+  import gui_events as ge
+  let decoy = ge.make_node("decoy", {x: 100, y: 0, width: 10, height: 10})
+  let target = ge.make_node("target", {x: 0, y: 0, width: 10, height: 10})
+  let kids = []
+  let i = 0
+  while i < 2050
+    set kids to push(kids, decoy)
+    set i to i + 1
+  end
+  set kids to push(kids, target)
+  let root = ge.make_node("root", {x: 0, y: 0, width: 10, height: 10}, {children: kids})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.failed to be no
+  expect res.target_id to be "target"
+  expect res.delivered_count to be 0
+end
+
+test "dispatch_key fails closed for empty, blank, non-text, and pre-targeted events"
+  import gui_events as ge
+  let state = {calls: 0}
+  let noop = to(ev, ctx)
+    set state.calls to state.calls + 1
+    give nothing
+  end
+  let input = ge.make_node("input", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("in", "keydown", "bubble", noop)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {children: [input], handlers: [ge.handler_with("root-h", "keydown", "bubble", noop)]})
+  let r_empty = ge.dispatch_key(root, ge.key_event("keydown", "a"), "")
+  expect r_empty.target_id to be ""
+  expect (r_empty.target is nothing) to be yes
+  expect (r_empty.event.target is nothing) to be yes
+  expect r_empty.target_source to be "none"
+  expect r_empty.delivered_count to be 0
+  let r_space = ge.dispatch_key(root, ge.key_event("keydown", "a"), "   ")
+  expect r_space.target_id to be ""
+  expect (r_space.target is nothing) to be yes
+  expect r_space.delivered_count to be 0
+  let r_ctrl = ge.dispatch_key(root, ge.key_event("keydown", "a"), "\u0000\u001b")
+  expect r_ctrl.target_id to be ""
+  expect (r_ctrl.target is nothing) to be yes
+  expect r_ctrl.delivered_count to be 0
+  let unicode_blank = ge.dispatch_key(root, ge.key_event("keydown", "a"), "\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000\u00a0")
+  expect unicode_blank.target_id to be ""
+  expect (unicode_blank.target is nothing) to be yes
+  expect (unicode_blank.event.target is nothing) to be yes
+  expect unicode_blank.delivered_count to be 0
+  let r_nontext = ge.dispatch_key(root, ge.key_event("keydown", "a"), 42)
+  expect r_nontext.target_id to be ""
+  expect (r_nontext.target is nothing) to be yes
+  expect r_nontext.delivered_count to be 0
+  let stale = ge.key_event_with("keydown", "a", {target: "input"})
+  let r_stale = ge.dispatch_key(root, stale, "")
+  expect r_stale.target_id to be ""
+  expect (r_stale.target is nothing) to be yes
+  expect (r_stale.event.target is nothing) to be yes
+  expect r_stale.delivered_count to be 0
+  expect state.calls to be 0
+  let r_ok = ge.dispatch_key(root, stale, "input")
+  expect r_ok.target_id to be "input"
+  expect r_ok.delivered_count to be 2
+  expect (state.calls > 0) to be yes
+end
+
+test "malformed UTF-8 byte sequences are rejected at scalar boundaries"
+  import gui_events as ge
+  import bytes
+  let bads = [[128], [191], [192, 128], [193, 191], [224, 128, 128], [224, 159, 191], [237, 160, 128], [240, 128, 128, 128], [240, 143, 191, 191], [244, 144, 128, 128], [244, 191, 191, 191], [245, 128, 128, 128], [226, 130], [243, 160, 128]]
+  let i = 0
+  while i < length of bads
+    let rejected = no
+    try
+      let s = bytes.text(bads[i])
+      set rejected to no
+    catch err
+      set rejected to yes
+    end
+    expect rejected to be yes
+    set i to i + 1
+  end
+  let max_scalar = bytes.text([244, 143, 191, 191])
+  let line = ge.tui_event_line(ge.key_event_with("keydown", "ok" + max_scalar, {target: "t"}))
+  expect (text.contains(line, "ok")) to be yes
+  let min_three = bytes.text([224, 160, 128])
+  expect ge.tui_event_line(ge.key_event("keydown", "a" + min_three)) to be "keydown key=\"a" + min_three + "\" -> none"
+end
+
+test "TUI renderer reports delivery cap truncation above 256"
+  import gui_events as ge
+  let delivered = []
+  let i = 0
+  while i < 300
+    set delivered to push(delivered, {phase: "bubble", node_id: "n" + to_text(i), handler_id: "h", order: i})
+    set i to i + 1
+  end
+  let result = {event: ge.key_event("keydown", "a"), target_id: "n0", delivered: delivered, delivered_count: 300, stopped: no, default_prevented: no, handled: no}
+  let out = ge.render_tui_dispatch(result)
+  expect (text.contains(out, "truncated reason=delivery_budget")) to be yes
+  expect (text.contains(out, "rendered=256")) to be yes
+  expect (text.contains(out, "delivered=300")) to be yes
+  let batch = ge.render_tui_dispatch_many([result])
+  expect (text.contains(batch, "truncated reason=delivery_budget")) to be yes
+end

@@ -1,0 +1,61 @@
+ROUND=1
+[0m→ [0mRead components/gui_events/src/gui_events.rbl [90m[offset=3150, limit=1000][0m
+[0m→ [0mRead components/gui_events/src/gui_events.rbl [90m[offset=1820, limit=1100][0m
+[0m→ [0mRead components/gui_events/src/gui_events.rbl [90m[offset=4150, limit=1120][0m
+> reviewer · deepseek-v4.1-flash-free
+[BLOCKER] Work-budget exhaustion is coerced into privileged defaults instead of rejection.
+- `sanitize_text_value_inner` returns `""` when the budget is exhausted (`components/gui_events/src/gui_events.rbl:1862-1865`).
+- `handler_with` initializes `type` to wildcard `"*"` and only replaces it when sanitized text is non-empty (`components/gui_events/src/gui_events.rbl:3500-3506`). Passing a >2,000,000-char `kind` exhausts the budget, returns `""`, and creates a wildcard handler matching every event (`handler_matches`, lines 4239-4240), after `api_guard_end` restores the budget.
+- `pointer_event_with` and `key_event_with` similarly synthesize `"pointerdown"` / `"keydown"` from oversized invalid kinds (`components/gui_events/src/gui_events.rbl:2630-2636`, `2654-2660`).
+- `make_node` falls back to ID `"node"`, causing aliasing/ID collisions (`components/gui_events/src/gui_events.rbl:3429-3442`).
+Fix: distinguish validation failure/budget exhaustion from empty text and fail closed in every constructor; never apply default fallback after failed sanitization.
+
+[MAJOR] `pointer-events:none` policy is inconsistent between hit testing and explicit target resolution.
+- Hit testing excludes only the `none` node itself but still traverses and can target auto descendants (`components/gui_events/src/gui_events.rbl:3755-3777`, `3803-3846`).
+- Explicit resolution rejects every path node whose `pointer_events != "auto"`, including ancestors (`components/gui_events/src/gui_events.rbl:4584-4595`).
+- `tests/gui_events_test_17.rbl:12-21` enshrines the rejection policy, so `dispatch_at` and `dispatch_to` disagree on whether the same descendant is targetable. Define one policy and enforce it in both paths/tests.
+
+[MAJOR] Ambiguous explicit target IDs are silently reported as ordinary “not found.”
+- `tree_find_path_checked` returns `{path: [], ambiguous: yes, failed: no}` (`components/gui_events/src/gui_events.rbl:4071-4072`).
+- `resolve_target` checks only `failed` (`components/gui_events/src/gui_events.rbl:4560-4567`), then falls through to `{source:"none", failed:no, error:""}` at line `4609`. Duplicate-ID targets are indistinguishable from nonexistent targets; propagate `ambiguous` as an explicit error and add coverage.
+
+[MAJOR] Export wrappers are missing the fail-closed guard/try-catch pattern used elsewhere.
+- `hit_test_all`, `hit_test`, `hit_test_point`, `tree_find_path`, `node_by_id`, and `tree_depth` have no `api_guard_begin/end` or exception containment (`components/gui_events/src/gui_events.rbl:3865-3900`, `4077-4153`).
+- Standalone calls leave `rt_depth()==0` and `rt_api_depth()==0`, making `guard_charge` a no-op (`components/gui_events/src/gui_events.rbl:163-170`), and any unexpected exception from malformed input escapes to the caller instead of returning a fail-closed exhausted result. Wrap and test exception paths consistently.
+
+[MAJOR] Boundary tests are semi-tautological and can pass with zero work emitted.
+- `tests/gui_events_test_07.rbl:24` accepts either `"batch_events"` or `"batch_budget"`.
+- Lines `25` and `29` assert only `emitted >= 0 && <= 4096` and `length(results) == emitted + 1`; an implementation truncating immediately at zero events passes. Assert the exact reason, exact expected emitted count/cap, and that handlers beyond the cap were not invoked.
+
+[MAJOR] Bounds-handling contract is inconsistent and untested.
+- `sanitize_whole` rejects inverted bounds by returning `0` (`components/gui_events/src/gui_events.rbl:2059-2061`, tested at `tests/gui_events_test_17.rbl:3-5`), while `sanitize_float` silently swaps inverted bounds (`components/gui_events/src/gui_events.rbl:2025-2029`) with no corresponding test. Align the contract and add inverted/NaN/non-finite bound tests for `sanitize_float`.
+
+NEEDS_MORE_SLICES: eliminate fail-open default fallbacks on exhaustion, unify pointer-events/ambiguous-target/error semantics, and harden boundary tests to assert exact outcomes.
+timestamp=2027-01-02T02:52:01.875Z level=INFO run=b53f4b83 message="Sent HTTP response" http.span=165033 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2027-01-02T02:52:01.885Z level=INFO run=b53f4b83 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2027-01-02T02:52:01.885Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/.git/HEAD type=file http.span=165160 role=server
+timestamp=2027-01-02T02:52:01.890Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/CLAUDE.md type=file role=server
+timestamp=2027-01-02T02:52:01.890Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/AGENTS.md type=file role=server
+timestamp=2027-01-02T02:52:01.890Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/CLAUDE.md type=file role=server
+timestamp=2027-01-02T02:52:01.890Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/AGENTS.md type=file role=server
+timestamp=2027-01-02T02:52:01.890Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T02:52:01.890Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T02:52:01.891Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops/CLAUDE.md type=file role=server
+timestamp=2027-01-02T02:52:01.891Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops/AGENTS.md type=file role=server
+timestamp=2027-01-02T02:52:01.891Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/CLAUDE.md type=file role=server
+timestamp=2027-01-02T02:52:01.891Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo/AGENTS.md type=file role=server
+timestamp=2027-01-02T02:52:01.891Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.config/opencode/AGENTS.md type=file role=server
+timestamp=2027-01-02T02:52:01.892Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.config/opencode/skill type=file role=server
+timestamp=2027-01-02T02:52:01.892Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.config/opencode/skills type=file role=server
+timestamp=2027-01-02T02:52:01.892Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.opencode/skill type=file role=server
+timestamp=2027-01-02T02:52:01.892Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.opencode/skills type=file role=server
+timestamp=2027-01-02T02:52:01.902Z level=INFO run=b53f4b83 message="watcher stopped" path=/etc type=entries http.span=165177 role=server
+timestamp=2027-01-02T02:52:01.902Z level=INFO run=b53f4b83 message="watcher stopped" path=/ type=entries http.span=165177 role=server
+timestamp=2027-01-02T02:52:01.902Z level=INFO run=b53f4b83 message="watcher stopped" path=/home type=entries http.span=165177 role=server
+timestamp=2027-01-02T02:52:01.902Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner type=entries http.span=165177 role=server
+timestamp=2027-01-02T02:52:01.902Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work type=entries http.span=165177 role=server
+timestamp=2027-01-02T02:52:01.903Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops type=entries http.span=165178 role=server
+timestamp=2027-01-02T02:52:01.903Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops type=entries http.span=165178 role=server
+timestamp=2027-01-02T02:52:01.903Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/work/ops/ops/target-repo type=entries http.span=165178 role=server
+timestamp=2027-01-02T02:52:01.903Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.config/opencode type=directory http.span=165178 role=server
+timestamp=2027-01-02T02:52:01.905Z level=INFO run=b53f4b83 message="watcher stopped" path=/home/runner/.opencode type=directory http.span=165180 role=server

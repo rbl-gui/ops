@@ -1,0 +1,99 @@
+import text
+
+test "pointer coordinate bounds reject out-of-range points without saturating"
+  import gui_events as ge
+  let hi = ge.make_node("hi", {x: 1000000, y: 1000000, width: 10, height: 10})
+  let lo = ge.make_node("lo", {x: -1000000, y: -1000000, width: 10, height: 10})
+  let root = ge.make_node("root", {x: -1000000, y: -1000000, width: 2000010, height: 2000010}, {children: [hi, lo]})
+  let max_ev = ge.pointer_event("pointerdown", 1000000, 1000000)
+  expect max_ev.valid_point to be yes
+  expect ge.dispatch(root, max_ev).target_id to be "hi"
+  let min_ev = ge.pointer_event("pointerdown", -1000000, -1000000)
+  expect min_ev.valid_point to be yes
+  expect ge.dispatch(root, min_ev).target_id to be "lo"
+  let over = ge.pointer_event("pointerdown", 1000001, 1000000)
+  expect over.valid_point to be no
+  expect ge.dispatch(root, over).delivered_count to be 0
+  let under = ge.pointer_event("pointerdown", 0, -1000001)
+  expect under.valid_point to be no
+  expect ge.dispatch(root, under).delivered_count to be 0
+  let far = ge.pointer_event("pointerdown", 1e308, 1e308)
+  expect far.valid_point to be no
+  expect ge.dispatch(root, far).delivered_count to be 0
+  let moved = ge.dispatch_at(root, ge.key_event("keydown", "a"), 1e308, 1e308)
+  expect moved.event.valid_point to be no
+  let patched = ge.dispatch(root, ge.pointer_event_with("pointerdown", 1000000, 1000000, {target: "hi"}))
+  expect patched.target_id to be "hi"
+  let child = ge.make_node("child", {x: 0, y: 0, width: 10, height: 10}, {handlers: [ge.handler_with("badpatch", "pointerdown", "bubble", to(ev, ctx) give {x: 1e308, y: -1e308} end)]})
+  let small = ge.make_node("small", {x: 0, y: 0, width: 1000000, height: 1000000}, {children: [child]})
+  let pr = ge.dispatch(small, ge.pointer_event("pointerdown", 5, 5))
+  expect pr.event.valid_point to be no
+end
+
+test "malformed event flags fail closed"
+  import gui_events as ge
+  let bad = ge.normalize_event({type: "pointerdown", x: 5, y: 5, valid_point: "no", bubbles: "no", stopped: "yes", is_repeat: "yes", stop_immediate: "yes", prevent_default: "yes", handled: "yes"})
+  expect bad.valid_point to be no
+  expect bad.bubbles to be no
+  expect bad.stopped to be yes
+  expect bad.propagation_stopped to be yes
+  expect bad.stop_immediate to be yes
+  expect bad.default_prevented to be yes
+  expect bad.handled to be yes
+  expect bad.is_repeat to be no
+  let bad_valid = ge.normalize_event({type: "pointerdown", x: 5, y: 5, valid_point: "yes"})
+  expect bad_valid.valid_point to be no
+  let bad_alias = ge.normalize_event({type: "click", stop: "yes", propagation_stopped: "yes", stopped_immediate: "yes", default_prevented: "yes"})
+  expect bad_alias.stopped to be yes
+  expect bad_alias.stop_immediate to be yes
+  expect bad_alias.default_prevented to be yes
+  let ok = ge.normalize_event({type: "pointerdown", x: 5, y: 5, valid_point: yes, bubbles: no, stopped: yes, is_repeat: yes, stop_immediate: no, prevent_default: no, handled: no})
+  expect ok.valid_point to be yes
+  expect ok.bubbles to be no
+  expect ok.stopped to be yes
+  expect ok.is_repeat to be yes
+  expect ok.stop_immediate to be no
+  expect ok.default_prevented to be no
+  expect ok.handled to be no
+  let node = ge.make_node("node", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("bad", "pointerdown", "bubble", to(ev, ctx) give {bubbles: "no", stopped: "yes", valid_point: "no", x: 1e308} end)]})
+  let res = ge.dispatch(node, ge.pointer_event("pointerdown", 5, 5))
+  expect res.event.valid_point to be no
+  expect res.event.bubbles to be no
+  expect res.event.stopped to be yes
+end
+
+test "TUI trace fields quote structural separators"
+  import gui_events as ge
+  expect ge.tui_event_line({type: "focus", target: "safe -> fake:phase"}) to be "focus -> \"safe -> fake:phase\""
+  expect ge.tui_event_line({type: "fake -> target", target: "btn"}) to be "\"fake -> target\" -> btn"
+  let delivered = [{phase: "bubble", node_id: "n:fake", handler_id: "h -> x", order: 0}]
+  let result = {event: ge.key_event("keydown", "a"), target_id: "btn", delivered: delivered, delivered_count: 1, stopped: no, default_prevented: no, handled: no}
+  let out = ge.render_tui_dispatch(result)
+  expect (text.contains(out, "  bubble:\"n:fake\":\"h -> x\"")) to be yes
+end
+
+test "4096 hostile delivered IDs exhaust adapter work budget and mark untrusted"
+  import gui_events as ge
+  let huge = "a"
+  while text.length(huge) < 4096
+    set huge to huge + huge
+  end
+  expect text.length(huge) to be 4096
+  let delivered = []
+  let i = 0
+  while i < 4096
+    set delivered to push(delivered, {phase: "bubble", node_id: huge, handler_id: huge, order: i})
+    set i to i + 1
+  end
+  let result = {event: ge.key_event("keydown", "a"), target_id: "n", delivered: delivered, delivered_count: 4096, stopped: no, default_prevented: no, handled: no}
+  let tui = ge.render_tui_dispatch(result)
+  expect (text.contains(tui, "untrusted=yes")) to be yes
+  expect (text.contains(tui, "work_budget")) to be yes
+  let cmds = ge.wasm_commands(result)
+  let last = cmds[(length of cmds) - 1]
+  expect last.op to be "result"
+  expect last.untrusted to be yes
+  expect (last.delivered_count < 4096) to be yes
+  let batch = ge.render_tui_dispatch_many([result, result, result])
+  expect (text.contains(batch, "truncated")) to be yes
+end

@@ -1,0 +1,133 @@
+import text
+
+test "shared child list DAG fails closed on hit and dispatch work budgets"
+  import gui_events as ge
+  let rect = {x: 0, y: 0, width: 10, height: 10}
+  let huge = "a"
+  while text.length(huge) < 3000
+    set huge to huge + huge
+  end
+  let shared_leaves = []
+  let li = 0
+  while li < 512
+    set shared_leaves to push(shared_leaves, {id: "leaf" + to_text(li), rect: rect, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: huge, clip: no})
+    set li to li + 1
+  end
+  let parents = []
+  let pi = 0
+  while pi < 6
+    set parents to push(parents, {id: "p" + to_text(pi), rect: rect, children: shared_leaves, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no})
+    set pi to pi + 1
+  end
+  let root = {id: "root", rect: rect, children: parents, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let hit = ge.hit_test(root, 5, 5)
+  expect hit.found to be no
+  expect hit.id to be ""
+  expect hit.exhausted to be yes
+  expect ge.hit_test_all(root, 5, 5) to be []
+  expect ge.tree_find_path(root, "missing") to be []
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.failed to be yes
+  expect res.exhausted to be yes
+  expect res.error to be "work_budget"
+  expect res.target_id to be ""
+  expect res.delivered_count to be 0
+end
+
+test "combined wide child list and handler-heavy dispatch exhausts bounded work"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let decoy = ge.make_node("decoy", {x: 100, y: 0, width: 1, height: 1})
+  let seed = "x"
+  let si = 0
+  while si < 13
+    set seed to seed + seed
+    set si to si + 1
+  end
+  let kids = map(text.graphemes(seed), to(c)
+    give decoy
+  end)
+  expect (length of kids) to be 8192
+  let hs = []
+  let hi = 0
+  while hi < 256
+    set hs to push(hs, ge.handler_with("h" + to_text(hi), "pointerdown", "bubble", noop))
+    set hi to hi + 1
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 40, height: 40}, {children: kids, handlers: hs})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.target_id to be "root"
+  expect res.failed to be yes
+  expect res.exhausted to be yes
+  expect res.error to be "work_budget"
+  expect (res.delivered_count < 256) to be yes
+end
+
+test "dispatch_many budgets oversized event normalization work"
+  import gui_events as ge
+  let huge = "a"
+  let i = 0
+  while i < 12
+    set huge to huge + huge
+    set i to i + 1
+  end
+  expect text.length(huge) to be 4096
+  let ev = {type: "keydown", key: huge, code: huge, text: huge, target: huge}
+  let events = []
+  let ei = 0
+  while ei < 40
+    set events to push(events, ev)
+    set ei to ei + 1
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 20, height: 20})
+  let out = ge.dispatch_many(root, events)
+  let last = out[(length of out) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "batch_budget"
+  expect (last.emitted < 40) to be yes
+  expect (last.emitted <= 8) to be yes
+  expect (length of out) to be (last.emitted + 1)
+end
+
+test "estimate dispatch propagation reports empty-path and explicit-target exhaustion"
+  import gui_events as ge
+  let leaf = ge.make_node("leaf", {x: 0, y: 0, width: 10, height: 10})
+  let deep = leaf
+  let di = 0
+  while di < 70
+    set deep to ge.make_node("p" + to_text(di), {x: 0, y: 0, width: 10, height: 10}, {children: [deep]})
+    set di to di + 1
+  end
+  let hit = ge.hit_test(deep, 5, 5)
+  expect hit.found to be no
+  expect hit.exhausted to be yes
+  let hit_est = ge.estimate_dispatch_deliveries(deep, ge.pointer_event("pointerdown", 5, 5), 100, 1000)
+  expect hit_est.estimate to be 0
+  expect hit_est.exhausted to be yes
+  expect hit_est.error to be "work_budget"
+  let huge = "a"
+  while text.length(huge) < 4096
+    set huge to huge + huge
+  end
+  let rect = {x: 0, y: 0, width: 1, height: 1}
+  let decoy = {id: huge, rect: rect, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let kids = []
+  let ki = 0
+  while ki < 2048
+    set kids to push(kids, decoy)
+    set ki to ki + 1
+  end
+  let root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: kids, handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.tree_find_path(root, "target") to be []
+  let explicit_est = ge.estimate_dispatch_deliveries(root, ge.key_event_with("keydown", "a", {target: "target"}), 100, 10000)
+  expect explicit_est.estimate to be 0
+  expect explicit_est.exhausted to be yes
+  expect explicit_est.error to be "work_budget"
+  let small = ge.make_node("root", {x: 0, y: 0, width: 20, height: 20}, {children: [ge.make_node("a", {x: 0, y: 0, width: 5, height: 5})]})
+  let missing_est = ge.estimate_dispatch_deliveries(small, ge.key_event_with("keydown", "a", {target: "missing"}), 100, 1000)
+  expect missing_est.estimate to be 0
+  expect missing_est.exhausted to be no
+  expect missing_est.error to be ""
+end

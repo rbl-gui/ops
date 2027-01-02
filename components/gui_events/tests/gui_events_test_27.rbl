@@ -1,0 +1,101 @@
+import text
+
+test "oversized modifier tokens and strings are bounded and sanitized before matching"
+  import gui_events as ge
+  let huge = "a"
+  let i = 0
+  while i < 12
+    set huge to huge + huge
+    set i to i + 1
+  end
+  let huge_shift = "shift" + huge
+  let flags = ge.sanitize_modifiers(["shift", huge_shift, "ctrl"])
+  expect flags.shift to be yes
+  expect flags.ctrl to be yes
+  expect flags.alt to be no
+  expect flags.meta to be no
+  let string_flags = ge.sanitize_modifiers(huge_shift)
+  expect string_flags.shift to be no
+  expect ge.sanitize_modifiers("shift " + huge).shift to be no
+  let ev = ge.normalize_event({type: "keydown", modifiers: [huge_shift, "alt"]})
+  expect ev.modifiers.alt to be yes
+  expect ev.modifiers.shift to be no
+  let all = ge.sanitize_modifiers([huge_shift, "shift", "ctrl", "option", "command"])
+  expect all.shift to be yes
+  expect all.ctrl to be yes
+  expect all.alt to be yes
+  expect all.meta to be yes
+end
+
+test "wide child fanout plus handler-heavy dispatch is work-budget bounded"
+  import gui_events as ge
+  let wide_children = []
+  let wi = 0
+  while wi < 16384
+    set wide_children to push(wide_children, {id: "c", rect: {x: 0, y: 0, width: 1, height: 1}, children: [], handlers: []})
+    set wi to wi + 1
+  end
+  let handlers = []
+  let hi = 0
+  while hi < 256
+    set handlers to push(handlers, {id: "h" + to_text(hi), type: "pointerdown", phase: "capture", fn: to(ev, ctx)
+      give ev
+    end})
+    set hi to hi + 1
+  end
+  let root = {id: "root", rect: {x: 0, y: 0, width: 20, height: 20}, children: wide_children, handlers: handlers, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let res = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "root")
+  expect res.failed to be yes
+  expect res.error to be "work_budget"
+  expect res.exhausted to be yes
+end
+
+test "dispatch_many charges oversized event normalization work"
+  import gui_events as ge
+  let huge = "x"
+  while text.length(huge) < 4096
+    set huge to huge + huge
+  end
+  let events = []
+  let i = 0
+  while i < 64
+    let ev = {type: "keydown", key: huge, code: huge, text: huge, target: "root"}
+    set events to push(events, ev)
+    set i to i + 1
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 10, height: 10})
+  let out = ge.dispatch_many(root, events)
+  let last = out[(length of out) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "batch_budget"
+  expect (last.emitted < 64) to be yes
+end
+
+test "raw oversized handler lists fail closed while constructor truncates"
+  import gui_events as ge
+  let noop = to(ev, ctx)
+    give nothing
+  end
+  let hs = []
+  let hi = 0
+  while hi < 257
+    set hs to push(hs, ge.handler_with("h" + to_text(hi), "pointerdown", "bubble", noop))
+    set hi to hi + 1
+  end
+  let rect = {x: 0, y: 0, width: 20, height: 20}
+  let raw_root = {id: "root", rect: rect, children: [], handlers: hs, z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let hit = ge.hit_test(raw_root, 5, 5)
+  expect hit.found to be no
+  expect hit.exhausted to be yes
+  let raw_res = ge.dispatch(raw_root, ge.pointer_event("pointerdown", 5, 5))
+  expect raw_res.failed to be yes
+  expect raw_res.exhausted to be yes
+  expect raw_res.error to be "tree_limit"
+  expect raw_res.delivered_count to be 0
+  let made = ge.make_node("root", rect, {handlers: hs})
+  expect (length of made.handlers) to be 256
+  expect made.handlers_overflow to be no
+  let made_res = ge.dispatch(made, ge.pointer_event("pointerdown", 5, 5))
+  expect made_res.delivered_count to be 256
+  expect (length of ge.node_handlers({handlers: hs})) to be 256
+end

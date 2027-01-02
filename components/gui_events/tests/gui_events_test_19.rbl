@@ -1,0 +1,169 @@
+import text
+
+test "single multi-codepoint grapheme cannot bypass codepoint or byte caps"
+  import gui_events as ge
+  import bytes
+  let marks = "\u0301"
+  let mi = 0
+  while mi < 12
+    set marks to marks + marks
+    set mi to mi + 1
+  end
+  let bad = "a" + text.slice(marks, 0, 4094)
+  expect (text.length(bad) >= 4095) to be yes
+  expect (text.grapheme_count(bad) <= 2) to be yes
+  let ev = ge.normalize_event({type: bad, key: bad, code: bad, text: bad, target: bad})
+  expect (text.length(ev.type) > 0 and text.length(ev.type) <= 64 * 8) to be yes
+  expect (text.length(ev.code) > 0 and text.length(ev.code) <= 64 * 8) to be yes
+  expect (text.length(ev.key) > 0 and text.length(ev.key) <= 256 * 8) to be yes
+  expect (text.length(ev.text) > 0 and text.length(ev.text) <= 256 * 8) to be yes
+  expect (text.length(ev.target) > 0 and text.length(ev.target) <= 256 * 8) to be yes
+  expect (length of bytes.from_text(ev.key) <= 256 * 32) to be yes
+  expect (length of bytes.from_text(ev.target) <= 256 * 32) to be yes
+  let fields = [ev.type, ev.code, ev.key, ev.text, ev.target]
+  let fi = 0
+  while fi < length of fields
+    let fgs = text.graphemes(fields[fi])
+    let gi = 0
+    while gi < length of fgs
+      let fg = fgs[gi]
+      expect (text.length(fg) <= 8) to be yes
+      expect (length of bytes.from_text(fg) <= 32) to be yes
+      set gi to gi + 1
+    end
+    set fi to fi + 1
+  end
+  let line = ge.tui_event_line(ev)
+  expect (text.length(line) <= 256 * 8) to be yes
+  let one = ge.wasm_commands({event: ev, target_id: bad, delivered: [], delivered_count: 0})
+  expect (text.length(one[0].key) <= 256 * 8) to be yes
+  expect (text.length(one[0].target) <= 256 * 8) to be yes
+  expect (length of bytes.from_text(one[0].target) <= 256 * 32) to be yes
+  let frame = ge.render_rbos_fb(ge.make_node("n", {x: 0, y: 0, width: 50, height: 50}), ge.key_event_with("keydown", bad, {target: bad}), {width: 100, height: 50})
+  let last = frame.commands[(length of frame.commands) - 1]
+  expect (text.length(last.text) <= 256 * 8) to be yes
+  let delivered = []
+  let di = 0
+  while di < 16
+    set delivered to push(delivered, {phase: "bubble", node_id: bad, handler_id: bad, order: di})
+    set di to di + 1
+  end
+  let result = {event: ev, target_id: bad, delivered: delivered, delivered_count: 16, stopped: no, default_prevented: no, handled: no}
+  let single = ge.render_tui_dispatch(result)
+  expect (text.length(single) <= 8192) to be yes
+  let results = []
+  let ri = 0
+  while ri < 64
+    set results to push(results, result)
+    set ri to ri + 1
+  end
+  let batch = ge.render_tui_dispatch_many(results)
+  expect (text.length(batch) <= 65536) to be yes
+  expect (length of bytes.from_text(batch) <= 65536 * 4) to be yes
+end
+
+test "complete Unicode Cf controls and Hangul fillers are sanitized"
+  import gui_events as ge
+  import bytes
+  let mongolian = "\u180b\u180c\u180d\u180f"
+  expect ge.tui_event_line(ge.key_event_with("keydown", "a" + mongolian + "b", {target: "t" + mongolian + "z"})) to be "keydown key=\"a b\" -> t z"
+  let shorthand = bytes.text([240, 155, 178, 160, 240, 155, 178, 161, 240, 155, 178, 162, 240, 155, 178, 163])
+  let musical = bytes.text([240, 157, 133, 179, 240, 157, 133, 186])
+  let egyptian = bytes.text([240, 147, 144, 176, 240, 147, 144, 191])
+  let fillers = "\u115f\u1160\u3164\uffa0"
+  expect ge.tui_event_line(ge.key_event("keydown", "a" + shorthand + "b")) to be "keydown key=\"a b\" -> none"
+  expect ge.tui_event_line(ge.key_event("keydown", "a" + musical + "b")) to be "keydown key=\"a  b\" -> none"
+  expect ge.tui_event_line(ge.key_event("keydown", "a" + egyptian + "b")) to be "keydown key=\"a b\" -> none"
+  expect ge.tui_event_line(ge.key_event("keydown", "a" + fillers + "b")) to be "keydown key=\"a b\" -> none"
+  let n = ge.make_node("id" + mongolian + fillers + shorthand, {x: 0, y: 0, width: 10, height: 10})
+  expect n.id to be "id "
+end
+
+test "node lists, child state, and ctx mutation remain isolated"
+  import gui_events as ge
+  let mut = to(ev, ctx)
+    let n = ctx.node
+    set n.id to "evil-node"
+    let kids = n.children
+    set kids to push(kids, ge.make_node("injected", {x: 0, y: 0, width: 1, height: 1}))
+    set n.children to kids
+    let hs = n.handlers
+    set hs to push(hs, ge.handler("keydown", "bubble", to(e, c) give nothing end))
+    set n.handlers to hs
+    let p = ctx.path
+    set p to push(p, nothing)
+    let first = ctx.path[0]
+    set first.id to "evil-root"
+    give nothing
+  end
+  let leaf = ge.make_node("leaf", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("mut", "pointerdown", "bubble", mut)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: [leaf]})
+  let exposed_kids = ge.node_children(root)
+  set exposed_kids to push(exposed_kids, ge.make_node("ghost", {x: 0, y: 0, width: 1, height: 1}))
+  expect (length of root.children) to be 1
+  let exposed_hs = ge.node_handlers(leaf)
+  set exposed_hs to push(exposed_hs, ge.handler("keydown", "bubble", to(e, c) give nothing end))
+  expect (length of leaf.handlers) to be 1
+  let shared = ge.make_node("shared", {x: 0, y: 0, width: 5, height: 5})
+  let owner = ge.make_node("owner", {x: 0, y: 0, width: 20, height: 20}, {children: [shared]})
+  set shared.id to "mutated-shared"
+  expect owner.children[0].id to be "shared"
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.target_id to be "leaf"
+  expect res.path_ids to be ["root", "leaf"]
+  expect root.id to be "root"
+  expect leaf.id to be "leaf"
+  expect (length of root.children) to be 1
+  expect root.children[0].id to be "leaf"
+  expect (length of leaf.handlers) to be 1
+  expect leaf.handlers[0].id to be "mut"
+end
+
+test "utf8_decode_at invalid recovery paths are explicitly covered"
+  import gui_events as ge
+  let ok0 = ge.utf8_decode_at([0], 0)
+  expect ok0.valid to be yes
+  expect ok0.cp to be 0
+  expect ok0.step to be 1
+  let ok1 = ge.utf8_decode_at([127], 0)
+  expect ok1.valid to be yes
+  expect ok1.cp to be 127
+  let ok2 = ge.utf8_decode_at([194, 128], 0)
+  expect ok2.valid to be yes
+  expect ok2.cp to be 128
+  expect ok2.step to be 2
+  let ok3 = ge.utf8_decode_at([224, 160, 128], 0)
+  expect ok3.valid to be yes
+  expect ok3.cp to be 2048
+  expect ok3.step to be 3
+  let signed3 = ge.utf8_decode_at([-30, -94, -128], 0)
+  expect signed3.valid to be yes
+  expect signed3.cp to be 10368
+  let ok4 = ge.utf8_decode_at([244, 143, 191, 191], 0)
+  expect ok4.valid to be yes
+  expect ok4.cp to be 1114111
+  expect ok4.step to be 4
+  let bads = [[128], [191], [192, 128], [193, 191], [224, 128, 128], [224, 159, 191], [237, 160, 128], [240, 128, 128, 128], [240, 143, 191, 191], [244, 144, 128, 128], [245, 128, 128, 128], [226, 130], [226, 40, 161], [226, 130, 300], [226, 130, -200]]
+  let i = 0
+  while i < length of bads
+    let dec = ge.utf8_decode_at(bads[i], 0)
+    expect dec.valid to be no
+    expect dec.cp to be -1
+    expect dec.step to be 1
+    set i to i + 1
+  end
+  expect ge.utf8_decode_at([226, 130, 172], -1) to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], 3) to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], nothing) to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], "0") to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], "NaN") to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], "inf") to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], 1.5) to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], -0.5) to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at([226, 130, 172], 1e308) to be {valid: no, cp: -1, step: 1}
+  expect ge.utf8_decode_at(nothing, 0) to be {valid: no, cp: -1, step: 1}
+  let valid_after = ge.utf8_decode_at([226, 40, 161], 1)
+  expect valid_after.valid to be yes
+  expect valid_after.cp to be 40
+  expect valid_after.step to be 1
+end

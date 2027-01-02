@@ -1,0 +1,86 @@
+import text
+
+test "sanitize_whole rejects inverted bounds and clamps finite fallbacks"
+  import gui_events as ge
+  expect ge.sanitize_whole(3.7, 1e308, 0.9, 0.2) to be 0
+  expect ge.sanitize_whole("bad", 1e308, 0, 10) to be 10
+  expect ge.sanitize_whole("bad", -1e308, 0, 10) to be 0
+  expect ge.sanitize_whole("bad", 7, 0, 10) to be 7
+  expect ge.sanitize_whole(5, 1e308, 0, 10) to be 5
+end
+
+test "explicit target resolution rejects pointer-events-none ancestors"
+  import gui_events as ge
+  let leaf = ge.make_node("leaf", {x: 0, y: 0, width: 10, height: 10}, {handlers: [ge.handler_with("h", "pointerdown", "target", to(ev, ctx) give {handled: yes} end)]})
+  let blocked_parent = ge.make_node("blocked", {x: 0, y: 0, width: 20, height: 20}, {pointer_events: "none", children: [leaf]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {children: [blocked_parent]})
+  let res = ge.dispatch_to(root, ge.pointer_event("pointerdown", 5, 5), "leaf")
+  expect res.target_source to be "none"
+  expect res.target_id to be ""
+  expect (res.target is nothing) to be yes
+  expect res.delivered_count to be 0
+  let allowed_leaf = ge.make_node("allowed-leaf", {x: 0, y: 0, width: 10, height: 10}, {handlers: [ge.handler_with("h2", "pointerdown", "target", to(ev, ctx) give {handled: yes} end)]})
+  let allowed_parent = ge.make_node("allowed", {x: 0, y: 0, width: 20, height: 20}, {pointer_events: "auto", children: [allowed_leaf]})
+  let root2 = ge.make_node("root2", {x: 0, y: 0, width: 50, height: 50}, {children: [allowed_parent]})
+  let ok = ge.dispatch_to(root2, ge.pointer_event("pointerdown", 5, 5), "allowed-leaf")
+  expect ok.target_id to be "allowed-leaf"
+  expect ok.delivered_count to be 1
+end
+
+test "throwing nested handlers leave dispatch and overlay snapshots reusable"
+  import gui_events as ge
+  let boom = to(ev, ctx)
+    give 1 / 0
+  end
+  let leaf = ge.make_node("leaf", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("bad-target", "pointerdown", "target", boom)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {children: [leaf], handlers: [ge.handler_with("bad-capture", "pointerdown", "capture", boom), ge.handler_with("bad-bubble", "pointerdown", "bubble", boom)]})
+  let i = 0
+  while i < 10
+    let r = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+    expect r.target_source to be "hit"
+    expect r.delivered_count to be 0
+    let frame = ge.render_rbos_fb(root, ge.pointer_event("pointerdown", 5, 5), {width: 20, height: 20, show_background: no, border: 0, marker_size: 0})
+    expect frame.delivered_count to be 0
+    set i to i + 1
+  end
+  let good = ge.make_node("good", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("ok", "pointerdown", "target", to(ev, ctx) give {handled: yes} end)]})
+  let after = ge.dispatch(good, ge.pointer_event("pointerdown", 5, 5))
+  expect after.target_id to be "good"
+  expect after.delivered_count to be 1
+end
+
+test "many oversized pointer_events nodes hit traversal work budget"
+  import gui_events as ge
+  let huge = ""
+  let si = 0
+  while si < 3000
+    set huge to huge + "a"
+    set si to si + 1
+  end
+  let decoys = []
+  let i = 0
+  while i < 2700
+    set decoys to push(decoys, {id: "d" + to_text(i), rect: {x: 100, y: 100, width: 1, height: 1}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: huge, clip: no})
+    set i to i + 1
+  end
+  let target = ge.make_node("target", {x: 0, y: 0, width: 10, height: 10})
+  set decoys to push(decoys, target)
+  let root = ge.make_node("root", {x: 0, y: 0, width: 100, height: 100}, {children: decoys})
+  let hits = ge.hit_test_all(root, 5, 5)
+  expect hits to be []
+  let hit = ge.hit_test(root, 5, 5)
+  expect hit.found to be no
+  expect hit.id to be ""
+  expect hit.exhausted to be yes
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.failed to be yes
+  expect res.error to be "work_budget"
+  expect res.target_id to be ""
+  expect res.target_source to be "none"
+  expect res.delivered_count to be 0
+  let cmds = ge.wasm_commands(res)
+  let last = cmds[(length of cmds) - 1]
+  expect last.op to be "result"
+  expect last.failed to be yes
+  expect last.error to be "work_budget"
+end

@@ -1,0 +1,98 @@
+import text
+
+test "throwing handlers are isolated from remaining dispatch"
+  import gui_events as ge
+  let boom = to(ev, ctx)
+    give 1 / 0
+  end
+  let good = to(ev, ctx)
+    give {handled: yes, prevent_default: yes}
+  end
+  let child = ge.make_node("child", {x: 0, y: 0, width: 20, height: 20}, {handlers: [ge.handler_with("boom", "pointerdown", "capture", boom), ge.handler_with("good", "pointerdown", "target", good)]})
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {children: [child], handlers: [ge.handler_with("root-boom", "pointerdown", "bubble", boom)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.handled to be yes
+  expect res.default_prevented to be yes
+  expect res.delivered_count to be 1
+  expect res.delivered[0].handler_id to be "good"
+end
+
+test "wasm stream truncation is atomic and reports emitted count"
+  import gui_events as ge
+  let calls = {n: 0}
+  let noop = to(ev, ctx)
+    set calls.n to calls.n + 1
+    give nothing
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler("keydown", "bubble", noop), ge.handler("keydown", "bubble", noop)]})
+  let events = []
+  let i = 0
+  while i < 1639
+    set events to push(events, ge.key_event("keydown", "a"))
+    set i to i + 1
+  end
+  let stream = ge.wasm_event_stream(root, events)
+  expect stream.truncated to be yes
+  expect stream.count to be 1638
+  expect (length of stream.commands) to be 8191
+  let last = stream.commands[(length of stream.commands) - 1]
+  expect last.op to be "truncated"
+  expect last.reason to be "command_budget"
+  expect last.emitted to be 1638
+  let dispatch_markers = 0
+  let event_cmds = 0
+  let result_cmds = 0
+  let deliver_cmds = 0
+  let mi = 0
+  while mi < length of stream.commands
+    if stream.commands[mi].op == "dispatch" then
+      set dispatch_markers to dispatch_markers + 1
+    end
+    if stream.commands[mi].op == "event" then
+      set event_cmds to event_cmds + 1
+    end
+    if stream.commands[mi].op == "result" then
+      set result_cmds to result_cmds + 1
+    end
+    if stream.commands[mi].op == "deliver" then
+      set deliver_cmds to deliver_cmds + 1
+    end
+    set mi to mi + 1
+  end
+  expect dispatch_markers to be 1638
+  expect event_cmds to be 1638
+  expect result_cmds to be 1638
+  expect deliver_cmds to be 3276
+  expect calls.n to be 3276
+end
+
+test "handler cannot rewrite event target or type during dispatch"
+  import gui_events as ge
+  let rewrite = to(ev, ctx)
+    give {event: {type: "keydown", target: "evil", text: "ok", handled: yes}}
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("rw", "pointerdown", "bubble", rewrite)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.event.type to be "pointerdown"
+  expect res.event.kind to be "pointerdown"
+  expect (res.event.target is nothing) to be yes
+  expect res.event.text to be "ok"
+  expect res.target_id to be "root"
+  expect res.delivered_count to be 1
+end
+
+test "sanitize_whole clamps fractional bounds and rejects inverted bounds"
+  import gui_events as ge
+  expect ge.sanitize_whole(5, 0, 0.5, 10) to be 5
+  expect ge.sanitize_whole(0, 0, 0.5, 10) to be 1
+  expect ge.sanitize_whole(99, 0, 0, 10.9) to be 10
+  expect ge.sanitize_whole(-1, 0, 0.5, 10.9) to be 1
+  expect ge.sanitize_whole(5, 0, 10, 0) to be 0
+  expect ge.sanitize_whole(12, 0, 10, 0) to be 0
+  expect ge.sanitize_whole(3.7, 0, 0.9, 0.2) to be 0
+  expect ge.sanitize_whole(3.7, 7, 0.9, 0.2) to be 0
+  expect ge.sanitize_whole(1.5e308, 0, 0, 10) to be 10
+  expect ge.sanitize_float(5, 0, 10, 0) to be 5
+  expect ge.sanitize_float(99, 0, 10, 0) to be 10
+  expect ge.sanitize_float(0, 0, 10, 0) to be 0
+end

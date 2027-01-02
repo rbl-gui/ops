@@ -1,0 +1,132 @@
+import text
+
+test "pointer_events hit testing uses bounded sanitization consistently"
+  import gui_events as ge
+  let huge = ""
+  let i = 0
+  while i < 5000
+    set huge to huge + "a"
+    set i to i + 1
+  end
+  let huge_node = {id: "huge", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: huge, clip: no}
+  let huge_root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [huge_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(huge_root, 5, 5).id to be "root"
+  expect ge.dispatch_to(huge_root, ge.pointer_event("pointerdown", 5, 5), "huge").target_id to be ""
+  let none_node = {id: "none-node", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "none", clip: no}
+  let none_root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [none_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(none_root, 5, 5).id to be "root"
+  expect ge.dispatch_to(none_root, ge.pointer_event("pointerdown", 5, 5), "none-node").target_id to be ""
+  let ctrl_node = {id: "ctrl-node", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "none\u0000", clip: no}
+  let ctrl_root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [ctrl_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(ctrl_root, 5, 5).id to be "root"
+  expect ge.dispatch_to(ctrl_root, ge.pointer_event("pointerdown", 5, 5), "ctrl-node").target_id to be ""
+  let space_node = {id: "space-node", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "none ", clip: no}
+  let space_root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [space_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(space_root, 5, 5).id to be "root"
+  expect ge.dispatch_to(space_root, ge.pointer_event("pointerdown", 5, 5), "space-node").target_id to be ""
+  let evil_node = {id: "evil-node", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "evil", clip: no}
+  let evil_root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [evil_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(evil_root, 5, 5).id to be "root"
+  expect ge.dispatch_to(evil_root, ge.pointer_event("pointerdown", 5, 5), "evil-node").target_id to be ""
+  let auto_node = {id: "auto-node", rect: {x: 0, y: 0, width: 20, height: 20}, children: [], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  let auto_root = {id: "root", rect: {x: 0, y: 0, width: 100, height: 100}, children: [auto_node], handlers: [], z: 0, enabled: yes, visible: yes, pointer_events: "auto", clip: no}
+  expect ge.hit_test(auto_root, 5, 5).id to be "auto-node"
+  expect ge.dispatch_to(auto_root, ge.pointer_event("pointerdown", 5, 5), "auto-node").target_id to be "auto-node"
+end
+
+test "TUI aggregate render budget caps hostile fanout"
+  import gui_events as ge
+  let big = ""
+  let i = 0
+  while i < 300
+    set big to big + "x"
+    set i to i + 1
+  end
+  let ev = ge.key_event_with("keydown", big, {target: big})
+  let delivered = []
+  let di = 0
+  while di < 256
+    set delivered to push(delivered, {phase: "bubble", node_id: big, handler_id: big, order: di})
+    set di to di + 1
+  end
+  let result = {event: ev, target_id: big, delivered: delivered, delivered_count: 256, stopped: no, default_prevented: no, handled: no}
+  let single = ge.render_tui_dispatch(result)
+  expect (text.grapheme_count(single) <= 8192) to be yes
+  expect (text.contains(single, "truncated")) to be yes
+  let results = []
+  let ri = 0
+  while ri < 4096
+    set results to push(results, result)
+    set ri to ri + 1
+  end
+  let batch = ge.render_tui_dispatch_many(results)
+  expect (text.grapheme_count(batch) <= 65536) to be yes
+  expect (text.grapheme_count(batch) > 0) to be yes
+  expect (text.contains(batch, "truncated")) to be yes
+  let max_line = 0
+  let cur_line = 0
+  let gs = text.graphemes(batch)
+  let gi = 0
+  while gi < length of gs
+    if gs[gi] == "\n" then
+      if cur_line > max_line then
+        set max_line to cur_line
+      end
+      set cur_line to 0
+    else
+      set cur_line to cur_line + 1
+    end
+    set gi to gi + 1
+  end
+  if cur_line > max_line then
+    set max_line to cur_line
+  end
+  expect (max_line <= 512) to be yes
+end
+
+test "handler callback mutation is re-normalized and isolated"
+  import gui_events as ge
+  let evil = to(ev, ctx)
+    set ev.type to "keydown"
+    set ev.target to "evil"
+    set ev.key to "bad\r\nkey\u200b"
+    set ev.text to "t\u0000x"
+    give {event: ev, handled: yes, prevent_default: yes, x: 1e308, y: -1e308}
+  end
+  let root = ge.make_node("root", {x: 0, y: 0, width: 50, height: 50}, {handlers: [ge.handler_with("evil", "pointerdown", "bubble", evil)]})
+  let res = ge.dispatch(root, ge.pointer_event("pointerdown", 5, 5))
+  expect res.target_id to be "root"
+  expect res.event.type to be "pointerdown"
+  expect (res.event.target is nothing) to be yes
+  expect res.event.key to be "bad key "
+  expect res.event.text to be "t x"
+  expect res.event.x to be 1000000
+  expect res.event.y to be -1000000
+  expect res.event.handled to be yes
+  expect res.event.default_prevented to be yes
+end
+
+test "traversal caps preserve availability under adversarial fanout"
+  import gui_events as ge
+  let decoy = ge.make_node("decoy", {x: 100, y: 0, width: 10, height: 10})
+  let target = ge.make_node("target", {x: 0, y: 0, width: 10, height: 10})
+  let kids = []
+  let i = 0
+  while i < 4097
+    set kids to push(kids, decoy)
+    set i to i + 1
+  end
+  set kids to push(kids, target)
+  let root = ge.make_node("root", {x: 0, y: 0, width: 10, height: 10}, {children: kids})
+  expect (length of root.children) to be 4098
+  expect ge.hit_test(root, 5, 5).found to be yes
+  expect ge.hit_test(root, 5, 5).id to be "target"
+  let all = ge.hit_test_all(root, 5, 5)
+  expect (length of all) to be 2
+  expect all[0].id to be "target"
+  let path = ge.tree_find_path(root, "target")
+  expect (length of path) to be 2
+  expect ge.node_id(path[1]) to be "target"
+  expect ge.node_id(ge.node_by_id(root, "target")) to be "target"
+  expect ge.tree_depth(root) to be 2
+end
