@@ -1,0 +1,132 @@
+// gui_tree_view - Virtualizable collapsible tree-view widget with keyboard nav & filter projection.
+import text
+
+module gui_tree_view
+    to create(root_nodes)
+        if not is_list(root_nodes) then
+            give back {ok: no, error: "root_nodes must be a list"}
+        end
+        give back {ok: yes, state: {nodes: root_nodes, expanded: [], selected_id: nothing}}
+    end
+
+    to flatten_visible(state, filter_text)
+        if not is_record(state) then
+            give back {ok: no, error: "invalid tree state"}
+        end
+        set _fv_flt to ""
+        if is_text(filter_text) then
+            set _fv_flt to lowercase(text.trim(filter_text))
+        end
+
+        // Iterative DFS with explicit stack of {node, depth}
+        set _fv_rows to []
+        set _fv_stack to []
+        set _fv_i to length(state.nodes) - 1
+        while _fv_i >= 0
+            append("_fv_stack", {node: state.nodes[_fv_i], depth: 0})
+            set _fv_i to _fv_i - 1
+        end
+
+        while length(_fv_stack) > 0
+            set _fv_last to length(_fv_stack) - 1
+            set _fv_fr to _fv_stack[_fv_last]
+            // pop
+            set _fv_ns to []
+            set _fv_pi to 0
+            while _fv_pi < _fv_last
+                append("_fv_ns", _fv_stack[_fv_pi])
+                set _fv_pi to _fv_pi + 1
+            end
+            set _fv_stack to _fv_ns
+
+            set _fv_nd to _fv_fr.node
+            set _fv_has_kids to no
+            if is_list(_fv_nd.children) then
+                if length(_fv_nd.children) > 0 then
+                    set _fv_has_kids to yes
+                end
+            end
+            set _fv_is_exp to contains(state.expanded, _fv_nd.id)
+            set _fv_matches to yes
+            if length(_fv_flt) > 0 then
+                set _fv_matches to text.index_of(lowercase(_fv_nd.label), _fv_flt) is not nothing
+            end
+            if _fv_matches or (_fv_has_kids and _fv_is_exp) then
+                append("_fv_rows", {
+                    id: _fv_nd.id,
+                    label: _fv_nd.label,
+                    depth: _fv_fr.depth,
+                    has_children: _fv_has_kids,
+                    expanded: _fv_is_exp,
+                    selected: state.selected_id is _fv_nd.id
+                })
+            end
+            if _fv_has_kids and _fv_is_exp then
+                set _fv_ci to length(_fv_nd.children) - 1
+                while _fv_ci >= 0
+                    append("_fv_stack", {node: _fv_nd.children[_fv_ci], depth: _fv_fr.depth + 1})
+                    set _fv_ci to _fv_ci - 1
+                end
+            end
+        end
+        give back {ok: yes, rows: _fv_rows}
+    end
+
+    to toggle_expand(state, node_id)
+        if not is_record(state) or not is_text(node_id) then
+            give back {ok: no, error: "invalid state or node_id"}
+        end
+        set _te_next to []
+        set _te_was to no
+        set _te_i to 0
+        while _te_i < length(state.expanded)
+            if state.expanded[_te_i] is node_id then
+                set _te_was to yes
+            else
+                append("_te_next", state.expanded[_te_i])
+            end
+            set _te_i to _te_i + 1
+        end
+        if not _te_was then
+            append("_te_next", node_id)
+        end
+        give back {
+            ok: yes,
+            expanded: not _te_was,
+            state: {nodes: state.nodes, expanded: _te_next, selected_id: state.selected_id}
+        }
+    end
+
+    to move_selection(state, delta)
+        if not is_record(state) or not is_number(delta) then
+            give back {ok: no, error: "invalid state or delta"}
+        end
+        set _ms_vis to flatten_visible(state, "").rows
+        if length(_ms_vis) is 0 then
+            give back {ok: yes, state: state}
+        end
+        set _ms_cur to -1
+        set _ms_i to 0
+        while _ms_i < length(_ms_vis)
+            if _ms_vis[_ms_i].id is state.selected_id then
+                set _ms_cur to _ms_i
+            end
+            set _ms_i to _ms_i + 1
+        end
+        set _ms_nxt to _ms_cur + floor(delta)
+        if _ms_cur < 0 then
+            set _ms_nxt to 0
+        end
+        if _ms_nxt < 0 then
+            set _ms_nxt to 0
+        end
+        if _ms_nxt >= length(_ms_vis) then
+            set _ms_nxt to length(_ms_vis) - 1
+        end
+        give back {
+            ok: yes,
+            selected_id: _ms_vis[_ms_nxt].id,
+            state: {nodes: state.nodes, expanded: state.expanded, selected_id: _ms_vis[_ms_nxt].id}
+        }
+    end
+end

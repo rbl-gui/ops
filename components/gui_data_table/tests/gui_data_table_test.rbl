@@ -1,0 +1,1101 @@
+import text
+
+test "create validates inputs and normalizes columns and rows"
+  import gui_data_table as dt
+  expect dt.create("bad", []).ok to be no
+  expect dt.create([], []).ok to be no
+  expect dt.create([{key: "a"}], "bad").ok to be no
+  let res = dt.create([{key: "name", label: "Name", width: 10}, {key: "score", width: 999}], [
+    {id: "r1", cells: {name: "Ada", score: 9}},
+    {id: "r2", cells: [ "Bob", 7 ]},
+    {cells: {name: "NoId", score: 5}}
+  ])
+  expect res.ok to be yes
+  let s = res.state
+  expect length of s.columns to be 2
+  expect s.columns[1].width to be 64
+  expect length of s.rows to be 3
+  expect dt.cell_text(s.rows[0], "name") to be "Ada"
+  expect dt.cell_text(s.rows[1], "name") to be "Bob"
+  expect length of s.rows[2].id > 0 to be yes
+end
+
+test "stable sorting asc desc and mixed values"
+  import gui_data_table as dt
+  let cols = [{key: "name", label: "Name"}, {key: "score", label: "Score"}]
+  let rows = [
+    {id: "a", cells: {name: "b", score: 2}},
+    {id: "b", cells: {name: "A", score: 1}},
+    {id: "c", cells: {name: "c", score: 2}},
+    {id: "d", cells: {name: "empty", score: nothing}},
+    {id: "e", cells: {name: "txt", score: "9"}}
+  ]
+  let s = dt.create(cols, rows).state
+  let asc = dt.sort_by(s, "name")
+  expect dt.flatten_visible(asc)[0].id to be "b"
+  expect dt.flatten_visible(asc)[1].id to be "a"
+  expect dt.flatten_visible(asc)[2].id to be "c"
+  let desc = dt.sort_by(asc, "name")
+  expect desc.sort_desc to be yes
+  expect dt.flatten_visible(desc)[0].id to be "e"
+  let by_score = dt.sort_by(s, "score")
+  let vis = dt.flatten_visible(by_score)
+  expect vis[0].id to be "b"
+  expect vis[1].id to be "a"
+  expect vis[2].id to be "c"
+  // Numbers sort before text, text before nil.
+  expect vis[3].id to be "e"
+  expect vis[4].id to be "d"
+  // Original state was not mutated.
+  expect s.sort_key to be nothing
+  expect dt.flatten_visible(s)[0].id to be "a"
+  // Unknown or non-sortable columns are ignored and malformed state is normalized.
+  expect dt.sort_by(s, "missing").sort_key to be nothing
+  expect dt.clear_sort(asc).sort_key to be nothing
+  let restricted_cols = [{key: "name"}, {key: "locked", sortable: no}]
+  let restricted_rows = [
+    {id: "a", cells: {name: "z", locked: 2}},
+    {id: "b", cells: {name: "a", locked: 1}}
+  ]
+  let restricted = dt.create(restricted_cols, restricted_rows).state
+  expect restricted.columns[1].sortable to be no
+  expect dt.set_sort(restricted, "locked", yes).sort_key to be nothing
+  expect dt.sort_by(restricted, "locked").sort_key to be nothing
+  expect dt.flatten_visible(dt.sort_by(restricted, "locked"))[0].id to be "a"
+  let injected = dt.sanitize_state({
+    columns: restricted_cols,
+    rows: restricted_rows,
+    sort_key: "locked",
+    sort_desc: yes,
+    height: "bad",
+    filter_text: " x\n"
+  })
+  expect injected.sort_key to be nothing
+  expect injected.sort_desc to be no
+  expect injected.height to be 10
+  expect injected.filter_text to be "x"
+  let malformed = {
+    columns: restricted_cols,
+    rows: restricted_rows,
+    sort_key: "locked",
+    height: "bad",
+    scroll_top: 1e308,
+    filter_text: "a\u0000b"
+  }
+  let normalized_invalid = dt.sort_by(malformed, "locked")
+  expect normalized_invalid.sort_key to be nothing
+  expect normalized_invalid.height to be 10
+  expect normalized_invalid.scroll_top to be 5000
+  expect length of normalized_invalid.rows to be 2
+  expect normalized_invalid.filter_text to be "a b"
+end
+
+test "treegrid expansion collapse flatten and sorting of children"
+  import gui_data_table as dt
+  let cols = [{key: "label", label: "Label"}, {key: "size", label: "Size"}]
+  let tree = [
+    {id: "root", cells: {label: "root", size: 1}, children: [
+      {id: "b", cells: {label: "b", size: 20}, children: []},
+      {id: "a", cells: {label: "a", size: 10}, children: [
+        {id: "leaf", cells: {label: "leaf", size: 5}, children: []}
+      ]}
+    ]},
+    {id: "solo", cells: {label: "solo", size: 2}, children: []}
+  ]
+  let s = dt.create(cols, tree).state
+  expect length of dt.flatten_visible(s) to be 2
+  expect dt.toggle_expand(s, "missing").ok to be no
+  expect dt.toggle_expand(s, "root").expanded to be yes
+  let open = dt.toggle_expand(s, "root").state
+  expect length of dt.flatten_visible(open) to be 4
+  expect dt.flatten_visible(open)[1].depth to be 1
+  let open2 = dt.expand(open, "a")
+  let v2 = dt.flatten_visible(open2)
+  expect length of v2 to be 5
+  expect v2[3].id to be "leaf"
+  expect v2[3].depth to be 2
+  let closed = dt.collapse(open2, "root")
+  expect length of dt.flatten_visible(closed) to be 2
+  // Collapsing a leaf is a harmless no-op with ok=yes.
+  let leaf = dt.toggle_expand(closed, "solo")
+  expect leaf.ok to be yes
+  expect leaf.expanded to be no
+  // Sorting reorders siblings recursively.
+  let sorted = dt.sort_by(open2, "size")
+  let sv = dt.flatten_visible(sorted)
+  expect sv[1].id to be "a"
+  expect sv[2].id to be "leaf"
+  expect sv[3].id to be "b"
+  // Filtering keeps ancestors of matching descendants and expands matches.
+  let filtered = dt.set_filter(closed, "leaf")
+  expect length of dt.flatten_visible(filtered) to be 3
+  expect dt.set_filter(filtered, "").filter_text to be ""
+end
+
+test "selection movement scroll clamping and resize"
+  import gui_data_table as dt
+  let rows = []
+  let i = 0
+  while i < 20
+    set rows to push(rows, {id: "r" + to_text(i), cells: {n: i}})
+    set i to i + 1
+  end
+  let s = dt.create([{key: "n", label: "N"}], rows).state
+  let h = dt.with_height(s, 5)
+  expect h.height to be 5
+  expect dt.move_selection(h, 1).selected_id to be "r0"
+  let m = dt.move_selection(dt.move_selection(h, 1), 6)
+  expect m.selected_id to be "r6"
+  expect m.scroll_top to be 2
+  expect dt.move_selection(m, 999).selected_id to be "r19"
+  expect dt.move_selection(m, -999).selected_id to be "r0"
+  expect dt.move_selection(m, "bad").selected_id to be "r6"
+  expect dt.select(h, "missing").selected_id to be nothing
+  expect dt.select(h, "r3").selected_id to be "r3"
+  expect dt.scroll_to(h, 999).scroll_top to be 15
+  expect dt.scroll_to(h, -5).scroll_top to be 0
+  expect dt.scroll_to(h, 1e308).scroll_top to be 15
+  expect dt.scroll_by(h, 4).scroll_top to be 4
+  expect dt.scroll_by(h, "bad").scroll_top to be 0
+  expect dt.scroll_to_end(h).scroll_top to be 15
+  expect dt.scroll_home(dt.scroll_to_end(h)).scroll_top to be 0
+  let r = dt.visible_range(dt.scroll_to(h, 18))
+  expect r.start to be 15
+  expect r.stop to be 20
+  expect r.count to be 5
+  // Shrinking height clamps scroll top.
+  let tall = dt.scroll_to_end(h)
+  let short = dt.with_height(tall, 2)
+  expect short.scroll_top to be 15
+  expect dt.scroll_to_end(short).scroll_top to be 18
+  // Degenerate height has zero visible rows and no infinite loops.
+  let zero = dt.with_height(h, 0)
+  expect dt.visible_range(zero).count to be 0
+  expect dt.move_selection(zero, 1).selected_id to be nothing
+end
+
+test "tui rendering is sticky-headed utf8-safe and width bounded"
+  import gui_data_table as dt
+  let rows = [
+    {id: "1", cells: {name: "héllo世界", score: 1}},
+    {id: "2", cells: {name: "line\nbreak", score: 2}}
+  ]
+  let s = dt.create([{key: "name", label: "Name", width: 8}, {key: "score", label: "Score", width: 5}], rows).state
+  let r = dt.tui_rows(dt.with_height(s, 1), 16)
+  expect dt.display_width(r.header) to be 16
+  expect dt.display_width(r.separator) to be 16
+  expect length of r.rows to be 1
+  expect dt.display_width(r.rows[0]) to be 16
+  expect dt.tui_rows(s, 0).rows to be []
+  expect dt.tui_rows(s, 0).total to be 2
+  expect dt.tui_rows(s, -10).rows to be []
+  expect dt.tui_rows(s, -10).total to be 2
+  let full = dt.tui_rows(s, 40)
+  expect length of full.rows to be 2
+  expect dt.display_width(full.header) to be 40
+  expect dt.display_width(full.rows[0]) to be 40
+  expect dt.display_width(full.rows[1]) to be 40
+  expect (text.index_of(full.header, "Name") is not nothing) to be yes
+  expect (text.index_of(full.rows[0], "…") is not nothing) to be yes
+  expect (text.index_of(full.rows[1], "\n") is nothing) to be yes
+  expect (text.index_of(full.rows[1], "\r") is nothing) to be yes
+  expect dt.display_width("世") to be 2
+  expect dt.display_width("e\u0301") to be 1
+  expect dt.display_width("👨‍👩‍👧") to be 2
+  let txt = dt.tui_text(s, 40)
+  expect (text.index_of(txt, "Score") is not nothing) to be yes
+  // Sorting indicator appears in header.
+  let sorted = dt.sort_by(s, "name")
+  expect (text.index_of(dt.tui_rows(sorted, 40).header, "^") is not nothing) to be yes
+  let sorted_desc = dt.sort_by(sorted, "name")
+  expect (text.index_of(dt.tui_rows(sorted_desc, 40).header, "v") is not nothing) to be yes
+  // Sticky header: scrolling body keeps header identical and changes body.
+  let many = []
+  let i = 0
+  while i < 10
+    set many to push(many, {id: "r" + to_text(i), cells: {name: "n" + to_text(i), score: i}})
+    set i to i + 1
+  end
+  let ms = dt.with_height(dt.create([{key: "name", width: 8}, {key: "score", width: 5}], many).state, 2)
+  let top = dt.tui_rows(ms, 20)
+  let scrolled = dt.tui_rows(dt.scroll_to(ms, 4), 20)
+  expect scrolled.header to be top.header
+  expect (scrolled.rows[0] is not top.rows[0]) to be yes
+end
+
+test "framebuffer and wasm command streams have sticky header and clip"
+  import gui_data_table as dt
+  let rows = []
+  let i = 0
+  while i < 6
+    set rows to push(rows, {id: "r" + to_text(i), cells: {n: i}})
+    set i to i + 1
+  end
+  let s = dt.with_height(dt.create([{key: "n", label: "N", width: 8}], rows).state, 3)
+  let fb = dt.render_rbos_fb(s, {x: 10, y: 20, width: 100, header_height: 20, row_height: 16})
+  expect fb.target to be "rbos-fb"
+  expect fb.sticky_header to be yes
+  expect fb.width to be 100
+  expect fb.height to be 68
+  expect fb.visible_count to be 3
+  expect fb.commands[0].op to be "fill_rect"
+  // header fill and sticky header draw text present at top
+  let header_draw = nothing
+  let clip_count = 0
+  let pop_clip_count = 0
+  let clip_depth = 0
+  let clip_record = nothing
+  let idx = 0
+  while idx < length of fb.commands
+    let c = fb.commands[idx]
+    if c.op == "draw_text" and c.y == 21 then
+      set header_draw to c
+    end
+    if c.op == "push_clip" then
+      set clip_count to clip_count + 1
+      set clip_depth to clip_depth + 1
+      set clip_record to c
+    end
+    if c.op == "pop_clip" then
+      set pop_clip_count to pop_clip_count + 1
+      set clip_depth to clip_depth - 1
+    end
+    set idx to idx + 1
+  end
+  expect (header_draw is not nothing) to be yes
+  expect clip_count to be 1
+  expect pop_clip_count to be 1
+  expect clip_depth to be 0
+  expect clip_record.x to be 10
+  expect clip_record.y to be 20
+  expect clip_record.width to be 100
+  expect clip_record.height to be 68
+  expect fb.commands[(length of fb.commands) - 1].op to be "pop_clip"
+  // Sticky header remains drawn after scroll.
+  let fb2 = dt.render_rbos_fb(dt.scroll_to(s, 3), {x: 0, y: 0, width: 80, header_height: 12, row_height: 10})
+  let drew_header = no
+  let j = 0
+  while j < length of fb2.commands
+    let c = fb2.commands[j]
+    if c.op == "draw_text" and c.y == 1 then
+      set drew_header to yes
+    end
+    set j to j + 1
+  end
+  expect drew_header to be yes
+  // WASM target mirrors geometry with target label.
+  let wm = dt.render_wasm(s, {width: 80, header_height: 12, row_height: 10})
+  expect wm.target to be "wasm"
+  expect wm.height to be 42
+  expect wm.commands[0].op to be "fill_rect"
+  // Zero/negative width emits no drawing commands.
+  let z = dt.render_rbos_fb(s, {x: -50, y: -20, width: 0, height: -1})
+  expect z.width to be 0
+  expect z.commands to be []
+  expect dt.render_wasm(s, {width: -100}).commands to be []
+  // Invalid colors fall back safely.
+  let safe = dt.render_wasm(s, {width: 80, header_height: 12, row_height: 10, background: "red", text_color: 123})
+  expect safe.commands[0].color to be "#101418"
+end
+
+test "hit testing row_at_y and frame_geometry"
+  import gui_data_table as dt
+  let rows = [
+    {id: "a", cells: {n: 1}},
+    {id: "b", cells: {n: 2}},
+    {id: "c", cells: {n: 3}}
+  ]
+  let s = dt.with_height(dt.create([{key: "n", label: "N"}], rows).state, 3)
+  let lay = {x: 5, y: 7, width: 80, header_height: 12, row_height: 10}
+  expect dt.frame_geometry(s, lay).height to be 42
+  expect dt.row_at_y(s, 18, lay) to be nothing
+  expect dt.row_at_y(s, 19, lay) to be "a"
+  expect dt.row_at_y(s, 29, lay) to be "b"
+  expect dt.row_at_y(s, 39, lay) to be "c"
+  expect dt.row_at_y(s, 49, lay) to be nothing
+  expect dt.row_at_y(s, "bad", lay) to be nothing
+  expect dt.is_hex_color("#abc") to be yes
+  expect dt.is_hex_color("#a1b2c3") to be yes
+  expect dt.is_hex_color("#a1b2c3d4") to be yes
+  expect dt.is_hex_color("#xyz") to be no
+  expect dt.is_hex_color("abc") to be no
+  expect dt.is_hex_color(nothing) to be no
+end
+
+test "edge cases invalid values nonfinite bounds and aliasing"
+  import gui_data_table as dt
+  expect dt.is_finite_number(1) to be yes
+  expect dt.is_finite_number(1e308) to be yes
+  expect dt.is_finite_number(-1e308) to be yes
+  expect dt.is_finite_number("1") to be no
+  expect dt.is_finite_number(nothing) to be no
+  expect dt.clamp_whole(2.9, 0, 0, 10) to be 2
+  expect dt.clamp_whole(-5, 0, 0, 10) to be 0
+  expect dt.clamp_whole("x", 4, 0, 10) to be 4
+  expect dt.clamp_whole(1e308, 0, 0, 10) to be 10
+  // sanitize_state handles bogus shapes without crashing.
+  let bad = dt.sanitize_state("bad")
+  expect length of bad.columns to be 0
+  expect length of bad.rows to be 0
+  expect bad.height to be 10
+  expect bad.scroll_top to be 0
+  let weird = dt.sanitize_state({columns: [{key: "a"}], rows: "bad", height: -3, row_height: 1e308, sort_key: "a", sort_desc: "yes"})
+  expect weird.height to be 0
+  expect weird.sort_key to be "a"
+  // Depth limit stops pathological nesting.
+  let deep = {id: "leaf", cells: {a: 1}, children: []}
+  let d = 0
+  while d < 60
+    set deep to {id: "n" + to_text(d), cells: {a: d}, children: [deep]}
+    set d to d + 1
+  end
+  let ds = dt.create([{key: "a"}], [deep]).state
+  let deep_exp = []
+  let de = 0
+  while de < 60
+    set deep_exp to push(deep_exp, "n" + to_text(de))
+    set de to de + 1
+  end
+  let ds_open = dt.sanitize_state({columns: ds.columns, rows: ds.rows, expanded: deep_exp})
+  expect dt.row_count(ds_open) to be 33
+  // Input row records and lists are not mutated by sorting or filtering.
+  let cols = [{key: "a", label: "A"}]
+  let rows = [{id: "x", cells: {a: 2}}, {id: "y", cells: {a: 1}}]
+  let s = dt.create(cols, rows).state
+  let sorted = dt.sort_by(s, "a")
+  expect dt.flatten_visible(sorted)[0].id to be "y"
+  expect dt.flatten_visible(s)[0].id to be "x"
+  expect rows[0].id to be "x"
+  expect rows[1].id to be "y"
+  expect dt.sort_by(s, "a").rows[1].id to be "x"
+end
+
+test "filtering respects cell boundaries and hides nonmatching branches"
+  import gui_data_table as dt
+  let cols = [{key: "a"}, {key: "b"}]
+  let rows = [
+    {id: "root", cells: {a: "root", b: "x"}, children: [
+      {id: "match", cells: {a: "needle", b: "z"}, children: []},
+      {id: "branch", cells: {a: "unrelated", b: "y"}, children: [
+        {id: "deepmiss", cells: {a: "other", b: "q"}, children: []}
+      ]},
+      {id: "parentmatch", cells: {a: "needleparent", b: "w"}, children: [
+        {id: "unrelatedchild", cells: {a: "nothing", b: "r"}, children: []}
+      ]}
+    ]}
+  ]
+  let s = dt.create(cols, rows).state
+  let filtered = dt.set_filter(s, "needle")
+  let vis = dt.flatten_visible(filtered)
+  expect length of vis to be 3
+  expect vis[0].id to be "root"
+  expect vis[1].id to be "match"
+  expect vis[2].id to be "parentmatch"
+  let branch_vis = dt.flatten_visible(dt.set_filter(s, "branch"))
+  expect length of branch_vis to be 2
+  expect branch_vis[0].id to be "root"
+  expect branch_vis[1].id to be "branch"
+  let cross = dt.create([{key: "x"}, {key: "y"}], [
+    {id: "r1", cells: {x: "ab", y: "cd"}},
+    {id: "r2", cells: {x: "a b", y: "c"}}
+  ]).state
+  expect length of dt.flatten_visible(dt.set_filter(cross, "bc")) to be 0
+  expect length of dt.flatten_visible(dt.set_filter(cross, "cd")) to be 1
+end
+
+test "reveal_index validates numeric input and floors fractions"
+  import gui_data_table as dt
+  let rows = []
+  let i = 0
+  while i < 10
+    set rows to push(rows, {id: "r" + to_text(i), cells: {n: i}})
+    set i to i + 1
+  end
+  let s = dt.with_height(dt.create([{key: "n"}], rows).state, 3)
+  let scrolled = dt.scroll_to(s, 4)
+  expect dt.reveal_index(scrolled, "bad").scroll_top to be 4
+  expect dt.reveal_index(scrolled, nothing).scroll_top to be 4
+  expect dt.reveal_index(scrolled, [1]).scroll_top to be 4
+  expect dt.reveal_index(scrolled, -1).scroll_top to be 4
+  expect dt.reveal_index(scrolled, 2.9).scroll_top to be 2
+  expect dt.reveal_index(scrolled, 8).scroll_top to be 6
+  expect dt.reveal_index(scrolled, 1e308).scroll_top to be 7
+end
+
+test "normalization deduplicates ids sanitizes controls and bounds inputs"
+  import gui_data_table as dt
+  import text
+  let python_like = "a\r\n\t\u0000\u001b\u007f b"
+  let huge = text.pad("", 12000, "z")
+  let huge_id = text.pad("", 2000, "i")
+  let res = dt.create([
+    {key: "v", label: "V\nLabel"},
+    {key: "w", label: "W", width: 6}
+  ], [
+    {id: "dup", cells: {v: "one", w: 1}},
+    {id: "dup", cells: {v: "two", w: 2}},
+    {id: "dup#2", cells: {v: python_like, w: 3}},
+    {id: "", cells: {v: huge, w: 4}},
+    {id: 5, cells: {v: huge_id, w: 5}},
+    {id: huge_id, cells: {v: "last", w: 6}}
+  ])
+  expect res.ok to be yes
+  let s = res.state
+  expect length of s.rows to be 6
+  let ids = []
+  let i = 0
+  while i < length of s.rows
+    set ids to push(ids, s.rows[i].id)
+    set i to i + 1
+  end
+  expect ids[0] to be "dup"
+  expect (ids[1] is not ids[0]) to be yes
+  expect (ids[2] is not ids[0] and ids[2] is not ids[1]) to be yes
+  expect length of ids[5] <= 256 to be yes
+  let unique_ids = []
+  let u = 0
+  while u < length of ids
+    let id = ids[u]
+    expect contains(unique_ids, id) to be no
+    set unique_ids to push(unique_ids, id)
+    set u to u + 1
+  end
+  let cleaned = dt.cell_text(s.rows[2], "v")
+  expect (text.index_of(cleaned, "\n") is nothing) to be yes
+  expect (text.index_of(cleaned, "\r") is nothing) to be yes
+  expect (text.index_of(cleaned, "\t") is nothing) to be yes
+  expect (text.index_of(cleaned, "\u0000") is nothing) to be yes
+  expect (text.index_of(cleaned, "\u001b") is nothing) to be yes
+  expect (text.index_of(cleaned, "\u007f") is nothing) to be yes
+  expect length of dt.cell_text(s.rows[3], "v") <= 4096 to be yes
+  expect length of s.columns[0].label to be 7
+  expect (text.index_of(s.columns[0].label, "\n") is nothing) to be yes
+  let filtered = dt.set_filter(s, huge)
+  expect length of filtered.filter_text <= 1024 to be yes
+  expect length of filtered.filter_text > 0 to be yes
+end
+
+test "row budget exact boundaries and truncation finalize cleanly"
+  import gui_data_table as dt
+  let rows = []
+  let i = 0
+  while i < 5000
+    set rows to push(rows, {id: "r" + to_text(i), cells: {n: i}})
+    set i to i + 1
+  end
+  let ok = dt.create([{key: "n"}], rows)
+  expect ok.ok to be yes
+  expect dt.row_count(ok.state) to be 5000
+  let over = dt.create([{key: "n"}], push(rows, {id: "extra", cells: {n: 5000}}))
+  expect over.ok to be no
+  let truncated = dt.sanitize_state({columns: [{key: "n"}], rows: push(rows, {id: "extra", cells: {n: 5000}})})
+  expect length of truncated.rows to be 5000
+  expect truncated.rows[4999].id to be "r4999"
+  // Nested budget also stops at the exact cap without dropping completed frames.
+  let children = []
+  let c = 0
+  while c < 10
+    set children to push(children, {id: "c" + to_text(c), cells: {n: c}})
+    set c to c + 1
+  end
+  let tree = dt.create([{key: "n"}], [{id: "root", cells: {n: -1}, children: children}]).state
+  expect length of tree.rows to be 1
+  expect length of tree.rows[0].children to be 10
+end
+
+test "expanded ghost cleanup zero width totals and unicode layout"
+  import gui_data_table as dt
+  let rows = [
+    {id: "parent", cells: {n: "p"}, children: [{id: "leaf", cells: {n: "l"}}]},
+    {id: "solo", cells: {n: "s"}}
+  ]
+  let s = dt.create([{key: "n", label: "N"}], rows).state
+  expect dt.tui_rows(s, 0).rows to be []
+  expect dt.tui_rows(s, 0).total to be 2
+  expect dt.tui_rows(s, -10).total to be 2
+  let ghost = dt.sanitize_state({columns: s.columns, rows: s.rows, expanded: ["solo", "ghost", "solo"]})
+  expect length of ghost.expanded to be 1
+  expect ghost.expanded[0] to be "solo"
+  let leaf_toggle = dt.toggle_expand(ghost, "solo")
+  expect leaf_toggle.ok to be yes
+  expect leaf_toggle.expanded to be no
+  expect length of leaf_toggle.state.expanded to be 0
+  let ucols = [{key: "u", label: "列", width: 6}, {key: "v", label: "e\u0301", width: 4}]
+  let urows = [
+    {id: "u1", cells: {u: "世界a", v: "e\u0301e\u0301"}},
+    {id: "u2", cells: {u: "👨‍👩‍👧x", v: "ok"}}
+  ]
+  let us = dt.create(ucols, urows).state
+  let ur = dt.tui_rows(us, 20)
+  expect dt.display_width(ur.header) to be 20
+  expect dt.display_width(ur.separator) to be 20
+  expect dt.display_width(ur.rows[0]) to be 20
+  expect dt.display_width(ur.rows[1]) to be 20
+end
+
+test "filter does not leak non-matching siblings and does not match across cell boundaries"
+  import gui_data_table as dt
+  let cols = [{key: "first", label: "First"}, {key: "last", label: "Last"}]
+  let rows = [
+    {id: "p1", cells: {first: "alice", last: "smith"}, children: [
+      {id: "c1", cells: {first: "bob", last: "jones"}, children: []},
+      {id: "c2", cells: {first: "carol", last: "alice"}, children: []}
+    ]},
+    {id: "p2", cells: {first: "dave", last: "brown"}, children: [
+      {id: "c3", cells: {first: "erin", last: "white"}, children: []}
+    ]}
+  ]
+  let s = dt.create(cols, rows).state
+  let f = dt.set_filter(s, "alice")
+  let vis = dt.flatten_visible(f)
+  expect length of vis to be 2
+  expect vis[0].id to be "p1"
+  expect vis[1].id to be "c2"
+  let f2 = dt.set_filter(s, "jones")
+  let vis2 = dt.flatten_visible(f2)
+  expect length of vis2 to be 2
+  expect vis2[0].id to be "p1"
+  expect vis2[1].id to be "c1"
+  let f3 = dt.set_filter(s, "alicesmith")
+  expect length of dt.flatten_visible(f3) to be 0
+  let f4 = dt.set_filter(s, "alice smith")
+  expect length of dt.flatten_visible(f4) to be 0
+  let f5 = dt.set_filter(s, "smith")
+  expect length of dt.flatten_visible(f5) to be 1
+  expect dt.flatten_visible(f5)[0].id to be "p1"
+  let weird = dt.set_filter(s, "  ali\nce\t")
+  expect weird.filter_text to be "ali ce"
+end
+
+test "sort rejects non-sortable keys and reveal_index guards malformed input"
+  import gui_data_table as dt
+  let cols = [
+    {key: "name", label: "Name", sortable: yes},
+    {key: "secret", label: "Secret", sortable: no},
+    {key: "score", label: "Score"}
+  ]
+  let rows = [
+    {id: "r1", cells: {name: "c", secret: 3, score: 30}},
+    {id: "r2", cells: {name: "a", secret: 1, score: 10}},
+    {id: "r3", cells: {name: "b", secret: 2, score: 20}}
+  ]
+  let s = dt.create(cols, rows).state
+  let noSort = dt.sort_by(s, "secret")
+  expect noSort.sort_key to be nothing
+  expect noSort.sort_desc to be no
+  expect dt.flatten_visible(noSort)[0].id to be "r1"
+  expect dt.set_sort(s, "secret", yes).sort_key to be nothing
+  let injected = dt.sanitize_state({
+    columns: cols,
+    rows: rows,
+    sort_key: "secret",
+    sort_desc: yes,
+    selected_id: "r2",
+    scroll_top: -9,
+    height: 2.9,
+    filter_text: "  x\u0007y  "
+  })
+  expect injected.sort_key to be nothing
+  expect injected.sort_desc to be no
+  expect injected.scroll_top to be 0
+  expect injected.height to be 2
+  expect injected.filter_text to be "x y"
+  expect injected.selected_id to be "r2"
+  let h = dt.with_height(s, 2)
+  expect dt.reveal_index(h, nothing).scroll_top to be 0
+  expect dt.reveal_index(h, "bad").scroll_top to be 0
+  let moved = dt.reveal_index(h, 2.9)
+  expect moved.scroll_top to be 1
+  expect dt.reveal_index(h, -5).scroll_top to be 0
+  expect dt.reveal_index(h, 1e308).scroll_top to be 1
+  let ms = dt.move_selection(h, "bad")
+  expect ms.selected_id to be "r1"
+  expect ms.scroll_top to be 0
+  // With no current selection, malformed/invalid deltas keep selection at first row.
+  let ms2 = dt.move_selection(h, "bad")
+  expect ms2.selected_id to be "r1"
+end
+
+test "hardening edge cases: zero-width total, duplicate ids, ghost expanded, control chars, bounds"
+  import gui_data_table as dt
+  let cols = [{key: "name", label: "Name", width: 6}]
+  let rows = [
+    {id: "dup", cells: {name: "A\nB"}},
+    {id: "dup", cells: {name: "C\tD"}},
+    {id: "ok", cells: {name: "héllo世界"}}
+  ]
+  let s = dt.create(cols, rows).state
+  expect s.rows[0].id to be "dup"
+  expect s.rows[1].id to be "dup#2"
+  expect dt.cell_text(s.rows[0], "name") to be "A B"
+  expect dt.cell_text(s.rows[1], "name") to be "C D"
+  let tr = dt.tui_rows(s, 0)
+  expect tr.total to be 3
+  expect length of tr.rows to be 0
+  let trn = dt.tui_rows(s, -5)
+  expect trn.total to be 3
+  expect length of trn.rows to be 0
+  let trh = dt.tui_rows(s, 999999)
+  expect trh.width to be 4096
+  expect dt.display_width(trh.header) to be 4096
+  let injected = dt.sanitize_state({
+    columns: cols,
+    rows: [{id: "leaf", cells: {name: "x"}, children: []}],
+    expanded: ["ghost", "leaf", "ghost", ""],
+    selected_id: "missing",
+    scroll_top: 999,
+    height: 5
+  })
+  expect injected.expanded to be ["leaf"]
+  expect injected.selected_id to be "missing"
+  expect injected.scroll_top to be 999
+  let leafState = dt.create(cols, [{id: "leaf", cells: {name: "x"}}]).state
+  let withGhost = dt.sanitize_state({
+    columns: leafState.columns,
+    rows: leafState.rows,
+    expanded: ["ghost"],
+    selected_id: nothing,
+    scroll_top: 0,
+    height: 5,
+    row_height: 24,
+    header_height: 24,
+    filter_text: ""
+  })
+  expect length of withGhost.expanded to be 0
+  let toggled = dt.toggle_expand(withGhost, "leaf")
+  expect toggled.ok to be yes
+  expect toggled.expanded to be no
+  expect length of toggled.state.expanded to be 0
+  let badLay = {x: "x", y: nothing, width: -10, header_height: 0, row_height: 0}
+  expect dt.frame_geometry(s, badLay).width to be 0
+  expect dt.frame_geometry(s, badLay).height to be 0
+  expect dt.row_at_y(s, 0, badLay) to be nothing
+end
+
+test "adversarial budgets clips unicode and huge inputs"
+  import gui_data_table as dt
+  // Exact row budget and over-cap rejection.
+  let cols = [{key: "n", label: "N"}]
+  let flat = []
+  let i = 0
+  while i < 120
+    set flat to push(flat, {id: "r" + to_text(i), cells: {n: i}})
+    set i to i + 1
+  end
+  let atCap = dt.create(cols, flat)
+  expect atCap.ok to be yes
+  expect length of atCap.state.rows to be 120
+  expect dt.max_rows() to be 5000
+  let over = []
+  let oi = 0
+  while oi < 5001
+    set over to push(over, {id: "x", cells: {n: 0}})
+    set oi to oi + 1
+  end
+  expect dt.create(cols, over).ok to be no
+  // Very deep nesting: depth capped so no runaway recursion.
+  let deep = {id: "d0", cells: {n: 0}, children: []}
+  let j = 0
+  while j < 40
+    set deep to {id: "d" + to_text(j + 1), cells: {n: j + 1}, children: [deep]}
+    set j to j + 1
+  end
+  let deepState = dt.create(cols, [deep]).state
+  expect length of deepState.rows to be 1
+  expect dt.row_count(deepState) to be 1
+  // Huge expanded list and huge filter text are bounded.
+  let small = dt.create(cols, [{id: "r1", cells: {n: 1}}, {id: "r2", cells: {n: 2}}]).state
+  let hugeExpanded = []
+  let k = 0
+  while k < 6000
+    set hugeExpanded to push(hugeExpanded, "r1")
+    set k to k + 1
+  end
+  let hugeFilter = ""
+  let hfi = 0
+  while hfi < 2000
+    set hugeFilter to hugeFilter + "a"
+    set hfi to hfi + 1
+  end
+  let injected = dt.sanitize_state({
+    columns: cols,
+    rows: small.rows,
+    expanded: hugeExpanded,
+    filter_text: hugeFilter,
+    scroll_top: 1e308,
+    height: 1e308,
+    row_height: "bad",
+    header_height: -10
+  })
+  expect length of injected.expanded to be 1
+  expect length of injected.filter_text to be 1024
+  expect injected.height to be 1000
+  expect injected.row_height to be 24
+  expect injected.header_height to be 1
+  // Huge cell text is bounded and control characters replaced with spaces.
+  let hugeUtf = ""
+  let hui = 0
+  while hui < 1000
+    set hugeUtf to hugeUtf + "世"
+    set hui to hui + 1
+  end
+  let bigCell = dt.create([{key: "t", label: "T"}], [{id: "b", cells: {t: "x\u0000" + hugeUtf}}]).state
+  expect length of dt.cell_text(bigCell.rows[0], "t") <= 4096 to be yes
+  expect (text.index_of(dt.cell_text(bigCell.rows[0], "t"), "\u0000") is nothing) to be yes
+  let tuiBig = dt.tui_rows(bigCell, 40)
+  expect dt.display_width(tuiBig.header) to be 40
+  expect dt.display_width(tuiBig.rows[0]) to be 40
+  // Grapheme-width safety with combining marks and ZWJ families.
+  let uni = dt.create([{key: "t", label: "T", width: 5}], [
+    {id: "u1", cells: {t: "e\u0301e\u0301e\u0301"}},
+    {id: "u2", cells: {t: "👨‍👩‍👧ab"}}
+  ]).state
+  let ut = dt.tui_rows(uni, 12)
+  expect dt.display_width(ut.header) to be 12
+  expect dt.display_width(ut.rows[0]) to be 12
+  expect dt.display_width(ut.rows[1]) to be 12
+  // Framebuffer clip commands are balanced and within frame bounds for extreme layouts.
+  let fb = dt.render_rbos_fb(atCap.state, {x: -100, y: 50, width: 200, header_height: 1000, row_height: 500})
+  let depth = 0
+  let ci = 0
+  let badClip = no
+  while ci < length of fb.commands
+    let c = fb.commands[ci]
+    if c.op == "push_clip" then
+      set depth to depth + 1
+      if c.x != fb.commands[0].x or c.y != fb.commands[0].y or c.width != fb.width or c.height != fb.height then
+        set badClip to yes
+      end
+    end
+    if c.op == "pop_clip" then
+      set depth to depth - 1
+    end
+    if depth < 0 then
+      set badClip to yes
+    end
+    set ci to ci + 1
+  end
+  expect depth to be 0
+  expect badClip to be no
+  expect fb.visible_count <= fb.height to be yes
+end
+
+test "bounded id collisions bidi controls and repeat_char hardening"
+  import gui_data_table as dt
+  import text
+  let longBase = text.pad("", 300, "q")
+  let longState = dt.create([{key: "v"}], [
+    {id: longBase, cells: {v: 1}},
+    {id: longBase, cells: {v: 2}}
+  ]).state
+  expect (longState.rows[0].id is not longState.rows[1].id) to be yes
+  expect length of longState.rows[0].id <= 256 to be yes
+  expect length of longState.rows[1].id <= 256 to be yes
+  let bidiState = dt.create([{key: "v"}], [
+    {id: "b1", cells: {v: "a\u200eb\u200fc\u061cd"}}
+  ]).state
+  let cleaned = dt.cell_text(bidiState.rows[0], "v")
+  expect (text.index_of(cleaned, "\u200e") is nothing) to be yes
+  expect (text.index_of(cleaned, "\u200f") is nothing) to be yes
+  expect (text.index_of(cleaned, "\u061c") is nothing) to be yes
+  let hugeChar = text.pad("", 10000, "x")
+  expect length of dt.repeat_char(hugeChar, 5) <= 5 to be yes
+  expect dt.repeat_char("", 5) to be ""
+  expect dt.repeat_char("x", 3) to be "xxx"
+end
+
+test "malformed state is normalized by every mutator and non-sortable keys never escape"
+  import gui_data_table as dt
+  let cols = [{key: "name", sortable: yes}, {key: "locked", sortable: no}]
+  let rows = [
+    {id: "p", cells: {name: "a", locked: 2}, children: [{id: "kid", cells: {name: "b", locked: 1}}]},
+    {id: "solo", cells: {name: "c", locked: 3}}
+  ]
+  let base = dt.create(cols, rows).state
+  let malformed = {
+    columns: cols,
+    rows: rows,
+    sort_key: "locked",
+    sort_desc: yes,
+    expanded: ["ghost", "p", "p", 123, nothing, ""],
+    selected_id: "solo",
+    scroll_top: -12,
+    height: 2.7,
+    row_height: 0,
+    header_height: 1e308,
+    filter_text: "  \u0007 x \u001b  "
+  }
+  let normalized = dt.sanitize_state(malformed)
+  expect normalized.sort_key to be nothing
+  expect normalized.sort_desc to be no
+  expect normalized.expanded to be ["p"]
+  expect normalized.scroll_top to be 0
+  expect normalized.height to be 2
+  expect normalized.row_height to be 1
+  expect normalized.header_height to be 256
+  expect normalized.filter_text to be "x"
+  let candidates = [
+    dt.apply_sort(malformed),
+    dt.set_sort(malformed, "locked", yes),
+    dt.sort_by(malformed, "locked"),
+    dt.clear_sort(malformed),
+    dt.set_filter(malformed, "\u0000"),
+    dt.reveal_index(malformed, nothing),
+    dt.scroll_by(malformed, "bad"),
+    dt.scroll_to(malformed, 1e308),
+    dt.with_height(malformed, "bad"),
+    dt.select(malformed, nothing)
+  ]
+  let ci = 0
+  while ci < length of candidates
+    let c = candidates[ci]
+    expect c.sort_key to be nothing
+    expect c.sort_desc to be no
+    expect c.height to be 2
+    expect c.row_height to be 1
+    expect c.header_height to be 256
+    expect c.expanded to be ["p"]
+    set ci to ci + 1
+  end
+  // Cleaning keys/ids consistently still honors valid columns and rows.
+  let cleanKeySort = dt.set_sort(base, "name\n\u0007", yes)
+  expect cleanKeySort.sort_key to be "name"
+  expect cleanKeySort.sort_desc to be yes
+  expect dt.sort_by(cleanKeySort, "name\n").sort_desc to be no
+  expect dt.sort_by(base, "locked\n").sort_key to be nothing
+  let cleanExpand = dt.toggle_expand(base, "p\n")
+  expect cleanExpand.ok to be yes
+  expect cleanExpand.expanded to be yes
+  expect cleanExpand.state.expanded to be ["p"]
+  expect dt.toggle_expand(base, "\u0000").ok to be no
+  expect dt.toggle_expand(base, 12).ok to be no
+end
+
+test "reveal_index handles malformed fractions and zero-height states"
+  import gui_data_table as dt
+  let rows = []
+  let i = 0
+  while i < 12
+    set rows to push(rows, {id: "r" + to_text(i), cells: {n: i}})
+    set i to i + 1
+  end
+  let s = dt.with_height(dt.create([{key: "n"}], rows).state, 3)
+  let mid = dt.scroll_to(s, 5)
+  expect dt.reveal_index(mid, "3").scroll_top to be 5
+  expect dt.reveal_index(mid, yes).scroll_top to be 5
+  expect dt.reveal_index(mid, {}).scroll_top to be 5
+  expect dt.reveal_index(mid, -0.9).scroll_top to be 5
+  expect dt.reveal_index(mid, 0.5).scroll_top to be 0
+  expect dt.reveal_index(mid, 11.9).scroll_top to be 9
+  expect dt.reveal_index(mid, 4999.5).scroll_top to be 9
+  expect dt.reveal_index(mid, -1e308).scroll_top to be 5
+  let zero = dt.with_height(mid, 0)
+  expect dt.reveal_index(zero, "bad").scroll_top to be 5
+  expect dt.reveal_index(zero, 6).scroll_top to be 6
+end
+
+test "grapheme truncation and narrow TUI widths stay display-width exact"
+  import gui_data_table as dt
+  expect dt.display_width(dt.fit_cell("e\u0301\u0301世", 2)) to be 2
+  expect dt.display_width(dt.fit_cell("👨‍👩‍👧x", 2)) to be 2
+  expect dt.truncate_to_width("世ab", 3) to be "世a"
+  expect dt.truncate_to_width("世世", 3) to be "世"
+  expect dt.fit_cell("世世", 3) to be "世…"
+  expect dt.pad_to_width("世", 5) to be "世   "
+  let s = dt.create([
+    {key: "a", label: "列", width: 4},
+    {key: "b", label: "e\u0301", width: 3}
+  ], [
+    {id: "u1", cells: {a: "👨‍👩‍👧", b: "e\u0301e\u0301"}},
+    {id: "u2", cells: {a: "世界", b: "a\u0301b"}}
+  ]).state
+  let w = 1
+  while w <= 7
+    let r = dt.tui_rows(s, w)
+    expect dt.display_width(r.header) to be w
+    expect dt.display_width(r.separator) to be w
+    expect length of r.rows to be 2
+    expect dt.display_width(r.rows[0]) to be w
+    expect dt.display_width(r.rows[1]) to be w
+    expect (text.index_of(r.rows[0], "\n") is nothing) to be yes
+    set w to w + 1
+  end
+end
+
+test "deep tree filtering hides unrelated branches and keeps unique ids"
+  import gui_data_table as dt
+  let tree = [
+    {id: "r1", cells: {a: "alpha", b: "beta"}, children: [
+      {id: "dup", cells: {a: "one", b: "two"}, children: [
+        {id: "n1", cells: {a: "keep", b: "zzz"}, children: [
+          {id: "n2", cells: {a: "needle", b: "qqq"}}
+        ]},
+        {id: "n3", cells: {a: "unrelated", b: "xxx"}, children: [
+          {id: "n4", cells: {a: "inner", b: "plain"}}
+        ]}
+      ]},
+      {id: "dup", cells: {a: "alpha", b: "gamma"}, children: [
+        {id: "n5", cells: {a: "other", b: "plain"}}
+      ]}
+    ]},
+    {id: "r2", cells: {a: "outside", b: "needle"}, children: [
+      {id: "n6", cells: {a: "quiet", b: "silent"}}
+    ]}
+  ]
+  let s = dt.create([{key: "a"}, {key: "b"}], tree).state
+  let collect = dt.collect_row_id_index(s.rows)
+  expect (text.index_of(collect, "\ndup\n") is not nothing) to be yes
+  let f = dt.set_filter(s, "needle")
+  let vis = dt.flatten_visible(f)
+  expect length of vis to be 5
+  expect vis[0].id to be "r1"
+  expect vis[1].id to be "dup"
+  expect vis[2].id to be "n1"
+  expect vis[3].id to be "n2"
+  expect vis[4].id to be "r2"
+  expect dt.set_filter(s, "alpha beta").filter_text to be "alpha beta"
+  expect length of dt.flatten_visible(dt.set_filter(s, "alpha beta")) to be 0
+  expect (text.index_of(dt.cell_text(s.rows[0], "a"), "alpha") is not nothing) to be yes
+  // Duplicate user ids are deduplicated across separate branches.
+  let dupState = dt.create([{key: "a"}], [
+    {id: "same", cells: {a: 1}, children: [{id: "same", cells: {a: 2}}]},
+    {id: "same", cells: {a: 3}}
+  ]).state
+  expect dupState.rows[0].id to be "same"
+  expect (dupState.rows[0].children[0].id is not "same") to be yes
+  expect (dupState.rows[1].id is not dupState.rows[0].id and dupState.rows[1].id is not dupState.rows[0].children[0].id) to be yes
+end
+
+test "expand collapse toggle and select clean ids consistently and generated ids stay unique"
+  import gui_data_table as dt
+  let cols = [{key: "v"}]
+  let rows = [
+    {cells: {v: 1}, children: [{cells: {v: 2}}]},
+    {cells: {v: 3}, children: [{cells: {v: 4}}]}
+  ]
+  let s = dt.create(cols, rows).state
+  expect dt.row_count(s) to be 2
+  let ids = [s.rows[0].id, s.rows[0].children[0].id, s.rows[1].id, s.rows[1].children[0].id]
+  let seen = []
+  let i = 0
+  while i < length of ids
+    expect length of ids[i] > 0 to be yes
+    expect contains(seen, ids[i]) to be no
+    set seen to push(seen, ids[i])
+    set i to i + 1
+  end
+  let opened = dt.expand(s, ids[0] + "\n")
+  expect opened.expanded to be [ids[0]]
+  expect dt.expand(opened, ids[0] + "\n").expanded to be [ids[0]]
+  expect dt.collapse(opened, ids[0] + "\n").expanded to be []
+  let toggled = dt.toggle_expand(opened, ids[0] + "\n")
+  expect toggled.ok to be yes
+  expect toggled.expanded to be no
+  expect length of toggled.state.expanded to be 0
+  expect dt.select(s, ids[1] + "\n").selected_id to be ids[1]
+  expect dt.select(opened, " " + ids[0] + " ").selected_id to be ids[0]
+  expect dt.expand(s, nothing).expanded to be []
+  expect dt.collapse(s, nothing).expanded to be []
+end
+
+test "adversarial sort filter reveal and layout invariants hold on malformed state"
+  import gui_data_table as dt
+  let cols = [
+    {key: "a", label: "A", width: 5},
+    {key: "locked", label: "Lock", sortable: no, width: 5}
+  ]
+  let rows = [
+    {id: "p", cells: {a: "Ap", locked: 9}, children: [
+      {id: "c1", cells: {a: "xy", locked: 1}},
+      {id: "c2", cells: {a: "z", locked: 2}, children: [
+        {id: "gc", cells: {a: "deep", locked: 3}}
+      ]}
+    ]},
+    {id: "q", cells: {a: "Bq", locked: 4}}
+  ]
+  let s = dt.create(cols, rows).state
+  // apply_sort never allows injected non-sortable or unknown keys to escape.
+  let injected = dt.sanitize_state({
+    columns: cols,
+    rows: rows,
+    sort_key: "locked",
+    sort_desc: yes,
+    height: "bad",
+    scroll_top: 1e308,
+    filter_text: "  p\u0007q  "
+  })
+  let applied = dt.apply_sort(injected)
+  expect applied.sort_key to be nothing
+  expect applied.sort_desc to be no
+  expect applied.height to be 10
+  expect applied.filter_text to be "p q"
+  expect applied.rows[0].id to be "p"
+  expect dt.set_sort(injected, "\u0000", yes).sort_key to be nothing
+  expect dt.sort_by(injected, "locked").sort_key to be nothing
+  // Case-insensitive filtering never joins adjacent cells or leaks non-matching subtrees.
+  let filtered = dt.set_filter(s, "DEEP")
+  let fv = dt.flatten_visible(filtered)
+  expect length of fv to be 3
+  expect fv[0].id to be "p"
+  expect fv[1].id to be "c2"
+  expect fv[2].id to be "gc"
+  expect length of dt.flatten_visible(dt.set_filter(s, "xyz")) to be 0
+  expect length of dt.flatten_visible(dt.set_filter(s, "ap bq")) to be 0
+  // reveal_index rejects non-numeric values and clamps/floors numeric fractions.
+  let many = []
+  let i = 0
+  while i < 15
+    set many to push(many, {id: "m" + to_text(i), cells: {a: "v" + to_text(i)}})
+    set i to i + 1
+  end
+  let ms = dt.with_height(dt.create([{key: "a"}], many).state, 3)
+  let mid = dt.scroll_to(ms, 5)
+  expect dt.reveal_index(mid, nothing).scroll_top to be 5
+  expect dt.reveal_index(mid, "3").scroll_top to be 5
+  expect dt.reveal_index(mid, yes).scroll_top to be 5
+  expect dt.reveal_index(mid, {}).scroll_top to be 5
+  expect dt.reveal_index(mid, -1e308).scroll_top to be 5
+  expect dt.reveal_index(mid, 1e308).scroll_top to be 12
+  expect dt.reveal_index(mid, 2.9).scroll_top to be 2
+  expect dt.reveal_index(mid, 14.9).scroll_top to be 12
+  // Toggling a leaf removes the leaf's ghost expanded id without touching valid parents.
+  let open = dt.expand(dt.expand(s, "p"), "c2")
+  expect length of open.expanded to be 2
+  let leaf_toggle = dt.toggle_expand(open, "c1")
+  expect leaf_toggle.ok to be yes
+  expect leaf_toggle.expanded to be no
+  expect length of leaf_toggle.state.expanded to be 2
+  // Hit testing and frame commands stay bounded for extreme coordinates.
+  let lay = {x: 0 - 100000, y: -99999, width: 4096, header_height: 256, row_height: 256}
+  let fb = dt.render_rbos_fb(ms, lay)
+  expect fb.width to be 4096
+  let depth = 0
+  let k = 0
+  while k < length of fb.commands
+    if fb.commands[k].op == "push_clip" then
+      set depth to depth + 1
+    end
+    if fb.commands[k].op == "pop_clip" then
+      set depth to depth - 1
+    end
+    expect depth >= 0 to be yes
+    set k to k + 1
+  end
+  expect depth to be 0
+  expect fb.commands[0].x to be lay.x
+  expect fb.commands[0].y to be lay.y
+  expect dt.row_at_y(ms, "bad", lay) to be nothing
+  expect dt.row_at_y(ms, 1e308, lay) to be nothing
+  // Display-width exactness for narrow grapheme boundaries.
+  let uni = dt.create([{key: "a", label: "世", width: 3}], [
+    {id: "u", cells: {a: "e\u0301👨‍👩‍👧界"}}
+  ]).state
+  let w = 1
+  while w <= 8
+    let tr = dt.tui_rows(uni, w)
+    expect dt.display_width(tr.header) to be w
+    expect dt.display_width(tr.separator) to be w
+    expect dt.display_width(tr.rows[0]) to be w
+    set w to w + 1
+  end
+end
