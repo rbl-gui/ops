@@ -1,0 +1,230 @@
+// Extra hardening/regression tests for gui_vnode review findings.
+
+test "keys: unsafe numeric keys are rejected and do not alias by precision"
+    import gui_vnode
+    set big to 9007199254740992
+    set neg_big to -9007199254740992
+    set a to gui_vnode.text_keyed(big, "a", {})
+    set b to gui_vnode.text_keyed(1.5, "b", {})
+    set c to gui_vnode.text_keyed(9007199254740991, "c", {})
+    expect a.key is nothing to be yes
+    expect b.key is nothing to be yes
+    expect c.key to be 9007199254740991
+    set tree to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed(big, "x", {}),
+        gui_vnode.text_keyed(neg_big, "y", {}),
+        gui_vnode.text_keyed(1, "z", {})
+    ])
+    set n to gui_vnode.normalize_tree(tree)
+    expect n.children[0].key is nothing to be yes
+    expect n.children[1].key is nothing to be yes
+    expect n.children[2].key to be 1
+end
+
+test "keys: NaN/Infinity/exponent overflow keys are rejected"
+    import gui_vnode
+    expect gui_vnode.text_keyed(1e308, "i", {}).key is nothing to be yes
+    expect gui_vnode.text_keyed(-1e308, "m", {}).key is nothing to be yes
+    expect gui_vnode.text_keyed(1e30, "o", {}).key is nothing to be yes
+    set raw to {kind: "text", key: 1e30, tag: "text", text: "x", props: {}, style: {}, children: [], rect: nothing}
+    expect gui_vnode.normalize_tree(raw).key is nothing to be yes
+end
+
+test "props/style: normalization deep-sanitizes and does not alias caller records"
+    import gui_vnode
+    set props to {label: "ok", nested: {bad: yes}, disabled: yes}
+    set style to {w: 10, nested: {x: 1}, bg: 999999999}
+    set node to gui_vnode.element("box", "k", props, style, [])
+    expect node.props.label to be "ok"
+    expect node.props.disabled to be yes
+    expect node.props.nested is nothing to be yes
+    expect node.style.w to be 10
+    expect node.style.bg to be 16777215
+    expect node.style.nested is nothing to be yes
+    set props.label to "mutated"
+    set style.w to 99
+    expect node.props.label to be "ok"
+    expect node.style.w to be 10
+    set raw to {kind: "element", key: "r", tag: "box", text: "", props: props, style: style, children: [], rect: nothing}
+    set n to gui_vnode.normalize_tree(raw)
+    set props.disabled to no
+    set style.bg to 1
+    expect n.props.disabled to be yes
+    expect n.style.bg to be 16777215
+end
+
+test "props/style: update_node_field sanitizes patch values and blocks aliasing"
+    import gui_vnode
+    set node to gui_vnode.box("root", {}, [])
+    set dirty_props to {label: "name", evil: {drop: yes}}
+    set dirty_style to {w: 5, fg: -1, bg: 16777216, evil: [1]}
+    set a to gui_vnode.update_node_field(node, "props", dirty_props)
+    set b to gui_vnode.update_node_field(a, "style", dirty_style)
+    expect b.props.label to be "name"
+    expect b.props.evil is nothing to be yes
+    expect b.style.w to be 5
+    expect b.style.fg to be 0
+    expect b.style.bg to be 16777215
+    expect b.style.evil is nothing to be yes
+    set dirty_props.label to "later"
+    set dirty_style.w to 99
+    expect b.props.label to be "name"
+    expect b.style.w to be 5
+end
+
+test "patches: malformed path/index types and invalid ops are ignored safely"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_keyed("a", "A", {}), gui_vnode.text_keyed("b", "B", {})])
+    set base to gui_vnode.normalize_tree(tree)
+    set bad to [
+        {op: "remove", path: ["x"], index: 0, key: nothing},
+        {op: "remove", path: [0, 1.2], index: 0, key: nothing},
+        {op: "insert", path: [], index: "0", node: gui_vnode.text_node("x")},
+        {op: "move", path: [], from_index: 0, to_index: "1"},
+        {op: "update", path: [0], field: "text", value: "Z"},
+        {op: "replace", path: [999], node: gui_vnode.text_node("nope")},
+        {op: "unknown", path: [], index: 0}
+    ]
+    set applied to gui_vnode.apply_patches(tree, bad)
+    expect applied.children[0].text to be "Z"
+    expect length(applied.children) to be 2
+    expect gui_vnode.apply_patches(base, [{op: "remove", path: [0], index: -1}]) is base to be yes
+    expect gui_vnode.apply_patches(base, [{op: "insert", path: [0], index: 0, node: "bad"}]) is base to be yes
+end
+
+test "layout: hidden sibling does not consume space and hidden subtree rects collapse"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "row", gap: 1}, [
+        gui_vnode.text_keyed("a", "A", {w: 2}),
+        gui_vnode.box("hidden", {w: 10, visible: no}, [gui_vnode.text_keyed("h", "HIDDEN", {w: 5})]),
+        gui_vnode.text_keyed("b", "B", {w: 2})
+    ])
+    set laid to gui_vnode.layout(tree, 10, 1)
+    expect laid.children[0].rect.x to be 0
+    expect laid.children[0].rect.w to be 2
+    expect laid.children[1].rect.w to be 0
+    expect laid.children[1].rect.h to be 0
+    expect laid.children[1].children[0].rect.w to be 0
+    expect laid.children[2].rect.x to be 3
+    expect laid.children[2].rect.w to be 2
+end
+
+test "layout/render: hidden container and descendants produce no commands/text"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.box("panel", {visible: no}, [gui_vnode.text_node("SECRET")]),
+        gui_vnode.text_node("ok")
+    ])
+    set frame to gui_vnode.render_tui(tree, 8, 2)
+    expect frame is "ok      \n        " to be yes
+    set cmds to gui_vnode.commands_for("tui", tree, 8, 2)
+    set saw_secret to no
+    for each c in cmds
+        if c.text is "SECRET" then
+            set saw_secret to yes
+        end
+    end
+    expect saw_secret to be no
+end
+
+test "text sanitization: control chars/newlines are neutralized in nodes and render"
+    import gui_vnode
+    set n to gui_vnode.text_node("a\nb\tc\u0000d")
+    expect n.text is "a b c d" to be yes
+    set tree to gui_vnode.box("root", {}, [gui_vnode.text_node("hi\nthere")])
+    expect gui_vnode.render_tui(tree, 8, 1) is "hi there" to be yes
+    set styled to gui_vnode.text_keyed("k\n", "x\ty", {fg: 1})
+    expect styled.key is nothing to be yes
+    expect styled.text to be "x y"
+end
+
+test "utf8/cell width: wide and combining graphemes clip by terminal cells"
+    import gui_vnode
+    expect gui_vnode.clipped_text("世界", 1) to be ""
+    expect gui_vnode.clipped_text("世界", 2) to be "世"
+    expect gui_vnode.clipped_text("世界", 3) to be "世"
+    expect gui_vnode.clipped_text("a世界b", 4) to be "a世"
+    expect gui_vnode.clipped_text("🎉ab", 1) to be ""
+    expect gui_vnode.clipped_text("🎉ab", 2) to be "🎉"
+    expect gui_vnode.clipped_text("🎉ab", 3) to be "🎉a"
+    expect gui_vnode.clipped_text("e\u0301xy", 1) to be "e\u0301"
+    expect gui_vnode.clipped_text("e\u0301xy", 2) to be "e\u0301x"
+end
+
+test "utf8/cell width: tui overlay does not leak columns on wide glyph boundaries"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node("世界界"),
+        gui_vnode.text_node("ab")
+    ])
+    set frame to gui_vnode.render_tui(tree, 5, 2)
+    expect frame is "世界 \nab   " to be yes
+    set frame2 to gui_vnode.render_tui(gui_vnode.box("root", {}, [gui_vnode.text_node("🎉🎉")]), 3, 1)
+    expect frame2 is "🎉 " to be yes
+end
+
+test "commands/streams: outbound nodes are sanitized and do not leak caller aliases"
+    import gui_vnode
+    set props to {label: "ok", nested: {bad: yes}}
+    set style to {fg: 9, nested: {x: 1}}
+    set node to gui_vnode.element("box", "k", props, style, [gui_vnode.text_node("hi")])
+    set cmds to gui_vnode.commands_for("wasm", node, 5, 1)
+    set create to nothing
+    for each c in cmds
+        if c.op is "create" and create is nothing then
+            set create to c
+        end
+    end
+    expect create is not nothing to be yes
+    expect create.node.props.label to be "ok"
+    expect create.node.props.nested is nothing to be yes
+    expect create.node.style.fg to be 9
+    expect create.node.style.nested is nothing to be yes
+    set props.label to "MUT"
+    set style.fg to 1
+    expect create.node.props.label to be "ok"
+    expect create.node.style.fg to be 9
+end
+
+test "streams: malformed patches/paths are neutralized in command stream"
+    import gui_vnode
+    set patches to [
+        {op: "update", path: ["bad"], field: "text", value: "x"},
+        {op: "insert", path: [0], index: 0, node: {kind: "text", key: "k", tag: "text", text: "a\nb", props: {x: 1}, style: {bg: -5}, children: [], rect: nothing}},
+        {op: "move", path: [], from_index: 1.2, to_index: 0}
+    ]
+    set stream to gui_vnode.to_command_stream(patches, "tui")
+    expect length(stream) to be 3
+    expect stream[0].op to be ""
+    expect stream[0].path is [] to be yes
+    expect stream[1].node.text to be "a b"
+    expect stream[1].node.props.x is nothing to be yes
+    expect stream[1].node.style.bg to be 0
+    expect stream[2].from_index to be -1
+end
+
+test "validation: deep/cyclic-like malformed structures are bounded and safe"
+    import gui_vnode
+    set deep to gui_vnode.text_node("leaf")
+    set i to 0
+    while i < 80
+        set deep to gui_vnode.box("n", {}, [deep])
+        set i to i + 1
+    end
+    set errs to gui_vnode.tree_errors(deep)
+    expect length(errs) is greater than 0 to be yes
+    set laid to gui_vnode.layout(deep, 10, 10)
+    expect laid.rect.w to be 10
+    expect gui_vnode.render_tui(deep, 10, 2) is "          \n          " to be yes
+end
+
+test "normalize/diff: invalid colors and style values are clamped"
+    import gui_vnode
+    set n to gui_vnode.normalize_tree({kind: "text", key: nothing, tag: "text", text: "x", props: {}, style: {fg: -2, bg: 999999999, w: -1, h: 3.7, gap: 2.9, padding: 99999}, children: [], rect: nothing})
+    expect n.style.fg to be 0
+    expect n.style.bg to be 16777215
+    expect n.style.w to be 0
+    expect n.style.h to be 3
+    expect n.style.gap to be 2
+    expect n.style.padding to be 4096
+end

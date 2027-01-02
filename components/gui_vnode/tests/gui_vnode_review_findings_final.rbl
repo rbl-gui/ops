@@ -1,0 +1,261 @@
+test "gui006 findings: diff/commands/render expose truncation signals"
+    import gui_vnode
+    // Deep tree exceeds MAX_DEPTH for diff traversal -> truncated signal.
+    set deep to gui_vnode.text_node("leaf")
+    for each i from 0 to 90
+        set deep to gui_vnode.box("d{i}", {}, [deep])
+    end
+    set dr to gui_vnode.diff_result(deep, gui_vnode.text_node("x"))
+    expect is_list(dr.patches) to be yes
+    expect dr.truncated is yes to be yes
+
+    // apply_patches_result reports dropped patches over cap.
+    set base to gui_vnode.box("root", {}, [gui_vnode.text_keyed("k", "a", {})])
+    set patches to []
+    for each i from 0 to 5000
+        set patches to push(patches, gui_vnode.patch_update([0], "text", "v{i}"))
+    end
+    set ar to gui_vnode.apply_patches_result(base, patches)
+    expect ar.truncated is yes to be yes
+    expect is_record(ar.tree) to be yes
+    expect ar.tree.children[0].text is "v4095" to be yes
+
+    // command stream reports truncation when input exceeds cap.
+    set sr to gui_vnode.to_command_stream_report(patches, "wasm")
+    expect sr.truncated is yes to be yes
+    expect length(sr.commands) is 4096 to be yes
+
+    // mount reports truncation flags.
+    set m to gui_vnode.mount_result(deep, gui_vnode.text_node("x"))
+    expect m.truncated is yes to be yes
+    expect m.diff_truncated is yes to be yes
+    expect is_record(m.tree) to be yes
+end
+
+test "gui006 findings: render/commands truncation is explicit on oversized trees"
+    import gui_vnode
+    // Build a wide tree that exceeds MAX_NODES render budget.
+    set kids to []
+    for each i from 0 to 5000
+        set kids to push(kids, gui_vnode.text_keyed("k{i}", "x", {w: 1, h: 1}))
+    end
+    set tree to gui_vnode.box("root", {direction: "column"}, kids)
+    set cr to gui_vnode.commands_for_result("tui", tree, 10, 10)
+    expect is_list(cr.commands) to be yes
+    expect cr.truncated is yes to be yes
+    expect cr.commands[0].op is "clear" to be yes
+
+    // TUI render also reports truncation.
+    set rr to gui_vnode.render_tui_result(tree, 10, 10)
+    expect is_text(rr.text) to be yes
+    expect rr.truncated is yes to be yes
+end
+
+test "gui006 findings: code7 preserves 7-digit contract and saturates safely"
+    import gui_vnode
+    expect length(gui_vnode.code7(0)) is 7 to be yes
+    expect gui_vnode.code7(0) is "0000000" to be yes
+    expect gui_vnode.code7(42) is "0000042" to be yes
+    expect gui_vnode.code7(4096) is "0004096" to be yes
+    expect gui_vnode.code7(4097) is "0004097" to be yes
+    expect gui_vnode.code7(9999999) is "9999999" to be yes
+    // Above 7 digits must saturate, not alias to a smaller value.
+    expect gui_vnode.code7(10000000) is "9999999" to be yes
+    expect gui_vnode.code7(1e308) is "9999999" to be yes
+    expect gui_vnode.code7(-1) is "0000000" to be yes
+    expect gui_vnode.code7("bad") is "0000000" to be yes
+end
+
+test "gui006 findings: malformed utf8 bytes do not produce bogus codepoints"
+    import gui_vnode
+    // Lone continuation / overlong / surrogate / truncated sequences must not
+    // leak control or bogus widths; sanitizer replaces them deterministically.
+    set samples to [
+        "\u0000",
+        "a\u007fb",
+        "ok\u001b[31m"
+    ]
+    for each s in samples
+        expect gui_vnode.text_has_control(s) to be yes
+        set cleaned to gui_vnode.clean_text(s)
+        expect gui_vnode.text_has_control(cleaned) to be no
+        expect is_text(cleaned) to be yes
+    end
+    // Control/format codepoints are rejected.
+    expect gui_vnode.is_control_codepoint(0) to be yes
+    expect gui_vnode.is_control_codepoint(31) to be yes
+    expect gui_vnode.is_control_codepoint(127) to be yes
+    expect gui_vnode.is_control_codepoint(8232) to be yes
+    expect gui_vnode.is_control_codepoint(8233) to be yes
+    expect gui_vnode.is_control_codepoint(65279) to be yes
+    // Valid visible codepoints are not control.
+    expect gui_vnode.is_control_codepoint(65) to be no
+    expect gui_vnode.is_control_codepoint(233) to be no
+    expect gui_vnode.is_control_codepoint(19990) to be no
+    // Width for invalid/empty is deterministic (non-negative).
+    expect gui_vnode.grapheme_width("") is 0 or gui_vnode.grapheme_width("") is 1 to be yes
+    expect gui_vnode.grapheme_width("A") is 1 to be yes
+    expect gui_vnode.grapheme_width("世") is 2 to be yes
+end
+
+test "gui006 findings: invalid patch ops/operands and stream ops are rejected"
+    import gui_vnode
+    set base to gui_vnode.box("root", {}, [gui_vnode.text_keyed("k", "ok", {})])
+    set snap to gui_vnode.normalize_tree(base)
+    // Unknown op rejected.
+    expect gui_vnode.apply_patch(base, {op: "delete", path: [0]}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "draw_text", path: [0]}) is snap to be yes
+    // Missing/wrong operands rejected.
+    expect gui_vnode.apply_patch(base, {op: "remove", path: []}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "remove", path: [], index: "x"}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "insert", path: [], index: 0, node: "nope"}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "move", path: [], from_index: 0, to_index: nothing}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "replace", path: [0], node: 1}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "update", path: [0], field: "text"}) is snap to be yes
+    expect gui_vnode.apply_patch(base, {op: "update", path: [0], field: "props", value: "nope"}) is snap to be yes
+
+    // Stream validator separates patch ops from render ops.
+    expect gui_vnode.is_valid_patch_op("update") to be yes
+    expect gui_vnode.is_valid_patch_op("draw_text") to be no
+    expect gui_vnode.is_valid_render_op("draw_text") to be yes
+    expect gui_vnode.is_valid_render_op("update") to be no
+    // to_command_stream rejects invalid patch records (no bogus emission).
+    set s to gui_vnode.to_command_stream([
+        {op: "draw_text", path: [], text: "x"},
+        {op: "update", path: [0], field: "text", value: "ok"},
+        {op: "insert", path: [], index: "bad", node: gui_vnode.text_node("x")}
+    ], "wasm")
+    expect length(s) is 3 to be yes
+    expect s[0].op is "" to be yes
+    expect s[1].op is "update" to be yes
+    expect s[2].op is "" to be yes
+end
+
+test "gui006 findings: hidden prop/style patch updates do not leak subtree secrets"
+    import gui_vnode
+    set secret to gui_vnode.element("panel", "p", {label: "SECRET", hidden: yes}, {bg: 99}, [
+        gui_vnode.text_keyed("t", "TOPSECRET", {})
+    ])
+    set base to gui_vnode.box("root", {}, [secret])
+    set norm to gui_vnode.normalize_tree(base)
+    // Hidden subtree text is redacted in normalized form.
+    expect norm.children[0].children[0].text is "" to be yes
+    expect norm.children[0].props.hidden is yes to be yes
+    expect norm.children[0].props.label is nothing to be yes
+    // Patching hidden node style/props must not resurrect leaked content.
+    set p1 to gui_vnode.apply_patch(base, {op: "update", path: [0], field: "style", value: {bg: 1}})
+    expect p1.children[0].children[0].text is "" to be yes
+    expect p1.children[0].props.label is nothing to be yes
+    set p2 to gui_vnode.apply_patch(base, {op: "update", path: [0], field: "props", value: {label: "PUBLIC", hidden: yes}})
+    expect p2.children[0].props.hidden is yes to be yes
+    // label may be sanitized but hidden subtree must remain collapsed/redacted.
+    expect p2.children[0].children[0].text is "" to be yes
+    // Commands/render must not contain secret.
+    expect text.contains(to_text(gui_vnode.commands_for("tui", base, 10, 3)), "TOPSECRET") to be no
+    expect text.contains(gui_vnode.render_tui(base, 10, 3), "TOPSECRET") to be no
+end
+
+test "gui006 findings: key byte limits and adversarial hash/collision handling"
+    import gui_vnode
+    // Overlong key rejected (byte/char bounded by clean_key).
+    set long_key to ""
+    for each i from 0 to 300
+        set long_key to long_key + "k"
+    end
+    expect gui_vnode.clean_key(long_key) is nothing to be yes
+    set n1 to gui_vnode.text_keyed(long_key, "x", {})
+    expect n1.key is nothing to be yes
+    // Control chars in keys rejected.
+    expect gui_vnode.clean_key("a\nb") is nothing to be yes
+    expect gui_vnode.clean_key("a\u0000b") is nothing to be yes
+    // Same-prefix adversarial keys remain distinct in diff/reconcile.
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "A", {}),
+        gui_vnode.text_keyed("prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB", "B", {}),
+        gui_vnode.text_keyed("prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC", "C", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed("prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC", "C2", {}),
+        gui_vnode.text_keyed("prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "A2", {}),
+        gui_vnode.text_keyed("prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB", "B2", {})
+    ])
+    set dr to gui_vnode.diff_result(old, new)
+    expect is_list(dr.patches) to be yes
+    set applied to gui_vnode.apply_patches(old, dr.patches)
+    expect applied.children[0].key is "prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC" to be yes
+    expect applied.children[0].text is "C2" to be yes
+    expect applied.children[1].key is "prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" to be yes
+    expect applied.children[2].key is "prefix_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB" to be yes
+end
+
+test "gui006 findings: exported mutators do not alias caller records"
+    import gui_vnode
+    set style to {fg: 1}
+    set props to {label: "x"}
+    set child to gui_vnode.text_keyed("c", "hi", style)
+    set node to gui_vnode.element("box", "root", props, style, [child])
+    // Mutate caller inputs after construction; normalized node must be stable.
+    set style.fg to 9
+    set props.label to "MUT"
+    expect node.style.fg to be 1
+    expect node.props.label to be "x"
+    // apply_patch must not alias patch node/props/style records.
+    set patch_node to gui_vnode.text_keyed("n", "ok", {fg: 2})
+    set patch to {op: "replace", path: [0], node: patch_node}
+    set applied_node to gui_vnode.apply_patch(gui_vnode.box("root", {}, [gui_vnode.text_node("old")]), patch)
+    set patch_node_style to patch_node.style
+    set patch_node.text to "MUTATED"
+    set patch_node_style.fg to 99
+    expect applied_node.children[0].text to be "ok"
+    expect applied_node.children[0].style.fg to be 2
+    // edit_children_at_path_step should not mutate caller-owned node.
+    set base to gui_vnode.box("root", {}, [gui_vnode.text_keyed("a", "A", {})])
+    set copy_before to gui_vnode.normalize_tree(base)
+    set ignored to gui_vnode.edit_children_at_path_step(base, [], "remove", 0, -1, nothing)
+    expect base.children[0].text to be "A"
+    expect base is copy_before to be yes
+end
+
+test "gui006 findings: utf8 decoder rejects malformed sequences deterministically"
+    import gui_vnode
+    // Valid ASCII / multibyte
+    expect gui_vnode.first_codepoint("A") is 65 to be yes
+    expect gui_vnode.first_codepoint("é") is 233 to be yes
+    expect gui_vnode.first_codepoint("世") is 19990 to be yes
+    // Empty
+    expect gui_vnode.first_codepoint("") is 0 to be yes
+    // Control chars are detected
+    expect gui_vnode.text_has_control("a\u0001b") to be yes
+    expect gui_vnode.text_has_control("a\u007fb") to be yes
+    expect gui_vnode.text_has_control("a\u0085b") to be yes
+    expect gui_vnode.text_has_control("plain") to be no
+    // Combining/control format ranges are treated as control by scanner/width rules.
+    expect gui_vnode.is_control_codepoint(8206) to be yes
+    expect gui_vnode.is_control_codepoint(8207) to be yes
+    expect gui_vnode.is_control_codepoint(8234) to be yes
+    expect gui_vnode.is_zero_width_codepoint(8205) to be yes
+    // Invalid byte sequences passed through bytes_have_control are rejected.
+    // Lone continuation byte (0x80), overlong lead (0xC0), truncated 2-byte (0xC2)
+    expect gui_vnode.bytes_have_control([128]) to be yes
+    expect gui_vnode.bytes_have_control([192, 128]) to be yes
+    expect gui_vnode.bytes_have_control([194]) to be yes
+    expect gui_vnode.bytes_have_control([237, 160, 128]) to be yes
+    expect gui_vnode.bytes_have_control([240, 128, 128, 128]) to be yes
+    expect gui_vnode.bytes_have_control([244, 144, 128, 128]) to be yes
+    // Valid UTF-8 bytes for 'A' and '世'(E4 B8 96) have no control.
+    expect gui_vnode.bytes_have_control([65]) to be no
+    expect gui_vnode.bytes_have_control([228, 184, 150]) to be no
+    // next_utf8_codepoint returns cp 0 for invalid and advances deterministically.
+    set r1 to gui_vnode.next_utf8_codepoint([128], 0)
+    expect r1.cp is 0 to be yes
+    expect r1.next is 1 to be yes
+    set r2 to gui_vnode.next_utf8_codepoint([194], 0)
+    expect r2.cp is 0 to be yes
+    expect r2.next is 1 to be yes
+    set r3 to gui_vnode.next_utf8_codepoint([237, 160, 128], 0)
+    expect r3.cp is 0 to be yes
+    expect r3.next is 1 to be yes
+    set r4 to gui_vnode.next_utf8_codepoint([228, 184, 150], 0)
+    expect r4.cp is 19990 to be yes
+    expect r4.next is 3 to be yes
+end

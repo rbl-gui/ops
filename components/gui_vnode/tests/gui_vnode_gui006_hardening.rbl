@@ -1,0 +1,304 @@
+// gui-006 adversarial hardening gate: complete coverage of review findings.
+// Checks grapheme/text edge cases, bounded byte slicing, hidden subtree budget
+// isolation, fail-closed targets/ops/paths, complete batch reporting, URL and
+// attribute injection, bounded constructors, and validation parity.
+
+test "gui006 hardening: empty grapheme width and long-tail control scanning"
+    import gui_vnode
+    expect gui_vnode.grapheme_width("") to be 0
+    expect gui_vnode.grapheme_width(nothing) to be 0
+    expect gui_vnode.grapheme_width("\u0000") to be 1
+    expect gui_vnode.grapheme_width(42) to be 1
+    expect gui_vnode.grapheme_width("A") to be 1
+    expect gui_vnode.grapheme_width("世") to be 2
+    set long_clean to ""
+    for each i from 0 to 6000
+        set long_clean to long_clean + "a"
+    end
+    expect gui_vnode.text_has_control(long_clean) to be no
+    expect gui_vnode.text_has_control(long_clean + "\u001b[31m") to be yes
+    expect gui_vnode.text_has_control(long_clean + "\r\n") to be yes
+    expect length(gui_vnode.clean_text(long_clean + "\u001b")) is less than or equal to 4096 to be yes
+    set wide_utf8 to ""
+    for each i from 0 to 3000
+        set wide_utf8 to wide_utf8 + "世"
+    end
+    set sliced to gui_vnode.slice_text_to_bytes(wide_utf8, 10)
+    expect length(sliced) is 3 to be yes
+    expect gui_vnode.text_byte_len(sliced) is less than or equal to 10 to be yes
+    expect gui_vnode.slice_text_to_bytes(long_clean, 7) is "aaaaaaa" to be yes
+    expect gui_vnode.slice_text_to_bytes("abc", -1) is "" to be yes
+end
+
+test "gui006 hardening: hidden root with large subtree cannot starve visible siblings"
+    import gui_vnode
+    set hidden_kids to []
+    for each i from 0 to 2500
+        set hidden_kids to push(hidden_kids, {kind: "text", key: "h{i}", tag: "text", text: "HIDDEN_SECRET_{i}", props: {label: "SECRET_LABEL_{i}"}, style: {}, children: [], rect: nothing})
+    end
+    set hidden_root to gui_vnode.element("panel", "hid", {hidden: yes}, {w: 9, h: 9}, hidden_kids)
+    set visible to {kind: "text", key: "vis", tag: "text", text: "VISIBLE_SIBLING", props: {label: "VISIBLE_LABEL"}, style: {}, children: [], rect: nothing}
+    set tree to gui_vnode.box("root", {}, [hidden_root, visible])
+    set norm to gui_vnode.normalize_tree(tree)
+    expect norm.children[1].text is "VISIBLE_SIBLING" to be yes
+    expect norm.children[1].props.label is "VISIBLE_LABEL" to be yes
+    expect text.contains(to_text(norm.children[0]), "HIDDEN_SECRET_") to be no
+    expect text.contains(to_text(norm.children[0]), "SECRET_LABEL_") to be no
+    expect norm.children[0].rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect norm.children[0].props is {hidden: yes} to be yes
+    set laid to gui_vnode.layout(tree, 20, 5)
+    expect laid.children[0].rect.w to be 0
+    expect laid.children[1].rect.w is greater than 0 to be yes
+    for each target in ["tui", "rbos-fb", "wasm"]
+        expect text.contains(to_text(gui_vnode.commands_for(target, tree, 20, 5)), "HIDDEN_SECRET_") to be no
+        expect text.contains(to_text(gui_vnode.commands_for(target, tree, 20, 5)), "SECRET_LABEL_") to be no
+    end
+    // Nested hidden descendants must also lose all free-form props.
+    set nested to gui_vnode.element("box", "outer", {hidden: yes}, {}, [
+        gui_vnode.element("box", "inner", {label: "INNER_SECRET", href: "https://example.com"}, {}, [
+            {kind: "text", key: "leaf", tag: "text", text: "LEAF_SECRET", props: {title: "TITLE_SECRET"}, style: {}, children: [], rect: nothing}
+        ])
+    ])
+    set nested_norm to gui_vnode.normalize_tree(nested)
+    expect text.contains(to_text(nested_norm), "INNER_SECRET") to be no
+    expect text.contains(to_text(nested_norm), "LEAF_SECRET") to be no
+    expect text.contains(to_text(nested_norm), "TITLE_SECRET") to be no
+    expect text.contains(to_text(nested_norm), "example.com") to be no
+end
+
+test "gui006 hardening: command target and op validation is fail-closed"
+    import gui_vnode
+    set patches to [{op: "update", path: [], field: "text", value: "ok"}]
+    for each bad_target in ["evil", "", "tui\n", "wasm\u001b", "TUI", 42, nothing, {t: "wasm"}]
+        set report to gui_vnode.to_command_stream_report(patches, bad_target)
+        expect report.commands is [] to be yes
+        expect report.truncated to be yes
+        expect gui_vnode.to_command_stream(patches, bad_target) is [] to be yes
+        expect gui_vnode.command_record(bad_target, "create", [], nothing, 0, 0, 1, 1, "", 0, nothing) is nothing to be yes
+    end
+    for each good_target in ["tui", "rbos-fb", "wasm"]
+        expect length(gui_vnode.to_command_stream(patches, good_target)) is 1 to be yes
+        expect is_record(gui_vnode.command_record(good_target, "create", [], nothing, 0, 0, 1, 1, "", 0, nothing)) to be yes
+    end
+    for each bad_op in [" create ", "create\u0000", "create\n", " DRAW_TEXT ", "update", "evil", 42, nothing]
+        expect gui_vnode.command_record("wasm", bad_op, [], nothing, 0, 0, 1, 1, "", 0, nothing) is nothing to be yes
+    end
+    expect gui_vnode.command_record("wasm", "create", [], nothing, 0, 0, 1, 1, "", 0, nothing).op is "create" to be yes
+    expect gui_vnode.commands_for("evil-target", gui_vnode.box("r", {}, []), 8, 4) is [] to be yes
+    expect gui_vnode.commands_for_result("evil-target", gui_vnode.box("r", {}, []), 8, 4).truncated to be yes
+end
+
+test "gui006 hardening: apply_patches_result reports all truncation and skip channels"
+    import gui_vnode
+    set base to gui_vnode.box("r", {}, [gui_vnode.text_node("a")])
+    set good to [
+        gui_vnode.patch_update([0], "text", "b"),
+        gui_vnode.patch_update([0], "text", "c")
+    ]
+    set clean_res to gui_vnode.apply_patches_result(base, good)
+    expect clean_res.truncated to be no
+    expect clean_res.applied is 2 to be yes
+    expect clean_res.skipped is 0 to be yes
+    set mixed to [
+        gui_vnode.patch_update([0], "text", "b"),
+        {op: "evil", path: [], value: "bad"},
+        gui_vnode.patch_update(["bad"], "text", "nope"),
+        gui_vnode.patch_replace([], gui_vnode.text_node("replaced"))
+    ]
+    set mixed_res to gui_vnode.apply_patches_result(base, mixed)
+    expect mixed_res.truncated to be yes
+    expect mixed_res.applied is 2 to be yes
+    expect mixed_res.skipped is 2 to be yes
+    set huge_patches to []
+    for each i from 0 to 4096
+        set huge_patches to push(huge_patches, gui_vnode.patch_update([0], "text", "x{i}"))
+    end
+    set huge_res to gui_vnode.apply_patches_result(base, huge_patches)
+    expect huge_res.truncated to be yes
+    expect huge_res.applied is 4096 to be yes
+    expect huge_res.skipped is greater than or equal to 1 to be yes
+    // Direct structural truncation probe clamps hostile depth/budget values.
+    set cyc to gui_vnode.box("self", {}, [])
+    set cyc.children to [cyc, cyc]
+    expect gui_vnode.tree_truncated_step(cyc, 0, 1e308 - 1e308, no).truncated to be yes
+    expect gui_vnode.tree_truncated_step(cyc, "bad", "bad", no).truncated to be no
+    expect gui_vnode.tree_truncated_step(cyc, -1e308, -1e308, no).truncated to be yes
+    expect gui_vnode.tree_truncated_step(cyc, 1e308, 1e308, no).truncated to be yes
+end
+
+test "gui006 hardening: malformed paths fail closed with no prefix attribution"
+    import gui_vnode
+    set leaf to gui_vnode.text_node("PATH_SENTINEL")
+    set base to gui_vnode.box("root", {}, [leaf])
+    expect gui_vnode.sanitize_error_path([0, "bad"]) is nothing to be yes
+    expect gui_vnode.sanitize_error_path([0, 1.5]) is nothing to be yes
+    expect gui_vnode.sanitize_error_path([0, 0]) is [0, 0] to be yes
+    set errs to gui_vnode.collect_errors_budget(base, [0, "bad"], [], nothing, 0, nothing, nothing, 0, 4096)
+    expect text.contains(to_text(errs.errors), "invalid path") to be yes
+    expect text.contains(to_text(errs.errors), "at [0]") to be no
+    expect gui_vnode.collect_render_commands_budget("wasm", base, [0, "bad"], 8, 4, []) is [] to be yes
+    set cmd_res to gui_vnode.collect_render_commands_budget_result("wasm", base, [0, "bad"], 8, 4, [])
+    expect cmd_res.commands is [] to be yes
+    expect cmd_res.truncated to be yes
+    expect gui_vnode.get_at_path_step(base, [0, "bad"], nothing, nothing, nothing) is nothing to be yes
+    expect gui_vnode.diff_nodes_step(base, gui_vnode.box("root", {}, [gui_vnode.text_node("other")]), [0, "bad"], []).patches is [] to be yes
+    expect gui_vnode.reconcile_children_step([leaf], [gui_vnode.text_node("other")], [0, "bad"], []).patches is [] to be yes
+end
+
+test "gui006 hardening: URL quote injection, userinfo, and attribute-token injection are rejected"
+    import gui_vnode
+    expect gui_vnode.sanitize_safe_ref("mailto:x\"onmouseover=\"alert(1)") is nothing to be yes
+    expect gui_vnode.sanitize_safe_ref("javascript:alert(1)") is nothing to be yes
+    expect gui_vnode.sanitize_safe_ref("https://user:pass@example.com/") is nothing to be yes
+    expect gui_vnode.sanitize_safe_ref("https://example.com/\u00a0evil") is nothing to be yes
+    expect gui_vnode.sanitize_safe_ref("https://example.com/a?b=1#frag") is "https://example.com/a?b=1#frag" to be yes
+    expect gui_vnode.sanitize_safe_ref("mailto:user@example.com") is "mailto:user@example.com" to be yes
+    set p to gui_vnode.sanitize_props({
+        href: "mailto:x\"onmouseover=\"alert(1)",
+        src: "https://evil@host/x",
+        type: "text/html\" onclick=evil",
+        action: "https://ok.example.com/go?a=1",
+        id: "x\ty",
+        name: "safe_name-1",
+        role: "<script>",
+        label: "ok"
+    })
+    expect p.href is nothing to be yes
+    expect p.src is nothing to be yes
+    expect p.type is nothing to be yes
+    expect p.action is "https://ok.example.com/go?a=1" to be yes
+    expect p.id is nothing to be yes
+    expect p.name is "safe_name-1" to be yes
+    expect p.role is nothing to be yes
+    expect p.label is "ok" to be yes
+end
+
+test "gui006 hardening: internal trust sentinel is private and cannot bypass sanitization"
+    import gui_vnode
+    expect gui_vnode.INTERNAL_TRUST is nothing to be yes
+    set raw to {kind: "element", key: "k\u001b", tag: "box", text: "TEXT_SECRET\u001b", props: {href: "javascript:alert(1)", id: "bad id"}, style: {fg: -5}, children: [], rect: {x: 1e308, y: 0, w: 1, h: 1}}
+    set forced to gui_vnode.collapse_canonical_step_impl(raw, {x: 0, y: 0, w: 0, h: 0}, 0, 100, nothing, nothing, yes)
+    expect forced.node.key is nothing to be yes
+    expect text.contains(to_text(forced), "javascript") to be no
+    expect text.contains(to_text(forced), "1e308") to be no
+    expect forced.node.rect.w to be 0
+    set patched to gui_vnode.diff_nodes_step_impl(gui_vnode.box("r", {}, []), raw, [], [], 0, 100, yes)
+    expect text.contains(to_text(patched), "javascript") to be no
+    expect text.contains(to_text(patched), "1e308") to be no
+    expect gui_vnode.text_has_control(to_text(patched)) to be no
+end
+
+test "gui006 hardening: constructor and validation gate mirror normalizer limits"
+    import gui_vnode
+    set many to []
+    for each i from 0 to 3000
+        set many to push(many, gui_vnode.text_keyed("c{i}", "v{i}", {}))
+    end
+    set made to gui_vnode.element("box", "r", {}, {}, many)
+    expect length(made.children) is less than or equal to 4104 to be yes
+    expect made.children[1023].text is "v1023" to be yes
+    expect length(gui_vnode.normalize_tree(made).children) is 1024 to be yes
+    expect gui_vnode.is_valid_tree({kind: "element", key: nothing, tag: "box", text: "", props: {href: "javascript:alert(1)"}, style: {}, children: [], rect: nothing}) to be no
+    expect gui_vnode.is_valid_tree({kind: "element", key: nothing, tag: "box", text: "", props: {id: "bad id"}, style: {}, children: [], rect: nothing}) to be no
+    expect gui_vnode.is_valid_tree({kind: "element", key: nothing, tag: "box", text: "", props: {}, style: {w: 1e308}, children: [], rect: nothing}) to be no
+    expect gui_vnode.is_valid_tree({kind: "text", key: nothing, tag: "text", text: "x", props: {}, style: {}, children: [], rect: {x: 1e308, y: 0, w: 1, h: 1}}) to be no
+    set long_text to ""
+    for each i from 0 to 4200
+        set long_text to long_text + "x"
+    end
+    expect gui_vnode.is_valid_tree({kind: "text", key: nothing, tag: "text", text: long_text, props: {}, style: {}, children: [], rect: nothing}) to be no
+    set long_tag to ""
+    for each i from 0 to 300
+        set long_tag to long_tag + "t"
+    end
+    expect gui_vnode.is_valid_tree({kind: "element", key: nothing, tag: long_tag, text: "", props: {}, style: {}, children: [], rect: nothing}) to be no
+    expect gui_vnode.is_valid_tree({kind: "element", key: nothing, tag: "box", text: "", props: {}, style: {}, children: many, rect: nothing}) to be no
+    expect gui_vnode.is_valid_tree(gui_vnode.normalize_tree({kind: "element", key: nothing, tag: "box", text: "", props: {href: "javascript:alert(1)", id: "bad id"}, style: {w: 1e308}, children: [], rect: {x: 1e308, y: 0, w: 1, h: 1}})) to be yes
+end
+
+test "gui006 hardening: direct hidden collapse helpers redact descendant props and styles"
+    import gui_vnode
+    set leaf to {kind: "text", key: "leaf", tag: "text", text: "LEAF_SECRET", props: {label: "LABEL_SECRET", href: "https://secret.example/x"}, style: {fg: 9, bg: 8, w: 4, h: 1, visible: yes}, children: [], rect: {x: 1, y: 1, w: 4, h: 1}}
+    set mid to {kind: "element", key: "mid", tag: "box", text: "", props: {title: "TITLE_SECRET", hidden: no}, style: {direction: "column", padding: 2, fg: 7}, children: [leaf], rect: {x: 1, y: 1, w: 4, h: 1}}
+    set root_props to {kind: "element", key: "root", tag: "box", text: "", props: {label: "ROOT_LABEL"}, style: {visible: no, direction: "column", w: 9, h: 4, fg: 3, bg: 2}, children: [mid], rect: {x: 0, y: 0, w: 9, h: 4}}
+    set via_style to gui_vnode.collapse_node_rec_step(root_props, {x: 0, y: 0, w: 0, h: 0}, 0, 100).node
+    expect text.contains(to_text(via_style), "SECRET") to be no
+    expect via_style.style is {visible: no} to be yes
+    expect via_style.children[0].style is {} to be yes
+    expect via_style.children[0].props is {} to be yes
+    expect via_style.children[0].children[0].props is {} to be yes
+    expect via_style.children[0].children[0].style is {} to be yes
+    expect via_style.children[0].children[0].rect is {x: 0, y: 0, w: 0, h: 0} to be yes
+    set via_hidden_prop to {kind: "element", key: "hp", tag: "box", text: "", props: {hidden: yes, label: "HP_SECRET"}, style: {fg: 4, w: 8, h: 2}, children: [mid], rect: {x: 0, y: 0, w: 8, h: 2}}
+    set collapsed to gui_vnode.collapse_canonical_step_impl(via_hidden_prop, {x: 0, y: 0, w: 0, h: 0}, 0, 100, nothing, nothing, nothing, nothing).node
+    expect text.contains(to_text(collapsed), "SECRET") to be no
+    expect collapsed.props is {hidden: yes} to be yes
+    expect collapsed.style is {} to be yes
+    expect collapsed.children[0].props is {} to be yes
+    expect collapsed.children[0].style is {} to be yes
+    // Non-hidden normalized trees still preserve their styles.
+    set visible_leaf to gui_vnode.text_keyed("v", "visible", {fg: 5, bg: 1, w: 3, h: 1})
+    set visible_root to gui_vnode.box("vr", {direction: "row", w: 8, h: 1}, [visible_leaf])
+    set norm_visible to gui_vnode.normalize_tree(visible_root)
+    expect norm_visible.style is {direction: "row", w: 8, h: 1} to be yes
+    expect norm_visible.children[0].style is {w: 3, h: 1, fg: 5, bg: 1} to be yes
+end
+
+test "gui006 hardening: validation reports node-budget overflow instead of accepting oversized trees"
+    import gui_vnode
+    set children to []
+    for each i from 0 to 1023
+        set leaves to []
+        for each j from 0 to 3
+            set leaves to push(leaves, {kind: "text", key: nothing, tag: "text", text: "x", props: {}, style: {}, children: [], rect: nothing})
+        end
+        set children to push(children, {kind: "element", key: nothing, tag: "box", text: "", props: {}, style: {}, children: leaves, rect: nothing})
+    end
+    set oversized to {kind: "element", key: nothing, tag: "box", text: "", props: {}, style: {}, children: children, rect: nothing}
+    set errs to gui_vnode.tree_errors(oversized)
+    expect length(errs) is greater than 0 to be yes
+    expect text.contains(to_text(errs), "node limit exceeded") to be yes
+    expect gui_vnode.is_valid_tree(oversized) to be no
+    // A tree exactly within the node budget remains valid.
+    set small to {kind: "element", key: nothing, tag: "box", text: "", props: {}, style: {}, children: [gui_vnode.text_node("ok")], rect: nothing}
+    expect gui_vnode.is_valid_tree(small) to be yes
+end
+
+test "gui006 hardening: malformed paths fail closed in every exported diff/render/stream helper"
+    import gui_vnode
+    set leaf to gui_vnode.text_node("SAFE")
+    set base to gui_vnode.box("root", {}, [leaf])
+    set other to gui_vnode.box("root", {}, [gui_vnode.text_node("OTHER")])
+    set bad_paths to [["bad"], [0, "bad"], [0, 1.5], [-1], [4097], [nothing], "not-a-list"]
+    for each bp in bad_paths
+        expect gui_vnode.diff_nodes(base, other, bp, []) is [] to be yes
+        expect gui_vnode.diff_nodes_budget(base, other, bp, [], 0) is [] to be yes
+        expect gui_vnode.diff_nodes_budget_inner(base, other, bp, [], 0) is [] to be yes
+        expect gui_vnode.diff_nodes_work(base, other, bp, [], 0, 12).patches is [] to be yes
+        expect gui_vnode.reconcile_children([leaf], [gui_vnode.text_node("OTHER")], bp, [], 0) is [] to be yes
+        expect gui_vnode.reconcile_children_work([leaf], [gui_vnode.text_node("OTHER")], bp, [], 0, 12).patches is [] to be yes
+        expect gui_vnode.collect_render_commands("wasm", base, bp, 8, 2, []) is [] to be yes
+        expect gui_vnode.collect_render_commands("tui", base, bp, 8, 2, []) is [] to be yes
+        expect gui_vnode.collect_render_commands_inner("wasm", base, bp, 8, 2, [], 0, 10).commands is [] to be yes
+        expect gui_vnode.collect_render_commands_inner("wasm", base, bp, 8, 2, [], 0, 10).truncated is yes to be yes
+        expect gui_vnode.collect_render_commands_step("wasm", base, bp, 8, 2, [], 0, 10).commands is [] to be yes
+        expect gui_vnode.collect_render_commands_step("wasm", base, bp, 8, 2, [], 0, 10).truncated is yes to be yes
+        expect gui_vnode.collect_render_commands_budget("wasm", base, bp, 8, 2, [], 0) is [] to be yes
+        expect gui_vnode.collect_render_commands_budget_result("wasm", base, bp, 8, 2, [], 0).commands is [] to be yes
+        expect gui_vnode.collect_render_commands_budget_result("wasm", base, bp, 8, 2, [], 0).truncated is yes to be yes
+        expect gui_vnode.command_record("wasm", "create", bp, nothing, 0, 0, 1, 1, "x", 0, nothing) is nothing to be yes
+        expect gui_vnode.sanitize_command_list([{target: "wasm", op: "create", path: bp, text: "x", color: 0}]) is [] to be yes
+        set sp to gui_vnode.sanitize_existing_patch({op: "update", path: bp, field: "text", value: "x"})
+        expect sp.path is [] to be yes
+        expect sp.op is "" to be yes
+        expect gui_vnode.to_command_stream([sp], "wasm") is [] to be yes
+    end
+    // Valid root and nested paths remain functional.
+    set valid_patches to gui_vnode.diff_nodes(base, other, [], [])
+    expect length(valid_patches) is greater than 0 to be yes
+    expect valid_patches[0].op is "update" to be yes
+    set valid_cmds to gui_vnode.collect_render_commands("wasm", base, [], 8, 2, [])
+    expect length(valid_cmds) is greater than 0 to be yes
+    expect valid_cmds[0].op is "create" to be yes
+    expect is_record(gui_vnode.command_record("wasm", "create", [0], nothing, 0, 0, 1, 1, "x", 0, nothing)) to be yes
+end

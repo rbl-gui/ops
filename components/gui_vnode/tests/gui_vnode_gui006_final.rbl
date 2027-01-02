@@ -1,0 +1,290 @@
+// gui-006 final adversarial gate: residual edge cases across all review findings.
+// Verifies stream op whitelisting, unconditional validation error bounds,
+// MAX_DEPTH patch-path boundaries, exported-mutator de-aliasing, display-cell
+// clipping at exact width limits, hidden props.hidden subtrees, IEEE-754 safe
+// integer key identity, hostile geometry clamping, and cyclic/deep traversal.
+
+test "gui006 final: outbound command streams only emit whitelisted ops without controls"
+    import gui_vnode
+    set secret to {token: "OP_STREAM_SECRET"}
+    set raw_node to {kind: "text", key: "k\n", tag: "text", text: "x\u001b[31m", props: {hidden: secret}, style: {fg: -9, w: 1e308}, children: [], rect: nothing}
+    set patches to [
+        {op: "update\u001b\n", path: [], field: "text", value: "dirty\r\n", key: 9007199254740992},
+        {op: "unknown", path: [], index: 0, node: raw_node},
+        {op: "create", path: [], node: raw_node},
+        {op: "replace", path: [0, 1.5], node: raw_node},
+        {op: "move", path: [], from_index: -1, to_index: 1e308, key: "safe"}
+    ]
+    set stream to gui_vnode.to_command_stream(patches, "wasm")
+    // Invalid/malformed ops and operand-invalid patches are emitted as
+    // non-actionable, sanitized stream entries (never executable ops).
+    expect length(stream) is 5 to be yes
+    set report to gui_vnode.to_command_stream_report(patches, "wasm")
+    expect length(report.commands) is 5 to be yes
+    expect report.truncated is no to be yes
+    for each item in stream
+        expect item.op is "" to be yes
+        expect gui_vnode.valid_patch_path(item.path) to be yes
+        expect gui_vnode.text_has_control(to_text(item)) to be no
+        expect text.contains(to_text(item), "OP_STREAM_SECRET") to be no
+    end
+    // A valid patch is emitted with sanitized fields.
+    set good to gui_vnode.to_command_stream([
+        {op: "move", path: [], from_index: 0, to_index: 1, key: "safe"}
+    ], "wasm")
+    expect length(good) is 1 to be yes
+    expect good[0].op is "move" to be yes
+    expect good[0].from_index is 0 to be yes
+    expect good[0].to_index is 1 to be yes
+    expect good[0].key is "safe" to be yes
+    expect good[0].seq is 0 to be yes
+    for each item in good
+        expect gui_vnode.is_valid_patch_op(item.op) to be yes
+        expect gui_vnode.text_has_control(to_text(item)) to be no
+        expect gui_vnode.valid_patch_path(item.path) to be yes
+    end
+    // Stream op validation is strict: patch ops only for patch streams.
+    expect gui_vnode.is_valid_patch_op("update") to be yes
+    expect gui_vnode.is_valid_patch_op("draw_text") to be no
+    expect gui_vnode.is_valid_render_op("draw_text") to be yes
+    expect gui_vnode.is_valid_render_op("update") to be no
+    expect gui_vnode.is_valid_stream_op("update") to be yes
+    expect gui_vnode.is_valid_stream_op("draw_text") to be no
+    expect gui_vnode.is_valid_stream_op("evil") to be no
+end
+
+test "gui006 final: validation error list stays capped even through trusted step helper"
+    import gui_vnode
+    set kids to []
+    for each i from 0 to 500
+        set kids to push(kids, {
+            kind: "bogus", key: 9007199254740992,
+            tag: "tag\n\u001b", text: "text\r\n",
+            props: "bad", style: "bad", rect: "bad",
+            children: [1, 2, 3]
+        })
+    end
+    set wide to gui_vnode.box("root", {}, kids)
+    set errs to gui_vnode.tree_errors(wide)
+    expect length(errs) is less than or equal to 4096 to be yes
+    for each err in errs
+        expect gui_vnode.text_has_control(err) to be no
+    end
+    set direct to gui_vnode.collect_errors_step(wide, ["bad", 0, 1e308], ["seed\n\u001b"], nothing, 0, nothing, nothing, 0, 4096)
+    expect length(direct.errors) is less than or equal to 4096 to be yes
+    expect gui_vnode.text_has_control(to_text(direct.errors)) to be no
+    expect direct.remaining is less than or equal to 4096 to be yes
+end
+
+test "gui006 final: patch path length boundary and index type validation"
+    import gui_vnode
+    set deep_path to []
+    for each i from 0 to 63
+        set deep_path to push(deep_path, 0)
+    end
+    set too_deep to push(deep_path, 0)
+    expect gui_vnode.valid_patch_path(deep_path) to be yes
+    expect gui_vnode.valid_patch_path(too_deep) to be no
+    expect gui_vnode.patch_update(deep_path, "text", "x").op is "update" to be yes
+    expect gui_vnode.patch_update(too_deep, "text", "x").op is "" to be yes
+    expect gui_vnode.patch_update(too_deep, "text", "x").path is [] to be yes
+    set base to gui_vnode.box("root", {}, [gui_vnode.text_node("leaf")])
+    set snap to gui_vnode.normalize_tree(base)
+    for each bad in ["0", 0.5, -1, 1e308, nothing, yes, {}, [], 9007199254740992]
+        expect gui_vnode.get_at_path(base, [bad]) is nothing to be yes
+        expect gui_vnode.replace_at_path(base, [bad], gui_vnode.text_node("x")) is snap to be yes
+        expect gui_vnode.set_children_at_path(base, [bad], []) is snap to be yes
+        expect gui_vnode.apply_patch(base, gui_vnode.patch_replace([bad], gui_vnode.text_node("x"))) is snap to be yes
+        expect gui_vnode.apply_patch(base, gui_vnode.patch_remove([], bad, nothing)) is snap to be yes
+        expect gui_vnode.is_index_value(bad) is no to be yes
+    end
+    expect gui_vnode.get_at_path(base, deep_path) is nothing to be yes
+    expect gui_vnode.apply_patch(base, gui_vnode.patch_update(too_deep, "text", "x")) is snap to be yes
+end
+
+test "gui006 final: exported path mutators and getters never alias or leak caller records"
+    import gui_vnode
+    set sentinel to {marker: "MUTATOR_SECRET"}
+    set caller_props to {label: "ok", hidden: sentinel}
+    set caller_style to {fg: 7, w: 4, nested: sentinel}
+    set child to {kind: "element", key: "kid", tag: "box", text: "z\n", props: caller_props, style: caller_style, children: [], rect: {x: 0, y: 0, w: 4, h: 1}}
+    set raw to {kind: "element", key: "root", tag: "box", text: "", props: caller_props, style: caller_style, children: [child], rect: nothing}
+    set norm to gui_vnode.normalize_tree(raw)
+    expect text.contains(to_text(norm), "MUTATOR_SECRET") to be no
+    expect gui_vnode.get_at_path(raw, [0]).props is {label: "ok"} to be yes
+    expect text.contains(to_text(gui_vnode.get_at_path_inner(raw, [0])), "MUTATOR_SECRET") to be no
+    set replaced to gui_vnode.replace_at_path(raw, [0], child)
+    expect text.contains(to_text(replaced), "MUTATOR_SECRET") to be no
+    expect gui_vnode.replace_at_path_inner(raw, [0], child).style.fg is 7 to be yes
+    set kids to gui_vnode.set_children_at_path(raw, [0], [child, child])
+    expect text.contains(to_text(kids), "MUTATOR_SECRET") to be no
+    expect length(gui_vnode.set_children_at_path_inner(raw, [0], [child]).children[0].children) is 1 to be yes
+    set edited to gui_vnode.edit_children_at_path_inner(raw, [], "insert", 0, -1, child)
+    expect text.contains(to_text(edited), "MUTATOR_SECRET") to be no
+    set updated to gui_vnode.update_node_field(raw, "props", caller_props)
+    expect text.contains(to_text(updated), "MUTATOR_SECRET") to be no
+    set caller_props.label to "MUTATED"
+    set caller_style.fg to 999
+    expect norm.props.label is "ok" to be yes
+    expect norm.style.fg is 7 to be yes
+    expect replaced.children[0].props.label is "ok" to be yes
+    expect replaced.children[0].style.fg is 7 to be yes
+    expect kids.children[0].props.label is "ok" to be yes
+    expect edited.children[0].props.label is "ok" to be yes
+    expect updated.props.label is "ok" to be yes
+end
+
+test "gui006 final: display-cell clipping preserves row width at exact boundaries"
+    import gui_vnode
+    set samples to [
+        "\u0301ab",
+        "a\u0301b",
+        "世界abc",
+        "1\u20e3❤\ufe0f🎉",
+        "👩‍💻ab",
+        "e\u0301中\u001b[31m\n\t"
+    ]
+    for each sample in samples
+        for each width from 0 to 9
+            set clipped to gui_vnode.clipped_text(sample, width)
+            expect gui_vnode.text_has_control(clipped) to be no
+            expect length(gui_vnode.text_cells(clipped, 32)) is less than or equal to width to be yes
+            set overlay to gui_vnode.overlay_text("abcdefghij", 1, sample, width)
+            expect gui_vnode.text_has_control(overlay) to be no
+            expect length(gui_vnode.text_cells(overlay, 32)) is 10 to be yes
+        end
+    end
+    expect gui_vnode.clipped_text("世界", 4) is "世界" to be yes
+    expect gui_vnode.clipped_text("世界", 3) is "世" to be yes
+    expect gui_vnode.clipped_text("世界", 2) is "世" to be yes
+    expect gui_vnode.clipped_text("世界", 1) is "" to be yes
+    expect gui_vnode.clipped_text("1\u20e3x", 2) is "1\u20e3" to be yes
+    expect gui_vnode.clipped_text("1\u20e3x", 1) is "" to be yes
+    set frame to gui_vnode.render_tui(gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.text_node(samples[3]),
+        gui_vnode.text_node(samples[4])
+    ]), 5, 2)
+    set rows to text.split(frame, by "\n")
+    expect length(rows) is 2 to be yes
+    for each row in rows
+        expect length(gui_vnode.text_cells(row, 32)) is 5 to be yes
+        expect gui_vnode.text_has_control(row) to be no
+    end
+end
+
+test "gui006 final: props.hidden subtrees with rects never reserve space or render"
+    import gui_vnode
+    for each direction in ["row", "column"]
+        set hidden to gui_vnode.element("panel", "hid", {hidden: yes}, {w: 9, h: 7}, [
+            gui_vnode.text_keyed("inner", "HIDDEN_PAYLOAD", {w: 8, h: 2})
+        ])
+        set hidden.rect to {x: 1, y: 1, w: 8, h: 2}
+        set shown to gui_vnode.text_keyed("vis", "SHOWN", {w: 4, h: 2})
+        set tree to gui_vnode.box("root", {direction: direction, gap: 1}, [hidden, shown])
+        set laid to gui_vnode.layout(tree, 10, 6)
+        expect laid.children[0].rect.w to be 0
+        expect laid.children[0].rect.h to be 0
+        expect laid.children[0].children[0].text is "" to be yes
+        if direction is "row" then
+            expect laid.children[1].rect.x to be 0
+            expect laid.children[1].rect.w to be 4
+        else
+            expect laid.children[1].rect.y to be 0
+            expect laid.children[1].rect.h to be 2
+        end
+        for each target in ["tui", "rbos-fb", "wasm"]
+            expect text.contains(to_text(gui_vnode.commands_for(target, tree, 10, 6)), "HIDDEN_PAYLOAD") to be no
+        end
+        expect text.contains(gui_vnode.render_tui(tree, 10, 6), "HIDDEN_PAYLOAD") to be no
+    end
+    set visible to gui_vnode.element("panel", "hid", {hidden: no}, {w: 9, h: 7}, [
+        gui_vnode.text_keyed("inner", "HIDDEN_PAYLOAD", {w: 8, h: 2})
+    ])
+    set opened to gui_vnode.box("root", {}, [visible])
+    set patches to gui_vnode.diff(gui_vnode.box("root", {}, [
+        gui_vnode.element("panel", "hid", {hidden: yes}, {w: 9, h: 7}, [
+            gui_vnode.text_keyed("inner", "HIDDEN_PAYLOAD", {w: 8, h: 2})
+        ])
+    ]), opened)
+    expect length(patches) is greater than 0 to be yes
+    expect text.contains(to_text(gui_vnode.commands_for("wasm", gui_vnode.apply_patches(gui_vnode.box("root", {}, [
+        gui_vnode.element("panel", "hid", {hidden: yes}, {w: 9, h: 7}, [
+            gui_vnode.text_keyed("inner", "HIDDEN_PAYLOAD", {w: 8, h: 2})
+        ])
+    ]), patches), 10, 6)), "HIDDEN_PAYLOAD") to be yes
+end
+
+test "gui006 final: IEEE-754 safe integer boundaries remain distinct through reconciliation"
+    import gui_vnode
+    expect gui_vnode.clean_key(9007199254740991) is 9007199254740991 to be yes
+    expect gui_vnode.clean_key(-9007199254740991) is -9007199254740991 to be yes
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(1e21) is nothing to be yes
+    expect gui_vnode.clean_key(0) is 0 to be yes
+    expect gui_vnode.is_safe_int_value(9007199254740991) to be yes
+    expect gui_vnode.is_safe_int_value(9007199254740992) to be no
+    expect gui_vnode.is_safe_int_value(1.5) to be no
+    expect gui_vnode.is_safe_int_value("42") to be no
+    expect gui_vnode.signature_for_key("9007199254740991") is "s:9007199254740991" to be yes
+    expect gui_vnode.signature_for_key(9007199254740991) is "n:9007199254740991" to be yes
+    set old to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed(9007199254740991, "A", {}),
+        gui_vnode.text_keyed(9007199254740990, "B", {}),
+        gui_vnode.text_keyed(-9007199254740991, "C", {})
+    ])
+    set new to gui_vnode.box("root", {}, [
+        gui_vnode.text_keyed(-9007199254740991, "C!", {}),
+        gui_vnode.text_keyed(9007199254740990, "B!", {}),
+        gui_vnode.text_keyed(9007199254740991, "A!", {})
+    ])
+    set patches to gui_vnode.diff(old, new)
+    expect gui_vnode.apply_patches(old, patches) is gui_vnode.normalize_tree(new) to be yes
+    for each item in gui_vnode.wasm_stream(patches)
+        if item.key is not nothing then
+            expect gui_vnode.is_safe_int_value(item.key) to be yes
+        end
+    end
+end
+
+test "gui006 final: hostile geometry and color inputs stay clamped through exported helpers"
+    import gui_vnode
+    expect gui_vnode.clip_rect({x: 1e308, y: -1e308, w: 1e308, h: -1e308}, 8, 4) is {x: 8, y: 0, w: 0, h: 0} to be yes
+    expect gui_vnode.clip_rect({x: -1e308, y: -1e308, w: 1e308, h: 1e308}, -5, 1e308) is {x: 0, y: 0, w: 0, h: 0} to be yes
+    expect gui_vnode.style_color({fg: 1e308, bg: -1e308}, "fg") is 16777215 to be yes
+    expect gui_vnode.style_color({fg: 1e308, bg: -1e308}, "bg") is 0 to be yes
+    expect gui_vnode.style_color("not-a-record", "fg") is 0 to be yes
+    expect gui_vnode.overlay_text("abcdef", 1e308, "XY", 1e308) is "abcdef" to be yes
+    expect gui_vnode.overlay_text("abcdef", -1e308, "XY", -1e308) is "abcdef" to be yes
+    expect gui_vnode.overlay_text("abcdef", 0.5, "XY", 2.9) is "XYcdef" to be yes
+    expect gui_vnode.spaces(-1e308) is "" to be yes
+    expect length(gui_vnode.spaces(1e308)) is 4096 to be yes
+    expect gui_vnode.sanitize_positive(-9) is 0 to be yes
+    expect gui_vnode.sanitize_positive(1e308) is 1000000 to be yes
+    expect gui_vnode.clamp_count(1e308, -5) is 0 to be yes
+    expect gui_vnode.clamp_count(-3, 10) is 0 to be yes
+end
+
+test "gui006 final: deep and self-referential inputs stay bounded across exported helpers"
+    import gui_vnode
+    set deep to gui_vnode.text_node("deep-leaf")
+    for each i from 0 to 70
+        set deep to gui_vnode.box("layer{i}", {}, [deep])
+    end
+    set laid to gui_vnode.layout_node_step(deep, {x: 0, y: 0, w: 8, h: 4}, 0)
+    expect laid.rect.w to be 8
+    expect length(gui_vnode.paint_tui_node(deep, ["        "], 8, 1)) is 1 to be yes
+    expect length(gui_vnode.collect_render_commands_budget("wasm", deep, [], 8, 4, [])) is less than or equal to 4104 to be yes
+    expect length(gui_vnode.tree_errors(deep)) is less than or equal to 4096 to be yes
+    set cyc to gui_vnode.box("self", {}, [])
+    set cyc.children to [cyc, cyc]
+    expect is_record(gui_vnode.normalize_tree(cyc)) to be yes
+    expect is_list(gui_vnode.diff(cyc, cyc)) to be yes
+    expect is_record(gui_vnode.layout(cyc, 8, 4)) to be yes
+    expect is_text(gui_vnode.render_tui(cyc, 8, 4)) to be yes
+    expect is_record(gui_vnode.apply_patch_step(cyc, gui_vnode.patch_update([], "text", "abc"))) to be yes
+    expect length(gui_vnode.tree_errors(cyc)) is less than or equal to 4096 to be yes
+    for each target in ["tui", "rbos-fb", "wasm"]
+        expect length(gui_vnode.collect_render_commands(target, cyc, [], 8, 4, [])) is less than or equal to 4104 to be yes
+    end
+end

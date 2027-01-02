@@ -1,0 +1,147 @@
+// Regression tests for gui_vnode review findings (gui-006).
+
+test "review: display-cell clipping is width-aware for CJK/emoji/combining"
+    import gui_vnode
+    expect gui_vnode.clipped_text("世界", 1) to be ""
+    expect gui_vnode.clipped_text("世界", 2) to be "世"
+    expect gui_vnode.clipped_text("世界", 3) to be "世"
+    expect gui_vnode.clipped_text("世界", 4) to be "世界"
+    expect gui_vnode.clipped_text("🎉ab", 1) to be ""
+    expect gui_vnode.clipped_text("🎉ab", 2) to be "🎉"
+    expect gui_vnode.clipped_text("🎉ab", 3) to be "🎉a"
+    expect gui_vnode.clipped_text("e\u0301xy", 1) to be "e\u0301"
+    expect gui_vnode.clipped_text("e\u0301xy", 2) to be "e\u0301x"
+    set frame to gui_vnode.render_tui(gui_vnode.box("root", {direction: "column"}, [gui_vnode.text_node("世界世界"), gui_vnode.text_node("🎉ab")]), 3, 2)
+    expect frame to be "世 \n🎉a"
+    set over to gui_vnode.overlay_text("abcdef", 1, "世", 2)
+    expect gui_vnode.text_has_control(over) to be no
+    expect length(gui_vnode.text_cells(over, 32)) to be 6
+end
+
+test "review: props/style sanitized de-aliased and no nested leak"
+    import gui_vnode
+    set secret to {token: "LEAK"}
+    set props to {disabled: no, label: "ok", nested: secret}
+    set style to {fg: 1, bg: 2, junk: secret, direction: "row"}
+    set raw to {kind: "element", key: "k", tag: "box", text: "hi", props: props, style: style, children: [], rect: nothing}
+    set n to gui_vnode.normalize_tree(raw)
+    expect n.props is {disabled: no, label: "ok"} to be yes
+    expect n.style is {fg: 1, bg: 2, direction: "row"} to be yes
+    expect text.contains(to_text(n), "LEAK") to be no
+    set props.disabled to yes
+    set props.label to "MUT"
+    set style.fg to 99
+    expect n.props.disabled to be no
+    expect n.props.label to be "ok"
+    expect n.style.fg to be 1
+    set p2 to {disabled: yes, secret: secret}
+    set patched to gui_vnode.apply_patch(gui_vnode.box("root", {}, [gui_vnode.text_keyed("c", "x", {})]), {op: "update", path: [0], field: "props", value: p2})
+    expect patched.children[0].props is {disabled: yes} to be yes
+    set p2.disabled to no
+    expect patched.children[0].props.disabled to be yes
+    set cmd to gui_vnode.command_record("wasm", "create", [], "k", 0, 0, 1, 1, "x", 0, raw)
+    expect text.contains(to_text(cmd), "LEAK") to be no
+    set stream to gui_vnode.to_command_stream([gui_vnode.patch_replace([], raw)], "wasm")
+    expect text.contains(to_text(stream), "LEAK") to be no
+end
+
+test "review: numeric keys reject unsafe values but keep safe ints"
+    import gui_vnode
+    expect gui_vnode.clean_key(1.5) is nothing to be yes
+    expect gui_vnode.clean_key(-0.25) is nothing to be yes
+    expect gui_vnode.clean_key(9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(-9007199254740992) is nothing to be yes
+    expect gui_vnode.clean_key(100000000000000000000) is nothing to be yes
+    expect gui_vnode.clean_key(0) to be 0
+    expect gui_vnode.clean_key(-1) to be -1
+    expect gui_vnode.clean_key(42) to be 42
+    expect gui_vnode.clean_key(9007199254740991) to be 9007199254740991
+    set n to gui_vnode.text_keyed(1.5, "x", {})
+    expect n.key is nothing to be yes
+    set old to gui_vnode.box("root", {}, [gui_vnode.text_keyed(1, "a", {}), gui_vnode.text_keyed(2, "b", {})])
+    set new to gui_vnode.box("root", {}, [gui_vnode.text_keyed(2, "b2", {}), gui_vnode.text_keyed(3, "c", {})])
+    expect gui_vnode.apply_patches(old, gui_vnode.diff(old, new)) is gui_vnode.normalize_tree(new) to be yes
+end
+
+test "review: hidden subtree does not reserve layout space or render"
+    import gui_vnode
+    set col to gui_vnode.box("root", {direction: "column"}, [
+        gui_vnode.box("hidden", {visible: no, w: 10, h: 5}, [gui_vnode.text_keyed("s", "SECRET", {})]),
+        gui_vnode.text_keyed("shown", "ok", {h: 1})
+    ])
+    set laid_col to gui_vnode.layout(col, 10, 6)
+    expect laid_col.children[0].rect.w to be 0
+    expect laid_col.children[0].rect.h to be 0
+    expect laid_col.children[1].rect.y to be 0
+    expect laid_col.children[1].rect.h to be 1
+    set row_tree to gui_vnode.box("root", {direction: "row"}, [
+        gui_vnode.text_keyed("hid", "XXXX", {visible: no, w: 8}),
+        gui_vnode.text_keyed("a", "A", {w: 2}),
+        gui_vnode.text_keyed("b", "B", {w: 2})
+    ])
+    set laid_row to gui_vnode.layout(row_tree, 10, 1)
+    expect laid_row.children[0].rect.w to be 0
+    expect laid_row.children[1].rect.x to be 0
+    expect laid_row.children[2].rect.x to be 2
+    set cmds to gui_vnode.commands_for("tui", col, 10, 6)
+    for each cmd in cmds
+        expect cmd.text is "SECRET" to be no
+        expect cmd.key is "s" to be no
+    end
+    set frame to gui_vnode.render_tui(col, 10, 6)
+    expect text.contains(frame, "SECRET") to be no
+end
+
+test "review: control chars sanitized and malformed patch paths rejected"
+    import gui_vnode
+    set n to gui_vnode.text_node("a\nb\tc\u0000d")
+    expect gui_vnode.text_has_control(n.text) to be no
+    expect text.contains(n.text, "\n") to be no
+    set e to gui_vnode.element("bo\u001bx\n", "k", {}, {}, [])
+    expect gui_vnode.text_has_control(e.tag) to be no
+    set frame to gui_vnode.render_tui(gui_vnode.box("root", {}, [gui_vnode.text_node("hi\nthere\t!")]), 12, 1)
+    expect length(text.split(frame, by "\n")) to be 1
+    expect gui_vnode.text_has_control(frame) to be no
+    set stream to gui_vnode.to_command_stream([gui_vnode.patch_update([0], "text", "x\ny\u001bz")], "wasm")
+    expect length(stream) to be 1
+    expect gui_vnode.text_has_control(stream[0].value) to be no
+    set base to gui_vnode.box("root", {}, [gui_vnode.text_keyed("a", "A", {}), gui_vnode.text_keyed("b", "B", {})])
+    set canon to gui_vnode.normalize_tree(base)
+    expect gui_vnode.apply_patch(base, {op: "update", path: "bad", field: "text", value: "X"}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "update", path: [0, "1"], field: "text", value: "X"}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "update", path: [-1], field: "text", value: "X"}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "remove", path: [], index: "0", key: nothing}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "remove", path: [], index: 1.2, key: nothing}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "insert", path: [], index: 0.5, key: nothing, node: gui_vnode.text_node("X")}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "move", path: [], from_index: "0", to_index: 0, key: nothing}) is canon to be yes
+    expect gui_vnode.apply_patch(base, {op: "move", path: [], from_index: 0, to_index: 1.1, key: nothing}) is canon to be yes
+    set bad_stream to gui_vnode.to_command_stream([{op: "update", path: [0, "bad"], field: "text", value: "X"}], "wasm")
+    expect bad_stream[0].op is "" to be yes
+    expect bad_stream[0].path is [] to be yes
+end
+
+test "review: invalid colors clamp and deep/cyclic trees are bounded"
+    import gui_vnode
+    set n to gui_vnode.text_styled("x", {fg: -10, bg: 999999999, w: -1, h: 999999, gap: -5, padding: 999999})
+    expect n.style.fg to be 0
+    expect n.style.bg to be 16777215
+    expect n.style.w to be 0
+    expect n.style.h to be 4096
+    expect n.style.gap to be 0
+    expect n.style.padding to be 4096
+    expect gui_vnode.clean_rect({x: 1e308, y: -1e308, w: -1, h: 9.9}) is {x: 1000000, y: -1000000, w: 0, h: 9} to be yes
+    set deep to gui_vnode.text_node("leaf")
+    for each i from 0 to 70
+        set deep to gui_vnode.box("n{i}", {}, [deep])
+    end
+    set norm to gui_vnode.normalize_tree(deep)
+    expect is_record(norm) to be yes
+    set laid to gui_vnode.layout(deep, 20, 10)
+    expect laid.rect.w to be 20
+    expect is_text(gui_vnode.render_tui(deep, 20, 4)) to be yes
+    set cyc to gui_vnode.box("self", {}, [])
+    set cyc.children to [cyc]
+    expect is_record(gui_vnode.normalize_tree(cyc)) to be yes
+    expect is_list(gui_vnode.diff(cyc, cyc)) to be yes
+    expect is_record(gui_vnode.layout(cyc, 10, 10)) to be yes
+end

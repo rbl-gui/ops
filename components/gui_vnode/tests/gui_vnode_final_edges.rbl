@@ -1,0 +1,61 @@
+// Final residual edge-case hardening for gui_vnode (gui-006).
+
+test "final edges: signatures sanitize direct unsafe keys and controls"
+    import gui_vnode
+    expect gui_vnode.signature_for_clean_key(1.5) is "z:" to be yes
+    expect gui_vnode.signature_for_clean_key(9007199254740992) is "z:" to be yes
+    expect gui_vnode.signature_for_clean_key(1e308) is "z:" to be yes
+    expect gui_vnode.signature_for_clean_key(-0.0) is "n:0" to be yes
+    expect gui_vnode.signature_for_clean_key(42) is "n:42" to be yes
+    expect gui_vnode.signature_for_clean_key("ok") is "s:ok" to be yes
+    expect gui_vnode.signature_for_clean_key("bad\nkey") is "z:" to be yes
+    expect gui_vnode.signature_for_key("bad\u001bkey") is "z:" to be yes
+    expect gui_vnode.signature_for_key(9007199254740991) is "n:9007199254740991" to be yes
+    expect gui_vnode.token_signature({keyed: yes, key: 1.5, ord: 0}) is "k:z:" to be yes
+end
+
+test "final edges: text control scan rejects C1, bidi, and non-emoji ZWJ"
+    import gui_vnode
+    expect gui_vnode.text_has_control("plain 世界") is no to be yes
+    expect gui_vnode.text_has_control("👩‍💻") is no to be yes
+    expect gui_vnode.text_has_control("bad\u0080") is yes to be yes
+    expect gui_vnode.text_has_control("bad\u202e") is yes to be yes
+    expect gui_vnode.text_has_control("a\u200db") is yes to be yes
+    expect gui_vnode.text_has_control("line\nbreak") is yes to be yes
+    expect gui_vnode.clean_tag("bad\u0080tag") is "box" to be yes
+    expect gui_vnode.clean_key("a\u200db") is nothing to be yes
+end
+
+test "final edges: hidden middle sibling consumes neither space nor gap"
+    import gui_vnode
+    set tree to gui_vnode.box("root", {direction: "row", gap: 2}, [
+        gui_vnode.text_keyed("a", "A", {w: 2, h: 1}),
+        gui_vnode.text_keyed("hid", "SECRET", {visible: no, w: 50, h: 1}),
+        gui_vnode.text_keyed("b", "B", {w: 2, h: 1})
+    ])
+    set laid to gui_vnode.layout(tree, 12, 1)
+    expect laid.children[0].rect.x is 0 to be yes
+    expect laid.children[1].rect.w is 0 to be yes
+    expect laid.children[1].rect.h is 0 to be yes
+    expect laid.children[2].rect.x is 4 to be yes
+    expect gui_vnode.render_tui(tree, 12, 1) is "A   B       " to be yes
+    for each target in ["tui", "rbos-fb", "wasm"]
+        expect text.contains(to_text(gui_vnode.commands_for(target, tree, 12, 1)), "SECRET") to be no
+    end
+end
+
+test "final edges: clean_text and sanitize_text_len respect hostile budgets"
+    import gui_vnode
+    expect gui_vnode.sanitize_text_len("abcdef", -1) is "" to be yes
+    expect gui_vnode.sanitize_text_len("abcdef", 1e308) is "abcdef" to be yes
+    expect gui_vnode.sanitize_text_len("abcdef", 3) is "abc" to be yes
+    expect gui_vnode.clean_text({bad: 1}) is "" to be yes
+    expect gui_vnode.clean_text(["x"]) is "" to be yes
+    expect gui_vnode.clean_text(42) is "42" to be yes
+    expect gui_vnode.clean_text("a\nb") is "a b" to be yes
+    set long to ""
+    repeat 500 times
+        set long to long + "1234567890"
+    end
+    expect length(gui_vnode.clean_text(long)) is 4096 to be yes
+end

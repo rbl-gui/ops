@@ -1,0 +1,210 @@
+// Residual adversarial edge-case coverage for gui_vnode (gui-006).
+
+test "gui006 residual: numeric helper budgets clamp hostile maximums and boundaries"
+    import gui_vnode
+    expect gui_vnode.sanitize_dim(9, 1e308) is 9 to be yes
+    expect gui_vnode.sanitize_dim(1e308, 1e308) is 4096 to be yes
+    expect gui_vnode.sanitize_dim("bad", "bad") is 0 to be yes
+    expect gui_vnode.clamp_count(1e308, 1e308) is 4096 to be yes
+    expect gui_vnode.clamp_count(9, 1e308) is 9 to be yes
+    expect gui_vnode.clamp_count(1e308, -5) is 0 to be yes
+    expect gui_vnode.sanitize_coord(1e308) is 1000000 to be yes
+    expect gui_vnode.sanitize_coord(-1e308) is -1000000 to be yes
+    expect gui_vnode.sanitize_coord("bad") is 0 to be yes
+    expect gui_vnode.sanitize_positive(-99) is 0 to be yes
+    expect gui_vnode.sanitize_positive(1e308) is 1000000 to be yes
+    expect gui_vnode.safe_byte_val(999) is 255 to be yes
+    expect gui_vnode.safe_byte_val(-2) is 0 to be yes
+    expect gui_vnode.clamp_color(-1) is 0 to be yes
+    expect gui_vnode.clamp_color(1e308) is 16777215 to be yes
+    expect gui_vnode.is_safe_int_value(9007199254740991) is yes to be yes
+    expect gui_vnode.is_safe_int_value(9007199254740992) is no to be yes
+    expect gui_vnode.is_safe_int_value(1.5) is no to be yes
+    expect gui_vnode.is_index_value(4096) is yes to be yes
+    expect gui_vnode.is_index_value(4097) is no to be yes
+    expect gui_vnode.is_index_value(-1) is no to be yes
+    expect gui_vnode.is_index_value(1.5) is no to be yes
+end
+
+test "gui006 residual: control and display-width helpers at codepoint boundaries"
+    import gui_vnode
+    expect gui_vnode.is_control_codepoint(0) is yes to be yes
+    expect gui_vnode.is_control_codepoint(31) is yes to be yes
+    expect gui_vnode.is_control_codepoint(32) is no to be yes
+    expect gui_vnode.is_control_codepoint(127) is yes to be yes
+    expect gui_vnode.is_control_codepoint(159) is yes to be yes
+    expect gui_vnode.is_control_codepoint(160) is no to be yes
+    expect gui_vnode.is_control_codepoint(847) is yes to be yes
+    expect gui_vnode.is_control_codepoint(1564) is yes to be yes
+    expect gui_vnode.is_control_codepoint(6158) is yes to be yes
+    expect gui_vnode.is_control_codepoint(8206) is yes to be yes
+    expect gui_vnode.is_control_codepoint(8232) is yes to be yes
+    expect gui_vnode.is_control_codepoint(8238) is yes to be yes
+    expect gui_vnode.is_control_codepoint(8288) is yes to be yes
+    expect gui_vnode.is_control_codepoint(8303) is yes to be yes
+    expect gui_vnode.is_control_codepoint(65279) is yes to be yes
+    expect gui_vnode.is_control_codepoint(917505) is yes to be yes
+    expect gui_vnode.is_control_codepoint(917759) is yes to be yes
+    expect gui_vnode.is_control_codepoint(917760) is no to be yes
+    expect gui_vnode.is_zero_width_codepoint(768) is yes to be yes
+    expect gui_vnode.is_zero_width_codepoint(65039) is yes to be yes
+    expect gui_vnode.is_zero_width_codepoint(127995) is yes to be yes
+    expect gui_vnode.is_zero_width_codepoint(8419) is yes to be yes
+    expect gui_vnode.is_zero_width_codepoint(65) is no to be yes
+    expect gui_vnode.is_wide_codepoint(4352) is yes to be yes
+    expect gui_vnode.is_wide_codepoint(19968) is yes to be yes
+    expect gui_vnode.is_wide_codepoint(128512) is yes to be yes
+    expect gui_vnode.is_wide_codepoint(131072) is yes to be yes
+    expect gui_vnode.is_wide_codepoint(65) is no to be yes
+    expect gui_vnode.vs16_wide_codepoint(9728) is yes to be yes
+    expect gui_vnode.vs16_wide_codepoint(65) is no to be yes
+    expect gui_vnode.grapheme_display_width("1\u20e3") is 2 to be yes
+    expect gui_vnode.grapheme_display_width("\u2600\ufe0f") is 2 to be yes
+    expect gui_vnode.grapheme_display_width("\u2600") is 1 to be yes
+    expect gui_vnode.grapheme_display_width("e\u0301") is 1 to be yes
+    expect gui_vnode.grapheme_display_width("世") is 2 to be yes
+    expect gui_vnode.grapheme_width("\u0000") is 1 to be yes
+    expect gui_vnode.clipped_text("a\u001b[2Jb", 4) is "a [2" to be yes
+    expect gui_vnode.text_has_control("a\u2066b") is yes to be yes
+    expect gui_vnode.text_has_control("plain 世界\t") is yes to be yes
+    set mixed to "a世e\u0301🎉b🇺🇸c☀️d"
+    for each limit from 0 to 20
+        set clipped to gui_vnode.clipped_text(mixed, limit)
+        set cells to gui_vnode.text_cells(clipped, 100)
+        expect length(cells) is less than or equal to limit to be yes
+        expect gui_vnode.cells_text(cells) is clipped to be yes
+        expect gui_vnode.text_has_control(clipped) is no to be yes
+    end
+end
+
+test "gui006 residual: overlay_text hostile coordinates never shrink or corrupt rows"
+    import gui_vnode
+    set base to "世界ab"
+    set base_cells to length(gui_vnode.text_cells(base, 100))
+    expect gui_vnode.overlay_text(base, 0, "X", 6) is "X 界ab" to be yes
+    expect length(gui_vnode.text_cells(gui_vnode.overlay_text(base, 0, "X", 6), 100)) is base_cells to be yes
+    expect length(gui_vnode.text_cells(gui_vnode.overlay_text(base, 1, "X", 6), 100)) is base_cells to be yes
+    expect gui_vnode.overlay_text(base, "bad", "X", 1) is "X 界ab" to be yes
+    expect gui_vnode.overlay_text(base, 0, "X", "bad") is base to be yes
+    expect gui_vnode.overlay_text(base, 1e308, "X", 1e308) is base to be yes
+    expect gui_vnode.overlay_text(base, -1e308, "X", 1e308) is "X 界ab" to be yes
+    expect gui_vnode.overlay_text(base, 0, "世", -5) is base to be yes
+    expect gui_vnode.spaces(1e308) is text.pad("", 4096, " ") to be yes
+end
+
+test "gui006 residual: path validation and constrained budgets across helpers"
+    import gui_vnode
+    expect gui_vnode.valid_patch_path([]) is yes to be yes
+    expect gui_vnode.valid_patch_path([0, 1, 2]) is yes to be yes
+    expect gui_vnode.valid_patch_path([4096]) is yes to be yes
+    expect gui_vnode.valid_patch_path([4097]) is no to be yes
+    expect gui_vnode.valid_patch_path([-1]) is no to be yes
+    expect gui_vnode.valid_patch_path([1.5]) is no to be yes
+    expect gui_vnode.valid_patch_path(["0"]) is no to be yes
+    expect gui_vnode.valid_patch_path([nothing]) is no to be yes
+    set long_path to []
+    repeat 65 times
+        set long_path to push(long_path, 0)
+    end
+    expect gui_vnode.valid_patch_path(long_path) is no to be yes
+    expect gui_vnode.path_extend([0, 1], 2) is [0, 1, 2] to be yes
+    expect gui_vnode.path_extend([0, 1], "bad") is [0, 1] to be yes
+    expect length(gui_vnode.path_extend(long_path, 0)) is less than or equal to 64 to be yes
+    expect length(gui_vnode.code7(42)) is 7 to be yes
+    expect length(gui_vnode.code7(1e308)) is 7 to be yes
+    set child to gui_vnode.text_node("leaf")
+    set tree to gui_vnode.box("root", {}, [child])
+    expect gui_vnode.get_at_path(tree, [0]).text is "leaf" to be yes
+    expect gui_vnode.get_at_path(tree, ["bad"]) is nothing to be yes
+    expect gui_vnode.replace_at_path(tree, ["bad"], gui_vnode.text_node("x")) is tree to be yes
+    expect gui_vnode.set_children_at_path(tree, [1.5], [child]) is tree to be yes
+    expect gui_vnode.edit_children_at_path_inner(tree, [0, "bad"], "remove", 0, -1, nothing) is tree to be yes
+    expect gui_vnode.normalize_node_budget_inner(tree, 0, 0).node is gui_vnode.default_node() to be yes
+    expect gui_vnode.diff_nodes_work(tree, gui_vnode.text_node("x"), [], [], 0, 0).patches is [] to be yes
+    expect gui_vnode.diff_nodes_work(tree, gui_vnode.text_node("x"), [], [], "bad", 1e308).patches is not [] to be yes
+end
+
+test "gui006 residual: command records and validation helpers sanitize hostile payloads"
+    import gui_vnode
+    set hostile_node to {
+        kind: "element",
+        key: "bad\nkey",
+        tag: "box",
+        text: "secret\n\u001b",
+        props: {disabled: yes, secret: {token: "LEAK"}},
+        style: {fg: -9, bg: 1e308, nested: {token: "LEAK"}},
+        children: [],
+        rect: {x: -1e308, y: 1e308, w: 99999, h: -2}
+    }
+    // Invalid target/op are rejected (fail-closed) rather than coerced into outbound commands.
+    expect gui_vnode.command_record("\u001b[31mtui", "draw_text\n", ["bad"], "k\n", -1e308, 1e308, -5, 1e308, "hi\n\u001b", -5, hostile_node) is nothing to be yes
+    expect gui_vnode.command_record("tui", "bogus", [], nothing, 0, 0, 1, 1, "x", 0, nothing) is nothing to be yes
+    set cmd to gui_vnode.command_record("tui", "draw_text", [0], "k\n", -1e308, 1e308, -5, 1e308, "hi\n\u001b", -5, hostile_node)
+    expect cmd.target is "tui" to be yes
+    expect cmd.op is "draw_text" to be yes
+    expect cmd.path is [0] to be yes
+    expect cmd.key is nothing to be yes
+    expect cmd.x is -1000000 to be yes
+    expect cmd.y is 1000000 to be yes
+    expect cmd.w is 0 to be yes
+    expect cmd.h is 4096 to be yes
+    expect cmd.text is "hi  " to be yes
+    expect cmd.color is 0 to be yes
+    expect cmd.node.props.secret is nothing to be yes
+    expect cmd.node.style.nested is nothing to be yes
+    expect cmd.node.style.bg is 16777215 to be yes
+    expect cmd.node.rect.x is -1000000 to be yes
+    expect cmd.node.rect.w is 4096 to be yes
+    expect text.contains(to_text(cmd), "LEAK") to be no
+    set err_result to gui_vnode.collect_errors_budget(hostile_node, ["bad", 1], ["ok\n\u001b", 42, {secret: "LEAK"}], nothing, 0, nothing, nothing, 1e308, -1)
+    expect length(err_result.errors) is greater than 0 to be yes
+    expect text.contains(to_text(err_result.errors), "\u001b") to be no
+    expect text.contains(to_text(err_result.errors), "LEAK") to be no
+    set rows to gui_vnode.sanitize_tui_rows(["a\u001b[2Jb", "世界abc", 42], 3)
+    expect rows is ["a [", "世", ""] to be yes
+end
+
+test "gui006 residual: hidden transitions and aliasing stay canonical across mutators"
+    import gui_vnode
+    set secret_props to {hidden: no, label: "SECRET\n\u001b"}
+    set secret_style to {visible: no, fg: -4, w: 20}
+    set secret to {kind: "text", key: "s", tag: "text", text: "classified\n\u001b", props: secret_props, style: secret_style, children: [], rect: {x: 3, y: 2, w: 9, h: 1}}
+    set holder to gui_vnode.box("holder", {}, [secret])
+    set shown to gui_vnode.text_keyed("shown", "ok", {w: 2, h: 1})
+    set tree to gui_vnode.box("root", {direction: "row", gap: 1}, [holder, shown])
+    set laid to gui_vnode.layout(tree, 10, 1)
+    expect laid.children[0].children[0].rect.w is 0 to be yes
+    expect laid.children[0].children[0].rect.h is 0 to be yes
+    expect laid.children[1].rect.x is 5 to be yes
+    expect text.contains(gui_vnode.render_tui(tree, 10, 1), "SECRET") to be no
+    expect text.contains(gui_vnode.render_tui(tree, 10, 1), "classified") to be no
+    set normalized to gui_vnode.normalize_tree(tree)
+    expect normalized.children[0].children[0].text is "" to be yes
+    expect normalized.children[0].children[0].rect.w is 0 to be yes
+    // Hidden subtree secrets are redacted (label/text must not survive normalization).
+    expect normalized.children[0].children[0].props.label is nothing to be yes
+    expect normalized.children[0].children[0].props.hidden is nothing to be yes
+    set patched to gui_vnode.apply_patch(normalized, {op: "update", path: [0, 0], field: "style", value: {visible: yes}})
+    expect patched.children[0].children[0].style.visible is yes to be yes
+    // Text remains redacted/canonical; no secret leakage.
+    expect patched.children[0].children[0].text is "" to be yes
+    set field_updated to gui_vnode.update_node_field(normalized.children[0].children[0], "props", {hidden: yes, label: "X"})
+    expect field_updated.text is "" to be yes
+    expect field_updated.rect.w is 0 to be yes
+    set caller_props to {disabled: no, label: "caller"}
+    set caller_style to {fg: 7}
+    set direct to gui_vnode.set_node_field_sanitized(gui_vnode.text_node("base"), "props", caller_props)
+    set caller_props.label to "MUTATED"
+    expect direct.props.label is "caller" to be yes
+    set styled to gui_vnode.set_node_field_sanitized(gui_vnode.text_node("base"), "style", caller_style)
+    set caller_style.fg to 99
+    expect styled.style.fg is 7 to be yes
+    set mounted to gui_vnode.mount(tree, patched)
+    expect text.contains(to_text(mounted.tui), "SECRET") to be no
+    expect text.contains(to_text(mounted.fb), "SECRET") to be no
+    expect text.contains(to_text(mounted.wasm), "SECRET") to be no
+    expect gui_vnode.is_valid_tree(mounted.tree) is yes to be yes
+    set frame to gui_vnode.render_tui(mounted.tree, 10, 2)
+    expect length(text.split(frame, "\n")) is 2 to be yes
+    expect text.contains(frame, "\u001b") to be no
+end
