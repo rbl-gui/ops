@@ -1,0 +1,1556 @@
+// gui_overlay - Modal, dialog, toast queue, and edge-flipping popover positioning.
+// Pure Redblue implementation usable from TUI, rbos framebuffer, and WASM targets:
+// every layout operation returns validated integer rectangles and target-agnostic
+// draw commands that can be projected into a terminal, framebuffer, or WASM stream.
+import text
+import bytes
+
+module gui_overlay
+    to max_safe_integer()
+        give 9007199254740991
+    end
+
+    to max_geometry()
+        give 1000000000
+    end
+
+    to max_queue_toasts()
+        give 256
+    end
+
+    to max_text_codepoints()
+        give 4096
+    end
+
+    to is_finite(v)
+        if not is_number(v) then
+            give no
+        end
+        if v != v then
+            give no
+        end
+        set _if_span to v - v
+        if _if_span != _if_span or _if_span != 0 then
+            give no
+        end
+        give yes
+    end
+
+    to is_whole(v)
+        if not is_finite(v) then
+            give no
+        end
+        if floor(v) != v then
+            give no
+        end
+        if v < 0 - max_safe_integer() or v > max_safe_integer() then
+            give no
+        end
+        give yes
+    end
+
+    to is_bounded_int(v, low, high)
+        if not is_whole(v) then
+            give no
+        end
+        if v < low or v > high then
+            give no
+        end
+        give yes
+    end
+
+    to is_bounded_geom(v)
+        if not is_finite(v) then
+            give no
+        end
+        if v < 0 - max_geometry() or v > max_geometry() then
+            give no
+        end
+        give yes
+    end
+
+    to is_valid_level(level)
+        if level is "info" then
+            give yes
+        end
+        if level is "success" then
+            give yes
+        end
+        if level is "warn" then
+            give yes
+        end
+        if level is "error" then
+            give yes
+        end
+        give no
+    end
+
+    to is_valid_target(target)
+        if target is "tui" then
+            give yes
+        end
+        if target is "rbos-fb" then
+            give yes
+        end
+        if target is "wasm" then
+            give yes
+        end
+        give no
+    end
+
+    to clamp_value(value, low, high)
+        set _cv_out to value
+        if _cv_out < low then
+            set _cv_out to low
+        end
+        if _cv_out > high then
+            set _cv_out to high
+        end
+        give back _cv_out
+    end
+
+    to utf8_decode(raw, idx)
+        set _ud_bad to {ok: no, cp: 0, step: 1}
+        if not is_list(raw) then
+            give back _ud_bad
+        end
+        if not is_whole(idx) then
+            give back _ud_bad
+        end
+        set _ud_n to length(raw)
+        if idx < 0 or idx >= _ud_n then
+            give back _ud_bad
+        end
+        set _ud_b0 to raw[idx]
+        if not is_number(_ud_b0) then
+            give back _ud_bad
+        end
+        set _ud_b0 to floor(_ud_b0)
+        if _ud_b0 < 0 then
+            set _ud_b0 to _ud_b0 + 256
+        end
+        if _ud_b0 < 0 or _ud_b0 > 255 then
+            give back _ud_bad
+        end
+        if _ud_b0 < 128 then
+            give back {ok: yes, cp: _ud_b0, step: 1}
+        end
+        if _ud_b0 >= 194 and _ud_b0 <= 223 then
+            if idx + 1 >= _ud_n then
+                give back _ud_bad
+            end
+            set _ud_b1 to raw[idx + 1]
+            if not is_number(_ud_b1) then
+                give back _ud_bad
+            end
+            set _ud_b1 to floor(_ud_b1)
+            if _ud_b1 < 0 then
+                set _ud_b1 to _ud_b1 + 256
+            end
+            if _ud_b1 < 128 or _ud_b1 > 191 then
+                give back _ud_bad
+            end
+            give back {ok: yes, cp: (_ud_b0 - 192) * 64 + (_ud_b1 - 128), step: 2}
+        end
+        if _ud_b0 >= 224 and _ud_b0 <= 239 then
+            if idx + 2 >= _ud_n then
+                give back _ud_bad
+            end
+            set _ud_b1 to raw[idx + 1]
+            set _ud_b2 to raw[idx + 2]
+            if not is_number(_ud_b1) or not is_number(_ud_b2) then
+                give back _ud_bad
+            end
+            set _ud_b1 to floor(_ud_b1)
+            set _ud_b2 to floor(_ud_b2)
+            if _ud_b1 < 0 then
+                set _ud_b1 to _ud_b1 + 256
+            end
+            if _ud_b2 < 0 then
+                set _ud_b2 to _ud_b2 + 256
+            end
+            if _ud_b1 < 128 or _ud_b1 > 191 or _ud_b2 < 128 or _ud_b2 > 191 then
+                give back _ud_bad
+            end
+            set _ud_cp to (_ud_b0 - 224) * 4096 + (_ud_b1 - 128) * 64 + (_ud_b2 - 128)
+            if _ud_cp < 2048 or _ud_cp > 65535 then
+                give back _ud_bad
+            end
+            if _ud_cp >= 55296 and _ud_cp <= 57343 then
+                give back _ud_bad
+            end
+            give back {ok: yes, cp: _ud_cp, step: 3}
+        end
+        if _ud_b0 >= 240 and _ud_b0 <= 244 then
+            if idx + 3 >= _ud_n then
+                give back _ud_bad
+            end
+            set _ud_b1 to raw[idx + 1]
+            set _ud_b2 to raw[idx + 2]
+            set _ud_b3 to raw[idx + 3]
+            if not is_number(_ud_b1) or not is_number(_ud_b2) or not is_number(_ud_b3) then
+                give back _ud_bad
+            end
+            set _ud_b1 to floor(_ud_b1)
+            set _ud_b2 to floor(_ud_b2)
+            set _ud_b3 to floor(_ud_b3)
+            if _ud_b1 < 0 then
+                set _ud_b1 to _ud_b1 + 256
+            end
+            if _ud_b2 < 0 then
+                set _ud_b2 to _ud_b2 + 256
+            end
+            if _ud_b3 < 0 then
+                set _ud_b3 to _ud_b3 + 256
+            end
+            if _ud_b1 < 128 or _ud_b1 > 191 or _ud_b2 < 128 or _ud_b2 > 191 or _ud_b3 < 128 or _ud_b3 > 191 then
+                give back _ud_bad
+            end
+            set _ud_cp to (_ud_b0 - 240) * 262144 + (_ud_b1 - 128) * 4096 + (_ud_b2 - 128) * 64 + (_ud_b3 - 128)
+            if _ud_cp < 65536 or _ud_cp > 1114111 then
+                give back _ud_bad
+            end
+            give back {ok: yes, cp: _ud_cp, step: 4}
+        end
+        give back _ud_bad
+    end
+
+    to is_zero_width_codepoint(cp)
+        if cp >= 768 and cp <= 879 then
+            give yes
+        end
+        if cp >= 6832 and cp <= 6911 then
+            give yes
+        end
+        if cp >= 7616 and cp <= 7679 then
+            give yes
+        end
+        if cp >= 8400 and cp <= 8447 then
+            give yes
+        end
+        if cp >= 65024 and cp <= 65039 then
+            give yes
+        end
+        if cp >= 65056 and cp <= 65071 then
+            give yes
+        end
+        if cp >= 8203 and cp <= 8207 then
+            give yes
+        end
+        if cp >= 8234 and cp <= 8238 then
+            give yes
+        end
+        if cp == 173 or cp == 847 or cp == 1564 then
+            give yes
+        end
+        if cp == 65279 then
+            give yes
+        end
+        give no
+    end
+
+    to is_wide_codepoint(cp)
+        if cp >= 4352 and cp <= 4447 then
+            give yes
+        end
+        if cp >= 11904 and cp <= 42191 then
+            if cp == 12351 then
+                give no
+            end
+            give yes
+        end
+        if cp >= 44032 and cp <= 55203 then
+            give yes
+        end
+        if cp >= 63744 and cp <= 64255 then
+            give yes
+        end
+        if cp >= 65072 and cp <= 65103 then
+            give yes
+        end
+        if cp >= 65280 and cp <= 65519 then
+            give yes
+        end
+        if cp >= 131072 and cp <= 262143 then
+            give yes
+        end
+        give no
+    end
+
+    to char_width(cp)
+        if cp < 32 or (cp >= 127 and cp < 160) then
+            give 0
+        end
+        if is_zero_width_codepoint(cp) then
+            give 0
+        end
+        if is_wide_codepoint(cp) then
+            give 2
+        end
+        give 1
+    end
+
+    to sanitize_text_value(value)
+        if not is_text(value) then
+            give ""
+        end
+        set _sv_raw to bytes.from_text(value)
+        if not is_list(_sv_raw) then
+            give ""
+        end
+        set _sv_n to length(_sv_raw)
+        set _sv_out to []
+        set _sv_i to 0
+        set _sv_count to 0
+        while _sv_i < _sv_n and _sv_count < max_text_codepoints()
+            set _sv_b to _sv_raw[_sv_i]
+            if not is_number(_sv_b) then
+                set _sv_i to _sv_n
+            else
+                set _sv_b to floor(_sv_b)
+                if _sv_b < 0 then
+                    set _sv_b to _sv_b + 256
+                end
+                if _sv_b == 27 then
+                    set _sv_j to _sv_i + 1
+                    if _sv_j >= _sv_n then
+                        set _sv_i to _sv_n
+                    else
+                        set _sv_next to _sv_raw[_sv_j]
+                        if not is_number(_sv_next) then
+                            set _sv_next to 0
+                        end
+                        set _sv_next to floor(_sv_next)
+                        if _sv_next < 0 then
+                            set _sv_next to _sv_next + 256
+                        end
+                        if _sv_next == 91 then
+                            set _sv_j to _sv_j + 1
+                            set _sv_done to no
+                            while _sv_j < _sv_n and _sv_done == no
+                                set _sv_c to _sv_raw[_sv_j]
+                                if not is_number(_sv_c) then
+                                    set _sv_j to _sv_n
+                                    set _sv_done to yes
+                                else
+                                    set _sv_c to floor(_sv_c)
+                                    if _sv_c < 0 then
+                                        set _sv_c to _sv_c + 256
+                                    end
+                                    if _sv_c >= 32 and _sv_c <= 63 then
+                                        set _sv_j to _sv_j + 1
+                                    else
+                                        set _sv_done to yes
+                                    end
+                                end
+                            end
+                            if _sv_j < _sv_n then
+                                set _sv_final to _sv_raw[_sv_j]
+                                if is_number(_sv_final) then
+                                    set _sv_final to floor(_sv_final)
+                                    if _sv_final < 0 then
+                                        set _sv_final to _sv_final + 256
+                                    end
+                                    if _sv_final >= 64 and _sv_final <= 126 then
+                                        set _sv_j to _sv_j + 1
+                                    end
+                                else
+                                    set _sv_j to _sv_j + 1
+                                end
+                            end
+                            set _sv_i to _sv_j
+                        else
+                            if _sv_next == 93 then
+                                set _sv_j to _sv_j + 1
+                                set _sv_done to no
+                                while _sv_j < _sv_n and _sv_done == no
+                                    set _sv_c to _sv_raw[_sv_j]
+                                    if not is_number(_sv_c) then
+                                        set _sv_j to _sv_n
+                                        set _sv_done to yes
+                                    else
+                                        set _sv_c to floor(_sv_c)
+                                        if _sv_c < 0 then
+                                            set _sv_c to _sv_c + 256
+                                        end
+                                        if _sv_c == 7 then
+                                            set _sv_j to _sv_j + 1
+                                            set _sv_done to yes
+                                        else
+                                            if _sv_c == 27 and _sv_j + 1 < _sv_n then
+                                                set _sv_c2 to _sv_raw[_sv_j + 1]
+                                                if is_number(_sv_c2) then
+                                                    set _sv_c2 to floor(_sv_c2)
+                                                    if _sv_c2 < 0 then
+                                                        set _sv_c2 to _sv_c2 + 256
+                                                    end
+                                                    if _sv_c2 == 92 then
+                                                        set _sv_j to _sv_j + 2
+                                                        set _sv_done to yes
+                                                    else
+                                                        set _sv_j to _sv_j + 1
+                                                    end
+                                                else
+                                                    set _sv_j to _sv_j + 1
+                                                end
+                                            else
+                                                set _sv_j to _sv_j + 1
+                                            end
+                                        end
+                                    end
+                                end
+                                set _sv_i to _sv_j
+                            else
+                                set _sv_i to _sv_i + 2
+                            end
+                        end
+                    end
+                else
+                    set _sv_dec to utf8_decode(_sv_raw, _sv_i)
+                    if _sv_dec.ok is not yes then
+                        append("_sv_out", 32)
+                        set _sv_count to _sv_count + 1
+                        set _sv_i to _sv_i + 1
+                    else
+                        set _sv_cp to _sv_dec.cp
+                        set _sv_forbidden to no
+                        if _sv_cp < 32 or _sv_cp == 127 or (_sv_cp >= 128 and _sv_cp <= 159) then
+                            set _sv_forbidden to yes
+                        end
+                        if _sv_cp == 8203 or _sv_cp == 8204 or _sv_cp == 8205 or _sv_cp == 8206 or _sv_cp == 8207 or _sv_cp == 8234 or _sv_cp == 8235 or _sv_cp == 8236 or _sv_cp == 8237 or _sv_cp == 8238 or _sv_cp == 65279 then
+                            set _sv_forbidden to yes
+                        end
+                        if _sv_forbidden then
+                            if _sv_cp >= 8203 and _sv_cp <= 8207 then
+                                set _sv_i to _sv_i + _sv_dec.step
+                            else
+                                if _sv_cp >= 8234 and _sv_cp <= 8238 then
+                                    set _sv_i to _sv_i + _sv_dec.step
+                                else
+                                    if _sv_cp == 65279 then
+                                        set _sv_i to _sv_i + _sv_dec.step
+                                    else
+                                        append("_sv_out", 32)
+                                        set _sv_count to _sv_count + 1
+                                        set _sv_i to _sv_i + _sv_dec.step
+                                    end
+                                end
+                            end
+                        else
+                            set _sv_k to 0
+                            while _sv_k < _sv_dec.step
+                                set _sv_byte to _sv_raw[_sv_i + _sv_k]
+                                set _sv_byte to floor(_sv_byte)
+                                if _sv_byte < 0 then
+                                    set _sv_byte to _sv_byte + 256
+                                end
+                                append("_sv_out", _sv_byte)
+                                set _sv_k to _sv_k + 1
+                            end
+                            set _sv_count to _sv_count + 1
+                            set _sv_i to _sv_i + _sv_dec.step
+                        end
+                    end
+                end
+            end
+        end
+        if length(_sv_out) == 0 then
+            give ""
+        end
+        give bytes.text(_sv_out)
+    end
+
+    to text_display_width(value)
+        if not is_text(value) then
+            give 0
+        end
+        set _tdw_clean to sanitize_text_value(value)
+        if length(_tdw_clean) == 0 then
+            give 0
+        end
+        set _tdw_raw to bytes.from_text(_tdw_clean)
+        if not is_list(_tdw_raw) then
+            give 0
+        end
+        set _tdw_i to 0
+        set _tdw_n to length(_tdw_raw)
+        set _tdw_w to 0
+        while _tdw_i < _tdw_n
+            set _tdw_dec to utf8_decode(_tdw_raw, _tdw_i)
+            if _tdw_dec.ok is not yes then
+                set _tdw_w to _tdw_w + 1
+                set _tdw_i to _tdw_i + 1
+            else
+                set _tdw_w to _tdw_w + char_width(_tdw_dec.cp)
+                set _tdw_i to _tdw_i + _tdw_dec.step
+            end
+        end
+        give _tdw_w
+    end
+
+    to clone_text_list(items)
+        set _cl_out to []
+        set _cl_i to 0
+        while _cl_i < length(items)
+            append("_cl_out", items[_cl_i])
+            set _cl_i to _cl_i + 1
+        end
+        give back _cl_out
+    end
+
+    to valid_modal_state(modal)
+        if not is_record(modal) then
+            give no
+        end
+        if not is_text(modal.id) then
+            give no
+        end
+        if length(modal.id) == 0 then
+            give no
+        end
+        if not is_text(modal.title) then
+            give no
+        end
+        if not is_bounded_int(modal.w, 1, max_geometry()) then
+            give no
+        end
+        if not is_bounded_int(modal.h, 1, max_geometry()) then
+            give no
+        end
+        if modal.open is not yes and modal.open is not no then
+            give no
+        end
+        give yes
+    end
+
+    to valid_dialog_state(dialog)
+        if not is_record(dialog) then
+            give no
+        end
+        if not is_text(dialog.id) then
+            give no
+        end
+        if length(dialog.id) == 0 then
+            give no
+        end
+        if not is_text(dialog.title) then
+            give no
+        end
+        if not is_text(dialog.message) then
+            give no
+        end
+        if not is_text(dialog.result) then
+            give no
+        end
+        if dialog.open is not yes and dialog.open is not no then
+            give no
+        end
+        if not is_list(dialog.buttons) then
+            give no
+        end
+        if length(dialog.buttons) == 0 then
+            give no
+        end
+        set _vd_i to 0
+        while _vd_i < length(dialog.buttons)
+            if not is_text(dialog.buttons[_vd_i]) then
+                give no
+            end
+            if length(dialog.buttons[_vd_i]) == 0 then
+                give no
+            end
+            set _vd_i to _vd_i + 1
+        end
+        give yes
+    end
+
+    to valid_queue_state(queue)
+        if not is_record(queue) then
+            give no
+        end
+        if not is_bounded_int(queue.max_visible, 1, max_geometry()) then
+            give no
+        end
+        if not is_bounded_int(queue.default_ttl_ms, 0, max_safe_integer()) then
+            give no
+        end
+        if not is_bounded_int(queue.next_id, 1, max_safe_integer()) then
+            give no
+        end
+        if not is_list(queue.toasts) then
+            give no
+        end
+        give yes
+    end
+
+    to valid_toast_record(toast)
+        if not is_record(toast) then
+            give no
+        end
+        if not is_bounded_int(toast.id, 1, max_safe_integer()) then
+            give no
+        end
+        if not is_valid_level(toast.level) then
+            give no
+        end
+        if not is_text(toast.message) then
+            give no
+        end
+        if length(toast.message) == 0 then
+            give no
+        end
+        if not is_bounded_int(toast.expires_at, -1, max_safe_integer()) then
+            give no
+        end
+        give yes
+    end
+
+    to clone_toast_record(toast)
+        give back {
+            id: toast.id,
+            level: toast.level,
+            message: sanitize_text_value(toast.message),
+            expires_at: toast.expires_at
+        }
+    end
+
+    to overlay_hit_test(rect, px, py)
+        if not is_record(rect) then
+            give back {ok: no, error: "invalid rect"}
+        end
+        if not is_bounded_geom(px) or not is_bounded_geom(py) then
+            give back {ok: no, error: "invalid point"}
+        end
+        if not is_bounded_geom(rect.x) or not is_bounded_geom(rect.y) or not is_bounded_geom(rect.w) or not is_bounded_geom(rect.h) then
+            give back {ok: no, error: "invalid rect"}
+        end
+        set _oh_inside to no
+        if rect.w > 0 and rect.h > 0 and px >= rect.x and py >= rect.y and px < rect.x + rect.w and py < rect.y + rect.h then
+            set _oh_inside to yes
+        end
+        give back {ok: yes, inside: _oh_inside}
+    end
+
+    // ---------------------------------------------------------------------
+    // Modal
+    // ---------------------------------------------------------------------
+    to create_modal(id, title, w, h)
+        if not is_text(id) or length(id) == 0 then
+            give back {ok: no, error: "modal id must be non-empty text"}
+        end
+        if not is_text(title) then
+            give back {ok: no, error: "modal title must be text"}
+        end
+        if not is_bounded_geom(w) or not is_bounded_geom(h) then
+            give back {ok: no, error: "modal dimensions must be >= 1"}
+        end
+        if w < 1 or h < 1 then
+            give back {ok: no, error: "modal dimensions must be >= 1"}
+        end
+        set _cm_w to floor(w)
+        set _cm_h to floor(h)
+        if _cm_w < 1 or _cm_h < 1 or _cm_w > max_geometry() or _cm_h > max_geometry() then
+            give back {ok: no, error: "modal dimensions must be >= 1"}
+        end
+        give back {
+            ok: yes,
+            modal: {id: id, title: sanitize_text_value(title), w: _cm_w, h: _cm_h, open: no}
+        }
+    end
+
+    to open_modal(modal)
+        if not valid_modal_state(modal) then
+            give back {ok: no, error: "invalid modal"}
+        end
+        give back {
+            ok: yes,
+            modal: {id: modal.id, title: sanitize_text_value(modal.title), w: modal.w, h: modal.h, open: yes}
+        }
+    end
+
+    to close_modal(modal)
+        if not valid_modal_state(modal) then
+            give back {ok: no, error: "invalid modal"}
+        end
+        give back {
+            ok: yes,
+            modal: {id: modal.id, title: sanitize_text_value(modal.title), w: modal.w, h: modal.h, open: no}
+        }
+    end
+
+    to modal_layout(modal, viewport_w, viewport_h, margin)
+        if not valid_modal_state(modal) then
+            give back {ok: no, error: "invalid modal"}
+        end
+        if not is_bounded_geom(viewport_w) or not is_bounded_geom(viewport_h) then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if viewport_w < 1 or viewport_h < 1 then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if not is_bounded_geom(margin) then
+            give back {ok: no, error: "margin must be >= 0"}
+        end
+        if margin < 0 then
+            give back {ok: no, error: "margin must be >= 0"}
+        end
+        set _ml_m to floor(margin)
+        set _ml_vw to floor(viewport_w)
+        set _ml_vh to floor(viewport_h)
+        if _ml_vw < 1 or _ml_vh < 1 or _ml_vw > max_geometry() or _ml_vh > max_geometry() then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        set _ml_avail_w to _ml_vw - _ml_m * 2
+        set _ml_avail_h to _ml_vh - _ml_m * 2
+        if _ml_avail_w < 1 or _ml_avail_h < 1 then
+            give back {ok: no, error: "viewport too small for margin"}
+        end
+        set _ml_w to modal.w
+        if _ml_w > _ml_avail_w then
+            set _ml_w to _ml_avail_w
+        end
+        set _ml_h to modal.h
+        if _ml_h > _ml_avail_h then
+            set _ml_h to _ml_avail_h
+        end
+        if _ml_w < 1 or _ml_h < 1 then
+            give back {ok: no, error: "invalid modal size"}
+        end
+        set _ml_x to _ml_m + floor((_ml_avail_w - _ml_w) / 2)
+        set _ml_y to _ml_m + floor((_ml_avail_h - _ml_h) / 2)
+        set _ml_body to {x: _ml_x, y: _ml_y, w: 0, h: 0}
+        if _ml_w >= 3 and _ml_h >= 3 then
+            set _ml_body to {x: _ml_x + 1, y: _ml_y + 1, w: _ml_w - 2, h: _ml_h - 2}
+        end
+        give back {
+            ok: yes,
+            backdrop: {x: 0, y: 0, w: _ml_vw, h: _ml_vh},
+            rect: {x: _ml_x, y: _ml_y, w: _ml_w, h: _ml_h},
+            title_rect: {x: _ml_x, y: _ml_y, w: _ml_w, h: 1},
+            body_rect: _ml_body,
+            clipped: (_ml_w != modal.w or _ml_h != modal.h)
+        }
+    end
+
+    to modal_commands(modal, viewport_w, viewport_h, margin, target)
+        if not valid_modal_state(modal) then
+            give back {ok: no, error: "invalid modal"}
+        end
+        if not is_text(target) then
+            give back {ok: no, error: "invalid target"}
+        end
+        if not is_valid_target(target) then
+            give back {ok: no, error: "target must be tui, rbos-fb, or wasm"}
+        end
+        set _mc_l to modal_layout(modal, viewport_w, viewport_h, margin)
+        if _mc_l.ok is not yes then
+            give back {ok: no, error: _mc_l.error}
+        end
+        set _mc_cmds to []
+        if modal.open is not yes then
+            give back {ok: yes, target: target, visible: no, commands: _mc_cmds, layout: _mc_l}
+        end
+        set _mc_title to sanitize_text_value(modal.title)
+        append("_mc_cmds", {op: "fill", target: target, role: "backdrop", rect: {x: _mc_l.backdrop.x, y: _mc_l.backdrop.y, w: _mc_l.backdrop.w, h: _mc_l.backdrop.h}})
+        append("_mc_cmds", {op: "fill", target: target, role: "panel", rect: {x: _mc_l.rect.x, y: _mc_l.rect.y, w: _mc_l.rect.w, h: _mc_l.rect.h}})
+        append("_mc_cmds", {op: "stroke", target: target, role: "border", rect: {x: _mc_l.rect.x, y: _mc_l.rect.y, w: _mc_l.rect.w, h: _mc_l.rect.h}})
+        append("_mc_cmds", {op: "text", target: target, role: "title", rect: {x: _mc_l.title_rect.x, y: _mc_l.title_rect.y, w: _mc_l.title_rect.w, h: _mc_l.title_rect.h}, text: _mc_title})
+        give back {ok: yes, target: target, visible: yes, commands: _mc_cmds, layout: _mc_l}
+    end
+
+    // ---------------------------------------------------------------------
+    // Dialog
+    // ---------------------------------------------------------------------
+    to create_dialog(id, title, message, buttons)
+        if not is_text(id) or length(id) == 0 then
+            give back {ok: no, error: "dialog id must be non-empty text"}
+        end
+        if not is_text(title) or not is_text(message) then
+            give back {ok: no, error: "dialog title and message must be text"}
+        end
+        if not is_list(buttons) then
+            give back {ok: no, error: "dialog buttons must be a non-empty list"}
+        end
+        if length(buttons) == 0 then
+            give back {ok: no, error: "dialog buttons must be a non-empty list"}
+        end
+        set _cd_btns to []
+        set _cd_i to 0
+        while _cd_i < length(buttons)
+            set _cd_b to buttons[_cd_i]
+            if not is_text(_cd_b) or length(_cd_b) == 0 then
+                give back {ok: no, error: "dialog button labels must be non-empty text"}
+            end
+            set _cd_clean to sanitize_text_value(_cd_b)
+            if length(_cd_clean) == 0 then
+                give back {ok: no, error: "dialog button labels must be non-empty text"}
+            end
+            append("_cd_btns", _cd_clean)
+            set _cd_i to _cd_i + 1
+        end
+        give back {
+            ok: yes,
+            dialog: {
+                id: id,
+                title: sanitize_text_value(title),
+                message: sanitize_text_value(message),
+                buttons: _cd_btns,
+                open: no,
+                selected: 0,
+                result: ""
+            }
+        }
+    end
+
+    to open_dialog(dialog)
+        if not valid_dialog_state(dialog) then
+            give back {ok: no, error: "invalid dialog"}
+        end
+        give back {
+            ok: yes,
+            dialog: {
+                id: dialog.id,
+                title: sanitize_text_value(dialog.title),
+                message: sanitize_text_value(dialog.message),
+                buttons: clone_text_list(dialog.buttons),
+                open: yes,
+                selected: 0,
+                result: ""
+            }
+        }
+    end
+
+    to dialog_selection(dialog)
+        set _ds_sel to dialog.selected
+        if not is_finite(_ds_sel) then
+            set _ds_sel to 0
+        end
+        set _ds_sel to floor(_ds_sel)
+        if _ds_sel < 0 - max_geometry() or _ds_sel > max_geometry() then
+            set _ds_sel to 0
+        end
+        give back _ds_sel
+    end
+
+    to dialog_move(dialog, delta)
+        if not valid_dialog_state(dialog) then
+            give back {ok: no, error: "invalid dialog"}
+        end
+        if not is_bounded_geom(delta) then
+            give back {ok: no, error: "delta must be finite"}
+        end
+        set _dm_n to length(dialog.buttons)
+        set _dm_step to floor(delta)
+        set _dm_sel to dialog_selection(dialog)
+        set _dm_sel to ((_dm_sel + _dm_step) % _dm_n + _dm_n) % _dm_n
+        give back {
+            ok: yes,
+            dialog: {
+                id: dialog.id,
+                title: sanitize_text_value(dialog.title),
+                message: sanitize_text_value(dialog.message),
+                buttons: clone_text_list(dialog.buttons),
+                open: dialog.open,
+                selected: _dm_sel,
+                result: dialog.result
+            }
+        }
+    end
+
+    to dialog_confirm(dialog)
+        if not valid_dialog_state(dialog) then
+            give back {ok: no, error: "invalid dialog"}
+        end
+        set _dc_i to dialog_selection(dialog)
+        if _dc_i < 0 or _dc_i >= length(dialog.buttons) then
+            set _dc_i to 0
+        end
+        set _dc_btns to clone_text_list(dialog.buttons)
+        set _dc_choice to _dc_btns[_dc_i]
+        give back {
+            ok: yes,
+            choice: _dc_choice,
+            dialog: {
+                id: dialog.id,
+                title: sanitize_text_value(dialog.title),
+                message: sanitize_text_value(dialog.message),
+                buttons: _dc_btns,
+                open: no,
+                selected: _dc_i,
+                result: _dc_choice
+            }
+        }
+    end
+
+    to dialog_cancel(dialog)
+        if not valid_dialog_state(dialog) then
+            give back {ok: no, error: "invalid dialog"}
+        end
+        give back {
+            ok: yes,
+            choice: "cancel",
+            dialog: {
+                id: dialog.id,
+                title: sanitize_text_value(dialog.title),
+                message: sanitize_text_value(dialog.message),
+                buttons: clone_text_list(dialog.buttons),
+                open: no,
+                selected: dialog_selection(dialog),
+                result: "cancel"
+            }
+        }
+    end
+
+    to dialog_layout(dialog, viewport_w, viewport_h, margin)
+        if not valid_dialog_state(dialog) then
+            give back {ok: no, error: "invalid dialog"}
+        end
+        if not is_bounded_geom(viewport_w) or not is_bounded_geom(viewport_h) then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if viewport_w < 1 or viewport_h < 1 then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if not is_bounded_geom(margin) then
+            give back {ok: no, error: "margin must be >= 0"}
+        end
+        if margin < 0 then
+            give back {ok: no, error: "margin must be >= 0"}
+        end
+        set _dl_m to floor(margin)
+        set _dl_vw to floor(viewport_w)
+        set _dl_vh to floor(viewport_h)
+        if _dl_vw < 1 or _dl_vh < 1 or _dl_vw > max_geometry() or _dl_vh > max_geometry() then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        set _dl_avail_w to _dl_vw - _dl_m * 2
+        set _dl_avail_h to _dl_vh - _dl_m * 2
+        if _dl_avail_w < 1 or _dl_avail_h < 1 then
+            give back {ok: no, error: "viewport too small for margin"}
+        end
+        if _dl_avail_h < 4 then
+            give back {ok: no, error: "viewport too small for dialog height"}
+        end
+        set _dl_title to sanitize_text_value(dialog.title)
+        set _dl_message to sanitize_text_value(dialog.message)
+        set _dl_labels to []
+        set _dl_bi to 0
+        while _dl_bi < length(dialog.buttons)
+            append("_dl_labels", sanitize_text_value(dialog.buttons[_dl_bi]))
+            set _dl_bi to _dl_bi + 1
+        end
+        set _dl_text_max to text_display_width(_dl_title)
+        if text_display_width(_dl_message) > _dl_text_max then
+            set _dl_text_max to text_display_width(_dl_message)
+        end
+        set _dl_btn_total to 0
+        set _dl_bi to 0
+        while _dl_bi < length(_dl_labels)
+            set _dl_btn_total to _dl_btn_total + text_display_width(_dl_labels[_dl_bi]) + 3
+            set _dl_bi to _dl_bi + 1
+        end
+        if _dl_btn_total > _dl_text_max then
+            set _dl_text_max to _dl_btn_total
+        end
+        set _dl_w to _dl_text_max + 4
+        if _dl_w < 20 then
+            set _dl_w to 20
+        end
+        if _dl_w > 56 then
+            set _dl_w to 56
+        end
+        if _dl_w > _dl_avail_w then
+            set _dl_w to _dl_avail_w
+        end
+        set _dl_h to 4
+        if _dl_h > _dl_avail_h then
+            set _dl_h to _dl_avail_h
+        end
+        set _dl_n to length(_dl_labels)
+        if _dl_w < 3 or _dl_h < 4 then
+            give back {ok: no, error: "invalid dialog size"}
+        end
+        if _dl_n == 1 then
+            if _dl_w < 3 then
+                give back {ok: no, error: "dialog too small for buttons"}
+            end
+        else
+            if _dl_w < 2 * _dl_n + 2 then
+                give back {ok: no, error: "dialog too small for buttons"}
+            end
+        end
+        set _dl_x to _dl_m + floor((_dl_avail_w - _dl_w) / 2)
+        set _dl_y to _dl_m + floor((_dl_avail_h - _dl_h) / 2)
+        set _dl_rect to {x: _dl_x, y: _dl_y, w: _dl_w, h: _dl_h}
+        set _dl_btn_rects to []
+        set _dl_inner_w to _dl_w - 2
+        set _dl_slot to floor(_dl_inner_w / _dl_n)
+        if _dl_slot < 1 then
+            set _dl_slot to 1
+        end
+        set _dl_sel to dialog_selection(dialog)
+        set _dl_bj to 0
+        while _dl_bj < _dl_n
+            set _dl_bx to _dl_x + 1 + _dl_slot * _dl_bj
+            set _dl_bw to _dl_slot - 1
+            if _dl_n == 1 then
+                set _dl_bw to _dl_inner_w
+            end
+            if _dl_bw < 1 then
+                set _dl_bw to 1
+            end
+            if _dl_bx + _dl_bw > _dl_x + _dl_w - 1 then
+                set _dl_bw to _dl_x + _dl_w - 1 - _dl_bx
+            end
+            if _dl_bw < 0 then
+                set _dl_bw to 0
+            end
+            append("_dl_btn_rects", {
+                index: _dl_bj,
+                label: _dl_labels[_dl_bj],
+                selected: (_dl_bj == _dl_sel),
+                x: _dl_bx,
+                y: _dl_y + _dl_h - 2,
+                w: _dl_bw,
+                h: 1
+            })
+            set _dl_bj to _dl_bj + 1
+        end
+        give back {
+            ok: yes,
+            backdrop: {x: 0, y: 0, w: _dl_vw, h: _dl_vh},
+            rect: _dl_rect,
+            title_rect: {x: _dl_x + 1, y: _dl_y, w: _dl_inner_w, h: 1},
+            message_rect: {x: _dl_x + 1, y: _dl_y + 1, w: _dl_inner_w, h: 1},
+            button_rects: _dl_btn_rects,
+            clipped: (text_display_width(_dl_title) + 4 > _dl_w or text_display_width(_dl_message) + 4 > _dl_w)
+        }
+    end
+
+    to dialog_commands(dialog, viewport_w, viewport_h, margin, target)
+        if not valid_dialog_state(dialog) then
+            give back {ok: no, error: "invalid dialog"}
+        end
+        if not is_text(target) then
+            give back {ok: no, error: "invalid target"}
+        end
+        if not is_valid_target(target) then
+            give back {ok: no, error: "target must be tui, rbos-fb, or wasm"}
+        end
+        set _dc2_l to dialog_layout(dialog, viewport_w, viewport_h, margin)
+        if _dc2_l.ok is not yes then
+            give back {ok: no, error: _dc2_l.error}
+        end
+        set _dc2_cmds to []
+        if dialog.open is not yes then
+            give back {ok: yes, target: target, visible: no, commands: _dc2_cmds, layout: _dc2_l}
+        end
+        append("_dc2_cmds", {op: "fill", target: target, role: "backdrop", rect: {x: _dc2_l.backdrop.x, y: _dc2_l.backdrop.y, w: _dc2_l.backdrop.w, h: _dc2_l.backdrop.h}})
+        append("_dc2_cmds", {op: "fill", target: target, role: "panel", rect: {x: _dc2_l.rect.x, y: _dc2_l.rect.y, w: _dc2_l.rect.w, h: _dc2_l.rect.h}})
+        append("_dc2_cmds", {op: "stroke", target: target, role: "border", rect: {x: _dc2_l.rect.x, y: _dc2_l.rect.y, w: _dc2_l.rect.w, h: _dc2_l.rect.h}})
+        append("_dc2_cmds", {op: "text", target: target, role: "title", rect: {x: _dc2_l.title_rect.x, y: _dc2_l.title_rect.y, w: _dc2_l.title_rect.w, h: _dc2_l.title_rect.h}, text: sanitize_text_value(dialog.title)})
+        append("_dc2_cmds", {op: "text", target: target, role: "message", rect: {x: _dc2_l.message_rect.x, y: _dc2_l.message_rect.y, w: _dc2_l.message_rect.w, h: _dc2_l.message_rect.h}, text: sanitize_text_value(dialog.message)})
+        set _dc2_i to 0
+        while _dc2_i < length(_dc2_l.button_rects)
+            set _dc2_b to _dc2_l.button_rects[_dc2_i]
+            append("_dc2_cmds", {
+                op: "button",
+                target: target,
+                role: "button",
+                rect: {x: _dc2_b.x, y: _dc2_b.y, w: _dc2_b.w, h: _dc2_b.h},
+                label: _dc2_b.label,
+                selected: _dc2_b.selected
+            })
+            set _dc2_i to _dc2_i + 1
+        end
+        give back {ok: yes, target: target, visible: yes, commands: _dc2_cmds, layout: _dc2_l}
+    end
+
+    // ---------------------------------------------------------------------
+    // Toast queue
+    // ---------------------------------------------------------------------
+    to create_queue(max_visible, default_ttl_ms)
+        if not is_bounded_int(max_visible, 1, max_geometry()) then
+            give back {ok: no, error: "max_visible must be >= 1"}
+        end
+        if not is_bounded_int(default_ttl_ms, 0, max_safe_integer()) then
+            give back {ok: no, error: "default_ttl_ms must be >= 0"}
+        end
+        give back {
+            ok: yes,
+            queue: {
+                max_visible: max_visible,
+                default_ttl_ms: default_ttl_ms,
+                next_id: 1,
+                toasts: []
+            }
+        }
+    end
+
+    to queue_push(queue, level, message, now_ms, ttl_ms)
+        if not valid_queue_state(queue) then
+            give back {ok: no, error: "invalid queue"}
+        end
+        if not is_text(message) or length(message) == 0 then
+            give back {ok: no, error: "message must be non-empty text"}
+        end
+        set _qp_msg to sanitize_text_value(message)
+        if length(_qp_msg) == 0 then
+            give back {ok: no, error: "message must be non-empty text"}
+        end
+        if not is_bounded_int(now_ms, 0, max_safe_integer()) then
+            give back {ok: no, error: "invalid now_ms"}
+        end
+        if not is_valid_level(level) then
+            give back {ok: no, error: "level must be info, success, warn, or error"}
+        end
+        set _qp_ttl to queue.default_ttl_ms
+        if ttl_ms is not nothing then
+            if not is_bounded_int(ttl_ms, 0, max_safe_integer()) then
+                give back {ok: no, error: "ttl_ms must be >= 0"}
+            end
+            set _qp_ttl to ttl_ms
+        end
+        set _qp_exp to -1
+        if _qp_ttl > 0 then
+            if now_ms > max_safe_integer() - _qp_ttl then
+                give back {ok: no, error: "expiry timestamp overflow"}
+            end
+            set _qp_exp to now_ms + _qp_ttl
+            if not is_bounded_int(_qp_exp, 0, max_safe_integer()) then
+                give back {ok: no, error: "expiry timestamp overflow"}
+            end
+        end
+        set _qp_id to queue.next_id
+        if _qp_id >= max_safe_integer() then
+            give back {ok: no, error: "toast id overflow"}
+        end
+        set _qp_all to []
+        set _qp_i to 0
+        while _qp_i < length(queue.toasts)
+            set _qp_t to queue.toasts[_qp_i]
+            if valid_toast_record(_qp_t) then
+                append("_qp_all", clone_toast_record(_qp_t))
+            end
+            set _qp_i to _qp_i + 1
+        end
+        set _qp_keep to max_queue_toasts() - 1
+        set _qp_start to 0
+        if length(_qp_all) > _qp_keep then
+            set _qp_start to length(_qp_all) - _qp_keep
+        end
+        set _qp_next to []
+        set _qp_i to _qp_start
+        while _qp_i < length(_qp_all)
+            append("_qp_next", _qp_all[_qp_i])
+            set _qp_i to _qp_i + 1
+        end
+        append("_qp_next", {id: _qp_id, level: level, message: _qp_msg, expires_at: _qp_exp})
+        give back {
+            ok: yes,
+            toast_id: _qp_id,
+            queue: {
+                max_visible: queue.max_visible,
+                default_ttl_ms: queue.default_ttl_ms,
+                next_id: _qp_id + 1,
+                toasts: _qp_next
+            }
+        }
+    end
+
+    to queue_tick(queue, now_ms)
+        if not valid_queue_state(queue) then
+            give back {ok: no, error: "invalid queue or now_ms"}
+        end
+        if not is_bounded_int(now_ms, 0, max_safe_integer()) then
+            give back {ok: no, error: "invalid queue or now_ms"}
+        end
+        set _qt_live to []
+        set _qt_expired to 0
+        set _qt_i to 0
+        while _qt_i < length(queue.toasts)
+            set _qt_t to queue.toasts[_qt_i]
+            if valid_toast_record(_qt_t) then
+                if _qt_t.expires_at >= 0 and now_ms >= _qt_t.expires_at then
+                    set _qt_expired to _qt_expired + 1
+                else
+                    append("_qt_live", clone_toast_record(_qt_t))
+                end
+            end
+            set _qt_i to _qt_i + 1
+        end
+        give back {
+            ok: yes,
+            expired_count: _qt_expired,
+            queue: {
+                max_visible: queue.max_visible,
+                default_ttl_ms: queue.default_ttl_ms,
+                next_id: queue.next_id,
+                toasts: _qt_live
+            }
+        }
+    end
+
+    to queue_dismiss(queue, toast_id)
+        if not valid_queue_state(queue) then
+            give back {ok: no, error: "invalid queue or toast_id"}
+        end
+        if not is_bounded_int(toast_id, 0, max_safe_integer()) then
+            give back {ok: no, error: "invalid queue or toast_id"}
+        end
+        set _qd_next to []
+        set _qd_removed to no
+        set _qd_i to 0
+        while _qd_i < length(queue.toasts)
+            set _qd_t to queue.toasts[_qd_i]
+            if is_record(_qd_t) and _qd_t.id is toast_id then
+                set _qd_removed to yes
+            else
+                if valid_toast_record(_qd_t) then
+                    append("_qd_next", clone_toast_record(_qd_t))
+                end
+            end
+            set _qd_i to _qd_i + 1
+        end
+        give back {
+            ok: yes,
+            removed: _qd_removed,
+            queue: {
+                max_visible: queue.max_visible,
+                default_ttl_ms: queue.default_ttl_ms,
+                next_id: queue.next_id,
+                toasts: _qd_next
+            }
+        }
+    end
+
+    to queue_rects(queue, anchor_x, anchor_y, toast_w, toast_h, gap, direction, viewport_w, viewport_h, margin)
+        if not valid_queue_state(queue) then
+            give back {ok: no, error: "invalid queue"}
+        end
+        if not is_bounded_geom(anchor_x) or not is_bounded_geom(anchor_y) or not is_bounded_geom(gap) then
+            give back {ok: no, error: "invalid anchor or gap"}
+        end
+        if gap < 0 then
+            give back {ok: no, error: "invalid anchor or gap"}
+        end
+        if not is_bounded_geom(toast_w) or not is_bounded_geom(toast_h) then
+            give back {ok: no, error: "invalid toast dimensions"}
+        end
+        if toast_w < 1 or toast_h < 1 then
+            give back {ok: no, error: "invalid toast dimensions"}
+        end
+        if not is_bounded_geom(viewport_w) or not is_bounded_geom(viewport_h) then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if viewport_w < 1 or viewport_h < 1 then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if not is_bounded_geom(margin) or margin < 0 then
+            give back {ok: no, error: "margin must be >= 0"}
+        end
+        if direction is not "up" and direction is not "down" then
+            give back {ok: no, error: "direction must be up or down"}
+        end
+        set _qr_m to floor(margin)
+        set _qr_vw to floor(viewport_w)
+        set _qr_vh to floor(viewport_h)
+        if _qr_vw < 1 or _qr_vh < 1 or _qr_vw > max_geometry() or _qr_vh > max_geometry() then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        set _qr_avail_w to _qr_vw - _qr_m * 2
+        set _qr_avail_h to _qr_vh - _qr_m * 2
+        if _qr_avail_w < 1 or _qr_avail_h < 1 then
+            give back {ok: no, error: "viewport too small for margin"}
+        end
+        set _qr_w to floor(toast_w)
+        if _qr_w > _qr_avail_w then
+            set _qr_w to _qr_avail_w
+        end
+        set _qr_h to floor(toast_h)
+        if _qr_h > _qr_avail_h then
+            set _qr_h to _qr_avail_h
+        end
+        if _qr_w < 1 or _qr_h < 1 then
+            give back {ok: no, error: "invalid toast dimensions"}
+        end
+        set _qr_gap to floor(gap)
+        set _qr_n to length(queue.toasts)
+        set _qr_show to _qr_n
+        if _qr_show > queue.max_visible then
+            set _qr_show to queue.max_visible
+        end
+        if _qr_show > max_queue_toasts() then
+            set _qr_show to max_queue_toasts()
+        end
+        set _qr_max_fit to 1
+        if _qr_h + _qr_gap > 0 then
+            set _qr_max_fit to floor((_qr_avail_h + _qr_gap) / (_qr_h + _qr_gap))
+        end
+        if _qr_max_fit < 1 then
+            set _qr_max_fit to 1
+        end
+        if _qr_show > _qr_max_fit then
+            set _qr_show to _qr_max_fit
+        end
+        set _qr_start to _qr_n - _qr_show
+        set _qr_ax to floor(anchor_x)
+        set _qr_ay to floor(anchor_y)
+        set _qr_dir to direction
+        set _qr_stack_h to _qr_show * _qr_h
+        if _qr_show > 1 then
+            set _qr_stack_h to _qr_stack_h + (_qr_show - 1) * _qr_gap
+        end
+        // Flip only when the alternate edge fully fits; otherwise keep preferred side.
+        if _qr_dir is "down" then
+            if _qr_ay + _qr_stack_h > _qr_vh - _qr_m then
+                if _qr_ay - _qr_stack_h >= _qr_m then
+                    set _qr_dir to "up"
+                end
+            end
+        else
+            if _qr_ay - _qr_stack_h < _qr_m then
+                if _qr_ay + _qr_stack_h <= _qr_vh - _qr_m then
+                    set _qr_dir to "down"
+                end
+            end
+        end
+        set _qr_x to clamp_value(_qr_ax, _qr_m, _qr_vw - _qr_m - _qr_w)
+        set _qr_block_top to 0
+        if _qr_show > 0 then
+            if _qr_dir is "down" then
+                set _qr_block_top to clamp_value(_qr_ay, _qr_m, _qr_vh - _qr_m - _qr_stack_h)
+            else
+                set _qr_block_top to clamp_value(_qr_ay - _qr_stack_h, _qr_m, _qr_vh - _qr_m - _qr_stack_h)
+            end
+        end
+        set _qr_rects to []
+        set _qr_k to 0
+        while _qr_k < _qr_show
+            set _qr_t to queue.toasts[_qr_start + _qr_k]
+            set _qr_y to _qr_block_top + _qr_k * (_qr_h + _qr_gap)
+            if _qr_dir is "up" then
+                set _qr_y to _qr_block_top + (_qr_show - 1 - _qr_k) * (_qr_h + _qr_gap)
+            end
+            set _qr_rid to 0
+            set _qr_rlevel to "info"
+            set _qr_rmsg to ""
+            if is_record(_qr_t) then
+                if is_bounded_int(_qr_t.id, 1, max_safe_integer()) then
+                    set _qr_rid to _qr_t.id
+                end
+                if is_valid_level(_qr_t.level) then
+                    set _qr_rlevel to _qr_t.level
+                end
+                if is_text(_qr_t.message) then
+                    set _qr_rmsg to sanitize_text_value(_qr_t.message)
+                end
+            end
+            append("_qr_rects", {
+                id: _qr_rid,
+                level: _qr_rlevel,
+                message: _qr_rmsg,
+                x: _qr_x,
+                y: _qr_y,
+                w: _qr_w,
+                h: _qr_h
+            })
+            set _qr_k to _qr_k + 1
+        end
+        give back {
+            ok: yes,
+            direction: _qr_dir,
+            flipped: (_qr_dir != direction),
+            visible: _qr_rects,
+            hidden_count: _qr_n - _qr_show
+        }
+    end
+
+    to toast_commands(queue, anchor_x, anchor_y, toast_w, toast_h, gap, direction, viewport_w, viewport_h, margin, target)
+        if not is_text(target) then
+            give back {ok: no, error: "invalid target"}
+        end
+        if not is_valid_target(target) then
+            give back {ok: no, error: "target must be tui, rbos-fb, or wasm"}
+        end
+        set _tc_r to queue_rects(queue, anchor_x, anchor_y, toast_w, toast_h, gap, direction, viewport_w, viewport_h, margin)
+        if _tc_r.ok is not yes then
+            give back {ok: no, error: _tc_r.error}
+        end
+        set _tc_cmds to []
+        set _tc_i to 0
+        while _tc_i < length(_tc_r.visible)
+            set _tc_v to _tc_r.visible[_tc_i]
+            append("_tc_cmds", {
+                op: "fill",
+                target: target,
+                role: "toast",
+                level: _tc_v.level,
+                rect: {x: _tc_v.x, y: _tc_v.y, w: _tc_v.w, h: _tc_v.h}
+            })
+            if _tc_v.w >= 3 then
+                append("_tc_cmds", {
+                    op: "text",
+                    target: target,
+                    role: "toast_message",
+                    level: _tc_v.level,
+                    rect: {x: _tc_v.x + 1, y: _tc_v.y, w: _tc_v.w - 2, h: 1},
+                    text: _tc_v.message
+                })
+            end
+            set _tc_i to _tc_i + 1
+        end
+        give back {
+            ok: yes,
+            target: target,
+            direction: _tc_r.direction,
+            flipped: _tc_r.flipped,
+            commands: _tc_cmds,
+            hidden_count: _tc_r.hidden_count
+        }
+    end
+
+    // ---------------------------------------------------------------------
+    // Edge-flipping popover positioning
+    // ---------------------------------------------------------------------
+    to place_popover(anchor, popover_w, popover_h, viewport_w, viewport_h, preferred_side, gap, margin)
+        if not is_record(anchor) then
+            give back {ok: no, error: "invalid anchor"}
+        end
+        if not is_bounded_geom(anchor.x) or not is_bounded_geom(anchor.y) or not is_bounded_geom(anchor.w) or not is_bounded_geom(anchor.h) then
+            give back {ok: no, error: "invalid anchor"}
+        end
+        if anchor.w < 0 or anchor.h < 0 then
+            give back {ok: no, error: "anchor dimensions must be >= 0"}
+        end
+        if not is_bounded_geom(popover_w) or not is_bounded_geom(popover_h) then
+            give back {ok: no, error: "popover dimensions must be >= 1"}
+        end
+        if popover_w < 1 or popover_h < 1 then
+            give back {ok: no, error: "popover dimensions must be >= 1"}
+        end
+        if not is_bounded_geom(viewport_w) or not is_bounded_geom(viewport_h) then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if viewport_w < 1 or viewport_h < 1 then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        if preferred_side is not "top" and preferred_side is not "bottom" and preferred_side is not "left" and preferred_side is not "right" then
+            give back {ok: no, error: "preferred_side must be top, bottom, left, or right"}
+        end
+        if not is_bounded_geom(gap) or gap < 0 then
+            give back {ok: no, error: "gap must be >= 0"}
+        end
+        if not is_bounded_geom(margin) or margin < 0 then
+            give back {ok: no, error: "margin must be >= 0"}
+        end
+        set _pp_m to floor(margin)
+        set _pp_vw to floor(viewport_w)
+        set _pp_vh to floor(viewport_h)
+        if _pp_vw < 1 or _pp_vh < 1 or _pp_vw > max_geometry() or _pp_vh > max_geometry() then
+            give back {ok: no, error: "invalid viewport"}
+        end
+        set _pp_avail_w to _pp_vw - _pp_m * 2
+        set _pp_avail_h to _pp_vh - _pp_m * 2
+        if _pp_avail_w < 1 or _pp_avail_h < 1 then
+            give back {ok: no, error: "viewport too small for margin"}
+        end
+        set _pp_w to floor(popover_w)
+        if _pp_w > _pp_avail_w then
+            set _pp_w to _pp_avail_w
+        end
+        set _pp_h to floor(popover_h)
+        if _pp_h > _pp_avail_h then
+            set _pp_h to _pp_avail_h
+        end
+        if _pp_w < 1 or _pp_h < 1 then
+            give back {ok: no, error: "invalid popover dimensions"}
+        end
+        set _pp_gap to floor(gap)
+        set _pp_ax to floor(anchor.x)
+        set _pp_ay to floor(anchor.y)
+        set _pp_aw to floor(anchor.w)
+        set _pp_ah to floor(anchor.h)
+        set _pp_side to preferred_side
+        set _pp_x to 0
+        set _pp_y to 0
+        if preferred_side is "bottom" or preferred_side is "top" then
+            set _pp_x to _pp_ax + floor((_pp_aw - _pp_w) / 2)
+            if preferred_side is "bottom" then
+                set _pp_y to _pp_ay + _pp_ah + _pp_gap
+                if _pp_y + _pp_h > _pp_vh - _pp_m then
+                    set _pp_alt to _pp_ay - _pp_gap - _pp_h
+                    if _pp_alt >= _pp_m and _pp_alt + _pp_h <= _pp_vh - _pp_m then
+                        set _pp_y to _pp_alt
+                        set _pp_side to "top"
+                    end
+                end
+            else
+                set _pp_y to _pp_ay - _pp_gap - _pp_h
+                if _pp_y < _pp_m or _pp_y + _pp_h > _pp_vh - _pp_m then
+                    set _pp_alt to _pp_ay + _pp_ah + _pp_gap
+                    if _pp_alt >= _pp_m and _pp_alt + _pp_h <= _pp_vh - _pp_m then
+                        set _pp_y to _pp_alt
+                        set _pp_side to "bottom"
+                    end
+                end
+            end
+        else
+            set _pp_y to _pp_ay + floor((_pp_ah - _pp_h) / 2)
+            if preferred_side is "right" then
+                set _pp_x to _pp_ax + _pp_aw + _pp_gap
+                if _pp_x + _pp_w > _pp_vw - _pp_m then
+                    set _pp_alt to _pp_ax - _pp_gap - _pp_w
+                    if _pp_alt >= _pp_m and _pp_alt + _pp_w <= _pp_vw - _pp_m then
+                        set _pp_x to _pp_alt
+                        set _pp_side to "left"
+                    end
+                end
+            else
+                set _pp_x to _pp_ax - _pp_gap - _pp_w
+                if _pp_x < _pp_m or _pp_x + _pp_w > _pp_vw - _pp_m then
+                    set _pp_alt to _pp_ax + _pp_aw + _pp_gap
+                    if _pp_alt >= _pp_m and _pp_alt + _pp_w <= _pp_vw - _pp_m then
+                        set _pp_x to _pp_alt
+                        set _pp_side to "right"
+                    end
+                end
+            end
+        end
+        set _pp_x to clamp_value(_pp_x, _pp_m, _pp_vw - _pp_m - _pp_w)
+        set _pp_y to clamp_value(_pp_y, _pp_m, _pp_vh - _pp_m - _pp_h)
+        give back {
+            ok: yes,
+            rect: {x: _pp_x, y: _pp_y, w: _pp_w, h: _pp_h},
+            side: _pp_side,
+            flipped: (_pp_side != preferred_side),
+            anchor: {x: _pp_ax, y: _pp_ay, w: _pp_aw, h: _pp_ah},
+            clipped: (_pp_w != floor(popover_w) or _pp_h != floor(popover_h))
+        }
+    end
+
+    to popover_commands(anchor, popover_w, popover_h, viewport_w, viewport_h, preferred_side, gap, margin, target)
+        if not is_text(target) then
+            give back {ok: no, error: "invalid target"}
+        end
+        if not is_valid_target(target) then
+            give back {ok: no, error: "target must be tui, rbos-fb, or wasm"}
+        end
+        set _pc_p to place_popover(anchor, popover_w, popover_h, viewport_w, viewport_h, preferred_side, gap, margin)
+        if _pc_p.ok is not yes then
+            give back {ok: no, error: _pc_p.error}
+        end
+        set _pc_cmds to []
+        set _pc_rect to {x: _pc_p.rect.x, y: _pc_p.rect.y, w: _pc_p.rect.w, h: _pc_p.rect.h}
+        append("_pc_cmds", {op: "fill", target: target, role: "popover", rect: {x: _pc_rect.x, y: _pc_rect.y, w: _pc_rect.w, h: _pc_rect.h}})
+        append("_pc_cmds", {op: "stroke", target: target, role: "popover_border", rect: {x: _pc_rect.x, y: _pc_rect.y, w: _pc_rect.w, h: _pc_rect.h}})
+        give back {
+            ok: yes,
+            target: target,
+            side: _pc_p.side,
+            flipped: _pc_p.flipped,
+            rect: _pc_rect,
+            commands: _pc_cmds
+        }
+    end
+end
