@@ -1,0 +1,70 @@
+test "control-collision ids, malformed item lists, and bounded rounding extremes"
+  import gui_flex_layout as fl
+  import text
+  let collided = fl.sanitize_items([fl.make_item("a\u001b", {width: 5, height: 5}), fl.make_item("a", {width: 7, height: 5}), fl.make_item("a\u0007", {width: 9, height: 5}), fl.make_item("\u202ea\u0301", {width: 11, height: 5})])
+  expect collided[0].id to be "a"
+  expect collided[1].id to be "a#1"
+  expect collided[2].id to be "a#2"
+  expect collided[3].id to be "a\u0301"
+  expect fl.find_item({items: collided}, "a").width to be 5
+  expect fl.find_item({items: collided}, "a#1").width to be 7
+  expect fl.find_item({items: collided}, "a#2").width to be 9
+  expect fl.find_item({items: collided}, "a\u0301").width to be 11
+  let short_rect = fl.sanitize_rect([3, 4])
+  expect short_rect.x to be 3
+  expect short_rect.y to be 4
+  expect short_rect.width to be 0
+  expect short_rect.height to be 0
+  expect fl.sanitize_rect({}) to be {x: 0, y: 0, width: 0, height: 0}
+  let bad_pad = fl.sanitize_padding({all: 1e308, top: -1e308, left: 1e308})
+  expect bad_pad.top to be 0
+  expect bad_pad.right to be 1000000
+  expect bad_pad.bottom to be 1000000
+  expect bad_pad.left to be 1000000
+  expect fl.sanitize_padding([1e308, -1e308, "bad", 3]) to be {top: 1000000, right: 0, bottom: 0, left: 3}
+  expect fl.num_text(-0.004) to be "0"
+  expect fl.num_text(0.005) to be "0.01"
+  expect fl.num_text(999999.999) to be "1000000"
+  expect fl.num_text(1e308) to be "1000000"
+  expect fl.num_text(0 - 1e308) to be "-1000000"
+  let malformed = {x: 0, y: 0, width: 40, height: 20, line_count: 1, direction: "row", items: ["junk", 42, nothing, {id: "\u001b[31m", index: 1e308, line: 1e308, x: 0 - 1e308, y: 1e308, width: 1e308, height: 1e308, main_size: 0 - 1e308, cross_size: 1e308}]}
+  let tui = fl.tui_lines(malformed, 24)
+  expect length of tui to be 5
+  let k = 0
+  while k < length of tui
+    expect fl.text_width(tui[k]) to be 24
+    expect text.contains(tui[k], "\u001b") to be no
+    set k to k + 1
+  end
+  let fb = fl.render_rbos_fb(malformed, {show_labels: yes, clip: yes, show_border: yes})
+  expect fb.item_count to be 4
+  set k to 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      if cmd.op == "draw_text" then
+        expect fl.text_width(cmd.text) to be cmd.width
+        expect text.contains(cmd.text, "\u001b") to be no
+      else
+        expect fl.is_finite_number(cmd.height) to be yes
+      end
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(malformed)
+  expect wc[0].item_count to be 4
+  expect length of wc >= 2 to be yes
+  expect fl.hit_item(malformed, 0, 15).found to be no
+  expect fl.find_item(malformed, "\u001b") to be nothing
+  let no_items = {x: 0, y: 0, width: 40, height: 20, items: "not-a-list"}
+  expect fl.find_item(no_items, "a") to be nothing
+  expect fl.hit_item(no_items, 0, 0).found to be no
+  expect fl.tui_lines(no_items, 12) to be [fl.fit_text("flex row wrap=nowrap justify=start align=stretch items=0 lines=0 rect=0,0,40,20", 12)]
+  expect fl.render_rbos_fb(no_items, {}).item_count to be 0
+  expect length of fl.wasm_commands(no_items) to be 1
+  expect fl.wasm_commands(no_items)[0].item_count to be 0
+end
+

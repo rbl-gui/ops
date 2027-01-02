@@ -1,0 +1,59 @@
+test "multicodepoint control clusters cannot inject CRLF, ESC, C1, or bidi"
+  import gui_flex_layout as fl
+  import text
+  expect fl.sanitize_line("x\r\ny") to be "x  y"
+  expect fl.sanitize_line("\u2028\u2029") to be "  "
+  let escaped = fl.fit_text("按\r\n🙂", 8)
+  expect fl.text_width(escaped) to be 8
+  expect text.contains(escaped, "\r") to be no
+  expect text.contains(escaped, "\n") to be no
+  let joined = fl.fit_text("\u001b\u0301\u202e\u0301\u009b2J", 10)
+  expect fl.text_width(joined) to be 10
+  expect text.contains(joined, "\u001b") to be no
+  expect text.contains(joined, "\u202e") to be no
+  expect text.contains(joined, "\u009b") to be no
+  expect text.contains(joined, "\r") to be no
+  let zwj_crlf = fl.fit_text("\u200d\r\n按", 6)
+  expect fl.text_width(zwj_crlf) to be 6
+  expect text.contains(zwj_crlf, "\r") to be no
+  expect text.contains(zwj_crlf, "\n") to be no
+  let dirty_id = fl.sanitize_id("a\u202e\u0301b\r\nc\u001b[31m")
+  expect text.contains(dirty_id, "\u202e") to be no
+  expect text.contains(dirty_id, "\u001b") to be no
+  expect text.contains(dirty_id, "\r") to be no
+  expect text.contains(dirty_id, "\n") to be no
+  let forged = {x: 0, y: 0, width: 60, height: 20, line_count: 1, direction: "row", items: [{id: "a\r\nb\u001b\u0301\u202e\u0301", index: 0, line: 0, x: 0, y: 0, width: 20, height: 10}, {id: "按\u009b2J\r\n🙂", index: 1, line: 0, x: 20, y: 0, width: 20, height: 10}]}
+  let lines = fl.tui_lines(forged, 16)
+  expect length of lines to be 3
+  let k = 0
+  while k < length of lines
+    expect fl.text_width(lines[k]) to be 16
+    expect text.contains(lines[k], "\r") to be no
+    expect text.contains(lines[k], "\n") to be no
+    expect text.contains(lines[k], "\u001b") to be no
+    expect text.contains(lines[k], "\u009b") to be no
+    expect text.contains(lines[k], "\u202e") to be no
+    set k to k + 1
+  end
+  let fb = fl.render_rbos_fb(forged, {show_labels: yes})
+  set k to 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op == "draw_text" then
+      expect text.contains(cmd.text, "\r") to be no
+      expect text.contains(cmd.text, "\n") to be no
+      expect text.contains(cmd.text, "\u001b") to be no
+      expect text.contains(cmd.text, "\u009b") to be no
+      expect text.contains(cmd.text, "\u202e") to be no
+      expect fl.text_width(cmd.text) to be cmd.width
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 3
+  expect text.contains(wc[1].id, "\r") to be no
+  expect text.contains(wc[1].id, "\u001b") to be no
+  expect text.contains(wc[2].id, "\n") to be no
+  expect text.contains(wc[2].id, "\u009b") to be no
+end
+

@@ -1,0 +1,40 @@
+test "adversarial forged render inputs are capped and sanitized"
+  import gui_flex_layout as fl
+  import text
+  // >4096 items reaching renderers directly must be capped.
+  let big = []
+  let i = 0
+  while i < 35
+    set big to push(big, {id: "id\u001b\u202e" + to_text(i), index: i, line: i, x: i, y: i, width: 1, height: 1, main_size: 1, cross_size: 1})
+    set i to i + 1
+  end
+  let forged = {x: "x", y: "y", width: "w", height: "h", line_count: "lc", direction: "\u001bROW", wrap: "\u009bWRAP", justify: "\u202eEND", align_items: "BAD", align_content: "BAD", items: big}
+  let tui = fl.tui_lines(forged, 40)
+  expect (length of tui) to be 36
+  expect fl.text_width(tui[0]) to be 40
+  expect text.contains(tui[0], "\u001b") to be no
+  expect text.contains(tui[0], "\u202e") to be no
+  let fb = fl.render_rbos_fb(forged, {background: "\u001b[31m", item_background: "nope", border_color: "x", text_color: "y", show_labels: yes, show_border: yes, clip: yes, padding: 999999})
+  expect fb.item_count to be 35
+  expect fb.line_count to be 0
+  expect fb.x to be 0
+  expect fb.y to be 0
+  expect fb.width to be 0
+  expect fb.height to be 0
+  expect length of fb.commands to be 0
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 0
+  let wf = fl.render_wasm(forged, {background: "\u001b", item_background: "bad"})
+  expect wf.item_count to be 35
+  expect wf.line_count to be 0
+  expect wf.background to be "#101418"
+  expect wf.item_color to be "#2b6cb0"
+  expect length of wf.commands to be 0
+  let bad_items = {x: 0, y: 0, width: 50, height: 20, line_count: 1e308, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "ok", index: "nan?", line: "x", x: "x", y: "y", width: "w", height: "h", main_size: "m", cross_size: "c"}, nothing, "junk"]}
+  let fb2 = fl.render_rbos_fb(bad_items, {show_labels: no, show_border: no, clip: no, show_background: no})
+  expect fb2.item_count to be 3
+  let wc2 = fl.wasm_commands(bad_items)
+  expect wc2[0].op to be "layout"
+  expect wc2[0].item_count to be 3
+end
+

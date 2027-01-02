@@ -1,0 +1,51 @@
+test "long id collision resolution and deterministic unique ids at render boundaries"
+  import gui_flex_layout as fl
+  import text
+  let base = ""
+  let i = 0
+  while i < 320
+    set base to base + "a"
+    set i to i + 1
+  end
+  let items = []
+  set i to 0
+  while i < 24
+    set items to push(items, {id: base + "\u001b[31m\u202e", width: 10, height: 10})
+    set i to i + 1
+  end
+  let cleaned = fl.sanitize_items(items)
+  expect length of cleaned to be 24
+  let seen = []
+  set i to 0
+  while i < 24
+    expect text.length(cleaned[i].id) <= 256 to be yes
+    expect text.contains(cleaned[i].id, "\u001b") to be no
+    expect text.contains(cleaned[i].id, "\u202e") to be no
+    expect contains(seen, cleaned[i].id) to be no
+    set seen to push(seen, cleaned[i].id)
+    set i to i + 1
+  end
+  let forged = {x: 0, y: 0, width: 400, height: 20, items: items}
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 25
+  let wseen = []
+  set i to 1
+  while i < 25
+    expect text.length(wc[i].id) <= 256 to be yes
+    expect text.contains(wc[i].id, "\u001b") to be no
+    expect contains(wseen, wc[i].id) to be no
+    set wseen to push(wseen, wc[i].id)
+    set i to i + 1
+  end
+  let fb = fl.render_rbos_fb(forged, {show_labels: yes, show_border: no, clip: no, show_background: no, padding: 0})
+  let labels = []
+  set i to 0
+  while i < length of fb.commands
+    if fb.commands[i].op == "draw_text" then
+      set labels to push(labels, fb.commands[i].text)
+    end
+    set i to i + 1
+  end
+  expect length of labels to be 24
+end
+

@@ -1,0 +1,48 @@
+test "forged nonfinite and overflow fields are hardened at all boundaries"
+  import gui_flex_layout as fl
+  import text
+  let bad_items = []
+  let i = 0
+  while i < 4105
+    set bad_items to push(bad_items, {id: "dup\u001b", index: 1e308, line: -9, x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: -1})
+    set i to i + 1
+  end
+  let forged = {x: 1e308, y: -1e308, width: 1e308, height: 1e308, line_count: 999999, direction: "ROW-REVERSE", wrap: "WRAP-REVERSE", justify: "SPACE-BETWEEN", align_items: "END", align_content: "CENTER", items: bad_items}
+  let lines = fl.tui_lines(forged, 30)
+  expect (length of lines) to be 4097
+  expect fl.text_width(lines[0]) to be 30
+  expect text.contains(lines[1], "\u001b") to be no
+  let fb = fl.render_rbos_fb(forged, {show_border: no, show_labels: yes, clip: yes, padding: 1})
+  expect fb.item_count to be 4096
+  expect fb.x to be 1000000
+  expect fb.y to be -1000000
+  expect fb.width to be 1000000
+  expect fb.height to be 1000000
+  expect (length of fb.commands) to be 2 + 4096 * 2 + 1
+  let wc = fl.wasm_commands(forged)
+  expect (length of wc) to be 4097
+  expect wc[0].item_count to be 4096
+  expect wc[0].line_count to be 4096
+  expect wc[1].x to be 1000000
+  expect wc[1].y to be -1000000
+  expect wc[1].width to be 1000000
+  expect wc[1].main_size to be 1000000
+  expect wc[1].cross_size to be 0
+  let wf = fl.render_wasm(forged, {background: "nope", item_background: "nope", text_color: "nope"})
+  expect wf.item_count to be 4096
+  expect wf.background to be "#101418"
+  let hit = fl.hit_item(forged, 1000000, -1000000)
+  expect hit.found to be yes
+  expect hit.item.id to be "dup"
+  expect hit.item.index to be 1000000
+  expect fl.find_item(forged, "dup").index to be 1000000
+  expect fl.hit_item(forged, 1e308, 1e308).found to be no
+  expect fl.num_text(1e308) to be "1000000"
+  expect fl.num_text(-1e308) to be "-1000000"
+  expect fl.num_text("bad") to be "0"
+  expect fl.num_text(nothing) to be "0"
+  // negative/invalid sizes are clamped to zero and do not emit draw commands
+  let zero_h = fl.render_rbos_fb({x: 0, y: 0, width: 10, height: 10, items: [{id: "z", index: 0, line: 0, x: 0, y: 0, width: 10, height: -5}]}, {show_border: no, show_labels: yes, clip: no, show_background: no})
+  expect (length of zero_h.commands) to be 0
+end
+

@@ -1,0 +1,111 @@
+test "forged renderer boundaries, duplicate ids, and hit overflow"
+  import gui_flex_layout as fl
+  import text
+  let huge_dir = "column"
+  let i = 0
+  while i < 2000
+    set huge_dir to huge_dir + "x"
+    set i to i + 1
+  end
+  expect fl.normalize_direction(huge_dir) to be "row"
+  expect fl.normalize_justify(huge_dir) to be "start"
+  expect fl.normalize_wrap(huge_dir) to be "nowrap"
+  let forged = {x: 1e308, y: -1e308, width: 1e308, height: 1e308, line_count: 1e308, direction: huge_dir, wrap: "wrap", justify: "end", align_items: "baseline", align_content: "space-evenly", items: [{id: "dup\u001b", index: 1e308, line: 1e308, x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: -1e308, cross_size: 1e308}, {id: "dup\u001b", index: -1e308, line: -1e308, x: -1000000, y: -1000000, width: 1000000, height: 1000000, main_size: 1e308, cross_size: 1e308}]}
+  let fb = fl.render_rbos_fb(forged, {padding: "bad", show_background: yes, show_labels: yes, show_border: yes, clip: yes, background: "\u001b[31m", border_color: "#12"})
+  let k = 0
+  while k < length of fb.commands
+    let cmd = fb.commands[k]
+    if cmd.op != "pop_clip" then
+      expect fl.is_finite_number(cmd.x) to be yes
+      expect fl.is_finite_number(cmd.y) to be yes
+      expect fl.is_finite_number(cmd.width) to be yes
+      if cmd.op != "draw_text" then
+        expect fl.is_finite_number(cmd.height) to be yes
+      end
+      expect cmd.x >= -1000000 to be yes
+      expect cmd.x <= 1000000 to be yes
+      expect cmd.y >= -1000000 to be yes
+      expect cmd.y <= 1000000 to be yes
+      expect cmd.width <= 1000000 to be yes
+      if cmd.op != "draw_text" then
+        expect cmd.height <= 1000000 to be yes
+      end
+      if cmd.op == "draw_text" then
+        expect cmd.width <= 4096 to be yes
+        expect fl.text_width(cmd.text) <= 4096 to be yes
+        expect text.contains(cmd.text, "\u001b") to be no
+      end
+    end
+    set k to k + 1
+  end
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 3
+  expect wc[0].item_count to be 2
+  expect wc[0].line_count to be 4096
+  expect wc[1].index to be 1000000
+  expect wc[1].line to be 4096
+  expect text.contains(wc[1].id, "\u001b") to be no
+  expect fl.is_finite_number(wc[1].main_size) to be yes
+  expect fl.is_finite_number(wc[1].cross_size) to be yes
+  let lines = fl.tui_lines(forged, 24)
+  expect length of lines to be 3
+  set k to 0
+  while k < length of lines
+    expect fl.text_width(lines[k]) to be 24
+    expect text.contains(lines[k], "\u001b") to be no
+    set k to k + 1
+  end
+  expect fl.hit_item(forged, 1e308, 1e308).found to be no
+  expect fl.hit_item(forged, -1e308, -1e308).found to be no
+  let hit_hi = fl.hit_item(forged, 1000000, -1000000)
+  expect hit_hi.found to be yes
+  expect hit_hi.item.index to be 1000000
+  let hi_copy = hit_hi.item
+  set hi_copy.width to 999
+  expect fl.find_item(forged, "dup").width to be 1000000
+  let hit_lo = fl.hit_item(forged, -1000000, -1000000)
+  expect hit_lo.found to be yes
+  expect hit_lo.item.index to be 1000000
+  expect hit_lo.item.x to be 1000000
+  expect fl.hit_item(forged, "bad", 5).found to be no
+  let rect = fl.item_rect(forged, "dup")
+  expect rect.x to be 1000000
+
+  // snap_rect overflow: extreme position+size must stay finite and within global bounds
+  let extreme = {x: 1000000, y: 1000000, width: 1000000, height: 1000000, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "e", index: 0, line: 0, x: 1000000, y: 1000000, width: 1000000, height: 1000000, main_size: 1000000, cross_size: 1000000}]}
+  let efb = fl.render_rbos_fb(extreme, {show_border: no, show_labels: no, clip: no, show_background: no})
+  let ei = 0
+  while ei < length of efb.commands
+    let ec = efb.commands[ei]
+    if ec.op != "pop_clip" then
+      expect fl.is_finite_number(ec.x) to be yes
+      expect fl.is_finite_number(ec.y) to be yes
+      expect fl.is_finite_number(ec.width) to be yes
+      expect ec.x >= -1000000 to be yes
+      expect ec.x <= 1000000 to be yes
+      expect ec.y >= -1000000 to be yes
+      expect ec.y <= 1000000 to be yes
+      expect ec.width >= 0 to be yes
+      expect ec.width <= 1000000 to be yes
+      if ec.op != "draw_text" then
+        expect fl.is_finite_number(ec.height) to be yes
+        expect ec.height >= 0 to be yes
+        expect ec.height <= 1000000 to be yes
+      end
+    end
+    set ei to ei + 1
+  end
+  let ewc = fl.wasm_commands(extreme)
+  expect ewc[1].x >= -1000000 to be yes
+  expect ewc[1].x <= 1000000 to be yes
+  expect ewc[1].y >= -1000000 to be yes
+  expect ewc[1].y <= 1000000 to be yes
+  expect ewc[1].width >= 0 to be yes
+  expect ewc[1].width <= 1000000 to be yes
+  expect ewc[1].height >= 0 to be yes
+  expect ewc[1].height <= 1000000 to be yes
+  expect fl.is_finite_number(ewc[1].main_size) to be yes
+  expect fl.is_finite_number(ewc[1].cross_size) to be yes
+  expect rect.width to be 1000000
+end
+

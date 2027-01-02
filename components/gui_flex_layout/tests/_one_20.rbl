@@ -1,0 +1,48 @@
+test "control, bidi, id caps, and outbound schema hardening"
+  import gui_flex_layout as fl
+  import text
+  let dirty = "safe\u001b[31mRED\u0007\u009b2J\u202e\u2066\u2028x\ufeff"
+  let clean = fl.sanitize_line(dirty)
+  expect text.contains(clean, "\u001b") to be no
+  expect text.contains(clean, "\u0007") to be no
+  expect text.contains(clean, "\u009b") to be no
+  expect text.contains(clean, "\u202e") to be no
+  expect text.contains(clean, "\u2066") to be no
+  expect text.contains(clean, "\u2028") to be no
+  expect text.contains(clean, "\ufeff") to be no
+  let long_id = ""
+  let i = 0
+  while i < 400
+    set long_id to long_id + "a"
+    set i to i + 1
+  end
+  let item = fl.make_item(long_id, {width: 20, height: 10})
+  expect text.grapheme_count(item.id) to be 256
+  let res = fl.layout([item], {width: 40, height: 20, align_items: "start"})
+  expect fl.find_item(res, item.id).width to be 20
+  let safe_id = fl.sanitize_id(dirty)
+  expect text.contains(safe_id, "\u001b") to be no
+  expect text.contains(fl.render_tui(res, 20), "\u001b") to be no
+  let frame = fl.render_rbos_fb(res, {item_background: "\u001b[31m", border_color: "#12", text_color: "#abc"})
+  expect frame.commands[2].color to be "#2b6cb0"
+  expect frame.commands[3].color to be "#abc"
+  expect frame.commands[5].color to be "#4a5568"
+  expect text.contains(frame.commands[3].text, "\u001b") to be no
+  let layout_cmd = fl.wasm_commands({x: 0, y: 0, width: 50, height: 20, direction: dirty, wrap: "evil", justify: dirty, align_items: "\u001b", align_content: "bad", line_count: 1e308, items: [{id: dirty, index: 1e308, line: 1e308, x: 1e308, y: 1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: 1e308}]})
+  expect layout_cmd[0].direction to be "row"
+  expect layout_cmd[0].wrap to be "nowrap"
+  expect layout_cmd[0].justify to be "start"
+  expect layout_cmd[0].align_items to be "stretch"
+  expect layout_cmd[0].align_content to be "stretch"
+  expect layout_cmd[0].line_count to be 4096
+  expect layout_cmd[1].index to be 1000000
+  expect layout_cmd[1].line to be 4096
+  expect layout_cmd[1].x to be 1000000
+  expect layout_cmd[1].width to be 1000000
+  expect layout_cmd[1].main_size to be 1000000
+  expect text.contains(layout_cmd[1].id, "\u001b") to be no
+  expect fl.fit_text(long_id, 10) to be "aaaaaaaaaa"
+  let huge_text = fl.fit_text(long_id + long_id + long_id, 4096)
+  expect fl.text_width(huge_text) to be 4096
+end
+

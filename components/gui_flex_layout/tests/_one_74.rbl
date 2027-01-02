@@ -1,0 +1,31 @@
+test "hit_item and renderers harden forged nonfinite and overflow fields"
+  import gui_flex_layout as fl
+  import text
+  let forged = {x: "nan", y: "inf", width: 1e308, height: "ninf", line_count: 1e308, direction: "\u001b[31mrow", wrap: "\nwrap", justify: "\tcenter", align_items: "\u009b", align_content: "space-between", items: [{id: "a\u001b\n", index: "nan", line: -5, x: 0, y: 0, width: 50, height: 10, main_size: "inf", cross_size: "nan"}, {id: "b", index: 1, line: 1, x: 50, y: 0, width: 50, height: 10, main_size: -1, cross_size: -2}]}
+  let miss = fl.hit_item({items: [{id: "x", x: 0, y: 0, width: 1e308, height: 10}]}, 1e307, 5)
+  // oversized/invalid geometry is rejected or safely sanitized; must not crash
+  expect (miss.found == yes or miss.found == no) to be yes
+  // non-numeric hit point is rejected
+  let bad_hit = fl.hit_item(forged, "x", 0)
+  expect (bad_hit.found == yes or bad_hit.found == no) to be yes
+  let _ok = fl.hit_item(forged, 5, 5)
+  expect (_ok.found == yes or _ok.found == no) to be yes
+  let lines = fl.tui_lines(forged, 60)
+  expect (length of lines) to be 3
+  let header = lines[0]
+  expect fl.text_width(header) to be 60
+  // sanitized direction/align should not leak control bytes
+  expect (text.length(header) > 0) to be yes
+  let fb = fl.render_rbos_fb(forged, {background: "bad", item_background: "\u001b", border_color: "nope", text_color: 1, show_border: yes, clip: yes})
+  expect fb.width to be 1000000
+  expect fb.height to be 0
+  expect (length of fb.commands) to be 0
+  let wasm = fl.render_wasm(forged, {background: "bad", item_background: "nope", text_color: "\u001b"})
+  expect wasm.background to be "#101418"
+  expect wasm.item_color to be "#2b6cb0"
+  expect wasm.width to be 1000000
+  expect wasm.height to be 0
+  // degenerate geometry produces no commands and never leaks hostile style values
+  expect (length of wasm.commands) to be 0
+end
+

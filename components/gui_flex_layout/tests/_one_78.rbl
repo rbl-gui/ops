@@ -1,0 +1,41 @@
+test "final clamp fallback, fractional constraints, and wide label render bounds"
+  import gui_flex_layout as fl
+  import text
+  // Fractional out-of-global fallbacks are rejected before flooring.
+  expect fl.clamp_whole("x", 1000000.4, 0, 1000000) to be 0
+  expect fl.clamp_whole("x", -1000000.4, -1000000, 1000000) to be 0
+  expect fl.clamp_float("x", 1000000.0001, 0, 1000000) to be 0
+  expect fl.clamp_whole(5, 7, 10, 9) to be 7
+  expect fl.clamp_float(5.5, 7.5, 10, 9) to be 7.5
+  // Fractional contradictory min/max reconciles to an ordered integer-safe range.
+  let item = fl.sanitize_item({id: "frac", width: 5.9, height: 4.9, min_width: 10, max_width: 5.5, min_height: 12, max_height: 3.5})
+  expect item.min_width <= item.max_width to be yes
+  expect item.min_height <= item.max_height to be yes
+  expect item.width >= item.min_width to be yes
+  expect item.width <= item.max_width to be yes
+  expect item.height >= item.min_height to be yes
+  expect item.height <= item.max_height to be yes
+  // Wide id label stays column-capped and sanitized in framebuffer commands.
+  let wide_id = ""
+  let i = 0
+  while i < 200
+    set wide_id to wide_id + "按"
+    set i to i + 1
+  end
+  let forged = {x: 0, y: 0, width: 100, height: 20, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: wide_id, index: 0, line: 0, x: 0, y: 0, width: 100, height: 10, main_size: 100, cross_size: 10}]}
+  let fb = fl.render_rbos_fb(forged, {padding: 2, show_background: no, show_border: no, clip: no, show_labels: yes})
+  expect length of fb.commands to be 2
+  expect fb.commands[0].op to be "fill_rect"
+  expect fb.commands[1].op to be "draw_text"
+  expect fb.commands[1].width to be 96
+  expect fl.text_width(fb.commands[1].text) to be 96
+  // Forged duplicate ids still yield canonical copies at all query boundaries.
+  let dup = {items: [{id: "d", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10}, {id: "d", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10}]}
+  let f = fl.find_item(dup, "d")
+  set f.id to "changed"
+  expect fl.find_item(dup, "d").id to be "d"
+  let h = fl.hit_item(dup, 15, 5)
+  expect h.item.index to be 0
+  expect fl.find_item(dup, "d").index to be 0
+end
+

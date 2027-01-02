@@ -1,0 +1,59 @@
+test "control sweep, long-id uniqueness, cap query parity, and rect/style bounds"
+  import gui_flex_layout as fl
+  import text
+  let controls = fl.control_chars()
+  let c = 0
+  while c < text.length(controls)
+    let ch = text.slice(controls, c, 1)
+    expect text.contains(fl.sanitize_line("a" + ch + "b"), ch) to be no
+    expect text.contains(fl.sanitize_id("a" + ch + "b"), ch) to be no
+    expect text.contains(fl.fit_text("按" + ch + "🙂", 5), ch) to be no
+    set c to c + 1
+  end
+  let long_id = ""
+  let i = 0
+  while i < 300
+    set long_id to long_id + "按"
+    set i to i + 1
+  end
+  let long_items = []
+  set i to 0
+  while i < 32
+    set long_items to push(long_items, fl.make_item(long_id + to_text(i), {width: 1, height: 1}))
+    set i to i + 1
+  end
+  let clean_long = fl.sanitize_items(long_items)
+  expect length of clean_long to be 32
+  expect (clean_long[0].id != clean_long[31].id) to be yes
+  expect text.grapheme_count(clean_long[31].id) <= 256 to be yes
+  expect fl.find_item({items: clean_long}, clean_long[31].id).index to be 31
+  let tail_items = []
+  set i to 0
+  while i < 4100
+    set tail_items to push(tail_items, {id: "t" + to_text(i), index: i, line: 0, x: i, y: 0, width: 1, height: 1})
+    set i to i + 1
+  end
+  let tail_forged = {x: 0, y: 0, width: 5000, height: 10, line_count: 1, direction: "row", items: tail_items}
+  expect fl.find_item(tail_forged, "t4099") to be nothing
+  expect fl.find_item(tail_forged, "t4095").index to be 4095
+  expect fl.hit_item(tail_forged, 4098, 0).found to be no
+  expect fl.hit_item(tail_forged, 4095, 0).item.index to be 4095
+  let st = fl.sanitize_style({background: "#ABC", item_background: "#abc", alternate_background: "#00000000", text_color: "#12", border_color: "#ABCDEF", padding: -5})
+  expect st.background to be "#ABC"
+  expect st.item_background to be "#abc"
+  expect st.alternate_background to be "#1f4f82"
+  expect st.text_color to be "#ffffff"
+  expect st.border_color to be "#ABCDEF"
+  expect st.padding to be 0
+  let rect = fl.sanitize_rect({x: 1e308, y: -1e308, width: 1e308, height: -1e308})
+  expect rect.x to be 1000000
+  expect rect.y to be -1000000
+  expect rect.width to be 1000000
+  expect rect.height to be 0
+  // invalid bounds: hardened contract returns finite fallback clamped to global range
+  expect fl.clamp_whole(100, 50, "bad", "bad") to be 50
+  expect fl.clamp_float(100, 50, [], {}) to be 50
+  let small = fl.layout([fl.make_item("a", {width: 10, height: 5})], {width: 20, height: 10, align_items: "start"})
+  expect fl.text_width(fl.tui_lines(small, "bad")[0]) to be 80
+end
+

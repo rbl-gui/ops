@@ -1,0 +1,47 @@
+test "sanitizer nonfinite and invalid-bound hardening"
+  import gui_flex_layout as fl
+  // non-finite / invalid fallbacks and bounds must never leak through
+  expect fl.clamp_whole(5, 1e308, 0, 10) to be 5
+  expect fl.clamp_whole("x", 3, 0, 10) to be 3
+  expect fl.clamp_whole(5, 0, "bad", 10) to be 0
+  expect fl.clamp_whole(5, 0, 0, "bad") to be 0
+  expect fl.clamp_float(5, 1e308, 0, 10) to be 5
+  expect fl.clamp_float("x", 3.5, 0, 10) to be 3.5
+  expect fl.clamp_float(5, 0, "bad", 10) to be 0
+  expect fl.clamp_float(5, 0, 0, "bad") to be 0
+  expect fl.clamp_whole("x", "y", "z", "w") to be 0
+  expect fl.clamp_float("x", "y", "z", "w") to be 0
+  expect fl.is_finite_number(nothing) to be no
+  expect fl.is_finite_number("nan") to be no
+  // sanitize_item clamps negative/invalid margins and reconciles bounds
+  let item = fl.make_item("m", {width: 10, height: 10}, {margin_top: -5, margin_right: -1, margin_bottom: -9, margin_left: -2, min_width: 20, max_width: 10})
+  expect item.margin_top to be 0
+  expect item.margin_right to be 0
+  expect item.margin_bottom to be 0
+  expect item.margin_left to be 0
+  expect item.min_width to be 20
+  expect item.max_width to be 20
+  expect item.width to be 20
+  // forged invalid/non-number numeric fields are sanitized by renderers/hit/find paths
+  let forged = {x: "x", y: nothing, width: 100, height: 40, line_count: "n", direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "a", index: "i", line: "l", x: "x", y: "y", width: "w", height: "h", main_size: "m", cross_size: "c"}]}
+  let tui = fl.tui_lines(forged, 30)
+  expect (length of tui) to be 2
+  expect fl.text_width(tui[0]) to be 30
+  let wc = fl.wasm_commands(forged)
+  expect wc[0].x to be 0
+  expect wc[0].width to be 100
+  expect wc[0].line_count to be 0
+  // invalid/zero-size placed item is omitted (no place command)
+  expect (length of wc) to be 1
+  let hit = fl.hit_item(forged, 0, 0)
+  expect hit.found to be no
+  let found = fl.find_item(forged, "a")
+  expect found.index to be 0
+  expect found.line to be 0
+  expect found.main_size to be 0
+  expect found.cross_size to be 0
+  // invalid frame collapses to empty wasm command stream
+  let bad_frame = {x: "x", y: "y", width: "w", height: "h", items: [{id: "a", x: 0, y: 0, width: 10, height: 10}]}
+  expect fl.wasm_commands(bad_frame) to be []
+end
+

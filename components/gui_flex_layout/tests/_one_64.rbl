@@ -1,0 +1,32 @@
+test "fractional out-of-range fallbacks, empty-id hit rejection, and sanitized TUI header rect"
+  import gui_flex_layout as fl
+  import text
+  // Out-of-range fractional fallback must be rejected before flooring can hide it.
+  expect fl.clamp_whole("bad", 1000000.5, 0, 10) to be 0
+  expect fl.clamp_float("bad", 1000000.5, 0, 10) to be 0
+  expect fl.clamp_whole(5, 1000000.5, 0, 10) to be 5
+  expect fl.clamp_float(5.5, 1000000.5, 0, 10) to be 5.5
+  expect fl.clamp_whole(nothing, -1000000.5, 0 - 1000000, 1000000) to be 0
+  // Forged empty-ID items are not hit-actionable; they agree with find_item.
+  let empty_forged = {items: [{id: "", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10}, {id: "\u001b\u200b", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10}]}
+  expect fl.find_item(empty_forged, "") to be nothing
+  expect fl.find_item(empty_forged, "\u001b") to be nothing
+  expect fl.hit_item(empty_forged, 5, 5).found to be no
+  expect fl.hit_item(empty_forged, 15, 5).found to be no
+  // Add a valid item after malformed ones: hit must still find it.
+  let empty_forged2 = {items: [{id: "", x: 0, y: 0, width: 10, height: 10}, {id: "ok", x: 10, y: 0, width: 10, height: 10}]}
+  expect fl.hit_item(empty_forged2, 5, 5).found to be no
+  expect fl.hit_item(empty_forged2, 15, 5).found to be yes
+  expect fl.hit_item(empty_forged2, 15, 5).item.id to be "ok"
+  // TUI header rect uses sanitized nonnegative bounded width/height.
+  let bad_header = {x: 0 - 1e308, y: 1e308, width: 0 - 1e308, height: 1e308, line_count: 1e308, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: []}
+  let header_lines = fl.tui_lines(bad_header, 120)
+  expect length of header_lines to be 1
+  expect text.contains(header_lines[0], "rect=-1000000,1000000,0,1000000") to be yes
+  expect fl.text_width(header_lines[0]) to be 120
+  // Fractional forged width preserves bounded rounding without leaks.
+  let frac_header = {x: 0, y: 0, width: 40.6, height: 10.2, line_count: 0, items: []}
+  let frac_lines = fl.tui_lines(frac_header, 120)
+  expect text.contains(frac_lines[0], "rect=0,0,40.6,10.2") to be yes
+end
+

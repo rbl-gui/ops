@@ -1,0 +1,31 @@
+test "residual edge hardening: ZWJ widths, inverted fractional bounds, and copy isolation"
+  import gui_flex_layout as fl
+  import text
+  let family = "👨‍👩‍👧"
+  expect fl.text_width(family) to be 2
+  expect fl.fit_text(family, 1) to be " "
+  expect fl.fit_text(family, 2) to be family
+  expect fl.fit_text(family, 3) to be family + " "
+  // Fractional inverted bounds are rejected before flooring/saturation.
+  expect fl.clamp_whole(5, 7, 0.9, 0.1) to be 7
+  expect fl.clamp_float(5, 7.5, 0.9, 0.1) to be 7.5
+  expect fl.clamp_whole(5, 1e308, 0.9, 0.1) to be 0
+  expect fl.clamp_float(5, 1e308, 0.9, 0.1) to be 0
+  // Duplicate forged IDs resolve deterministically and returned items are copies.
+  let forged = {items: [
+    {id: "dup", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10},
+    {id: "dup", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10}
+  ]}
+  let hit = fl.hit_item(forged, 15, 5)
+  expect hit.found to be yes
+  expect hit.item.index to be 0
+  expect fl.find_item(forged, "dup").index to be 0
+  let aliased = hit.item
+  set aliased.id to "changed"
+  set aliased.index to 99
+  expect forged.items[0].id to be "dup"
+  expect fl.find_item(forged, "dup").index to be 0
+  expect (fl.find_item(forged, "changed") is nothing) to be yes
+  expect text.contains(fl.render_tui(forged, 20), "changed") to be no
+end
+

@@ -1,0 +1,39 @@
+test "combining-heavy clusters survive fit and direct command builders are hardened"
+  import gui_flex_layout as fl
+  import text
+  // A single display column may need hundreds of code units; pre-slicing by a
+  // width-proportional heuristic must not cut the cluster before filling width.
+  let cluster = "a"
+  let i = 0
+  while i < 200
+    set cluster to cluster + "\u0301"
+    set i to i + 1
+  end
+  expect fl.text_width(cluster) to be 1
+  expect fl.fit_text(cluster, 1) to be cluster
+  expect fl.fit_text(cluster + "b", 2) to be cluster + "b"
+  expect fl.fit_text(cluster + "b", 1) to be cluster
+  // build_wasm_commands is exported: direct malformed calls must stay bounded.
+  let direct = fl.build_wasm_commands(nothing, nothing, nothing, 1e308, -9)
+  expect length of direct to be 1
+  expect direct[0].op to be "layout"
+  expect direct[0].width to be 0
+  expect direct[0].height to be 0
+  expect direct[0].item_count to be 0
+  expect direct[0].line_count to be 0
+  let direct2 = fl.build_wasm_commands({direction: "\u001b", align_items: "baseline"}, {x: 1e308, y: -1e308, width: 1e308, height: 1e308}, [], 50, 1e308)
+  expect direct2[0].x to be 1000000
+  expect direct2[0].y to be -1000000
+  expect direct2[0].width to be 1000000
+  expect direct2[0].height to be 1000000
+  expect direct2[0].direction to be "row"
+  expect direct2[0].align_items to be "start"
+  expect direct2[0].item_count to be 0
+  expect direct2[0].line_count to be 4096
+  let oversized_items = [{id: "x", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10}]
+  let direct3 = fl.build_wasm_commands({direction: "row"}, {x: 0, y: 0, width: 10, height: 10}, oversized_items, 99, 1)
+  expect direct3[0].item_count to be 1
+  expect length of direct3 to be 2
+  expect direct3[1].id to be "x"
+end
+

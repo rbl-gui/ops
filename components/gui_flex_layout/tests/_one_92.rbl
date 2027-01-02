@@ -1,0 +1,35 @@
+test "renderer duplicate ids and bound fallback edge hardening"
+  import gui_flex_layout as fl
+  import text
+  // Forged duplicate ids are uniqued at every render boundary to prevent
+  // conflicting labels/actions between find_item/hit_item and rendered items.
+  let forged = {x: 0, y: 0, width: 80, height: 20, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [
+    {id: "dup", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10},
+    {id: "dup", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10},
+    {id: "", index: 2, line: 0, x: 20, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10}
+  ]}
+  let wc = fl.wasm_commands(forged)
+  expect length of wc to be 4
+  expect wc[1].id to be "dup"
+  expect wc[2].id to be "dup#1"
+  expect wc[3].id to be ""
+  let lines = fl.tui_lines(forged, 40)
+  expect text.contains(lines[1], " dup ") to be yes
+  expect text.contains(lines[2], " dup#1 ") to be yes
+  let fb = fl.render_rbos_fb(forged, {show_labels: yes, show_border: no, clip: no, show_background: no, padding: 1})
+  let seen_labels = []
+  let k = 0
+  while k < length of fb.commands
+    if fb.commands[k].op == "draw_text" then
+      expect contains(seen_labels, fb.commands[k].text) to be no
+      set seen_labels to push(seen_labels, fb.commands[k].text)
+    end
+    set k to k + 1
+  end
+  expect length of seen_labels to be 2
+  // Invalid/missing fallbacks in bound helpers never leak outside bounds.
+  expect fl.bound_whole("bad", "bad", 0 - 10, 0 - 5) to be -5
+  expect fl.bound_float("bad", "bad", 0 - 10, 0 - 5) to be -5
+  expect fl.bound_whole("bad", 2, "bad", 10) to be 2
+end
+

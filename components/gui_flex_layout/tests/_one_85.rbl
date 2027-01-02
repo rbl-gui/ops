@@ -1,0 +1,75 @@
+test "extra adversarial boundaries for ids, styles, padding, and text caps"
+  import gui_flex_layout as fl
+  import text
+  // Nonfinite/invalid item scalars never leak into sanitized records.
+  let weird = fl.sanitize_item({id: "  w\u001b  ", width: "w", height: 1e308, basis: "b", grow: 1e308, shrink: -2, min_width: -5, max_width: 1e308, min_height: 1e308, max_height: -1, margin: [1, 2, 3, 4], margin_top: "t", margin_right: -9, stretch: yes})
+  expect weird.id to be "w"
+  expect weird.width to be 0
+  expect weird.height to be 1000000
+  expect (weird.basis is nothing) to be yes
+  expect weird.grow to be 1000000
+  expect weird.shrink to be 0
+  expect weird.min_width to be 0
+  expect weird.max_width to be 1000000
+  expect weird.min_height to be 1000000
+  expect weird.max_height to be 1000000
+  expect weird.margin_top to be 1
+  expect weird.margin_right to be 0
+  expect weird.margin_bottom to be 3
+  expect weird.margin_left to be 4
+  expect weird.stretch to be yes
+  // Padding list/record shapes with malformed values stay bounded and nonnegative.
+  let p3 = fl.sanitize_padding([-1, "x", 7])
+  expect p3.top to be 0
+  expect p3.right to be 0
+  expect p3.bottom to be 7
+  expect p3.left to be 0
+  let pr = fl.sanitize_padding({all: "bad", top: 1e308, bottom: -3})
+  expect pr.top to be 1000000
+  expect pr.right to be 0
+  expect pr.bottom to be 0
+  expect pr.left to be 0
+  // Color schema rejects control/huge/invalid strings.
+  expect fl.is_valid_color("#abc") to be yes
+  expect fl.is_valid_color("#ABCDEF") to be yes
+  expect fl.is_valid_color("#abcd") to be no
+  expect fl.is_valid_color("#12345g") to be no
+  expect fl.is_valid_color("#1234567") to be no
+  expect fl.is_valid_color("\u001b[31m") to be no
+  let style = fl.sanitize_style({background: "#ffffff\u001b", item_background: "#1234567890", border_color: "#12", show_background: no, padding: 1e308})
+  expect style.background to be "#101418"
+  expect style.item_background to be "#2b6cb0"
+  expect style.border_color to be "#4a5568"
+  expect style.show_background to be no
+  expect style.padding to be 64
+  // Long IDs stay capped and unique through sanitize_items.
+  let long = ""
+  let i = 0
+  while i < 400
+    set long to long + "z"
+    set i to i + 1
+  end
+  let many_ids = fl.sanitize_items([{id: long}, {id: long}, {id: ""}, {id: "\u001b\u202e"}])
+  expect length of many_ids to be 4
+  expect text.grapheme_count(many_ids[0].id) to be 256
+  expect many_ids[0].id != many_ids[1].id to be yes
+  expect text.grapheme_count(many_ids[1].id) <= 256 to be yes
+  expect text.grapheme_count(many_ids[2].id) > 0 to be yes
+  expect text.contains(many_ids[3].id, "\u001b") to be no
+  expect text.contains(many_ids[3].id, "\u202e") to be no
+  // TUI width caps at max_text_width and sanitizes forged header fields.
+  let forged = {x: 1e308, y: -1e308, width: "w", height: 1e308, line_count: -9, direction: "\u001b[31mrow", wrap: "BAD", justify: "BAD", align_items: "BAD", items: [{id: "\u001b" + long, index: 1e308, line: "x", x: "x", y: 1e308, width: 1e308, height: 1e308, main_size: "m", cross_size: "c"}]}
+  let lines = fl.tui_lines(forged, 100000)
+  expect length of lines to be 2
+  expect fl.text_width(lines[0]) to be fl.max_text_width()
+  expect fl.text_width(lines[1]) to be fl.max_text_width()
+  expect text.contains(lines[0], "\u001b") to be no
+  expect text.contains(lines[1], "\u001b") to be no
+  expect text.contains(lines[0], "items=1") to be yes
+  expect text.contains(lines[0], "lines=0") to be yes
+  // Baseline align_self combined with stretch normalizes deterministically.
+  let b = fl.layout([fl.make_item("b", {width: 10}, {align_self: "baseline", stretch: yes})], {width: 50, height: 40, align_items: "end"})
+  expect b.items[0].height to be 40
+  expect b.items[0].y to be 0
+end
+

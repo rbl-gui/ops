@@ -1,0 +1,70 @@
+test "residual boundaries: direct command builder, styles, rounding, padding, and text caps"
+  import gui_flex_layout as fl
+  import text
+  // Direct command builder enforces caps and sanitizes every outbound field.
+  let direct = fl.build_wasm_commands({direction: "ROW\u001b", wrap: "WRAP", justify: "CENTER", align_items: "BASELINE", align_content: "SPACE-EVENLY"}, {x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308}, [{id: "\u001b[2Jabc\u202e", index: 1e308, line: 0 - 1e308, x: 1e308, y: 0 - 1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: 0 - 1e308}], 1e308, 1e308)
+  expect length of direct to be 2
+  expect direct[0].direction to be "row"
+  expect direct[0].item_count to be 1
+  expect direct[0].line_count to be 4096
+  expect text.contains(direct[1].id, "\u001b") to be no
+  expect text.contains(direct[1].id, "\u202e") to be no
+  expect fl.is_finite_number(direct[1].index) to be yes
+  expect direct[1].index >= 0 to be yes
+  expect direct[1].line >= 0 to be yes
+  expect fl.is_finite_number(direct[1].main_size) to be yes
+  expect direct[1].main_size >= 0 to be yes
+  expect direct[1].main_size <= 1000000 to be yes
+  expect direct[1].x <= 1000000 to be yes
+  expect direct[1].width <= 1000000 to be yes
+
+  // Strict color schema and inert render fallback for non-record results.
+  let styled = fl.sanitize_style({background: "#1234567890", text_color: "javascript:alert(1)", border_color: "#ABC", item_background: "#fff", alternate_background: "#000000"})
+  expect styled.background to be "#101418"
+  expect styled.text_color to be "#ffffff"
+  expect styled.border_color to be "#ABC"
+  expect styled.item_background to be "#fff"
+  expect styled.alternate_background to be "#000000"
+  expect fl.render_tui(nothing, 10) to be ""
+
+  // Width caps and display-column fitting remain bounded for absurd widths.
+  expect fl.fit_text("🙂中a", 1e308) to be "🙂中a" + text.pad("", 4091, " ")
+  expect fl.text_width(fl.fit_text("🙂中a", 1e308)) to be 4096
+  expect fl.tui_lines({items: [{id: "x", x: 0, y: 0, width: 10, height: 10}]}, 0) to be []
+  let wide = fl.tui_lines({items: [{id: "x", x: 0, y: 0, width: 10, height: 10}]}, 1e308)
+  expect length of wide to be 2
+  expect fl.text_width(wide[1]) to be 4096
+
+  // Rounding, snapping, padding, and sanitizer fallback bounds.
+  expect fl.num_text(1e308) to be "1000000"
+  expect fl.num_text(0 - 1e308) to be "-1000000"
+  expect fl.num_text_bounded("bad") to be "0"
+  let snapped = fl.snap_rect(0 - 1000000, 1000000, 1000000, 1000000)
+  expect snapped.x to be -1000000
+  expect snapped.y to be 1000000
+  expect snapped.width >= 0 to be yes
+  expect snapped.width <= 1000000 to be yes
+  expect snapped.height >= 0 to be yes
+  expect snapped.height <= 1000000 to be yes
+  let padded = fl.sanitize_padding({all: 1e308, top: -5, right: "bad", bottom: 3})
+  expect padded.top to be 0
+  expect padded.right to be 1000000
+  expect padded.bottom to be 3
+  expect padded.left to be 1000000
+  let extreme = fl.sanitize_item({id: "e", basis: 0 - 1e308, grow: 1e308, shrink: 1e308, min_width: 10.9, max_width: 5.2, min_height: 4, max_height: 2.5})
+  expect extreme.basis to be 0
+  expect extreme.grow to be 1000000
+  expect extreme.shrink to be 1000000
+  expect extreme.min_width to be 10
+  expect extreme.max_width to be 10
+  expect extreme.min_height to be 4
+  expect extreme.max_height to be 4
+
+  // Uncoercible containers never leak into outbound strings.
+  expect fl.safe_text({a: 1}) to be ""
+  expect fl.safe_text([[1, 2], [3]]) to be ""
+  expect fl.safe_text(42) to be "42"
+  let sid = fl.sanitize_id("\u001b[31mabc\u202e")
+  expect text.contains(sid, "\u001b") to be no
+  expect text.contains(sid, "\u202e") to be no
+end

@@ -1,0 +1,63 @@
+test "final adversarial boundary sweep for constraints, ids, and render caps"
+  import gui_flex_layout as fl
+  import text
+  // clamp_* fallback/bound invariants with fractional and nonnumeric inputs.
+  expect fl.clamp_whole(1.9, 0, 0, 10) to be 1
+  expect fl.clamp_whole(nothing, 3.9, 5, 10) to be 5
+  expect fl.clamp_whole(5, 3, 3.9, 10) to be 5
+  expect fl.clamp_float(7.5, 0, 1.5, 6.5) to be 6.5
+  expect fl.clamp_float(nothing, 4.5, 1.5, 6.5) to be 4.5
+  expect fl.clamp_float(4.5, 1e308, 1.5, 6.5) to be 4.5
+  // contradictory min/max and signed margins reconcile to safe output geometry.
+  let item = fl.sanitize_item({id: "  \u001b\u202e id \u009b  ", width: 2, height: 2, min_width: 12, max_width: 4, min_height: 15, max_height: 3, margin: {all: 2000000}, margin_top: -1, margin_right: 1e308, margin_bottom: -1e308, margin_left: 3})
+  expect item.min_width <= item.max_width to be yes
+  expect item.min_height <= item.max_height to be yes
+  expect item.width >= item.min_width to be yes
+  expect item.width <= item.max_width to be yes
+  expect item.height >= item.min_height to be yes
+  expect item.height <= item.max_height to be yes
+  expect item.margin_top to be 0
+  expect item.margin_right to be 1000000
+  expect item.margin_bottom to be 0
+  expect item.margin_left to be 3
+  expect text.contains(item.id, "\u001b") to be no
+  expect text.grapheme_count(item.id) <= fl.max_text_width() to be yes
+  // IDs differing only by controls collapse to duplicate and are uniqued.
+  let dup = fl.sanitize_items([fl.make_item("a\u001bb", {width: 1, height: 1}), fl.make_item("a b", {width: 1, height: 1}), fl.make_item("", {width: 1, height: 1}), fl.make_item("item-2", {width: 1, height: 1})])
+  expect dup[0].id to be "a b"
+  expect dup[1].id != dup[0].id to be yes
+  expect dup[2].id != dup[3].id to be yes
+  let forged_res = {items: dup}
+  let k = 0
+  while k < length of dup
+    expect fl.find_item(forged_res, dup[k].id).index to be k
+    set k to k + 1
+  end
+  // baseline aliases normalize explicitly; no hidden branch treats them as end.
+  expect fl.normalize_align("LAST-BASELINE") to be "start"
+  let bl = fl.layout([fl.make_item("a", {width: 10, height: 10}, {align_self: "baseline"}), fl.make_item("b", {width: 10, height: 20})], {width: 20, height: 40, align_items: "baseline", align_content: "baseline"})
+  expect bl.align_items to be "start"
+  expect bl.items[0].y to be 0
+  expect bl.items[1].y to be 0
+  // style padding/color schema bounds and fallback behavior.
+  let st = fl.sanitize_style({padding: -50, background: "#12", item_background: "#ABCDEF", alternate_background: "#abc", text_color: "#000000", border_color: "#FFFFFF"})
+  expect st.padding to be 0
+  expect st.background to be "#101418"
+  expect st.item_background to be "#ABCDEF"
+  expect st.alternate_background to be "#abc"
+  // forged frame with invalid dimensions emits no commands but bounded counts.
+  let empty_frame = fl.render_rbos_fb({x: 0, y: 0, width: "wide", height: 1e308, line_count: 1e308, items: []}, {padding: 1e308})
+  expect empty_frame.width to be 0
+  expect empty_frame.height to be 1000000
+  expect empty_frame.line_count to be 4096
+  expect (length of empty_frame.commands) to be 0
+  let wempty = fl.render_wasm({x: 1e308, y: 1e308, width: 0, height: 0, line_count: 1e308, items: []}, {background: "#123456"})
+  expect wempty.width to be 0
+  expect wempty.height to be 0
+  expect wempty.line_count to be 4096
+  expect (length of wempty.commands) to be 0
+  // TUI width cap/fallback and exact column width for wide/combining mixed text.
+  expect fl.text_width(fl.fit_text("🙂中e\u0301", 4)) to be 4
+  expect fl.tui_lines({}, 1e308)[0] to be fl.fit_text("flex row wrap=nowrap justify=start align=stretch items=0 lines=0 rect=0,0,0,0", fl.max_text_width())
+end
+

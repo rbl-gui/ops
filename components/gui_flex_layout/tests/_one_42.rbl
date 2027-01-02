@@ -1,0 +1,65 @@
+test "forged copy isolation, canonical id agreement, and extreme margin geometry"
+  import gui_flex_layout as fl
+  import text
+  let forged = {items: [
+    {id: "same\u001b", index: 1e308, line: 1e308, x: 0, y: 0, width: 20, height: 10, main_size: 1e308, cross_size: -1e308, grow: 1e308, shrink: 1e308},
+    {id: "same", index: 0 - 1e308, line: 0 - 1e308, x: 30, y: 0, width: 20, height: 10, main_size: -1e308, cross_size: 1e308, grow: -1e308, shrink: -1e308}
+  ]}
+  let hit = fl.hit_item(forged, 35, 5)
+  expect hit.found to be yes
+  expect hit.item.id to be "same"
+  expect hit.item.index to be 1000000
+  expect hit.item.main_size to be 1000000
+  expect hit.item.cross_size to be 0
+  expect hit.item.grow to be 1000000
+  expect hit.item.shrink to be 1000000
+  let hit_copy = hit.item
+  set hit_copy.x to 999
+  expect fl.find_item(forged, "same").x to be 0
+  expect forged.items[0].x to be 0
+  let found = fl.find_item(forged, "same")
+  set found.line to 999
+  set found.width to 999
+  expect fl.find_item(forged, "same").line to be 4096
+  expect forged.items[0].line to be 1e308
+  expect forged.items[0].width to be 20
+  let rect = fl.item_rect(forged, "same")
+  set rect.width to 999
+  expect fl.item_rect(forged, "same").width to be 20
+  let extreme = fl.layout([
+    fl.make_item("neg", {width: 100, height: 10}, {margin_left: -1000000, margin_right: 1000000, margin_top: -1000000, margin_bottom: 1000000}),
+    fl.make_item("pos", {width: 50, height: 10}, {margin_left: 1000000, margin_right: -1000000})
+  ], {x: -1000000, y: -1000000, width: 1e308, height: 1e308, padding: 1000000, align_items: "baseline"})
+  expect fl.is_finite_number(extreme.items[0].x) to be yes
+  expect fl.is_finite_number(extreme.items[0].y) to be yes
+  expect extreme.items[0].x >= -1000000 to be yes
+  expect extreme.items[0].x <= 1000000 to be yes
+  expect extreme.items[0].y >= -1000000 to be yes
+  expect extreme.items[0].y <= 1000000 to be yes
+  expect extreme.items[1].width <= 1000000 to be yes
+  let styled = fl.render_rbos_fb(extreme, {background: "#zzz\u001b", item_background: "#12345", alternate_background: "#AABBCC", border_color: "\u001b[31m", text_color: "#ab\u202ecd"})
+  let k = 0
+  while k < length of styled.commands
+    let cmd = styled.commands[k]
+    if cmd.op == "draw_text" then
+      expect cmd.color to be "#ffffff"
+      expect fl.text_width(cmd.text) to be cmd.width
+    else
+      if cmd.op == "fill_rect" then
+        expect fl.is_finite_number(cmd.x) to be yes
+        expect fl.is_finite_number(cmd.y) to be yes
+        expect fl.is_finite_number(cmd.width) to be yes
+        expect fl.is_finite_number(cmd.height) to be yes
+      end
+    end
+    set k to k + 1
+  end
+  expect styled.commands[0].color to be "#101418"
+  expect styled.commands[3].color to be "#4a5568"
+  expect styled.commands[6].color to be "#4a5568"
+  let rendered_wasm = fl.render_wasm(extreme, {background: "#zzz\u001b", item_background: "#12345", text_color: "#abc"})
+  expect rendered_wasm.background to be "#101418"
+  expect rendered_wasm.item_color to be "#2b6cb0"
+  expect rendered_wasm.text_color to be "#abc"
+end
+

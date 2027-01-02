@@ -1,0 +1,59 @@
+test "adversarial render boundaries and forged result hardening"
+  import gui_flex_layout as fl
+  import text
+  // forged result with bad types/nonfinite fields must not crash or leak unsafe values
+  let forged = {x: "x", y: 1e308, width: -5, height: "h", line_count: 1e308, direction: "\u001b[31mrow", wrap: "BAD", justify: "BAD", align_items: "BAD", align_content: "BAD", items: [{id: "\u001b[2Jbad\u202ex", index: "nope", line: 1e308, x: "x", y: 1e308, width: -1, height: "h", main_size: "m", cross_size: 1e308, grow: "g", shrink: "s", align_self: "\u001b"}, "junk", 7, nothing]}
+  let tui = fl.tui_lines(forged, 40)
+  expect (length of tui) to be 5
+  expect (fl.text_width(tui[0]) <= 40) to be yes
+  expect (fl.text_width(tui[1]) <= 40) to be yes
+  expect text.contains(tui[1], "\u001b") to be no
+  expect text.contains(tui[1], "\u202e") to be no
+  let fb = fl.render_rbos_fb(forged, {background: "red", item_background: "\u001b", border_color: "nope", text_color: 1, padding: 1e308})
+  expect fb.x to be 0
+  expect fb.y to be 1000000
+  expect fb.width to be 0
+  expect fb.height to be 0
+  expect (length of fb.commands) to be 0
+  let wf = fl.render_wasm(forged, {background: "bad", item_background: "bad", text_color: "bad"})
+  expect wf.background to be "#101418"
+  expect wf.item_color to be "#2b6cb0"
+  expect wf.text_color to be "#ffffff"
+  expect (length of wf.commands) to be 0
+  // forged but valid frame should sanitize inner fields
+  let forged2 = {x: 0, y: 0, width: 20, height: 10, line_count: "x", direction: "ROW", wrap: "WRAP", justify: "CENTER", align_items: "END", align_content: "START", items: [{id: "ok\u0007", index: -9.9, line: -2, x: -3.2, y: 1.7, width: 4.2, height: 5.8, main_size: -1, cross_size: 9.9, grow: 1e308, shrink: -1, align_self: "baseline"}]}
+  let cmds = fl.wasm_commands(forged2)
+  expect cmds[0].direction to be "row"
+  expect cmds[0].wrap to be "wrap"
+  expect cmds[0].justify to be "center"
+  expect cmds[0].align_items to be "end"
+  expect cmds[0].align_content to be "start"
+  expect cmds[0].line_count to be 0
+  expect cmds[1].id to be "ok"
+  expect cmds[1].index to be 0
+  expect cmds[1].line to be 0
+  expect cmds[1].x to be -3
+  expect cmds[1].y to be 2
+  expect cmds[1].width to be 4
+  expect cmds[1].height to be 6
+  expect cmds[1].main_size to be 0
+  expect cmds[1].cross_size to be 9.9
+  let fb2 = fl.render_rbos_fb(forged2, {show_labels: yes, show_border: no, clip: no, padding: 1})
+  expect fb2.item_count to be 1
+  expect (length of fb2.commands) to be 3
+  expect text.contains(fb2.commands[2].text, "\u0007") to be no
+  // hit/find on forged malformed items
+  let forged3 = {items: [{id: "a", index: "x", line: "y", x: 0, y: 0, width: 10, height: 10, main_size: "m", cross_size: "c"}, {id: "a", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10}, "bad"]}
+  let found = fl.find_item(forged3, "a")
+  expect found.index to be 0
+  expect found.line to be 0
+  expect found.main_size to be 0
+  expect found.cross_size to be 0
+  let hit = fl.hit_item(forged3, 15, 5)
+  expect hit.found to be yes
+  expect hit.item.index to be 0
+  expect (fl.find_item(forged3, "\u001b") is nothing) to be yes
+  expect fl.hit_item({items: []}, 0, 0).found to be no
+  expect fl.hit_item("bad", 0, 0).found to be no
+end
+

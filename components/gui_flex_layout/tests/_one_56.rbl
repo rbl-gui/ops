@@ -1,0 +1,55 @@
+test "adversarial sanitization and renderer hardening"
+  import gui_flex_layout as fl
+  // non-finite fallbacks / bounds ordering
+  expect fl.clamp_whole(nothing, nothing, 0, 10) to be 0
+  expect fl.clamp_whole(5, 1, 10, 0) to be 1
+  expect fl.clamp_float(nothing, nothing, 0, 10) to be 0
+  expect fl.clamp_float(5, 1, 10, 0) to be 1
+  expect fl.clamp_whole("x", 2, 0, 10) to be 2
+  expect fl.clamp_float("x", 3, 0, 10) to be 3
+
+  // contradictory min/max reconciled
+  let bad = fl.sanitize_item({id: "x", width: 5, min_width: 20, max_width: 10, min_height: 8, max_height: 2, height: 1})
+  expect bad.min_width to be 20
+  expect bad.max_width to be 20
+  expect bad.width to be 20
+  expect bad.min_height to be 8
+  expect bad.max_height to be 8
+  expect bad.height to be 8
+
+  // negative margins clamped
+  let m = fl.sanitize_item({id: "m", width: 1, height: 1, margin_top: -9, margin_right: -1, margin_bottom: -2, margin_left: -3, margin: [1,2,3,4]})
+  expect m.margin_top to be 0
+  expect m.margin_right to be 0
+  expect m.margin_bottom to be 0
+  expect m.margin_left to be 0
+
+  // duplicate IDs made unique and deterministic
+  let dup = fl.sanitize_items([{id: "a", width: 1, height: 1}, {id: "a", width: 2, height: 2}, {id: "", width: 3, height: 3}, {id: "a", width: 4, height: 4}])
+  expect dup[0].id to be "a"
+  expect dup[1].id to be "a#1"
+  expect dup[2].id to be "item-2"
+  expect dup[3].id to be "a#2"
+
+  // hit/find return copies, not internal aliases
+  let res = fl.layout([fl.make_item("a", {width: 10, height: 10}), fl.make_item("b", {width: 10, height: 10})], {width: 20, height: 10, align_items: "start"})
+  let found = fl.find_item(res, "a")
+  expect found.id to be "a"
+  set found to {id: "MUTATED", x: 999}
+  let found2 = fl.find_item(res, "a")
+  expect found2.id to be "a"
+  expect found2.x to be 0
+  let hit = fl.hit_item(res, 1, 1)
+  expect hit.found to be yes
+  set hit to {found: yes, item: {id: "BAD", width: 777}}
+  let hit2 = fl.hit_item(res, 1, 1)
+  expect hit2.item.id to be "a"
+  expect hit2.item.width to be 10
+  // forged duplicate IDs: hit should resolve to canonical first-match by id
+  let forged_dup = {x: 0, y: 0, width: 20, height: 10, line_count: 1, direction: "row", wrap: "nowrap", justify: "start", align_items: "start", align_content: "start", items: [{id: "x", index: 0, line: 0, x: 0, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10}, {id: "x", index: 1, line: 0, x: 10, y: 0, width: 10, height: 10, main_size: 10, cross_size: 10}]}
+  let hdup = fl.hit_item(forged_dup, 15, 1)
+  expect hdup.found to be yes
+  expect hdup.item.index to be 0
+  expect hdup.item.x to be 0
+end
+

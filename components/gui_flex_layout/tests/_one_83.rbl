@@ -1,0 +1,87 @@
+test "signed margins, nonfinite numeric edges, and render boundary hardening"
+  import gui_flex_layout as fl
+  import text
+  // individual margins must be clamped non-negative (negative would shift coords out of bounds)
+  let m = fl.make_item("m", {width: 10, height: 10}, {margin_top: -5, margin_right: -3, margin_bottom: -2, margin_left: -1})
+  expect m.margin_top to be 0
+  expect m.margin_right to be 0
+  expect m.margin_bottom to be 0
+  expect m.margin_left to be 0
+  let mr = fl.layout([m], {width: 50, height: 50, padding: 2, align_items: "start"})
+  expect mr.items[0].x to be 2
+  expect mr.items[0].y to be 2
+  // clamp_whole/clamp_float reject non-number and inverted bounds; never return unvalidated fallback
+  // bad value => validated fallback; bad fallback => 0 (then clamped to bounds)
+  expect fl.clamp_whole("bad", 5, 0, 10) to be 5
+  expect fl.clamp_whole(5, "bad", 0, 10) to be 5
+  expect fl.clamp_whole("bad", "bad", 0, 10) to be 0
+  expect fl.clamp_whole(nothing, 2, 0, 10) to be 2
+  expect fl.clamp_whole(5, 2, 10, 1) to be 2
+  expect fl.clamp_whole("bad", 9999999, 0, 10) to be 0
+  expect fl.clamp_whole("bad", -9999999, 2, 10) to be 2
+  expect fl.clamp_whole(5, 9999999, 0, 10) to be 5
+  expect fl.clamp_float("bad", 5.5, 0, 10) to be 5.5
+  expect fl.clamp_float(5.5, "bad", 0, 10) to be 5.5
+  expect fl.clamp_float("bad", "bad", 0, 10) to be 0
+  expect fl.clamp_float(nothing, 2.5, 0, 10) to be 2.5
+  expect fl.clamp_float(5.5, 2.5, 10, 1) to be 2.5
+  expect fl.clamp_float("bad", 9999999, 0, 10) to be 0
+  expect fl.clamp_float("bad", -9999999, 2, 10) to be 2
+  expect fl.clamp_float(5.5, 9999999, 0, 10) to be 5.5
+  // Non-number/out-of-range fallbacks must not leak through (NaN literal not constructible in this runtime).
+  expect fl.clamp_whole("x", 5, 0, 10) to be 5
+  expect fl.clamp_whole(5, "x", 0, 10) to be 5
+  expect fl.clamp_float("x", 5.5, 0, 10) to be 5.5
+  expect fl.clamp_float(5.5, "x", 0, 10) to be 5.5
+  // bound_whole/bound_float handle inverted/huge/non-number inputs safely
+  expect fl.bound_whole("bad", 3, 0, 10) to be 3
+  expect fl.bound_whole(9.9, 0, 0, 10) to be 9
+  // inverted bounds => fall back to global safe range; valid value still clamped to global range
+  expect fl.bound_whole(5, 0, 10, 1) to be 5
+  expect fl.bound_float("bad", 1, 0, 10) to be 1
+  expect fl.bound_float(5.5, 0, 10, 1) to be 5.5
+  // hit_item rejects non-number coords; forged bad fields are sanitized to safe bounds
+  let res = fl.layout([fl.make_item("a", {width: 10, height: 10})], {width: 20, height: 20, align_items: "start"})
+  expect fl.hit_item(res, "nan", 0).found to be no
+  expect fl.hit_item(res, 0, "inf").found to be no
+  let forged_hit = {items: [{id: "x", index: 0, line: 0, x: "bad", y: 0, width: 10, height: 10, main_size: 0, cross_size: 0}]}
+  // bad x sanitizes to 0; rect becomes valid and hit is deterministic/safe
+  let fh = fl.hit_item(forged_hit, 0, 0)
+  expect fh.found to be yes
+  expect fh.item.id to be "x"
+  expect fh.item.x to be 0
+  let forged_bad = {items: [{id: "x", index: "nope", line: "nope", x: 0, y: 0, width: -1, height: "h", main_size: "m", cross_size: "c"}]}
+  expect fl.hit_item(forged_bad, 0, 0).found to be no
+  // renderers clamp/sanitize forged extreme values (no crash, no unsafe passthrough)
+  let bad = {x: 1e308, y: -1e308, width: 1e308, height: 1e308, line_count: 1e308, direction: "ROW-REVERSE", wrap: "WRAP-REVERSE", justify: "SPACE-BETWEEN", align_items: "CENTER", align_content: "END", items: [{id: "z\u001b\u202e", index: 1e308, line: -9, x: 1e308, y: -1e308, width: 1e308, height: 1e308, main_size: 1e308, cross_size: -5}]}
+  let cmds = fl.wasm_commands(bad)
+  expect cmds[0].direction to be "row-reverse"
+  expect cmds[0].wrap to be "wrap-reverse"
+  expect cmds[0].justify to be "space-between"
+  expect cmds[0].align_items to be "center"
+  expect cmds[0].align_content to be "end"
+  expect cmds[0].line_count to be 4096
+  expect cmds[1].index to be 1000000
+  expect cmds[1].line to be 0
+  expect cmds[1].x to be 1000000
+  expect cmds[1].y to be -1000000
+  expect cmds[1].width to be 1000000
+  expect cmds[1].height to be 1000000
+  expect cmds[1].cross_size to be 0
+  expect text.contains(cmds[1].id, "\u001b") to be no
+  let frame = fl.render_rbos_fb(bad, {background: "\u001b", item_background: "no", border_color: "#12345", text_color: "x", padding: 999999})
+  expect frame.x to be 1000000
+  expect frame.y to be -1000000
+  expect frame.width to be 1000000
+  expect frame.height to be 1000000
+  expect frame.line_count to be 4096
+  expect frame.item_count to be 1
+  expect ((length of frame.commands) > 0) to be yes
+  // text_width / fit_text on CJK+emoji+combining stay within requested columns
+  expect fl.text_width("A界🙂e\u0301") to be 6
+  expect fl.text_width(fl.fit_text("A界🙂e\u0301Z", 6)) to be 6
+  expect fl.fit_text("界🙂", 1) to be " "
+  expect fl.fit_text("界🙂", 2) to be "界"
+  expect fl.fit_text("界🙂", 3) to be "界 "
+end
+
