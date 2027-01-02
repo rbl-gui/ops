@@ -1,0 +1,78 @@
+test "push, visible_rects, and max_visible cap queue overflow cleanly"
+    import gui_toast_stack as ts
+    set s to ts.create(2, 3000).stack
+    set s to ts.push(s, "info", "first", 100, nothing).stack
+    set s to ts.push(s, "success", "second", 110, nothing).stack
+    set s to ts.push(s, "warn", "third", 120, nothing).stack
+    set v to ts.visible_rects(s, 10, 20, 40, 3, 1)
+    expect v.ok to be yes
+    expect length(v.visible) to be 2
+    expect v.hidden_count to be 1
+    expect v.visible[0].message to be "second"
+    expect v.visible[1].message to be "third"
+    expect v.visible[1].y to be 24
+end
+
+test "tick auto-expires toasts past TTL while preserving sticky ttl=0 toasts"
+    import gui_toast_stack as ts
+    set s to ts.create(5, 1000).stack
+    set s to ts.push(s, "info", "temp", 100, nothing).stack
+    set s to ts.push(s, "error", "sticky", 100, 0).stack
+    set t1 to ts.tick(s, 1100)
+    expect t1.expired_count to be 1
+    expect length(t1.stack.toasts) to be 1
+    expect t1.stack.toasts[0].message to be "sticky"
+end
+
+test "dismiss removes specific toast by id"
+    import gui_toast_stack as ts
+    set s to ts.create(3, 1000).stack
+    set p1 to ts.push(s, "info", "a", 0, nothing)
+    set p2 to ts.push(p1.stack, "info", "b", 0, nothing)
+    set d to ts.dismiss(p2.stack, p1.toast_id)
+    expect d.removed to be yes
+    expect length(d.stack.toasts) to be 1
+    expect d.stack.toasts[0].message to be "b"
+end
+
+test "create rejects invalid max_visible or negative default_ttl_ms"
+    import gui_toast_stack as ts
+    expect ts.create(0, 1000).ok to be no
+    expect ts.create(2, -1).ok to be no
+end
+
+test "push rejects unknown severity level or negative ttl"
+    import gui_toast_stack as ts
+    set s to ts.create(2, 1000).stack
+    expect ts.push(s, "debug", "hi", 0, nothing).ok to be no
+    expect ts.push(s, "info", "hi", 0, -5).ok to be no
+end
+
+test "dismiss on missing id returns removed=no"
+    import gui_toast_stack as ts
+    expect ts.dismiss(ts.create(2, 100).stack, 999).removed to be no
+end
+
+test "empty stack produces zero visible rects"
+    import gui_toast_stack as ts
+    set v to ts.visible_rects(ts.create(3, 100).stack, 0, 0, 20, 2, 1)
+    expect v.visible to be []
+    expect v.hidden_count to be 0
+end
+
+test "tick rejects non-record stack or non-numeric now_ms"
+    import gui_toast_stack as ts
+    expect ts.tick("bad", 0).ok to be no
+    expect ts.tick(ts.create(2, 100).stack, "now").ok to be no
+end
+
+test "visible_rects rejects invalid dimensions"
+    import gui_toast_stack as ts
+    expect ts.visible_rects(ts.create(2, 100).stack, 0, 0, 0, 2, 1).ok to be no
+end
+
+test "per-toast ttl overrides default_ttl_ms"
+    import gui_toast_stack as ts
+    set s to ts.push(ts.create(3, 5000).stack, "info", "short", 100, 50).stack
+    expect ts.tick(s, 150).expired_count to be 1
+end

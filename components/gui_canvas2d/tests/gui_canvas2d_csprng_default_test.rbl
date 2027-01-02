@@ -1,0 +1,129 @@
+test "module fails closed without runtime-attested OS CSPRNG and separates caller entropy"
+  import gui_canvas2d as cv
+  import uuid
+  expect (cv.csprng_available()) to be no
+  let st = cv.csprng_status()
+  expect st.ok to be no
+  expect st.reason to be "os-csprng-unattested"
+  expect st.source to be "none"
+  expect st.attested_os_csprng to be no
+  expect cv.key_state_status().capability_ready to be no
+  expect cv.new_canvas(2, 2).width to be 0
+  expect (cv.set_capability_key("caller-key-without-entropy-0123456789")) to be no
+  let seq = 0
+  expect (cv.configure_entropy_source(to()
+    set seq to seq + 1
+    give uuid.generate() + "|" + to_text(seq)
+  end)) to be yes
+  expect (cv.csprng_available()) to be no
+  expect (cv.csprng_attested_available()) to be no
+  expect (cv.entropy_provider_available()) to be yes
+  let after = cv.csprng_status()
+  expect after.ok to be no
+  expect after.reason to be "injected-entropy-source"
+  expect after.provider_installed to be yes
+  expect after.attested_os_csprng to be no
+  expect after.provider_attested to be no
+  expect after.trust to be "caller-supplied-unattested"
+  let c = cv.new_canvas_filled(2, 2, "#010203")
+  expect c.width to be 2
+  expect (cv.get_pixel(c, 0, 0)) to be "#010203"
+  // Stuck/constant, replayed, low-diversity, and throwing providers are
+  // rejected even through the legacy entry point.
+  let fixed = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32]
+  let before_kid = cv.key_state_status().active_kid
+  expect (cv.configure_entropy_source(to() give fixed end)) to be no
+  expect (cv.configure_entropy_source(to() give "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" end)) to be no
+  expect (cv.configure_entropy_source(to() give "abcdefghijklmnopqrstuvwxyz012345" end)) to be no
+  let replay_flag = no
+  expect (cv.configure_entropy_source(to()
+    set replay_flag to not replay_flag
+    if replay_flag then
+      give "replayed-entropy-alpha-00000001"
+    end
+    give "replayed-entropy-beta--00000002"
+  end)) to be no
+  let low_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set low_seq to low_seq + 1
+    give "000000000000000" + to_text(low_seq)
+  end)) to be no
+  expect (cv.configure_entropy_source(to()
+    give 1 / 0
+  end)) to be no
+  expect cv.key_state_status().active_kid to be before_kid
+  expect (cv.reset_capability_key()) to be yes
+  expect (cv.configure_entropy_source(to() give "" end)) to be no
+  expect (cv.configure_entropy_source("not-a-provider")) to be no
+end
+
+test "entropy provider late exceptions fail closed and preserve prior provider"
+  import gui_canvas2d as cv
+  import uuid
+  let late_fail = no
+  let late_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set late_seq to late_seq + 1
+    if late_fail then
+      give 1 / 0
+    end
+    give uuid.generate() + "|late|" + to_text(late_seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+  let live = cv.new_canvas_filled(2, 2, "#010203")
+  set late_fail to yes
+  expect (cv.reset_capability_key()) to be no
+  expect (cv.create_capability_context()) to be nothing
+  expect cv.key_state_status().active_kid to be base_kid
+  expect (cv.get_pixel(live, 0, 0)) to be "#010203"
+  set late_fail to no
+  expect (cv.reset_capability_key()) to be yes
+  // Provider passing all four probe draws but throwing on the 5th post-probe
+  // draw is rejected and never clobbers the working provider/state.
+  let after_good_kid = cv.key_state_status().active_kid
+  let draw_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set draw_seq to draw_seq + 1
+    if draw_seq > 4 then
+      give 1 / 0
+    end
+    give uuid.generate() + "|fifth|" + to_text(draw_seq)
+  end)) to be no
+  expect cv.key_state_status().active_kid to be after_good_kid
+  expect (cv.entropy_provider_available()) to be yes
+  expect (cv.reset_capability_key()) to be yes
+end
+
+test "entropy provider reentrancy is contained and fails closed"
+  import gui_canvas2d as cv
+  import uuid
+  let base_seq = 0
+  expect (cv.configure_entropy_source(to()
+    set base_seq to base_seq + 1
+    give uuid.generate() + "|reent-base|" + to_text(base_seq)
+  end)) to be yes
+  let base_kid = cv.key_state_status().active_kid
+  let reentrant_reset = nothing
+  let reentrant_ctx = nothing
+  let re_seq = 0
+  let provider = to()
+    set re_seq to re_seq + 1
+    if re_seq == 5 then
+      set reentrant_reset to cv.reset_capability_key()
+      set reentrant_ctx to cv.create_capability_context()
+    end
+    give uuid.generate() + "|reentrant|" + to_text(re_seq)
+  end
+  expect (cv.configure_entropy_source(provider)) to be no
+  expect reentrant_reset to be no
+  expect reentrant_ctx to be nothing
+  expect (cv.entropy_provider_available()) to be yes
+  expect cv.key_state_status().active_kid to be base_kid
+  // Module state remains usable after the rejected reentrant provider.
+  let seq_ok = 0
+  expect (cv.configure_entropy_source(to()
+    set seq_ok to seq_ok + 1
+    give uuid.generate() + "|postreent|" + to_text(seq_ok)
+  end)) to be yes
+  expect (cv.reset_capability_key()) to be yes
+end

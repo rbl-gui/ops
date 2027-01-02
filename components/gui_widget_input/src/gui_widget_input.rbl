@@ -1,0 +1,2332 @@
+// gui_widget_input - Single/Multi-line text input model with caret, selection, undo/redo, and UTF-8-safe indexing.
+import text
+import bytes
+
+module gui_widget_input
+
+  // ---------------------------------------------------------------------------
+  // Limits, finite numbers, and text helpers
+  // ---------------------------------------------------------------------------
+
+  to hard_max_length()
+    give 100000
+  end
+
+  to max_history_limit()
+    give 256
+  end
+
+  to max_coord()
+    give 1000000
+  end
+
+  to max_frame_width()
+    give 4096
+  end
+
+  to max_frame_height()
+    give 16384
+  end
+
+  to max_tui_width()
+    give 4096
+  end
+
+  to max_tui_height()
+    give 4096
+  end
+
+  to default_history_limit()
+    give 100
+  end
+
+  to max_history_codepoints()
+    give 262144
+  end
+
+  to max_history_scan_codepoints()
+    give 524288
+  end
+
+  to is_finite_number(gi9_value)
+    if not is_number(gi9_value) then
+      give no
+    end
+    if gi9_value != gi9_value then
+      give no
+    end
+    let gi9_span = gi9_value - gi9_value
+    if gi9_span != gi9_span or gi9_span != 0 then
+      give no
+    end
+    if gi9_value > 1e308 or gi9_value < 0 - 1e308 then
+      give no
+    end
+    give yes
+  end
+
+  to min2(gi10_a, gi10_b)
+    if gi10_a < gi10_b then
+      give gi10_a
+    end
+    give gi10_b
+  end
+
+  to max2(gi11_a, gi11_b)
+    if gi11_a > gi11_b then
+      give gi11_a
+    end
+    give gi11_b
+  end
+
+  to sanitize_whole(gi12_value, gi12_fallback, gi12_least, gi12_most)
+    if not is_finite_number(gi12_value) then
+      give gi12_fallback
+    end
+    let gi12_whole = floor(gi12_value)
+    if gi12_whole < gi12_least then
+      give gi12_least
+    end
+    if gi12_whole > gi12_most then
+      give gi12_most
+    end
+    give gi12_whole
+  end
+
+  to repeat_space(gi13_count)
+    let gi13_n = sanitize_whole(gi13_count, 0, 0, max_tui_width())
+    let gi13_out = ""
+    let gi13_i = 0
+    while gi13_i < gi13_n
+      set gi13_out to gi13_out + " "
+      set gi13_i to gi13_i + 1
+    end
+    give gi13_out
+  end
+
+  to slice_safe(gi14_source, gi14_start, gi14_count)
+    if not is_text(gi14_source) then
+      give ""
+    end
+    let gi14_total = text.length(gi14_source)
+    if gi14_total <= 0 then
+      give ""
+    end
+    let gi14_s = sanitize_whole(gi14_start, 0, 0, gi14_total)
+    let gi14_c = sanitize_whole(gi14_count, 0, 0, gi14_total)
+    if gi14_s >= gi14_total or gi14_c <= 0 then
+      give ""
+    end
+    if gi14_s + gi14_c > gi14_total then
+      set gi14_c to gi14_total - gi14_s
+    end
+    if gi14_c <= 0 then
+      give ""
+    end
+    give text.slice(gi14_source, gi14_s, gi14_c)
+  end
+
+  to truncate_text(gi15_source, gi15_limit)
+    if not is_text(gi15_source) then
+      give ""
+    end
+    let gi15_total = text.length(gi15_source)
+    if gi15_total <= 0 then
+      give ""
+    end
+    let gi15_lim = sanitize_whole(gi15_limit, 0, 0, gi15_total)
+    if gi15_lim <= 0 then
+      give ""
+    end
+    if gi15_lim >= gi15_total then
+      give gi15_source
+    end
+    give text.slice(gi15_source, 0, gi15_lim)
+  end
+
+  to utf8_decode_at(gi93_data, gi93_index)
+    let gi93_invalid = {valid: no, cp: -1, step: 1}
+    if not is_list(gi93_data) then
+      give gi93_invalid
+    end
+    if not is_finite_number(gi93_index) or gi93_index != floor(gi93_index) then
+      give gi93_invalid
+    end
+    let gi93_n = length of gi93_data
+    if gi93_index < 0 or gi93_index >= gi93_n then
+      give gi93_invalid
+    end
+    let gi93_b0 = gi93_data[gi93_index]
+    if not is_number(gi93_b0) or gi93_b0 != gi93_b0 then
+      give gi93_invalid
+    end
+    set gi93_b0 to floor(gi93_b0)
+    if gi93_b0 < 0 then
+      set gi93_b0 to gi93_b0 + 256
+    end
+    if gi93_b0 < 0 or gi93_b0 > 255 then
+      give gi93_invalid
+    end
+    if gi93_b0 < 128 then
+      give {valid: yes, cp: gi93_b0, step: 1}
+    end
+    if gi93_b0 >= 194 and gi93_b0 <= 223 then
+      if gi93_index + 1 >= gi93_n then
+        give gi93_invalid
+      end
+      let gi93_b1 = floor(gi93_data[gi93_index + 1])
+      if gi93_b1 < 0 then
+        set gi93_b1 to gi93_b1 + 256
+      end
+      if gi93_b1 < 128 or gi93_b1 > 191 then
+        give gi93_invalid
+      end
+      let gi93_cp2 = (gi93_b0 - 192) * 64 + (gi93_b1 - 128)
+      if gi93_cp2 < 128 then
+        give gi93_invalid
+      end
+      give {valid: yes, cp: gi93_cp2, step: 2}
+    end
+    if gi93_b0 >= 224 and gi93_b0 <= 239 then
+      if gi93_index + 2 >= gi93_n then
+        give gi93_invalid
+      end
+      let gi93_b1 = floor(gi93_data[gi93_index + 1])
+      let gi93_b2 = floor(gi93_data[gi93_index + 2])
+      if gi93_b1 < 0 then
+        set gi93_b1 to gi93_b1 + 256
+      end
+      if gi93_b2 < 0 then
+        set gi93_b2 to gi93_b2 + 256
+      end
+      if gi93_b1 < 128 or gi93_b1 > 191 or gi93_b2 < 128 or gi93_b2 > 191 then
+        give gi93_invalid
+      end
+      if gi93_b0 == 224 and gi93_b1 < 160 then
+        give gi93_invalid
+      end
+      if gi93_b0 == 237 and gi93_b1 > 159 then
+        give gi93_invalid
+      end
+      let gi93_cp3 = (gi93_b0 - 224) * 4096 + (gi93_b1 - 128) * 64 + (gi93_b2 - 128)
+      if gi93_cp3 < 2048 or gi93_cp3 > 65535 then
+        give gi93_invalid
+      end
+      if gi93_cp3 >= 55296 and gi93_cp3 <= 57343 then
+        give gi93_invalid
+      end
+      give {valid: yes, cp: gi93_cp3, step: 3}
+    end
+    if gi93_b0 >= 240 and gi93_b0 <= 244 then
+      if gi93_index + 3 >= gi93_n then
+        give gi93_invalid
+      end
+      let gi93_b1 = floor(gi93_data[gi93_index + 1])
+      let gi93_b2 = floor(gi93_data[gi93_index + 2])
+      let gi93_b3 = floor(gi93_data[gi93_index + 3])
+      if gi93_b1 < 0 then
+        set gi93_b1 to gi93_b1 + 256
+      end
+      if gi93_b2 < 0 then
+        set gi93_b2 to gi93_b2 + 256
+      end
+      if gi93_b3 < 0 then
+        set gi93_b3 to gi93_b3 + 256
+      end
+      if gi93_b1 < 128 or gi93_b1 > 191 or gi93_b2 < 128 or gi93_b2 > 191 or gi93_b3 < 128 or gi93_b3 > 191 then
+        give gi93_invalid
+      end
+      if gi93_b0 == 240 and gi93_b1 < 144 then
+        give gi93_invalid
+      end
+      if gi93_b0 == 244 and gi93_b1 > 143 then
+        give gi93_invalid
+      end
+      let gi93_cp4 = (gi93_b0 - 240) * 262144 + (gi93_b1 - 128) * 4096 + (gi93_b2 - 128) * 64 + (gi93_b3 - 128)
+      if gi93_cp4 < 65536 or gi93_cp4 > 1114111 then
+        give gi93_invalid
+      end
+      give {valid: yes, cp: gi93_cp4, step: 4}
+    end
+    give gi93_invalid
+  end
+
+  to utf8_char_codepoint(gi94_ch)
+    if not is_text(gi94_ch) then
+      give -1
+    end
+    let gi94_data = bytes.from_text(gi94_ch)
+    if not is_list(gi94_data) then
+      give -1
+    end
+    let gi94_n = length of gi94_data
+    if gi94_n <= 0 then
+      give -1
+    end
+    let gi94_dec = utf8_decode_at(gi94_data, 0)
+    if gi94_dec.valid is not yes or gi94_dec.step != gi94_n then
+      give -1
+    end
+    give gi94_dec.cp
+  end
+
+  to str_from_bytes(gi95_byte_list)
+    if not is_list(gi95_byte_list) then
+      give ""
+    end
+    if length of gi95_byte_list <= 0 then
+      give ""
+    end
+    give bytes.text(gi95_byte_list)
+  end
+
+  to is_forbidden_codepoint(gi96_cp)
+    if gi96_cp < 0 then
+      give yes
+    end
+    if gi96_cp < 32 then
+      if gi96_cp == 10 or gi96_cp == 9 then
+        give no
+      end
+      give yes
+    end
+    if gi96_cp >= 127 and gi96_cp <= 159 then
+      give yes
+    end
+    if gi96_cp >= 8232 and gi96_cp <= 8238 then
+      give yes
+    end
+    if gi96_cp >= 8290 and gi96_cp <= 8297 then
+      give yes
+    end
+    if gi96_cp == 65279 then
+      give yes
+    end
+    if gi96_cp >= 65529 and gi96_cp <= 65531 then
+      give yes
+    end
+    if gi96_cp >= 917505 and gi96_cp <= 917631 then
+      give yes
+    end
+    give no
+  end
+
+  to sanitize_control_text(gi97_source)
+    if not is_text(gi97_source) then
+      give ""
+    end
+    let gi97_raw = bytes.from_text(gi97_source)
+    if not is_list(gi97_raw) then
+      give ""
+    end
+    let gi97_len = length of gi97_raw
+    if gi97_len <= 0 then
+      give ""
+    end
+    let gi97_needs = no
+    let gi97_i = 0
+    while gi97_i < gi97_len and gi97_needs == no
+      let gi97_b = gi97_raw[gi97_i]
+      if not is_number(gi97_b) or gi97_b < 32 or gi97_b > 126 then
+        set gi97_needs to yes
+      end
+      set gi97_i to gi97_i + 1
+    end
+    if gi97_needs == no then
+      give gi97_source
+    end
+    let gi97_out = []
+    let gi97_pos = 0
+    while gi97_pos < gi97_len
+      let gi97_dec = utf8_decode_at(gi97_raw, gi97_pos)
+      if gi97_dec.valid is not yes then
+        set gi97_out to push(gi97_out, 32)
+        set gi97_pos to gi97_pos + 1
+      else
+        if is_forbidden_codepoint(gi97_dec.cp) then
+          set gi97_out to push(gi97_out, 32)
+        else
+          let gi97_k = 0
+          while gi97_k < gi97_dec.step
+            let gi97_bv = floor(gi97_raw[gi97_pos + gi97_k])
+            if gi97_bv < 0 then
+              set gi97_bv to gi97_bv + 256
+            end
+            set gi97_out to push(gi97_out, gi97_bv)
+            set gi97_k to gi97_k + 1
+          end
+        end
+        set gi97_pos to gi97_pos + gi97_dec.step
+      end
+    end
+    give str_from_bytes(gi97_out)
+  end
+
+  to is_combining_codepoint(gi98_cp)
+    if gi98_cp >= 768 and gi98_cp <= 879 then
+      give yes
+    end
+    if gi98_cp >= 6832 and gi98_cp <= 6911 then
+      give yes
+    end
+    if gi98_cp >= 7616 and gi98_cp <= 7679 then
+      give yes
+    end
+    if gi98_cp >= 8400 and gi98_cp <= 8447 then
+      give yes
+    end
+    if gi98_cp >= 65056 and gi98_cp <= 65071 then
+      give yes
+    end
+    if gi98_cp >= 65024 and gi98_cp <= 65039 then
+      give yes
+    end
+    if gi98_cp >= 917760 and gi98_cp <= 917999 then
+      give yes
+    end
+    if gi98_cp >= 127995 and gi98_cp <= 127999 then
+      give yes
+    end
+    if gi98_cp >= 917536 and gi98_cp <= 917631 then
+      give yes
+    end
+    if gi98_cp == 8205 or gi98_cp == 8203 or gi98_cp == 8204 or gi98_cp == 8206 or gi98_cp == 8207 then
+      give yes
+    end
+    if gi98_cp >= 65024 and gi98_cp <= 65039 then
+      give yes
+    end
+    if gi98_cp >= 12441 and gi98_cp <= 12442 then
+      give yes
+    end
+    give no
+  end
+
+  to is_wide_codepoint(gi99_cp)
+    if gi99_cp >= 4352 and gi99_cp <= 4447 then
+      give yes
+    end
+    if gi99_cp >= 11904 and gi99_cp <= 12287 then
+      give yes
+    end
+    if gi99_cp >= 12288 and gi99_cp <= 12351 then
+      give yes
+    end
+    if gi99_cp >= 12352 and gi99_cp <= 12543 then
+      give yes
+    end
+    if gi99_cp >= 12736 and gi99_cp <= 13311 then
+      give yes
+    end
+    if gi99_cp >= 13312 and gi99_cp <= 19903 then
+      give yes
+    end
+    if gi99_cp >= 19968 and gi99_cp <= 40959 then
+      give yes
+    end
+    if gi99_cp >= 40960 and gi99_cp <= 42191 then
+      give yes
+    end
+    if gi99_cp >= 42496 and gi99_cp <= 42751 then
+      give yes
+    end
+    if gi99_cp >= 44032 and gi99_cp <= 55215 then
+      give yes
+    end
+    if gi99_cp >= 63744 and gi99_cp <= 64255 then
+      give yes
+    end
+    if gi99_cp >= 65040 and gi99_cp <= 65049 then
+      give yes
+    end
+    if gi99_cp >= 65072 and gi99_cp <= 65135 then
+      give yes
+    end
+    if gi99_cp >= 65280 and gi99_cp <= 65376 then
+      give yes
+    end
+    if gi99_cp >= 65504 and gi99_cp <= 65510 then
+      give yes
+    end
+    if gi99_cp >= 127744 and gi99_cp <= 129791 then
+      give yes
+    end
+    if gi99_cp >= 126976 and gi99_cp <= 127743 then
+      give yes
+    end
+    if gi99_cp >= 131072 and gi99_cp <= 262141 then
+      give yes
+    end
+    if gi99_cp == 8986 or gi99_cp == 8987 or gi99_cp == 9193 or gi99_cp == 9194 or gi99_cp == 9195 or gi99_cp == 9196 or gi99_cp == 9200 or gi99_cp == 9203 or gi99_cp == 9725 or gi99_cp == 9726 or gi99_cp == 9748 or gi99_cp == 9749 or gi99_cp == 9800 or gi99_cp == 9801 or gi99_cp == 9802 or gi99_cp == 9803 or gi99_cp == 9804 or gi99_cp == 9805 or gi99_cp == 9806 or gi99_cp == 9807 or gi99_cp == 9808 or gi99_cp == 9809 or gi99_cp == 9810 or gi99_cp == 9811 or gi99_cp == 9855 or gi99_cp == 9875 or gi99_cp == 9889 or gi99_cp == 9898 or gi99_cp == 9899 or gi99_cp == 9917 or gi99_cp == 9918 or gi99_cp == 9924 or gi99_cp == 9925 or gi99_cp == 9934 or gi99_cp == 9940 or gi99_cp == 9962 or gi99_cp == 9970 or gi99_cp == 9971 or gi99_cp == 9973 or gi99_cp == 9978 or gi99_cp == 9981 or gi99_cp == 9989 or gi99_cp == 9994 or gi99_cp == 9995 or gi99_cp == 10024 or gi99_cp == 10060 or gi99_cp == 10062 or gi99_cp == 10133 or gi99_cp == 10134 or gi99_cp == 10135 or gi99_cp == 10160 or gi99_cp == 10175 or gi99_cp == 11035 or gi99_cp == 11036 or gi99_cp == 11088 or gi99_cp == 11093 or gi99_cp == 11013 or gi99_cp == 11014 or gi99_cp == 11015 then
+      give yes
+    end
+    give no
+  end
+
+  to grapheme_width(gi100_g)
+    if not is_text(gi100_g) then
+      give 0
+    end
+    let gi100_total = text.length(gi100_g)
+    if gi100_total <= 0 then
+      give 0
+    end
+    let gi100_data = bytes.from_text(gi100_g)
+    if not is_list(gi100_data) then
+      give 0
+    end
+    let gi100_pos = 0
+    let gi100_width = 0
+    let gi100_has_base = no
+    let gi100_has_zwj = no
+    let gi100_wide = no
+    let gi100_flag_count = 0
+    let gi100_n = length of gi100_data
+    while gi100_pos < gi100_n
+      let gi100_dec = utf8_decode_at(gi100_data, gi100_pos)
+      if gi100_dec.valid is not yes then
+        set gi100_pos to gi100_pos + 1
+      else
+        let gi100_cp = gi100_dec.cp
+        if gi100_cp == 8205 then
+          set gi100_has_zwj to yes
+        end
+        if gi100_cp >= 127462 and gi100_cp <= 127487 then
+          set gi100_flag_count to gi100_flag_count + 1
+        end
+        if not is_combining_codepoint(gi100_cp) and gi100_cp != 8205 then
+          if not gi100_has_base then
+            set gi100_has_base to yes
+            if is_wide_codepoint(gi100_cp) then
+              set gi100_wide to yes
+              set gi100_width to 2
+            else
+              set gi100_width to 1
+            end
+          else
+            if is_wide_codepoint(gi100_cp) then
+              set gi100_wide to yes
+            end
+          end
+        end
+        set gi100_pos to gi100_pos + gi100_dec.step
+      end
+    end
+    if gi100_has_zwj and gi100_wide then
+      give 2
+    end
+    if gi100_flag_count >= 2 then
+      give 2
+    end
+    if not gi100_has_base then
+      give 0
+    end
+    give gi100_width
+  end
+
+  to text_display_width(gi101_source)
+    if not is_text(gi101_source) then
+      give 0
+    end
+    if text.length(gi101_source) <= 0 then
+      give 0
+    end
+    let gi101_gs = text.graphemes(gi101_source)
+    let gi101_total = 0
+    let gi101_i = 0
+    while gi101_i < length of gi101_gs
+      set gi101_total to gi101_total + grapheme_width(gi101_gs[gi101_i])
+      set gi101_i to gi101_i + 1
+    end
+    give gi101_total
+  end
+
+  to grapheme_boundaries(gi103_source)
+    let gi103_out = [0]
+    if not is_text(gi103_source) then
+      give gi103_out
+    end
+    let gi103_total = text.length(gi103_source)
+    if gi103_total <= 0 then
+      give gi103_out
+    end
+    let gi103_gs = text.graphemes(gi103_source)
+    let gi103_pos = 0
+    let gi103_i = 0
+    while gi103_i < length of gi103_gs
+      let gi103_glen = text.length(gi103_gs[gi103_i])
+      if gi103_glen < 1 then
+        set gi103_glen to 1
+      end
+      set gi103_pos to gi103_pos + gi103_glen
+      if gi103_pos > gi103_total then
+        set gi103_pos to gi103_total
+      end
+      set gi103_out to push(gi103_out, gi103_pos)
+      set gi103_i to gi103_i + 1
+    end
+    if gi103_out[(length of gi103_out) - 1] < gi103_total then
+      set gi103_out to push(gi103_out, gi103_total)
+    end
+    give gi103_out
+  end
+
+  to snap_boundary_down(gi104_source, gi104_pos)
+    let gi104_total = text.length(gi104_source)
+    if gi104_pos <= 0 then
+      give 0
+    end
+    if gi104_pos >= gi104_total then
+      give gi104_total
+    end
+    let gi104_bs = grapheme_boundaries(gi104_source)
+    let gi104_out = 0
+    let gi104_i = 0
+    while gi104_i < length of gi104_bs and gi104_bs[gi104_i] <= gi104_pos
+      set gi104_out to gi104_bs[gi104_i]
+      set gi104_i to gi104_i + 1
+    end
+    give gi104_out
+  end
+
+  to snap_boundary_up(gi105_source, gi105_pos)
+    let gi105_total = text.length(gi105_source)
+    if gi105_pos <= 0 then
+      give 0
+    end
+    if gi105_pos >= gi105_total then
+      give gi105_total
+    end
+    let gi105_bs = grapheme_boundaries(gi105_source)
+    let gi105_i = 0
+    while gi105_i < length of gi105_bs
+      if gi105_bs[gi105_i] >= gi105_pos then
+        give gi105_bs[gi105_i]
+      end
+      set gi105_i to gi105_i + 1
+    end
+    give gi105_total
+  end
+
+  to previous_grapheme_boundary(gi106_source, gi106_pos)
+    let gi106_total = text.length(gi106_source)
+    let gi106_p = sanitize_whole(gi106_pos, gi106_total, 0, gi106_total)
+    if gi106_p <= 0 then
+      give 0
+    end
+    let gi106_bs = grapheme_boundaries(gi106_source)
+    let gi106_prev = 0
+    let gi106_i = 0
+    while gi106_i < length of gi106_bs and gi106_bs[gi106_i] < gi106_p
+      set gi106_prev to gi106_bs[gi106_i]
+      set gi106_i to gi106_i + 1
+    end
+    give gi106_prev
+  end
+
+  to next_grapheme_boundary(gi107_source, gi107_pos)
+    let gi107_total = text.length(gi107_source)
+    let gi107_p = sanitize_whole(gi107_pos, 0, 0, gi107_total)
+    if gi107_p >= gi107_total then
+      give gi107_total
+    end
+    if gi107_p < 0 then
+      give 0
+    end
+    let gi107_bs = grapheme_boundaries(gi107_source)
+    let gi107_i = 0
+    while gi107_i < length of gi107_bs
+      if gi107_bs[gi107_i] > gi107_p then
+        give gi107_bs[gi107_i]
+      end
+      set gi107_i to gi107_i + 1
+    end
+    give gi107_total
+  end
+
+  to display_col_for_offset(gi108_source, gi108_offset)
+    if not is_text(gi108_source) then
+      give 0
+    end
+    let gi108_total = text.length(gi108_source)
+    let gi108_off = sanitize_whole(gi108_offset, 0, 0, gi108_total)
+    if gi108_total <= 0 or gi108_off <= 0 then
+      give 0
+    end
+    let gi108_gs = text.graphemes(gi108_source)
+    let gi108_pos = 0
+    let gi108_col = 0
+    let gi108_i = 0
+    while gi108_i < length of gi108_gs
+      let gi108_glen = text.length(gi108_gs[gi108_i])
+      if gi108_glen < 1 then
+        set gi108_glen to 1
+      end
+      if gi108_pos + gi108_glen <= gi108_off then
+        set gi108_col to gi108_col + grapheme_width(gi108_gs[gi108_i])
+        set gi108_pos to gi108_pos + gi108_glen
+        set gi108_i to gi108_i + 1
+      else
+        give gi108_col
+      end
+    end
+    give gi108_col
+  end
+
+  to offset_for_display_col(gi109_line, gi109_col)
+    if not is_text(gi109_line) then
+      give 0
+    end
+    let gi109_total = text.length(gi109_line)
+    if gi109_total <= 0 then
+      give 0
+    end
+    let gi109_target = sanitize_whole(gi109_col, 0, 0, max_coord())
+    if gi109_target <= 0 then
+      give 0
+    end
+    let gi109_gs = text.graphemes(gi109_line)
+    let gi109_pos = 0
+    let gi109_cell = 0
+    let gi109_i = 0
+    while gi109_i < length of gi109_gs
+      let gi109_g = gi109_gs[gi109_i]
+      let gi109_w = grapheme_width(gi109_g)
+      if gi109_target < gi109_cell + gi109_w then
+        give gi109_pos
+      end
+      set gi109_cell to gi109_cell + gi109_w
+      set gi109_pos to gi109_pos + text.length(gi109_g)
+      if gi109_cell >= gi109_target then
+        give gi109_pos
+      end
+      set gi109_i to gi109_i + 1
+    end
+    give gi109_total
+  end
+
+  to align_display_start(gi110_source, gi110_col)
+    if not is_text(gi110_source) then
+      give 0
+    end
+    let gi110_total = text.length(gi110_source)
+    if gi110_total <= 0 or gi110_col <= 0 then
+      give 0
+    end
+    let gi110_gs = text.graphemes(gi110_source)
+    let gi110_cell = 0
+    let gi110_best = 0
+    let gi110_i = 0
+    while gi110_i < length of gi110_gs
+      if gi110_cell <= gi110_col then
+        set gi110_best to gi110_cell
+      end
+      set gi110_cell to gi110_cell + grapheme_width(gi110_gs[gi110_i])
+      set gi110_i to gi110_i + 1
+    end
+    give gi110_best
+  end
+
+  to display_slice(gi111_source, gi111_start_col, gi111_width)
+    if not is_text(gi111_source) then
+      give ""
+    end
+    let gi111_total = text.length(gi111_source)
+    if gi111_total <= 0 then
+      give ""
+    end
+    let gi111_start = sanitize_whole(gi111_start_col, 0, 0, max_coord())
+    let gi111_wmax = sanitize_whole(gi111_width, 0, 0, max_tui_width())
+    if gi111_wmax <= 0 then
+      give ""
+    end
+    let gi111_gs = text.graphemes(gi111_source)
+    let gi111_used = 0
+    let gi111_cell = 0
+    let gi111_started = no
+    let gi111_out = []
+    let gi111_i = 0
+    while gi111_i < length of gi111_gs
+      let gi111_g = gi111_gs[gi111_i]
+      let gi111_gw = grapheme_width(gi111_g)
+      if gi111_cell + gi111_gw <= gi111_start then
+        set gi111_cell to gi111_cell + gi111_gw
+        set gi111_i to gi111_i + 1
+      else
+        if gi111_started == no and gi111_cell < gi111_start then
+          set gi111_cell to gi111_start
+          set gi111_started to yes
+        end
+        if gi111_started == no then
+          set gi111_started to yes
+        end
+        if gi111_used + gi111_gw <= gi111_wmax then
+          set gi111_out to push(gi111_out, gi111_g)
+          set gi111_used to gi111_used + gi111_gw
+          set gi111_cell to gi111_cell + gi111_gw
+          set gi111_i to gi111_i + 1
+        else
+          set gi111_i to length of gi111_gs
+        end
+      end
+    end
+    if length of gi111_out <= 0 then
+      give ""
+    end
+    give join(gi111_out, "")
+  end
+
+  to char_at(gi16_source, gi16_index)
+    if not is_text(gi16_source) then
+      give ""
+    end
+    if not is_finite_number(gi16_index) then
+      give ""
+    end
+    let gi16_total = text.length(gi16_source)
+    let gi16_pos = floor(gi16_index)
+    if gi16_pos < 0 or gi16_pos >= gi16_total then
+      give ""
+    end
+    give text.slice(gi16_source, gi16_pos, 1)
+  end
+
+  to normalize_line_endings(gi17_source, gi17_multiline)
+    if not is_text(gi17_source) then
+      give ""
+    end
+    let gi17_out = gi17_source
+    set gi17_out to text.replace(gi17_out, "\r\n", "\n")
+    set gi17_out to text.replace(gi17_out, "\r", "\n")
+    if gi17_multiline is not yes then
+      set gi17_out to text.replace(gi17_out, "\n", " ")
+      set gi17_out to text.replace(gi17_out, "\t", " ")
+    else
+      set gi17_out to text.replace(gi17_out, "\t", "    ")
+    end
+    set gi17_out to sanitize_control_text(gi17_out)
+    give gi17_out
+  end
+
+  to normalize_text(gi18_source, gi18_multiline, gi18_max_length)
+    if not is_text(gi18_source) then
+      give ""
+    end
+    let gi18_limit = gi18_max_length
+    if not is_finite_number(gi18_limit) then
+      set gi18_limit to hard_max_length()
+    end
+    if gi18_limit <= 0 then
+      set gi18_limit to hard_max_length()
+    end
+    set gi18_limit to floor(gi18_limit)
+    if gi18_limit > hard_max_length() then
+      set gi18_limit to hard_max_length()
+    end
+    if gi18_limit <= 0 then
+      give ""
+    end
+    let gi18_total = text.length(gi18_source)
+    let gi18_cap_total = hard_max_length()
+    if gi18_total > gi18_cap_total then
+      set gi18_source to text.slice(gi18_source, 0, gi18_cap_total)
+    end
+    let gi18_normalized = normalize_line_endings(gi18_source, gi18_multiline)
+    set gi18_normalized to truncate_text(gi18_normalized, gi18_limit)
+    give gi18_normalized
+  end
+
+  to make_snapshot(gi19_source, gi19_caret, gi19_anchor)
+    give {text: gi19_source, caret: gi19_caret, anchor: gi19_anchor, _clean: yes}
+  end
+
+  to snapshot(gi20_state)
+    let gi20_s = sanitize_state(gi20_state)
+    give make_snapshot(gi20_s.text, gi20_s.caret, gi20_s.anchor)
+  end
+
+  to sanitize_snapshot(gi21_entry, gi21_multiline, gi21_max_length)
+    if not is_record(gi21_entry) then
+      give nothing
+    end
+    let gi21_raw = gi21_entry.text
+    if not is_text(gi21_raw) then
+      give nothing
+    end
+    let gi21_clean_text = normalize_text(gi21_raw, gi21_multiline, gi21_max_length)
+    let gi21_total = text.length(gi21_clean_text)
+    let gi21_fallback = gi21_total
+    let gi21_c = sanitize_whole(gi21_entry.caret, gi21_fallback, 0, gi21_total)
+    let gi21_a = sanitize_whole(gi21_entry.anchor, gi21_c, 0, gi21_total)
+    give make_snapshot(gi21_clean_text, gi21_c, gi21_a)
+  end
+
+  to sanitize_history(gi22_entries, gi22_multiline, gi22_max_length, gi22_limit)
+    let gi22_out = []
+    if not is_list(gi22_entries) then
+      give gi22_out
+    end
+    let gi22_lim = sanitize_whole(gi22_limit, 0, 0, max_history_limit())
+    if gi22_lim <= 0 then
+      give gi22_out
+    end
+    let gi22_total = length of gi22_entries
+    if gi22_total <= 0 then
+      give gi22_out
+    end
+    let gi22_clean_limit = gi22_max_length
+    if not is_finite_number(gi22_clean_limit) or gi22_clean_limit <= 0 then
+      set gi22_clean_limit to hard_max_length()
+    end
+    set gi22_clean_limit to floor(gi22_clean_limit)
+    if gi22_clean_limit > hard_max_length() then
+      set gi22_clean_limit to hard_max_length()
+    end
+    let gi22_newest = []
+    let gi22_used = 0
+    let gi22_scanned = 0
+    let gi22_i = gi22_total - 1
+    while gi22_i >= 0 and gi22_scanned < max_history_scan_codepoints() and length of gi22_newest < gi22_lim
+      let gi22_raw_item = gi22_entries[gi22_i]
+      if is_record(gi22_raw_item) then
+        if is_text(gi22_raw_item.text) then
+          let gi22_raw_len = text.length(gi22_raw_item.text)
+          if gi22_raw_len > 0 then
+            set gi22_scanned to gi22_scanned + gi22_raw_len
+          else
+            set gi22_scanned to gi22_scanned + 1
+          end
+        else
+          set gi22_scanned to gi22_scanned + 1
+        end
+      else
+        set gi22_scanned to gi22_scanned + 1
+      end
+      let gi22_item = nothing
+      let gi22_fast_path = no
+      if is_record(gi22_raw_item) then
+        if gi22_raw_item._clean is yes and is_text(gi22_raw_item.text) then
+          set gi22_fast_path to yes
+        end
+      end
+      if gi22_fast_path is yes then
+        let gi22_fast_text = gi22_raw_item.text
+        if text.length(gi22_fast_text) > gi22_clean_limit then
+          set gi22_fast_text to text.slice(gi22_fast_text, 0, gi22_clean_limit)
+        end
+        let gi22_fast_total = text.length(gi22_fast_text)
+        let gi22_fast_c = sanitize_whole(gi22_raw_item.caret, gi22_fast_total, 0, gi22_fast_total)
+        let gi22_fast_a = sanitize_whole(gi22_raw_item.anchor, gi22_fast_c, 0, gi22_fast_total)
+        set gi22_item to {text: gi22_fast_text, caret: gi22_fast_c, anchor: gi22_fast_a, _clean: yes}
+      else
+        set gi22_item to sanitize_snapshot(gi22_raw_item, gi22_multiline, gi22_clean_limit)
+      end
+      if gi22_item is not nothing then
+        if gi22_used + text.length(gi22_item.text) <= max_history_codepoints() then
+          set gi22_newest to push(gi22_newest, gi22_item)
+          set gi22_used to gi22_used + text.length(gi22_item.text)
+        else
+          set gi22_i to -1
+        end
+      end
+      set gi22_i to gi22_i - 1
+    end
+    let gi22_out_i = (length of gi22_newest) - 1
+    while gi22_out_i >= 0
+      set gi22_out to push(gi22_out, gi22_newest[gi22_out_i])
+      set gi22_out_i to gi22_out_i - 1
+    end
+    give gi22_out
+  end
+
+  to history_item_cost(gi102_item)
+    if not is_record(gi102_item) then
+      give 0
+    end
+    if not is_text(gi102_item.text) then
+      give 0
+    end
+    let gi102_len = text.length(gi102_item.text)
+    if gi102_len < 0 then
+      give 0
+    end
+    give gi102_len
+  end
+
+  to sanitize_history_item_shape(gi115_item)
+    if not is_record(gi115_item) then
+      give nothing
+    end
+    if not is_text(gi115_item.text) then
+      give nothing
+    end
+    let gi115_text = truncate_text(gi115_item.text, hard_max_length())
+    let gi115_total = text.length(gi115_text)
+    let gi115_c = sanitize_whole(gi115_item.caret, gi115_total, 0, gi115_total)
+    let gi115_a = sanitize_whole(gi115_item.anchor, gi115_c, 0, gi115_total)
+    let gi115_clean = no
+    if gi115_item._clean is yes then
+      set gi115_clean to yes
+    end
+    give {text: gi115_text, caret: gi115_c, anchor: gi115_a, _clean: gi115_clean}
+  end
+
+  to push_history(gi23_entries, gi23_item, gi23_limit)
+    let gi23_out = []
+    if not is_list(gi23_entries) then
+      give gi23_out
+    end
+    let gi23_lim = sanitize_whole(gi23_limit, 0, 0, max_history_limit())
+    if gi23_lim <= 0 then
+      give gi23_out
+    end
+    let gi23_new_item = sanitize_history_item_shape(gi23_item)
+    if gi23_new_item is nothing then
+      give gi23_out
+    end
+    let gi23_total = length of gi23_entries
+    let gi23_start = 0
+    if gi23_total > gi23_lim - 1 then
+      set gi23_start to gi23_total - (gi23_lim - 1)
+    end
+    let gi23_i = gi23_start
+    while gi23_i < gi23_total and length of gi23_out < gi23_lim - 1
+      let gi23_old = gi23_entries[gi23_i]
+      if is_record(gi23_old) then
+        if is_text(gi23_old.text) then
+          set gi23_out to push(gi23_out, gi23_old)
+        end
+      end
+      set gi23_i to gi23_i + 1
+    end
+    set gi23_out to push(gi23_out, gi23_new_item)
+    let gi23_trim = 0
+    let gi23_used = 0
+    let gi23_j = 0
+    while gi23_j < length of gi23_out
+      set gi23_used to gi23_used + history_item_cost(gi23_out[gi23_j])
+      set gi23_j to gi23_j + 1
+    end
+    while gi23_trim < (length of gi23_out) - 1 and gi23_used > max_history_codepoints()
+      set gi23_used to gi23_used - history_item_cost(gi23_out[gi23_trim])
+      set gi23_trim to gi23_trim + 1
+    end
+    if gi23_trim <= 0 then
+      give gi23_out
+    end
+    let gi23_trimmed = []
+    let gi23_k = gi23_trim
+    while gi23_k < length of gi23_out
+      set gi23_trimmed to push(gi23_trimmed, gi23_out[gi23_k])
+      set gi23_k to gi23_k + 1
+    end
+    give gi23_trimmed
+  end
+
+  to drop_last_history(gi24_entries)
+    let gi24_out = []
+    if not is_list(gi24_entries) then
+      give gi24_out
+    end
+    let gi24_total = length of gi24_entries
+    if gi24_total <= 1 then
+      give gi24_out
+    end
+    let gi24_i = 0
+    while gi24_i < gi24_total - 1
+      set gi24_out to push(gi24_out, gi24_entries[gi24_i])
+      set gi24_i to gi24_i + 1
+    end
+    give gi24_out
+  end
+
+  to make_state(gi25_multiline, gi25_body, gi25_caret, gi25_anchor, gi25_preferred, gi25_max_length, gi25_history_limit, gi25_undo_list, gi25_redo_list, gi25_scroll_line)
+    give {
+      multiline: gi25_multiline,
+      text: gi25_body,
+      caret: gi25_caret,
+      anchor: gi25_anchor,
+      preferred_col: gi25_preferred,
+      max_length: gi25_max_length,
+      history_limit: gi25_history_limit,
+      undo: gi25_undo_list,
+      redo: gi25_redo_list,
+      scroll_line: gi25_scroll_line,
+      _verified: yes
+    }
+  end
+
+  to fast_history_valid(gi112_entries, gi112_limit, gi112_max_length)
+    if not is_list(gi112_entries) then
+      give no
+    end
+    if (length of gi112_entries) > gi112_limit then
+      give no
+    end
+    let gi112_total = 0
+    let gi112_i = 0
+    while gi112_i < length of gi112_entries
+      let gi112_entry = gi112_entries[gi112_i]
+      if not is_record(gi112_entry) then
+        give no
+      end
+      if gi112_entry._clean is not yes then
+        give no
+      end
+      if not is_text(gi112_entry.text) then
+        give no
+      end
+      let gi112_len = text.length(gi112_entry.text)
+      if gi112_len > gi112_max_length then
+        give no
+      end
+      if not is_finite_number(gi112_entry.caret) or gi112_entry.caret != floor(gi112_entry.caret) then
+        give no
+      end
+      if not is_finite_number(gi112_entry.anchor) or gi112_entry.anchor != floor(gi112_entry.anchor) then
+        give no
+      end
+      if gi112_entry.caret < 0 or gi112_entry.caret > gi112_len then
+        give no
+      end
+      if gi112_entry.anchor < 0 or gi112_entry.anchor > gi112_len then
+        give no
+      end
+      set gi112_total to gi112_total + gi112_len
+      if gi112_total > max_history_codepoints() then
+        give no
+      end
+      set gi112_i to gi112_i + 1
+    end
+    give yes
+  end
+
+  to fast_state_valid(gi113_state)
+    if not is_record(gi113_state) then
+      give no
+    end
+    if gi113_state._verified is not yes then
+      give no
+    end
+    if gi113_state.multiline is not yes and gi113_state.multiline is not no then
+      give no
+    end
+    if not is_text(gi113_state.text) then
+      give no
+    end
+    let gi113_len = text.length(gi113_state.text)
+    if gi113_len > hard_max_length() then
+      give no
+    end
+    if not is_finite_number(gi113_state.max_length) or gi113_state.max_length != floor(gi113_state.max_length) then
+      give no
+    end
+    if gi113_state.max_length <= 0 or gi113_state.max_length > hard_max_length() then
+      give no
+    end
+    if not is_finite_number(gi113_state.history_limit) or gi113_state.history_limit != floor(gi113_state.history_limit) then
+      give no
+    end
+    if gi113_state.history_limit < 0 or gi113_state.history_limit > max_history_limit() then
+      give no
+    end
+    if not is_finite_number(gi113_state.caret) or gi113_state.caret != floor(gi113_state.caret) then
+      give no
+    end
+    if gi113_state.caret < 0 or gi113_state.caret > gi113_len then
+      give no
+    end
+    if not is_finite_number(gi113_state.anchor) or gi113_state.anchor != floor(gi113_state.anchor) then
+      give no
+    end
+    if gi113_state.anchor < 0 or gi113_state.anchor > gi113_len then
+      give no
+    end
+    if not is_finite_number(gi113_state.preferred_col) or gi113_state.preferred_col != floor(gi113_state.preferred_col) then
+      give no
+    end
+    if gi113_state.preferred_col < -1 or gi113_state.preferred_col > hard_max_length() then
+      give no
+    end
+    if not is_finite_number(gi113_state.scroll_line) or gi113_state.scroll_line != floor(gi113_state.scroll_line) then
+      give no
+    end
+    if gi113_state.scroll_line < 0 or gi113_state.scroll_line > max_coord() then
+      give no
+    end
+    if fast_history_valid(gi113_state.undo, gi113_state.history_limit, gi113_state.max_length) is not yes then
+      give no
+    end
+    if fast_history_valid(gi113_state.redo, gi113_state.history_limit, gi113_state.max_length) is not yes then
+      give no
+    end
+    give yes
+  end
+
+  to sanitize_state(gi26_state)
+    let gi26_raw = gi26_state
+    if not is_record(gi26_raw) then
+      set gi26_raw to {}
+    end
+    if fast_state_valid(gi26_raw) is yes then
+      give make_state(gi26_raw.multiline, gi26_raw.text, gi26_raw.caret, gi26_raw.anchor, gi26_raw.preferred_col, gi26_raw.max_length, gi26_raw.history_limit, gi26_raw.undo, gi26_raw.redo, gi26_raw.scroll_line)
+    end
+    let gi26_multiline = no
+    if gi26_raw.multiline is yes then
+      set gi26_multiline to yes
+    end
+    let gi26_limit = hard_max_length()
+    if is_finite_number(gi26_raw.max_length) then
+      let gi26_requested = floor(gi26_raw.max_length)
+      if gi26_requested > 0 then
+        if gi26_requested > hard_max_length() then
+          set gi26_requested to hard_max_length()
+        end
+        set gi26_limit to gi26_requested
+      end
+    end
+    let gi26_history_lim = sanitize_whole(gi26_raw.history_limit, default_history_limit(), 0, max_history_limit())
+    let gi26_body = normalize_text(gi26_raw.text, gi26_multiline, gi26_limit)
+    let gi26_total = text.length(gi26_body)
+    let gi26_caret_raw = gi26_raw.caret
+    if not is_finite_number(gi26_caret_raw) then
+      set gi26_caret_raw to gi26_total
+    end
+    let gi26_caret = sanitize_whole(gi26_caret_raw, gi26_total, 0, gi26_total)
+    let gi26_anchor_raw = gi26_raw.anchor
+    if not is_finite_number(gi26_anchor_raw) then
+      set gi26_anchor_raw to gi26_caret
+    end
+    let gi26_anchor = sanitize_whole(gi26_anchor_raw, gi26_caret, 0, gi26_total)
+    let gi26_preferred = -1
+    if is_finite_number(gi26_raw.preferred_col) then
+      if gi26_raw.preferred_col >= 0 then
+        set gi26_preferred to floor(gi26_raw.preferred_col)
+        if gi26_preferred > hard_max_length() then
+          set gi26_preferred to hard_max_length()
+        end
+      end
+    end
+    let gi26_undo_list = sanitize_history(gi26_raw.undo, gi26_multiline, gi26_limit, gi26_history_lim)
+    let gi26_redo_list = sanitize_history(gi26_raw.redo, gi26_multiline, gi26_limit, gi26_history_lim)
+    let gi26_scroll_line = sanitize_whole(gi26_raw.scroll_line, 0, 0, 1000000)
+    give make_state(gi26_multiline, gi26_body, gi26_caret, gi26_anchor, gi26_preferred, gi26_limit, gi26_history_lim, gi26_undo_list, gi26_redo_list, gi26_scroll_line)
+  end
+
+  to create(gi27_initial_text, gi27_multiline, gi27_max_length)
+    if not is_text(gi27_initial_text) then
+      give {ok: no, error: "initial_text must be text"}
+    end
+    if gi27_multiline is not yes and gi27_multiline is not no then
+      give {ok: no, error: "multiline must be yes or no"}
+    end
+    let gi27_limit = hard_max_length()
+    if is_finite_number(gi27_max_length) then
+      let gi27_requested = floor(gi27_max_length)
+      if gi27_requested > 0 then
+        if gi27_requested > hard_max_length() then
+          set gi27_requested to hard_max_length()
+        end
+        set gi27_limit to gi27_requested
+      end
+    end
+    let gi27_body = normalize_text(gi27_initial_text, gi27_multiline, gi27_limit)
+    let gi27_total = text.length(gi27_body)
+    let gi27_state = make_state(gi27_multiline, gi27_body, gi27_total, gi27_total, -1, gi27_limit, default_history_limit(), [], [], 0)
+    give {ok: yes, state: gi27_state}
+  end
+
+  to create_with_history(gi28_initial_text, gi28_multiline, gi28_max_length, gi28_history_limit)
+    let gi28_created = create(gi28_initial_text, gi28_multiline, gi28_max_length)
+    if gi28_created.ok is not yes then
+      give gi28_created
+    end
+    give with_history_limit(gi28_created.state, gi28_history_limit)
+  end
+
+  to with_history_limit(gi29_state, gi29_history_limit)
+    if not is_record(gi29_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi29_s = sanitize_state(gi29_state)
+    let gi29_lim = sanitize_whole(gi29_history_limit, default_history_limit(), 0, max_history_limit())
+    let gi29_undo_list = sanitize_history(gi29_s.undo, gi29_s.multiline, gi29_s.max_length, gi29_lim)
+    let gi29_redo_list = sanitize_history(gi29_s.redo, gi29_s.multiline, gi29_s.max_length, gi29_lim)
+    let gi29_next = make_state(gi29_s.multiline, gi29_s.text, gi29_s.caret, gi29_s.anchor, gi29_s.preferred_col, gi29_s.max_length, gi29_lim, gi29_undo_list, gi29_redo_list, gi29_s.scroll_line)
+    give {ok: yes, state: gi29_next}
+  end
+
+  to with_scroll_line(gi30_state, gi30_line)
+    if not is_record(gi30_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi30_s = sanitize_state(gi30_state)
+    let gi30_max_line = line_count(gi30_s) - 1
+    let gi30_start = sanitize_whole(gi30_line, 0, 0, gi30_max_line)
+    let gi30_next = make_state(gi30_s.multiline, gi30_s.text, gi30_s.caret, gi30_s.anchor, gi30_s.preferred_col, gi30_s.max_length, gi30_s.history_limit, gi30_s.undo, gi30_s.redo, gi30_start)
+    give {ok: yes, state: gi30_next}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Selection and line geometry
+  // ---------------------------------------------------------------------------
+
+  to selection_range_clean(gi114_s)
+    let gi114_start = min2(gi114_s.anchor, gi114_s.caret)
+    let gi114_finish = max2(gi114_s.anchor, gi114_s.caret)
+    give {start: gi114_start, finish: gi114_finish, length: gi114_finish - gi114_start, has_selection: gi114_start != gi114_finish}
+  end
+
+  to selection_range(gi31_state)
+    let gi31_s = sanitize_state(gi31_state)
+    give selection_range_clean(gi31_s)
+  end
+
+  to has_selection(gi32_state)
+    let gi32_s = sanitize_state(gi32_state)
+    give gi32_s.anchor != gi32_s.caret
+  end
+
+  to selected_text(gi33_state)
+    let gi33_s = sanitize_state(gi33_state)
+    let gi33_r = selection_range(gi33_s)
+    if gi33_r.length <= 0 then
+      give ""
+    end
+    give slice_safe(gi33_s.text, gi33_r.start, gi33_r.length)
+  end
+
+  to can_undo(gi34_state)
+    let gi34_s = sanitize_state(gi34_state)
+    give (length of gi34_s.undo) > 0
+  end
+
+  to can_redo(gi35_state)
+    let gi35_s = sanitize_state(gi35_state)
+    give (length of gi35_s.redo) > 0
+  end
+
+  to line_count(gi36_state)
+    let gi36_s = sanitize_state(gi36_state)
+    let gi36_total = text.length(gi36_s.text)
+    if gi36_total <= 0 then
+      give 1
+    end
+    let gi36_count = 1
+    let gi36_i = 0
+    while gi36_i < gi36_total
+      if char_at(gi36_s.text, gi36_i) is "\n" then
+        set gi36_count to gi36_count + 1
+      end
+      set gi36_i to gi36_i + 1
+    end
+    give gi36_count
+  end
+
+  to lines(gi37_state)
+    let gi37_s = sanitize_state(gi37_state)
+    let gi37_out = []
+    let gi37_total = text.length(gi37_s.text)
+    let gi37_start = 0
+    let gi37_i = 0
+    while gi37_i < gi37_total
+      if char_at(gi37_s.text, gi37_i) is "\n" then
+        set gi37_out to push(gi37_out, slice_safe(gi37_s.text, gi37_start, gi37_i - gi37_start))
+        set gi37_start to gi37_i + 1
+      end
+      set gi37_i to gi37_i + 1
+    end
+    set gi37_out to push(gi37_out, slice_safe(gi37_s.text, gi37_start, gi37_total - gi37_start))
+    give gi37_out
+  end
+
+  to line_text(gi38_state, gi38_line_index)
+    let gi38_all = lines(gi38_state)
+    let gi38_idx = sanitize_whole(gi38_line_index, 0, 0, (length of gi38_all) - 1)
+    give gi38_all[gi38_idx]
+  end
+
+  to offset_to_line_col(gi39_state, gi39_offset)
+    let gi39_s = sanitize_state(gi39_state)
+    let gi39_total = text.length(gi39_s.text)
+    let gi39_pos = sanitize_whole(gi39_offset, gi39_s.caret, 0, gi39_total)
+    let gi39_line = 0
+    let gi39_line_start = 0
+    let gi39_i = 0
+    while gi39_i < gi39_pos
+      if char_at(gi39_s.text, gi39_i) is "\n" then
+        set gi39_line to gi39_line + 1
+        set gi39_line_start to gi39_i + 1
+      end
+      set gi39_i to gi39_i + 1
+    end
+    let gi39_line_end = gi39_pos
+    while gi39_line_end < gi39_total and char_at(gi39_s.text, gi39_line_end) is not "\n"
+      set gi39_line_end to gi39_line_end + 1
+    end
+    let gi39_prefix = slice_safe(gi39_s.text, gi39_line_start, gi39_pos - gi39_line_start)
+    give {line: gi39_line, column: text_display_width(gi39_prefix), line_start: gi39_line_start, line_end: gi39_line_end}
+  end
+
+  to line_col_at(gi40_state, gi40_offset)
+    give offset_to_line_col(gi40_state, gi40_offset)
+  end
+
+  to offset_for_line_col(gi41_state, gi41_line_number, gi41_column)
+    let gi41_s = sanitize_state(gi41_state)
+    let gi41_total = text.length(gi41_s.text)
+    let gi41_wanted_line = sanitize_whole(gi41_line_number, 0, 0, 1000000)
+    let gi41_wanted_col = sanitize_whole(gi41_column, 0, 0, gi41_total)
+    let gi41_line = 0
+    let gi41_start = 0
+    let gi41_i = 0
+    while gi41_i < gi41_total and gi41_line < gi41_wanted_line
+      if char_at(gi41_s.text, gi41_i) is "\n" then
+        set gi41_line to gi41_line + 1
+        set gi41_start to gi41_i + 1
+      end
+      set gi41_i to gi41_i + 1
+    end
+    let gi41_end_pos = gi41_start
+    while gi41_end_pos < gi41_total and char_at(gi41_s.text, gi41_end_pos) is not "\n"
+      set gi41_end_pos to gi41_end_pos + 1
+    end
+    if gi41_line < gi41_wanted_line then
+      // Target line is past the document: clamp to the final line end.
+      give gi41_end_pos
+    end
+    let gi41_line_text = slice_safe(gi41_s.text, gi41_start, gi41_end_pos - gi41_start)
+    let gi41_col = offset_for_display_col(gi41_line_text, gi41_wanted_col)
+    if gi41_col > gi41_end_pos - gi41_start then
+      set gi41_col to gi41_end_pos - gi41_start
+    end
+    if gi41_col < 0 then
+      set gi41_col to 0
+    end
+    give gi41_start + gi41_col
+  end
+
+  to byte_offset(gi42_state, gi42_offset)
+    let gi42_s = sanitize_state(gi42_state)
+    let gi42_total = text.length(gi42_s.text)
+    let gi42_pos = sanitize_whole(gi42_offset, gi42_s.caret, 0, gi42_total)
+    if gi42_pos <= 0 then
+      give 0
+    end
+    let gi42_prefix = slice_safe(gi42_s.text, 0, gi42_pos)
+    let gi42_buf = bytes.from_text(gi42_prefix)
+    give length of gi42_buf
+  end
+
+  // ---------------------------------------------------------------------------
+  // Commit, undo, redo, and editing operations
+  // ---------------------------------------------------------------------------
+
+  to commit_edit(gi43_before, gi43_new_text, gi43_new_caret, gi43_new_anchor)
+    let gi43_undo_list = gi43_before.undo
+    if gi43_before.history_limit > 0 then
+      let gi43_snap = make_snapshot(gi43_before.text, gi43_before.caret, gi43_before.anchor)
+      set gi43_undo_list to push_history(gi43_before.undo, gi43_snap, gi43_before.history_limit)
+    end
+    let gi43_next = make_state(gi43_before.multiline, gi43_new_text, gi43_new_caret, gi43_new_anchor, -1, gi43_before.max_length, gi43_before.history_limit, gi43_undo_list, [], gi43_before.scroll_line)
+    give gi43_next
+  end
+
+  to replace_range(gi44_state, gi44_start, gi44_finish, gi44_replacement)
+    if not is_record(gi44_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    if not is_text(gi44_replacement) then
+      give {ok: no, error: "replacement value must be text"}
+    end
+    let gi44_before = sanitize_state(gi44_state)
+    give replace_range_clean(gi44_before, gi44_start, gi44_finish, gi44_replacement)
+  end
+
+  to replace_range_clean(gi44_before, gi44_start, gi44_finish, gi44_replacement)
+    let gi44_total = text.length(gi44_before.text)
+    let gi44_s = sanitize_whole(gi44_start, 0, 0, gi44_total)
+    let gi44_e = sanitize_whole(gi44_finish, gi44_s, gi44_s, gi44_total)
+    let gi44_clean = normalize_text(gi44_replacement, gi44_before.multiline, gi44_before.max_length)
+    let gi44_removed = gi44_e - gi44_s
+    let gi44_after_removed_len = gi44_total - gi44_removed
+    let gi44_available = gi44_before.max_length - gi44_after_removed_len
+    if gi44_available < 0 then
+      set gi44_available to 0
+    end
+    let gi44_inserted = truncate_text(gi44_clean, gi44_available)
+    if gi44_inserted == "" and gi44_removed <= 0 then
+      let gi44_unchanged = make_state(gi44_before.multiline, gi44_before.text, gi44_before.caret, gi44_before.anchor, gi44_before.preferred_col, gi44_before.max_length, gi44_before.history_limit, gi44_before.undo, gi44_before.redo, gi44_before.scroll_line)
+      give {ok: yes, changed: no, state: gi44_unchanged}
+    end
+    let gi44_prefix = slice_safe(gi44_before.text, 0, gi44_s)
+    let gi44_suffix = slice_safe(gi44_before.text, gi44_e, gi44_total - gi44_e)
+    let gi44_new_text = gi44_prefix + gi44_inserted + gi44_suffix
+    let gi44_new_caret = gi44_s + text.length(gi44_inserted)
+    let gi44_next = commit_edit(gi44_before, gi44_new_text, gi44_new_caret, gi44_new_caret)
+    give {ok: yes, changed: yes, state: gi44_next}
+  end
+
+  to insert(gi45_state, gi45_value)
+    if not is_record(gi45_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    if not is_text(gi45_value) then
+      give {ok: no, error: "inserted value must be text"}
+    end
+    let gi45_s = sanitize_state(gi45_state)
+    let gi45_r = selection_range_clean(gi45_s)
+    give replace_range_clean(gi45_s, gi45_r.start, gi45_r.finish, gi45_value)
+  end
+
+  to type_char(gi46_state, gi46_value)
+    if not is_text(gi46_value) then
+      give {ok: no, error: "character must be text"}
+    end
+    give insert(gi46_state, gi46_value)
+  end
+
+  to replace_selection(gi47_state, gi47_value)
+    if not is_record(gi47_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    if not is_text(gi47_value) then
+      give {ok: no, error: "replacement value must be text"}
+    end
+    let gi47_s = sanitize_state(gi47_state)
+    let gi47_r = selection_range_clean(gi47_s)
+    give replace_range_clean(gi47_s, gi47_r.start, gi47_r.finish, gi47_value)
+  end
+
+  to insert_newline(gi48_state)
+    if not is_record(gi48_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi48_s = sanitize_state(gi48_state)
+    if gi48_s.multiline is not yes then
+      let gi48_unchanged = make_state(gi48_s.multiline, gi48_s.text, gi48_s.caret, gi48_s.anchor, gi48_s.preferred_col, gi48_s.max_length, gi48_s.history_limit, gi48_s.undo, gi48_s.redo, gi48_s.scroll_line)
+      give {ok: yes, changed: no, state: gi48_unchanged}
+    end
+    let gi48_r = selection_range_clean(gi48_s)
+    give replace_range_clean(gi48_s, gi48_r.start, gi48_r.finish, "\n")
+  end
+
+  to insert_tab(gi49_state)
+    if not is_record(gi49_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi49_s = sanitize_state(gi49_state)
+    let gi49_r = selection_range_clean(gi49_s)
+    if gi49_s.multiline is yes then
+      give replace_range_clean(gi49_s, gi49_r.start, gi49_r.finish, "    ")
+    end
+    give replace_range_clean(gi49_s, gi49_r.start, gi49_r.finish, " ")
+  end
+
+  to backspace(gi50_state)
+    if not is_record(gi50_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi50_s = sanitize_state(gi50_state)
+    let gi50_r = selection_range_clean(gi50_s)
+    if gi50_r.has_selection then
+      give replace_range_clean(gi50_s, gi50_r.start, gi50_r.finish, "")
+    end
+    if gi50_s.caret <= 0 then
+      let gi50_unchanged = make_state(gi50_s.multiline, gi50_s.text, gi50_s.caret, gi50_s.anchor, gi50_s.preferred_col, gi50_s.max_length, gi50_s.history_limit, gi50_s.undo, gi50_s.redo, gi50_s.scroll_line)
+      give {ok: yes, changed: no, state: gi50_unchanged}
+    end
+    let gi50_from = previous_grapheme_boundary(gi50_s.text, gi50_s.caret)
+    let gi50_to = snap_boundary_down(gi50_s.text, gi50_s.caret)
+    if gi50_to < gi50_s.caret then
+      // Caret in the middle of a grapheme: delete the partial cluster safely.
+      set gi50_from to gi50_to
+      set gi50_to to snap_boundary_up(gi50_s.text, gi50_s.caret)
+      give replace_range_clean(gi50_s, gi50_from, gi50_to, "")
+    end
+    give replace_range_clean(gi50_s, gi50_from, gi50_s.caret, "")
+  end
+
+  to delete_forward(gi51_state)
+    if not is_record(gi51_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi51_s = sanitize_state(gi51_state)
+    let gi51_r = selection_range_clean(gi51_s)
+    if gi51_r.has_selection then
+      give replace_range_clean(gi51_s, gi51_r.start, gi51_r.finish, "")
+    end
+    let gi51_total = text.length(gi51_s.text)
+    if gi51_s.caret >= gi51_total then
+      let gi51_unchanged = make_state(gi51_s.multiline, gi51_s.text, gi51_s.caret, gi51_s.anchor, gi51_s.preferred_col, gi51_s.max_length, gi51_s.history_limit, gi51_s.undo, gi51_s.redo, gi51_s.scroll_line)
+      give {ok: yes, changed: no, state: gi51_unchanged}
+    end
+    let gi51_from = snap_boundary_down(gi51_s.text, gi51_s.caret)
+    if gi51_from < gi51_s.caret then
+      set gi51_from to snap_boundary_down(gi51_s.text, gi51_s.caret)
+    end
+    let gi51_to = next_grapheme_boundary(gi51_s.text, gi51_from)
+    give replace_range_clean(gi51_s, gi51_from, gi51_to, "")
+  end
+
+  to delete(gi52_state)
+    give delete_forward(gi52_state)
+  end
+
+  to delete_word_backward(gi53_state)
+    if not is_record(gi53_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi53_s = sanitize_state(gi53_state)
+    let gi53_r = selection_range_clean(gi53_s)
+    if gi53_r.has_selection then
+      give replace_range_clean(gi53_s, gi53_r.start, gi53_r.finish, "")
+    end
+    if gi53_s.caret <= 0 then
+      let gi53_unchanged = make_state(gi53_s.multiline, gi53_s.text, gi53_s.caret, gi53_s.anchor, gi53_s.preferred_col, gi53_s.max_length, gi53_s.history_limit, gi53_s.undo, gi53_s.redo, gi53_s.scroll_line)
+      give {ok: yes, changed: no, state: gi53_unchanged}
+    end
+    let gi53_pos = gi53_s.caret
+    while gi53_pos > 0 and is_space_char(char_at(gi53_s.text, gi53_pos - 1))
+      set gi53_pos to gi53_pos - 1
+    end
+    while gi53_pos > 0 and not is_space_char(char_at(gi53_s.text, gi53_pos - 1))
+      set gi53_pos to gi53_pos - 1
+    end
+    give replace_range_clean(gi53_s, gi53_pos, gi53_s.caret, "")
+  end
+
+  to set_text(gi54_state, gi54_value)
+    if not is_record(gi54_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    if not is_text(gi54_value) then
+      give {ok: no, error: "text value must be text"}
+    end
+    let gi54_s = sanitize_state(gi54_state)
+    let gi54_clean = normalize_text(gi54_value, gi54_s.multiline, gi54_s.max_length)
+    if gi54_clean == gi54_s.text then
+      let gi54_total = text.length(gi54_clean)
+      let gi54_next = make_state(gi54_s.multiline, gi54_clean, gi54_total, gi54_total, -1, gi54_s.max_length, gi54_s.history_limit, gi54_s.undo, gi54_s.redo, gi54_s.scroll_line)
+      give {ok: yes, changed: no, state: gi54_next}
+    end
+    let gi54_total = text.length(gi54_clean)
+    let gi54_next = commit_edit(gi54_s, gi54_clean, gi54_total, gi54_total)
+    give {ok: yes, changed: yes, state: gi54_next}
+  end
+
+  to clear(gi55_state)
+    give set_text(gi55_state, "")
+  end
+
+  to undo(gi56_state)
+    if not is_record(gi56_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi56_s = sanitize_state(gi56_state)
+    let gi56_count = length of gi56_s.undo
+    if gi56_count <= 0 then
+      give {ok: yes, changed: no, state: gi56_s}
+    end
+    let gi56_entry = sanitize_snapshot(gi56_s.undo[gi56_count - 1], gi56_s.multiline, gi56_s.max_length)
+    if gi56_entry is nothing then
+      give {ok: yes, changed: no, state: gi56_s}
+    end
+    let gi56_remaining_undo = drop_last_history(gi56_s.undo)
+    let gi56_current = make_snapshot(gi56_s.text, gi56_s.caret, gi56_s.anchor)
+    let gi56_redo_list = gi56_s.redo
+    if gi56_s.history_limit > 0 then
+      set gi56_redo_list to push_history(gi56_s.redo, gi56_current, gi56_s.history_limit)
+    end
+    let gi56_total = text.length(gi56_entry.text)
+    let gi56_caret = sanitize_whole(gi56_entry.caret, gi56_total, 0, gi56_total)
+    let gi56_anchor = sanitize_whole(gi56_entry.anchor, gi56_caret, 0, gi56_total)
+    let gi56_next = make_state(gi56_s.multiline, gi56_entry.text, gi56_caret, gi56_anchor, -1, gi56_s.max_length, gi56_s.history_limit, gi56_remaining_undo, gi56_redo_list, gi56_s.scroll_line)
+    give {ok: yes, changed: yes, state: gi56_next}
+  end
+
+  to redo(gi57_state)
+    if not is_record(gi57_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi57_s = sanitize_state(gi57_state)
+    let gi57_count = length of gi57_s.redo
+    if gi57_count <= 0 then
+      give {ok: yes, changed: no, state: gi57_s}
+    end
+    let gi57_entry = sanitize_snapshot(gi57_s.redo[gi57_count - 1], gi57_s.multiline, gi57_s.max_length)
+    if gi57_entry is nothing then
+      give {ok: yes, changed: no, state: gi57_s}
+    end
+    let gi57_remaining_redo = drop_last_history(gi57_s.redo)
+    let gi57_current = make_snapshot(gi57_s.text, gi57_s.caret, gi57_s.anchor)
+    let gi57_undo_list = gi57_s.undo
+    if gi57_s.history_limit > 0 then
+      set gi57_undo_list to push_history(gi57_s.undo, gi57_current, gi57_s.history_limit)
+    end
+    let gi57_total = text.length(gi57_entry.text)
+    let gi57_caret = sanitize_whole(gi57_entry.caret, gi57_total, 0, gi57_total)
+    let gi57_anchor = sanitize_whole(gi57_entry.anchor, gi57_caret, 0, gi57_total)
+    let gi57_next = make_state(gi57_s.multiline, gi57_entry.text, gi57_caret, gi57_anchor, -1, gi57_s.max_length, gi57_s.history_limit, gi57_undo_list, gi57_remaining_redo, gi57_s.scroll_line)
+    give {ok: yes, changed: yes, state: gi57_next}
+  end
+
+  // ---------------------------------------------------------------------------
+  // Caret movement
+  // ---------------------------------------------------------------------------
+
+  to make_move_result(gi58_before, gi58_after)
+    let gi58_changed = yes
+    if gi58_before.text == gi58_after.text and gi58_before.caret == gi58_after.caret and gi58_before.anchor == gi58_after.anchor and gi58_before.preferred_col == gi58_after.preferred_col then
+      set gi58_changed to no
+    end
+    give {ok: yes, changed: gi58_changed, state: gi58_after}
+  end
+
+  to move_to(gi59_before, gi59_new_caret, gi59_extend, gi59_new_preferred)
+    let gi59_total = text.length(gi59_before.text)
+    let gi59_raw_c = sanitize_whole(gi59_new_caret, gi59_before.caret, 0, gi59_total)
+    let gi59_c = snap_boundary_down(gi59_before.text, gi59_raw_c)
+    let gi59_a = gi59_before.anchor
+    if gi59_extend is not yes then
+      set gi59_a to gi59_c
+    end
+    let gi59_next = make_state(gi59_before.multiline, gi59_before.text, gi59_c, gi59_a, gi59_new_preferred, gi59_before.max_length, gi59_before.history_limit, gi59_before.undo, gi59_before.redo, gi59_before.scroll_line)
+    give make_move_result(gi59_before, gi59_next)
+  end
+
+  to set_caret(gi60_state, gi60_position, gi60_extend)
+    if not is_record(gi60_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi60_s = sanitize_state(gi60_state)
+    if not is_finite_number(gi60_position) then
+      give make_move_result(gi60_s, gi60_s)
+    end
+    give move_to(gi60_s, floor(gi60_position), gi60_extend, -1)
+  end
+
+  to select_range(gi61_state, gi61_start, gi61_finish)
+    if not is_record(gi61_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi61_s = sanitize_state(gi61_state)
+    let gi61_total = text.length(gi61_s.text)
+    let gi61_raw_a = sanitize_whole(gi61_start, gi61_s.anchor, 0, gi61_total)
+    let gi61_raw_c = sanitize_whole(gi61_finish, gi61_s.caret, 0, gi61_total)
+    let gi61_a = snap_boundary_down(gi61_s.text, gi61_raw_a)
+    let gi61_c = snap_boundary_up(gi61_s.text, gi61_raw_c)
+    let gi61_next = make_state(gi61_s.multiline, gi61_s.text, gi61_c, gi61_a, -1, gi61_s.max_length, gi61_s.history_limit, gi61_s.undo, gi61_s.redo, gi61_s.scroll_line)
+    give make_move_result(gi61_s, gi61_next)
+  end
+
+  to select_all(gi62_state)
+    if not is_record(gi62_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi62_s = sanitize_state(gi62_state)
+    let gi62_total = text.length(gi62_s.text)
+    let gi62_next = make_state(gi62_s.multiline, gi62_s.text, gi62_total, 0, -1, gi62_s.max_length, gi62_s.history_limit, gi62_s.undo, gi62_s.redo, gi62_s.scroll_line)
+    give make_move_result(gi62_s, gi62_next)
+  end
+
+  to clear_selection(gi63_state)
+    if not is_record(gi63_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi63_s = sanitize_state(gi63_state)
+    let gi63_next = make_state(gi63_s.multiline, gi63_s.text, gi63_s.caret, gi63_s.caret, gi63_s.preferred_col, gi63_s.max_length, gi63_s.history_limit, gi63_s.undo, gi63_s.redo, gi63_s.scroll_line)
+    give make_move_result(gi63_s, gi63_next)
+  end
+
+  to move_left(gi64_state, gi64_extend)
+    if not is_record(gi64_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi64_s = sanitize_state(gi64_state)
+    let gi64_r = selection_range(gi64_s)
+    if gi64_extend is not yes and gi64_r.has_selection then
+      give move_to(gi64_s, gi64_r.start, no, -1)
+    end
+    let gi64_pos = previous_grapheme_boundary(gi64_s.text, gi64_s.caret)
+    give move_to(gi64_s, gi64_pos, gi64_extend, -1)
+  end
+
+  to move_right(gi65_state, gi65_extend)
+    if not is_record(gi65_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi65_s = sanitize_state(gi65_state)
+    let gi65_r = selection_range(gi65_s)
+    if gi65_extend is not yes and gi65_r.has_selection then
+      give move_to(gi65_s, gi65_r.finish, no, -1)
+    end
+    let gi65_pos = next_grapheme_boundary(gi65_s.text, gi65_s.caret)
+    give move_to(gi65_s, gi65_pos, gi65_extend, -1)
+  end
+
+  to move_vertical(gi66_state, gi66_delta, gi66_extend)
+    if not is_record(gi66_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi66_s = sanitize_state(gi66_state)
+    if not is_finite_number(gi66_delta) then
+      give make_move_result(gi66_s, gi66_s)
+    end
+    if gi66_s.multiline is not yes then
+      give make_move_result(gi66_s, gi66_s)
+    end
+    let gi66_info = offset_to_line_col(gi66_s, gi66_s.caret)
+    let gi66_count = line_count(gi66_s)
+    let gi66_step = sanitize_whole(gi66_delta, 0, 0 - 1000000, 1000000)
+    let gi66_target_line = sanitize_whole(gi66_info.line + gi66_step, gi66_info.line, 0, gi66_count - 1)
+    let gi66_preferred = gi66_s.preferred_col
+    let gi66_current_col = gi66_info.column
+    if gi66_preferred < 0 then
+      set gi66_preferred to gi66_current_col
+    end
+    let gi66_target_pos = offset_for_line_col(gi66_s, gi66_target_line, gi66_preferred)
+    let gi66_clamped_pref = sanitize_whole(gi66_preferred, 0, 0, hard_max_length())
+    let gi66_next = make_state(gi66_s.multiline, gi66_s.text, gi66_target_pos, gi66_s.anchor, gi66_clamped_pref, gi66_s.max_length, gi66_s.history_limit, gi66_s.undo, gi66_s.redo, gi66_s.scroll_line)
+    if gi66_extend is not yes then
+      set gi66_next to make_state(gi66_s.multiline, gi66_s.text, gi66_target_pos, gi66_target_pos, gi66_clamped_pref, gi66_s.max_length, gi66_s.history_limit, gi66_s.undo, gi66_s.redo, gi66_s.scroll_line)
+    end
+    give make_move_result(gi66_s, gi66_next)
+  end
+
+  to move_up(gi67_state, gi67_extend)
+    give move_vertical(gi67_state, -1, gi67_extend)
+  end
+
+  to move_down(gi68_state, gi68_extend)
+    give move_vertical(gi68_state, 1, gi68_extend)
+  end
+
+  to move_home(gi69_state, gi69_extend)
+    if not is_record(gi69_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi69_s = sanitize_state(gi69_state)
+    let gi69_info = offset_to_line_col(gi69_s, gi69_s.caret)
+    give move_to(gi69_s, gi69_info.line_start, gi69_extend, -1)
+  end
+
+  to move_end(gi70_state, gi70_extend)
+    if not is_record(gi70_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi70_s = sanitize_state(gi70_state)
+    let gi70_info = offset_to_line_col(gi70_s, gi70_s.caret)
+    give move_to(gi70_s, gi70_info.line_end, gi70_extend, -1)
+  end
+
+  to move_doc_start(gi71_state, gi71_extend)
+    if not is_record(gi71_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi71_s = sanitize_state(gi71_state)
+    give move_to(gi71_s, 0, gi71_extend, -1)
+  end
+
+  to move_doc_end(gi72_state, gi72_extend)
+    if not is_record(gi72_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi72_s = sanitize_state(gi72_state)
+    let gi72_total = text.length(gi72_s.text)
+    give move_to(gi72_s, gi72_total, gi72_extend, -1)
+  end
+
+  to is_word_char(gi73_ch)
+    if not is_text(gi73_ch) then
+      give no
+    end
+    if text.length(gi73_ch) != 1 then
+      give no
+    end
+    if gi73_ch is "\n" or gi73_ch is "\t" or gi73_ch is " " then
+      give no
+    end
+    give yes
+  end
+
+  to is_space_char(gi74_ch)
+    if not is_text(gi74_ch) then
+      give yes
+    end
+    if gi74_ch is " " or gi74_ch is "\n" or gi74_ch is "\t" or gi74_ch is "\r" then
+      give yes
+    end
+    give no
+  end
+
+  to move_word_left(gi75_state, gi75_extend)
+    if not is_record(gi75_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi75_s = sanitize_state(gi75_state)
+    let gi75_r = selection_range(gi75_s)
+    if gi75_extend is not yes and gi75_r.has_selection then
+      give move_to(gi75_s, gi75_r.start, no, -1)
+    end
+    let gi75_pos = gi75_s.caret
+    while gi75_pos > 0 and is_space_char(char_at(gi75_s.text, gi75_pos - 1))
+      set gi75_pos to gi75_pos - 1
+    end
+    while gi75_pos > 0 and not is_space_char(char_at(gi75_s.text, gi75_pos - 1))
+      set gi75_pos to gi75_pos - 1
+    end
+    give move_to(gi75_s, gi75_pos, gi75_extend, -1)
+  end
+
+  to move_word_right(gi76_state, gi76_extend)
+    if not is_record(gi76_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    let gi76_s = sanitize_state(gi76_state)
+    let gi76_r = selection_range(gi76_s)
+    if gi76_extend is not yes and gi76_r.has_selection then
+      give move_to(gi76_s, gi76_r.finish, no, -1)
+    end
+    let gi76_total = text.length(gi76_s.text)
+    let gi76_pos = gi76_s.caret
+    while gi76_pos < gi76_total and not is_space_char(char_at(gi76_s.text, gi76_pos))
+      set gi76_pos to gi76_pos + 1
+    end
+    while gi76_pos < gi76_total and is_space_char(char_at(gi76_s.text, gi76_pos))
+      set gi76_pos to gi76_pos + 1
+    end
+    give move_to(gi76_s, gi76_pos, gi76_extend, -1)
+  end
+
+  to apply_key(gi77_state, gi77_key, gi77_extend)
+    if not is_record(gi77_state) then
+      give {ok: no, error: "invalid input state"}
+    end
+    if not is_text(gi77_key) then
+      give {ok: no, error: "key must be text"}
+    end
+    let gi77_ext = no
+    if gi77_extend is yes then
+      set gi77_ext to yes
+    end
+    if gi77_key is "left" then
+      give move_left(gi77_state, gi77_ext)
+    end
+    if gi77_key is "right" then
+      give move_right(gi77_state, gi77_ext)
+    end
+    if gi77_key is "up" then
+      give move_up(gi77_state, gi77_ext)
+    end
+    if gi77_key is "down" then
+      give move_down(gi77_state, gi77_ext)
+    end
+    if gi77_key is "home" then
+      give move_home(gi77_state, gi77_ext)
+    end
+    if gi77_key is "end" then
+      give move_end(gi77_state, gi77_ext)
+    end
+    if gi77_key is "doc_start" or gi77_key is "ctrl+home" then
+      give move_doc_start(gi77_state, gi77_ext)
+    end
+    if gi77_key is "doc_end" or gi77_key is "ctrl+end" then
+      give move_doc_end(gi77_state, gi77_ext)
+    end
+    if gi77_key is "word_left" or gi77_key is "ctrl+left" then
+      give move_word_left(gi77_state, gi77_ext)
+    end
+    if gi77_key is "word_right" or gi77_key is "ctrl+right" then
+      give move_word_right(gi77_state, gi77_ext)
+    end
+    if gi77_key is "backspace" then
+      give backspace(gi77_state)
+    end
+    if gi77_key is "delete" then
+      give delete_forward(gi77_state)
+    end
+    if gi77_key is "ctrl+backspace" or gi77_key is "word_backspace" then
+      give delete_word_backward(gi77_state)
+    end
+    if gi77_key is "enter" or gi77_key is "return" then
+      give insert_newline(gi77_state)
+    end
+    if gi77_key is "tab" then
+      give insert_tab(gi77_state)
+    end
+    if gi77_key is "undo" or gi77_key is "ctrl+z" then
+      give undo(gi77_state)
+    end
+    if gi77_key is "redo" or gi77_key is "ctrl+y" or gi77_key is "ctrl+shift+z" then
+      give redo(gi77_state)
+    end
+    if gi77_key is "select_all" or gi77_key is "ctrl+a" then
+      give select_all(gi77_state)
+    end
+    if text.length(gi77_key) == 1 then
+      let gi77_key_cp = utf8_char_codepoint(gi77_key)
+      if gi77_key_cp < 0 or is_forbidden_codepoint(gi77_key_cp) then
+        give {ok: no, error: "unknown key: " + gi77_key}
+      end
+      give insert(gi77_state, gi77_key)
+    end
+    give {ok: no, error: "unknown key: " + gi77_key}
+  end
+
+  // ---------------------------------------------------------------------------
+  // TUI rendering
+  // ---------------------------------------------------------------------------
+
+  to sanitize_tui_size(gi78_width, gi78_height)
+    let gi78_w = sanitize_whole(gi78_width, 40, 0, max_tui_width())
+    let gi78_h = sanitize_whole(gi78_height, 3, 0, max_tui_height())
+    give {width: gi78_w, height: gi78_h}
+  end
+
+  to visible_window(gi79_state, gi79_rows)
+    let gi79_s = sanitize_state(gi79_state)
+    let gi79_count = line_count(gi79_s)
+    let gi79_info = offset_to_line_col(gi79_s, gi79_s.caret)
+    let gi79_h = sanitize_whole(gi79_rows, 1, 1, max_frame_height())
+    let gi79_start = gi79_s.scroll_line
+    let gi79_max_start = gi79_count - gi79_h
+    if gi79_max_start < 0 then
+      set gi79_max_start to 0
+    end
+    if gi79_start > gi79_max_start then
+      set gi79_start to gi79_max_start
+    end
+    if gi79_start < 0 then
+      set gi79_start to 0
+    end
+    if gi79_info.line < gi79_start then
+      set gi79_start to gi79_info.line
+    end
+    if gi79_info.line >= gi79_start + gi79_h then
+      set gi79_start to gi79_info.line - gi79_h + 1
+    end
+    if gi79_start < 0 then
+      set gi79_start to 0
+    end
+    if gi79_start > gi79_max_start then
+      set gi79_start to gi79_max_start
+    end
+    give {start: gi79_start, caret_line: gi79_info.line, caret_col: gi79_info.column}
+  end
+
+  to horizontal_start(gi80_caret_col, gi80_caret_line, gi80_target_line, gi80_width)
+    let gi80_col = sanitize_whole(gi80_caret_col, 0, 0, max_coord())
+    let gi80_line = sanitize_whole(gi80_caret_line, 0, 0, max_coord())
+    let gi80_target = sanitize_whole(gi80_target_line, 0, 0, max_coord())
+    let gi80_w = sanitize_whole(gi80_width, 0, 0, max_tui_width())
+    if gi80_line != gi80_target then
+      give 0
+    end
+    if gi80_w <= 0 then
+      give 0
+    end
+    let gi80_start = gi80_col - gi80_w + 1
+    if gi80_start < 0 then
+      set gi80_start to 0
+    end
+    give gi80_start
+  end
+
+  to tui_rows(gi81_state, gi81_width, gi81_height)
+    let gi81_s = sanitize_state(gi81_state)
+    let gi81_size = sanitize_tui_size(gi81_width, gi81_height)
+    let gi81_out = []
+    if gi81_size.width <= 0 or gi81_size.height <= 0 then
+      give gi81_out
+    end
+    let gi81_all = lines(gi81_s)
+    let gi81_win = visible_window(gi81_s, gi81_size.height)
+    let gi81_row = 0
+    while gi81_row < gi81_size.height
+      let gi81_line_idx = gi81_win.start + gi81_row
+      if gi81_line_idx >= length of gi81_all then
+        set gi81_out to push(gi81_out, repeat_space(gi81_size.width))
+      else
+        let gi81_source = sanitize_control_text(gi81_all[gi81_line_idx])
+        let gi81_hstart = horizontal_start(gi81_win.caret_col, gi81_win.caret_line, gi81_line_idx, gi81_size.width)
+        let gi81_hstart_aligned = align_display_start(gi81_source, gi81_hstart)
+        let gi81_piece = display_slice(gi81_source, gi81_hstart_aligned, gi81_size.width)
+        let gi81_pad = gi81_size.width - text_display_width(gi81_piece)
+        if gi81_pad < 0 then
+          set gi81_pad to 0
+        end
+        set gi81_out to push(gi81_out, gi81_piece + repeat_space(gi81_pad))
+      end
+      set gi81_row to gi81_row + 1
+    end
+    give gi81_out
+  end
+
+  to render_tui(gi82_state, gi82_width, gi82_height)
+    let gi82_rows = tui_rows(gi82_state, gi82_width, gi82_height)
+    if length of gi82_rows <= 0 then
+      give ""
+    end
+    give join(gi82_rows, "\n")
+  end
+
+  // ---------------------------------------------------------------------------
+  // rbos-fb and WASM framebuffer command stream
+  // ---------------------------------------------------------------------------
+
+  to is_hex_char(gi83_ch)
+    if not is_text(gi83_ch) then
+      give no
+    end
+    if text.length(gi83_ch) != 1 then
+      give no
+    end
+    if gi83_ch is "0" or gi83_ch is "1" or gi83_ch is "2" or gi83_ch is "3" or gi83_ch is "4" then
+      give yes
+    end
+    if gi83_ch is "5" or gi83_ch is "6" or gi83_ch is "7" or gi83_ch is "8" or gi83_ch is "9" then
+      give yes
+    end
+    if gi83_ch is "a" or gi83_ch is "b" or gi83_ch is "c" or gi83_ch is "d" or gi83_ch is "e" or gi83_ch is "f" then
+      give yes
+    end
+    if gi83_ch is "A" or gi83_ch is "B" or gi83_ch is "C" or gi83_ch is "D" or gi83_ch is "E" or gi83_ch is "F" then
+      give yes
+    end
+    give no
+  end
+
+  to is_valid_color(gi84_value)
+    if not is_text(gi84_value) then
+      give no
+    end
+    let gi84_n = text.length(gi84_value)
+    if gi84_n != 4 and gi84_n != 5 and gi84_n != 7 and gi84_n != 9 then
+      give no
+    end
+    if char_at(gi84_value, 0) is not "#" then
+      give no
+    end
+    let gi84_i = 1
+    while gi84_i < gi84_n
+      if not is_hex_char(char_at(gi84_value, gi84_i)) then
+        give no
+      end
+      set gi84_i to gi84_i + 1
+    end
+    give yes
+  end
+
+  to color_or(gi85_value, gi85_fallback)
+    if is_valid_color(gi85_value) then
+      give gi85_value
+    end
+    give gi85_fallback
+  end
+
+  to sanitize_layout(gi86_layout)
+    let gi86_src = gi86_layout
+    if not is_record(gi86_src) then
+      set gi86_src to {}
+    end
+    let gi86_x = sanitize_whole(gi86_src.x, 0, 0 - max_coord(), max_coord())
+    let gi86_y = sanitize_whole(gi86_src.y, 0, 0 - max_coord(), max_coord())
+    let gi86_width = sanitize_whole(gi86_src.width, 320, 0, max_frame_width())
+    let gi86_height = sanitize_whole(gi86_src.height, 24, 0, max_frame_height())
+    let gi86_padding = sanitize_whole(gi86_src.padding, 4, 0, 64)
+    let gi86_cell_width = sanitize_whole(gi86_src.cell_width, 8, 1, 64)
+    let gi86_line_height = sanitize_whole(gi86_src.line_height, 16, 1, 256)
+    let gi86_show_bg = yes
+    if gi86_src.show_background is no then
+      set gi86_show_bg to no
+    end
+    let gi86_bg = color_or(gi86_src.background, "#101418")
+    let gi86_fg = color_or(gi86_src.text_color, "#e6edf3")
+    let gi86_caret_color = color_or(gi86_src.caret_color, "#f6ad55")
+    let gi86_selection_color = color_or(gi86_src.selection_color, "#2b6cb0")
+    give {
+      x: gi86_x,
+      y: gi86_y,
+      width: gi86_width,
+      height: gi86_height,
+      padding: gi86_padding,
+      cell_width: gi86_cell_width,
+      line_height: gi86_line_height,
+      show_background: gi86_show_bg,
+      bg: gi86_bg,
+      text_color: gi86_fg,
+      caret_color: gi86_caret_color,
+      selection_color: gi86_selection_color
+    }
+  end
+
+  to build_frame(gi87_target, gi87_state, gi87_layout)
+    let gi87_s = sanitize_state(gi87_state)
+    let gi87_lay = sanitize_layout(gi87_layout)
+    let gi87_commands = []
+    let gi87_info = offset_to_line_col(gi87_s, gi87_s.caret)
+    let gi87_sel = selection_range(gi87_s)
+    if gi87_lay.width <= 0 or gi87_lay.height <= 0 then
+      give {
+        target: gi87_target,
+        x: gi87_lay.x,
+        y: gi87_lay.y,
+        width: 0,
+        height: 0,
+        start_line: 0,
+        caret_line: gi87_info.line,
+        caret_col: gi87_info.column,
+        selection_start: gi87_sel.start,
+        selection_end: gi87_sel.finish,
+        commands: gi87_commands
+      }
+    end
+    set gi87_commands to push(gi87_commands, {op: "push_clip", x: gi87_lay.x, y: gi87_lay.y, width: gi87_lay.width, height: gi87_lay.height})
+    if gi87_lay.show_background is yes then
+      set gi87_commands to push(gi87_commands, {op: "fill_rect", x: gi87_lay.x, y: gi87_lay.y, width: gi87_lay.width, height: gi87_lay.height, color: gi87_lay.bg})
+    end
+    let gi87_inner_w = gi87_lay.width - gi87_lay.padding * 2
+    let gi87_inner_h = gi87_lay.height - gi87_lay.padding * 2
+    let gi87_all = lines(gi87_s)
+    let gi87_total_lines = length of gi87_all
+    let gi87_cols = 0
+    if gi87_inner_w > 0 then
+      set gi87_cols to floor(gi87_inner_w / gi87_lay.cell_width)
+    end
+    let gi87_rows = 0
+    if gi87_inner_h > 0 then
+      set gi87_rows to floor(gi87_inner_h / gi87_lay.line_height)
+    end
+    let gi87_win = visible_window(gi87_s, gi87_rows)
+    // Precompute line start offsets for selection rectangles.
+    let gi87_line_starts = []
+    let gi87_offset = 0
+    let gi87_li = 0
+    while gi87_li < gi87_total_lines
+      set gi87_line_starts to push(gi87_line_starts, gi87_offset)
+      set gi87_offset to gi87_offset + text.length(gi87_all[gi87_li]) + 1
+      set gi87_li to gi87_li + 1
+    end
+    if gi87_rows > 0 and gi87_cols > 0 then
+      let gi87_row = 0
+      while gi87_row < gi87_rows and gi87_win.start + gi87_row < gi87_total_lines
+        let gi87_line_idx = gi87_win.start + gi87_row
+        let gi87_line_text_value = sanitize_control_text(gi87_all[gi87_line_idx])
+        let gi87_line_len = text.length(gi87_line_text_value)
+        let gi87_hstart = horizontal_start(gi87_win.caret_col, gi87_win.caret_line, gi87_line_idx, gi87_cols)
+        let gi87_hstart_clamped = align_display_start(gi87_line_text_value, gi87_hstart)
+        let gi87_row_y = gi87_lay.y + gi87_lay.padding + gi87_row * gi87_lay.line_height
+        // Selection highlight for this line, clipped to the horizontal window.
+        if gi87_sel.has_selection then
+          let gi87_line_global_start = gi87_line_starts[gi87_line_idx]
+          let gi87_line_global_end = gi87_line_global_start + gi87_line_len
+          let gi87_sel_s = gi87_sel.start
+          let gi87_sel_e = gi87_sel.finish
+          if gi87_sel_s < gi87_line_global_start then
+            set gi87_sel_s to gi87_line_global_start
+          end
+          if gi87_sel_e > gi87_line_global_end then
+            set gi87_sel_e to gi87_line_global_end
+          end
+          if gi87_sel_s < gi87_sel_e then
+            let gi87_col_s = display_col_for_offset(gi87_line_text_value, gi87_sel_s - gi87_line_global_start)
+            let gi87_col_e = display_col_for_offset(gi87_line_text_value, gi87_sel_e - gi87_line_global_start)
+            if gi87_col_e > gi87_hstart_clamped and gi87_col_s < gi87_hstart_clamped + gi87_cols then
+              let gi87_draw_s = max2(gi87_col_s, gi87_hstart_clamped)
+              let gi87_draw_e = min2(gi87_col_e, gi87_hstart_clamped + gi87_cols)
+              let gi87_rect_x = gi87_lay.x + gi87_lay.padding + (gi87_draw_s - gi87_hstart_clamped) * gi87_lay.cell_width
+              let gi87_rect_w = (gi87_draw_e - gi87_draw_s) * gi87_lay.cell_width
+              let gi87_max_x = gi87_lay.x + gi87_lay.width - gi87_lay.padding
+              if gi87_rect_x + gi87_rect_w > gi87_max_x then
+                set gi87_rect_w to gi87_max_x - gi87_rect_x
+              end
+              if gi87_rect_w > 0 then
+                set gi87_commands to push(gi87_commands, {op: "fill_rect", x: gi87_rect_x, y: gi87_row_y, width: gi87_rect_w, height: gi87_lay.line_height, color: gi87_lay.selection_color})
+              end
+            end
+          end
+        end
+        let gi87_piece = display_slice(gi87_line_text_value, gi87_hstart_clamped, gi87_cols)
+        if text.length(gi87_piece) > 0 then
+          set gi87_commands to push(gi87_commands, {
+            op: "draw_text",
+            x: gi87_lay.x + gi87_lay.padding,
+            y: gi87_row_y,
+            width: gi87_inner_w,
+            height: gi87_lay.line_height,
+            text: gi87_piece,
+            color: gi87_lay.text_color
+          })
+        end
+        set gi87_row to gi87_row + 1
+      end
+      // Caret block, only if visible within the frame.
+      if gi87_info.line >= gi87_win.start and gi87_info.line < gi87_win.start + gi87_rows then
+        let gi87_line_idx = gi87_info.line
+        let gi87_line_len = text.length(gi87_all[gi87_line_idx])
+        let gi87_cols_eff = gi87_cols
+        if gi87_cols_eff < 1 then
+          set gi87_cols_eff to 1
+        end
+        let gi87_hstart = horizontal_start(gi87_win.caret_col, gi87_win.caret_line, gi87_line_idx, gi87_cols_eff)
+        let gi87_hstart_aligned = align_display_start(sanitize_control_text(gi87_all[gi87_line_idx]), gi87_hstart)
+        let gi87_visible_col = gi87_info.column - gi87_hstart_aligned
+        if gi87_visible_col >= 0 and gi87_visible_col < gi87_cols_eff then
+          let gi87_caret_x = gi87_lay.x + gi87_lay.padding + gi87_visible_col * gi87_lay.cell_width
+          let gi87_caret_y = gi87_lay.y + gi87_lay.padding + (gi87_info.line - gi87_win.start) * gi87_lay.line_height
+          let gi87_caret_w = 2
+          if gi87_caret_w > gi87_lay.cell_width then
+            set gi87_caret_w to gi87_lay.cell_width
+          end
+          let gi87_max_x = gi87_lay.x + gi87_lay.width
+          if gi87_caret_x + gi87_caret_w > gi87_max_x then
+            set gi87_caret_w to gi87_max_x - gi87_caret_x
+          end
+          if gi87_caret_w > 0 then
+            set gi87_commands to push(gi87_commands, {op: "fill_rect", x: gi87_caret_x, y: gi87_caret_y, width: gi87_caret_w, height: gi87_lay.line_height, color: gi87_lay.caret_color})
+          end
+        end
+      end
+    end
+    set gi87_commands to push(gi87_commands, {op: "pop_clip"})
+    give {
+      target: gi87_target,
+      x: gi87_lay.x,
+      y: gi87_lay.y,
+      width: gi87_lay.width,
+      height: gi87_lay.height,
+      start_line: gi87_win.start,
+      caret_line: gi87_info.line,
+      caret_col: gi87_info.column,
+      selection_start: gi87_sel.start,
+      selection_end: gi87_sel.finish,
+      commands: gi87_commands
+    }
+  end
+
+  to render_rbos_fb(gi88_state, gi88_layout)
+    give build_frame("rbos-fb", gi88_state, gi88_layout)
+  end
+
+  to fb_frame(gi89_state, gi89_layout)
+    give render_rbos_fb(gi89_state, gi89_layout)
+  end
+
+  to render_wasm(gi90_state, gi90_layout)
+    give build_frame("wasm", gi90_state, gi90_layout)
+  end
+
+  to wasm_frame(gi91_state, gi91_layout)
+    give render_wasm(gi91_state, gi91_layout)
+  end
+
+  to wasm_commands(gi92_frame)
+    if is_record(gi92_frame) then
+      if is_list(gi92_frame.commands) then
+        give gi92_frame.commands
+      end
+    end
+    give []
+  end
+end
