@@ -1,0 +1,1391 @@
+test "role registry and validation"
+  import gui_a11y as a11y
+  expect (a11y.valid_role("button")) to be yes
+  expect (a11y.valid_role("  BUTTON ")) to be yes
+  expect (a11y.valid_role("widget")) to be no
+  expect (a11y.valid_role("command")) to be no
+  expect (a11y.valid_role("")) to be no
+  expect (a11y.valid_role(nothing)) to be no
+  expect (a11y.valid_role(42)) to be no
+  expect (a11y.role_category("button")) to be "widget"
+  expect (a11y.role_category("listbox")) to be "composite"
+  expect (a11y.role_category("main")) to be "landmark"
+  expect (a11y.role_category("alert")) to be "live"
+  expect (a11y.role_category("dialog")) to be "window"
+  expect (a11y.role_category("heading")) to be "structure"
+  expect (a11y.role_category("none")) to be "generic"
+  expect (a11y.role_category("widget")) to be "abstract"
+  expect (a11y.role_category("bogus")) to be "unknown"
+  expect (a11y.role_focusable("button")) to be yes
+  expect (a11y.role_focusable("listbox")) to be yes
+  expect (a11y.role_focusable("progressbar")) to be no
+  expect (a11y.role_focusable("main")) to be no
+  expect (a11y.role_interactive("textbox")) to be yes
+  expect (a11y.role_requires_name("button")) to be yes
+  expect (a11y.role_requires_name("img")) to be yes
+  expect (a11y.role_requires_name("main")) to be no
+  expect (a11y.role_required_states("checkbox")) to be ["checked"]
+  expect (a11y.role_required_states("tab")) to be ["selected"]
+  expect (a11y.role_required_states("combobox")) to be ["expanded"]
+  expect (a11y.role_required_states("heading")) to be ["level"]
+  expect (a11y.role_required_states("slider")) to be ["valuenow"]
+  expect (a11y.role_required_states("button")) to be []
+  let vr = a11y.validate_role("widget")
+  expect vr.valid to be no
+  expect vr.abstract to be yes
+  expect (length of vr.issues) to be 1
+  expect vr.issues[0].code to be "abstract_role"
+  let empty = a11y.validate_role(nothing)
+  expect empty.valid to be no
+  expect empty.issues[0].code to be "missing_role"
+  let bad = a11y.validate_role("notarole")
+  expect bad.valid to be no
+  expect bad.issues[0].code to be "invalid_role"
+  expect a11y.allowed_child_roles("list") to be ["listitem"]
+  expect a11y.allowed_child_roles("tablist") to be ["tab"]
+  expect a11y.allowed_child_roles("main") to be []
+end
+
+test "ARIA state token normalization and validation"
+  import gui_a11y as a11y
+  let ok = a11y.validate_states({hidden: "true", disabled: no, checked: "mixed", expanded: yes, selected: "false", pressed: yes, invalid: "SPELLING", live: "polite", modal: no, readonly: "true", required: yes, busy: no, grabbed: "undefined", haspopup: "listbox", orientation: "vertical", current: "page", autocomplete: "BOTH", sort: "ascending", dropeffect: "copy move", valuemin: 0, valuemax: 10, valuenow: 5, level: 2.9, tabindex: 3.7, focus_visible: "false"})
+  expect ok.valid to be yes
+  expect ok.normalized.hidden to be yes
+  expect ok.normalized.disabled to be no
+  expect ok.normalized.checked to be "mixed"
+  expect ok.normalized.expanded to be yes
+  expect ok.normalized.selected to be no
+  expect ok.normalized.pressed to be "true"
+  expect ok.normalized.invalid to be "spelling"
+  expect ok.normalized.live to be "polite"
+  expect ok.normalized.readonly to be yes
+  expect ok.normalized.required to be yes
+  expect ok.normalized.grabbed to be nothing
+  expect ok.normalized.haspopup to be "listbox"
+  expect ok.normalized.orientation to be "vertical"
+  expect ok.normalized.current to be "page"
+  expect ok.normalized.autocomplete to be "both"
+  expect ok.normalized.sort to be "ascending"
+  expect ok.normalized.dropeffect to be "copy move"
+  expect ok.normalized.valuenow to be 5
+  expect ok.normalized.level to be 2
+  expect ok.normalized.tabindex to be 3
+
+  let bad = a11y.validate_states({hidden: "maybe", disabled: 7, checked: "partial", expanded: "open", selected: "yes-ish", pressed: "half", invalid: "wrong", live: "loud", modal: "sure", readonly: 3, required: [], busy: {}, grabbed: "held", haspopup: "popup", orientation: "diagonal", current: "nowhere", autocomplete: "auto", sort: "up", dropeffect: "copy teleport", valuemin: "zero", valuemax: nothing, valuenow: [], level: -4, tabindex: "first"})
+  expect bad.valid to be no
+  expect bad.normalized.hidden to be no
+  expect bad.normalized.disabled to be no
+  expect bad.normalized.checked to be nothing
+  expect bad.normalized.expanded to be nothing
+  expect bad.normalized.modal to be no
+  expect bad.normalized.grabbed to be nothing
+  expect bad.normalized.tabindex to be nothing
+  expect (length of bad.issues) to be 23
+
+  let range = a11y.validate_states({valuemin: 10, valuemax: 2, valuenow: 50})
+  expect range.valid to be no
+  let codes = []
+  let ri = 0
+  while ri < length of range.issues
+    set codes to push(codes, range.issues[ri].code)
+    set ri to ri + 1
+  end
+  expect (length of codes >= 1) to be yes
+  expect codes[0] to be "invalid_range"
+  let outside = a11y.validate_states({valuemin: 0, valuemax: 10, valuenow: 11})
+  expect outside.valid to be no
+  expect outside.issues[0].code to be "value_out_of_range"
+  let huge = a11y.validate_states({valuemin: -1e308, valuemax: 1e308, valuenow: 1e308, tabindex: -999, level: 1000})
+  expect huge.valid to be no
+  expect huge.normalized.tabindex to be -1
+  expect huge.normalized.level to be nothing
+  let nonrecord = a11y.validate_states(nothing)
+  expect nonrecord.valid to be no
+  expect nonrecord.issues[0].code to be "invalid_states"
+  let empty = a11y.empty_states()
+  expect empty.hidden to be no
+  expect (empty.tabindex is nothing) to be yes
+  let normalized = a11y.normalize_states({checked: "true", valuenow: 3})
+  expect normalized.checked to be "true"
+  expect normalized.valuenow to be 3
+end
+
+test "node normalization and rect bounds"
+  import gui_a11y as a11y
+  let n = a11y.normalize_node({id: "ok", role: "BUTTON", aria_label: "Save", text: "ignored", bounds: {x: 10.9, y: -4.2, width: -10, height: 20.7}, labelledby: "lbl1 lbl2", describedby: ["desc1", "desc1"], controls: "panel  panel2", parent: "root extra", children: ["c1", "c2"], focusable: yes, on_click: "true", on_key: yes, focus_visible: no})
+  expect n.id to be "ok"
+  expect n.role to be "button"
+  expect n.name to be "Save"
+  expect n.bounds.x to be 10
+  expect n.bounds.y to be -5
+  expect n.bounds.width to be 0
+  expect n.bounds.height to be 20
+  expect n.labelledby to be ["lbl1", "lbl2"]
+  expect n.describedby to be ["desc1"]
+  expect n.controls to be ["panel", "panel2"]
+  expect n.parent_hint to be "root"
+  expect n.raw_children to be ["c1", "c2"]
+  expect n.focusable to be yes
+  expect n.on_click to be yes
+  expect n.on_key to be yes
+  expect n.focus_visible to be no
+  expect n.interactive to be yes
+  expect n.valid to be yes
+
+  let malformed = a11y.normalize_node("bad")
+  expect malformed.id to be ""
+  expect malformed.role to be ""
+  expect malformed.hidden to be no
+  expect malformed.focusable to be no
+  expect malformed.bounds.width to be 0
+  expect malformed.labelledby to be []
+
+  let bad = a11y.validate_node({id: "bad", role: "button", name: "", state: "x", hidden: "nope", valuemin: 5, valuemax: 1, valuenow: []})
+  expect bad.valid to be no
+  expect (length of bad.issues >= 3) to be yes
+
+  let huge = a11y.normalize_node({id: "b", role: "img", name: "é", bounds: {x: 1e308, y: -1e308, width: 1e308, height: 1e308}, labelledby: [], tabindex: 1e308})
+  expect huge.bounds.x to be 1000000
+  expect huge.bounds.y to be -1000000
+  expect huge.bounds.width to be 1000000
+  expect huge.bounds.height to be 1000000
+  expect huge.tabindex to be 32767
+  let rect = a11y.sanitize_rect({x: "bad", y: 2.5, width: "wide", height: -8})
+  expect rect.x to be 0
+  expect rect.y to be 2
+  expect rect.width to be 0
+  expect rect.height to be 0
+  expect a11y.sanitize_rect(nothing).width to be 0
+end
+
+test "tree construction, ordering, and structural issues"
+  import gui_a11y as a11y
+  let nodes = [{id: "main", role: "main", children: ["nav", "content"]}, {id: "content", role: "group", parent: "main", children: ["btn"]}, {id: "nav", role: "navigation", parent: "main"}, {id: "btn", role: "button", name: "Go", parent: "content"}]
+  let tree = a11y.build_tree(nodes)
+  expect tree.valid to be yes
+  expect tree.roots to be ["main"]
+  expect a11y.root_ids(tree) to be ["main"]
+  expect a11y.preorder(tree) to be ["main", "nav", "content", "btn"]
+  expect (a11y.find_node(tree, "btn").parent) to be "content"
+  expect a11y.find_node(tree, "main").children to be ["nav", "content"]
+  expect a11y.find_node(tree, "content").children to be ["btn"]
+  expect a11y.depth_of(tree, "main") to be 0
+  expect a11y.depth_of(tree, "nav") to be 1
+  expect a11y.depth_of(tree, "btn") to be 2
+  expect a11y.depth_of(tree, "missing") to be nothing
+  expect a11y.path_to(tree, "btn") to be ["main", "content", "btn"]
+  expect a11y.ancestors(tree, "btn") to be ["main", "content"]
+  expect a11y.ancestors(tree, "main") to be []
+  expect a11y.descendants(tree, "main") to be ["nav", "content", "btn"]
+  expect a11y.descendants(tree, "btn") to be []
+  expect a11y.subtree_size(tree, "main") to be 4
+  expect a11y.subtree_size(tree, "btn") to be 1
+  expect a11y.subtree_size(tree, "nope") to be 0
+  expect a11y.path_to(tree, "nope") to be []
+  let kids = a11y.child_nodes(tree, "main")
+  expect (length of kids) to be 2
+  expect kids[0].id to be "nav"
+  expect a11y.child_nodes(tree, "missing") to be []
+  expect a11y.find_node(tree, "missing") to be nothing
+  expect a11y.find_node(tree, 5) to be nothing
+
+  let dup = a11y.build_tree([{id: "a", role: "group"}, {id: "a", role: "button", name: "Dup"}, {id: "", role: "group"}])
+  expect dup.valid to be no
+  expect (length of dup.nodes) to be 2
+  expect dup.nodes[1].id to be "node-2"
+  expect dup.nodes[0].role to be "group"
+  let codes = []
+  let i = 0
+  while i < length of dup.issues
+    set codes to push(codes, dup.issues[i].code)
+    set i to i + 1
+  end
+  expect (codes[0] == "duplicate_id" or codes[1] == "duplicate_id") to be yes
+  expect (length of codes) to be 2
+
+  let broken = a11y.build_tree([{id: "x", role: "group", parent: "ghost", children: ["nowhere", "x"]}, {id: "y", role: "group", parent: "y"}])
+  expect broken.valid to be no
+  expect (length of broken.issues >= 4) to be yes
+
+  let multi = a11y.build_tree([{id: "p1", role: "group", children: ["c"]}, {id: "p2", role: "group", children: ["c"]}, {id: "c", role: "group"}])
+  expect multi.valid to be no
+  let has_multi = no
+  let mi = 0
+  while mi < length of multi.issues
+    if multi.issues[mi].code == "multiple_parents" then
+      set has_multi to yes
+    end
+    set mi to mi + 1
+  end
+  expect has_multi to be yes
+
+  let cyclic = a11y.build_tree([{id: "a", role: "group", parent: "b"}, {id: "b", role: "group", parent: "a"}])
+  expect cyclic.valid to be no
+  expect (length of a11y.preorder(cyclic)) to be 2
+  let has_cycle = no
+  let ci = 0
+  while ci < length of cyclic.issues
+    if cyclic.issues[ci].code == "cycle" then
+      set has_cycle to yes
+    end
+    set ci to ci + 1
+  end
+  expect has_cycle to be yes
+end
+
+test "deep trees are bounded and re-rooted"
+  import gui_a11y as a11y
+  let raw = []
+  let i = 0
+  while i < 80
+    let parent = nothing
+    if i > 0 then
+      set parent to "n" + to_text(i - 1)
+    end
+    set raw to push(raw, {id: "n" + to_text(i), role: "group", parent: parent})
+    set i to i + 1
+  end
+  let tree = a11y.build_tree(raw)
+  let max_depth = 0
+  let j = 0
+  while j < length of tree.nodes
+    if tree.nodes[j].depth > max_depth then
+      set max_depth to tree.nodes[j].depth
+    end
+    set j to j + 1
+  end
+  expect (max_depth <= a11y.max_depth_value()) to be yes
+  let exceeded = no
+  let k = 0
+  while k < length of tree.issues
+    if tree.issues[k].code == "max_depth_exceeded" then
+      set exceeded to yes
+    end
+    set k to k + 1
+  end
+  expect exceeded to be yes
+  expect (length of a11y.preorder(tree)) to be 80
+end
+
+test "accessible names and descriptions"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "label", role: "heading", level: 1, text: "Welcome"}, {id: "desc", role: "note", text: "Helpful hint"}, {id: "btn", role: "button", labelledby: "label", describedby: "desc", focusable: yes}, {id: "text", role: "textbox", text: "Type here"}, {id: "named", role: "link", name: "Named link", description: "Goes somewhere"}, {id: "empty", role: "group"}])
+  expect a11y.accessible_name(tree, "btn") to be "Welcome"
+  expect a11y.accessible_description(tree, "btn") to be "Helpful hint"
+  expect a11y.accessible_name(tree, "text") to be "Type here"
+  expect a11y.accessible_name(tree, "named") to be "Named link"
+  expect a11y.accessible_description(tree, "named") to be "Goes somewhere"
+  expect a11y.accessible_name(tree, "empty") to be ""
+  expect a11y.accessible_name(tree, "missing") to be ""
+  expect a11y.accessible_description(tree, "missing") to be ""
+end
+
+test "tree audit passes a clean accessible document"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "main", role: "main", name: "Main", children: ["nav", "h1", "form", "gallery", "list"]}, {id: "nav", role: "navigation", name: "Primary"}, {id: "h1", role: "heading", level: 1, text: "Dashboard"}, {id: "form", role: "group", children: ["name", "agree", "volume", "tabs"]}, {id: "name", role: "textbox", name: "Your name"}, {id: "agree", role: "checkbox", name: "Accept", checked: "true"}, {id: "volume", role: "slider", name: "Volume", valuemin: 0, valuemax: 100, valuenow: 50, orientation: "horizontal"}, {id: "tabs", role: "tablist", name: "Sections", children: ["tab1", "tab2"]}, {id: "tab1", role: "tab", name: "Overview", selected: yes}, {id: "tab2", role: "tab", name: "Details", selected: no}, {id: "gallery", role: "img", name: "Chart"}, {id: "list", role: "list", children: ["li1", "li2"]}, {id: "li1", role: "listitem", text: "One"}, {id: "li2", role: "listitem", text: "Two"}])
+  let audit = a11y.audit_tree(tree)
+  expect audit.passed to be yes
+  expect audit.error_count to be 0
+  expect audit.issue_count to be 0
+  expect audit.node_count to be 14
+end
+
+test "tree audit detects role, name, state, and structure problems"
+  import gui_a11y as a11y
+  let bad = a11y.build_tree([{id: "m1", role: "main"}, {id: "m2", role: "main"}, {id: "h1", role: "heading", level: 1, text: "One"}, {id: "h3", role: "heading", level: 3, text: "Three"}, {id: "h7", role: "heading", level: 7, text: "Bad"}, {id: "btn", role: "button", name: ""}, {id: "cb", role: "checkbox", name: "No state"}, {id: "abs", role: "widget", name: "Abs"}, {id: "unknown", role: "fancy", name: "Fancy"}, {id: "off", role: "link", name: "Off", focusable: no}, {id: "dangling", role: "group", labelledby: "nope", describedby: "nada", controls: "gone"}, {id: "list", role: "list", children: ["child"]}, {id: "child", role: "button", name: "Not item", focusable: yes}, {id: "nf", role: "textbox", name: "Bad state", invalid: "weird"}])
+  let audit = a11y.audit_tree(bad)
+  expect audit.passed to be no
+  let codes = []
+  let i = 0
+  while i < length of audit.issues
+    set codes to push(codes, audit.issues[i].code)
+    set i to i + 1
+  end
+  let has_code = to(code)
+    let found = no
+    let j = 0
+    while j < length of codes
+      if codes[j] == code then
+        set found to yes
+      end
+      set j to j + 1
+    end
+    give found
+  end
+  expect (has_code("multiple_main")) to be yes
+  expect (has_code("heading_skip")) to be yes
+  expect (has_code("invalid_heading_level")) to be yes
+  expect (has_code("missing_name")) to be yes
+  expect (has_code("missing_required_state")) to be yes
+  expect (has_code("abstract_role")) to be yes
+  expect (has_code("invalid_role")) to be yes
+  expect (has_code("not_focusable")) to be yes
+  expect (has_code("dangling_idref")) to be yes
+  expect (has_code("invalid_child_role")) to be yes
+  expect (has_code("invalid_state")) to be yes
+end
+
+test "keyboard tab order, tabindex, and roving items"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "a", role: "button", name: "A"}, {id: "b", role: "button", name: "B", tabindex: 2}, {id: "c", role: "button", name: "C", tabindex: 1}, {id: "d", role: "button", name: "D", tabindex: 2}, {id: "neg", role: "button", name: "Neg", tabindex: -1}, {id: "dis", role: "button", name: "Dis", disabled: yes}, {id: "hidden", role: "button", name: "Hidden", hidden: yes}, {id: "listbox", role: "listbox", name: "Choices", children: ["opt1", "opt2"]}, {id: "opt1", role: "option", name: "One", selected: yes, tabindex: -1}, {id: "opt2", role: "option", name: "Two", selected: no, tabindex: -1}])
+  let order = a11y.tab_order(tree)
+  expect order to be ["c", "b", "d", "a", "listbox"]
+  expect a11y.tab_next(tree, "c", no) to be "b"
+  expect a11y.tab_next(tree, "a", no) to be "listbox"
+  expect a11y.tab_next(tree, "listbox", no) to be "c"
+  expect a11y.tab_next(tree, "c", yes) to be "listbox"
+  expect a11y.tab_next(tree, "b", yes) to be "c"
+  expect a11y.tab_next(tree, "missing", no) to be "c"
+  expect a11y.tab_next(tree, "missing", yes) to be "listbox"
+  expect (a11y.tab_next(a11y.build_tree([]), nothing, no) is nothing) to be yes
+  expect (a11y.tab_next(tree, "c", "true")) to be "listbox"
+  expect (a11y.tab_next(tree, "c", "shift")) to be "listbox"
+end
+
+test "keyboard-only audit catches and clears issues"
+  import gui_a11y as a11y
+  let good = a11y.build_tree([{id: "btn", role: "button", name: "Save", on_click: yes, on_key: yes}, {id: "field", role: "textbox", name: "Name", focusable: yes}])
+  let good_audit = a11y.audit_keyboard(good)
+  expect good_audit.passed to be yes
+  expect good_audit.error_count to be 0
+  expect good_audit.warning_count to be 0
+  expect good_audit.tab_order to be ["btn", "field"]
+  expect good_audit.focusable_count to be 2
+  expect good_audit.tabbable_count to be 2
+
+  let bad = a11y.build_tree([{id: "pos", role: "button", name: "Pos", tabindex: 3, focus_visible: no}, {id: "click", role: "button", name: "Click", on_click: yes, on_key: no}, {id: "hidden", role: "button", name: "Hid", hidden: yes}, {id: "hidden_child", role: "button", name: "Kid", parent: "hidden"}, {id: "off", role: "button", name: "Off", focusable: no}, {id: "neg", role: "button", name: "Neg", tabindex: -1}, {id: "custom", role: "group", name: "Custom", on_click: yes, focusable: yes, on_key: no}])
+  let audit = a11y.audit_keyboard(bad)
+  expect audit.passed to be no
+  let codes = []
+  let i = 0
+  while i < length of audit.issues
+    set codes to push(codes, audit.issues[i].code)
+    set i to i + 1
+  end
+  let has_code = to(code)
+    let found = no
+    let j = 0
+    while j < length of codes
+      if codes[j] == code then
+        set found to yes
+      end
+      set j to j + 1
+    end
+    give found
+  end
+  expect (has_code("positive_tabindex")) to be yes
+  expect (has_code("no_focus_indicator")) to be yes
+  expect (has_code("click_without_keyboard")) to be yes
+  expect (has_code("hidden_focusable")) to be yes
+  expect (has_code("unreachable_interactive")) to be yes
+
+  let trapped = a11y.build_tree([{id: "b", role: "button", name: "No tab", focusable: no}])
+  let trapped_audit = a11y.audit_keyboard(trapped)
+  expect trapped_audit.passed to be no
+  expect trapped_audit.tab_order to be []
+  expect trapped_audit.error_count >= 2 to be yes
+
+  let roving = a11y.build_tree([{id: "lb", role: "listbox", name: "Pick", children: ["o1", "o2"]}, {id: "o1", role: "option", name: "A", selected: yes, tabindex: -1}, {id: "o2", role: "option", name: "B", selected: no, tabindex: -1}])
+  let roving_audit = a11y.audit_keyboard(roving)
+  expect roving_audit.passed to be yes
+  expect roving_audit.tab_order to be ["lb"]
+end
+
+test "roving composite keyboard end-to-end"
+  import gui_a11y as a11y
+  // Listbox: container is tabbable, options are managed (-1) and reachable via arrows.
+  let lb = a11y.build_tree([{id: "lb", role: "listbox", name: "Pick", children: ["o1", "o2", "o3"]}, {id: "o1", role: "option", name: "A", selected: yes, tabindex: -1}, {id: "o2", role: "option", name: "B", selected: no, tabindex: -1}, {id: "o3", role: "option", name: "C", selected: no, tabindex: -1}])
+  expect a11y.tab_order(lb) to be ["lb"]
+  let k1 = a11y.handle_key(lb, "lb", "ArrowDown")
+  expect k1.handled to be yes
+  expect k1.action to be "focus"
+  expect k1.focused_id to be "o1"
+  let k2 = a11y.handle_key(lb, "o1", "ArrowDown")
+  expect k2.focused_id to be "o2"
+  let k3 = a11y.handle_key(lb, "o2", "End")
+  expect k3.focused_id to be "o3"
+  let k4 = a11y.handle_key(lb, "o3", "Home")
+  expect k4.focused_id to be "o1"
+  let k5 = a11y.handle_key(lb, "o1", "ArrowUp")
+  expect k5.focused_id to be "o1"
+  // Enter on container activates active managed item.
+  let k6 = a11y.handle_key(lb, "lb", "Enter")
+  expect k6.action to be "activate"
+  expect k6.activated_id to be "o1"
+  // Space on focused option activates it.
+  let k7 = a11y.handle_key(lb, "o2", " ")
+  expect k7.action to be "activate"
+  expect k7.activated_id to be "o2"
+
+  // Menu composite.
+  let menu = a11y.build_tree([{id: "m", role: "menu", name: "File", children: ["mi1", "mi2"]}, {id: "mi1", role: "menuitem", name: "Open", tabindex: -1}, {id: "mi2", role: "menuitem", name: "Close", tabindex: -1}])
+  expect a11y.audit_keyboard(menu).passed to be yes
+  expect a11y.handle_key(menu, "m", "ArrowDown").focused_id to be "mi1"
+  expect a11y.handle_key(menu, "mi1", "ArrowDown").focused_id to be "mi2"
+  expect a11y.handle_key(menu, "mi2", "ArrowUp").focused_id to be "mi1"
+  expect a11y.handle_key(menu, "mi1", "Enter").activated_id to be "mi1"
+
+  // Grid composite.
+  let grid = a11y.build_tree([{id: "g", role: "grid", name: "Grid", children: ["c1", "c2"]}, {id: "c1", role: "gridcell", name: "R1", tabindex: -1}, {id: "c2", role: "gridcell", name: "R2", tabindex: -1}])
+  expect a11y.audit_keyboard(grid).passed to be yes
+  expect a11y.handle_key(grid, "g", "ArrowRight").focused_id to be "c1"
+  expect a11y.handle_key(grid, "c1", "ArrowRight").focused_id to be "c2"
+  expect a11y.handle_key(grid, "c2", "End").focused_id to be "c2"
+  expect a11y.handle_key(grid, "c2", "Home").focused_id to be "c1"
+
+  // Tree composite.
+  let treew = a11y.build_tree([{id: "t", role: "tree", name: "Tree", children: ["ti1", "ti2"]}, {id: "ti1", role: "treeitem", name: "One", selected: yes, tabindex: -1}, {id: "ti2", role: "treeitem", name: "Two", tabindex: -1}])
+  expect a11y.audit_keyboard(treew).passed to be yes
+  expect a11y.handle_key(treew, "t", "ArrowDown").focused_id to be "ti1"
+  expect a11y.handle_key(treew, "ti1", "ArrowDown").focused_id to be "ti2"
+  expect a11y.handle_key(treew, "ti2", "Enter").activated_id to be "ti2"
+
+  // Tablist composite.
+  let tabs = a11y.build_tree([{id: "tl", role: "tablist", name: "Tabs", children: ["t1", "t2"]}, {id: "t1", role: "tab", name: "First", selected: yes, tabindex: -1}, {id: "t2", role: "tab", name: "Second", tabindex: -1}])
+  expect a11y.audit_keyboard(tabs).passed to be yes
+  expect a11y.handle_key(tabs, "tl", "ArrowRight").focused_id to be "t1"
+  expect a11y.handle_key(tabs, "t1", "ArrowRight").focused_id to be "t2"
+  expect a11y.handle_key(tabs, "t2", "ArrowLeft").focused_id to be "t1"
+  expect a11y.handle_key(tabs, "t1", " ").activated_id to be "t1"
+end
+
+test "keyboard key handling"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "a", role: "button", name: "A", on_click: yes, on_key: yes}, {id: "field", role: "textbox", name: "Field"}, {id: "c", role: "link", name: "C"}])
+  let r1 = a11y.handle_key(tree, "a", "Tab")
+  expect r1.handled to be yes
+  expect r1.focused_id to be "field"
+  expect r1.action to be "focus"
+  let r2 = a11y.handle_key(tree, "a", "Shift+Tab")
+  expect r2.focused_id to be "c"
+  let r3 = a11y.handle_key(tree, "c", "Tab")
+  expect r3.focused_id to be "a"
+  let r4 = a11y.handle_key(tree, "a", "ArrowDown")
+  expect r4.focused_id to be "field"
+  let r5 = a11y.handle_key(tree, "field", "End")
+  expect r5.focused_id to be "c"
+  let r6 = a11y.handle_key(tree, "c", "ArrowRight")
+  expect r6.focused_id to be "c"
+  let r7 = a11y.handle_key(tree, "a", "Home")
+  expect r7.focused_id to be "a"
+  let r8 = a11y.handle_key(tree, nothing, "Tab")
+  expect r8.focused_id to be "a"
+  let r9 = a11y.handle_key(tree, "a", "Enter")
+  expect r9.handled to be yes
+  expect r9.activated_id to be "a"
+  expect r9.action to be "activate"
+  let r10 = a11y.handle_key(tree, "field", " ")
+  expect r10.activated_id to be "field"
+  let r11 = a11y.handle_key(tree, "field", "Escape")
+  expect r11.handled to be yes
+  expect r11.action to be "cancel"
+  let r12 = a11y.handle_key(tree, "a", "F13")
+  expect r12.handled to be no
+  expect r12.action to be "none"
+  let empty = a11y.build_tree([])
+  expect a11y.handle_key(empty, nothing, "Tab").handled to be no
+end
+
+test "combined audit reports tree and keyboard findings"
+  import gui_a11y as a11y
+  let report = a11y.audit_all([{id: "btn", role: "button", name: "Do", on_click: yes, on_key: no}, {id: "txt", role: "textbox", name: "Text"}])
+  expect report.passed to be no
+  expect report.tree.node_count to be 2
+  expect report.keyboard.error_count >= 1 to be yes
+  expect report.issue_count to be (report.tree.issue_count + report.keyboard.issue_count)
+  expect report.issues[0].code to be "click_without_keyboard"
+end
+
+test "state and visibility helpers across hierarchy"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "root", role: "group", hidden: yes}, {id: "child", role: "button", name: "Child", parent: "root"}, {id: "disabled_root", role: "group", disabled: yes}, {id: "disabled_child", role: "button", name: "DC", parent: "disabled_root"}])
+  expect a11y.is_visible(tree, "root") to be no
+  expect a11y.is_visible(tree, "child") to be no
+  expect a11y.is_visible(tree, "missing") to be no
+  expect a11y.is_disabled(tree, "disabled_root") to be yes
+  expect a11y.is_disabled(tree, "disabled_child") to be yes
+  expect a11y.is_disabled(tree, "child") to be no
+  expect a11y.is_disabled(tree, "missing") to be no
+  expect a11y.tab_order(tree) to be []
+end
+
+test "TUI tree rendering and UTF-8 grapheme safety"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "main", role: "main", name: "Héllo", children: ["btn", "hid"]}, {id: "btn", role: "button", name: "中🙂", focusable: yes}, {id: "hid", role: "note", text: "Hidden", hidden: yes}])
+  let lines = a11y.tui_lines(tree, 30)
+  expect (length of lines) to be 3
+  expect lines[0] to be "  [main] Héllo                "
+  expect a11y.text_width(lines[0]) to be 30
+  expect a11y.text_width(lines[1]) to be 30
+  expect a11y.text_width(lines[2]) to be 30
+  expect a11y.sanitize_line(lines[0]) to be lines[0]
+  expect a11y.sanitize_line(lines[1]) to be lines[1]
+  expect a11y.sanitize_line(lines[2]) to be lines[2]
+  expect a11y.truncate_text(lines[2], 18) to be "  - [note] Hidden "
+  let rendered = a11y.render_tui(tree, 30)
+  expect (length of rendered) to be 90
+  expect a11y.text_width(lines[0]) to be 30
+  expect a11y.text_width(lines[1]) to be 30
+  let narrow = a11y.tui_lines(tree, 8)
+  expect a11y.text_width(narrow[0]) to be 8
+  expect a11y.text_width(narrow[1]) to be 8
+  expect a11y.sanitize_line(narrow[1]) to be narrow[1]
+  expect a11y.tui_lines(tree, 0) to be []
+  expect a11y.tui_lines(tree, -5) to be []
+  expect a11y.render_tui(tree, 0) to be ""
+  expect a11y.render_tui([], 10) to be ""
+  expect a11y.tui_lines(nothing, 10) to be []
+  let tags = a11y.build_tree([{id: "cb", role: "checkbox", name: "Agree", checked: "mixed", required: yes, readonly: yes, invalid: "true", selected: yes, expanded: no, pressed: "true", level: 2, tabindex: 0}])
+  let tag_line = a11y.tui_lines(tags, 120)[0]
+  expect (a11y.text_width(tag_line) > 20) to be yes
+  let raw = "aé中🙂z"
+  expect a11y.text_width(raw) to be 7
+  expect a11y.truncate_text(raw, 1) to be "a"
+  expect a11y.truncate_text(raw, 2) to be "aé"
+  expect a11y.truncate_text(raw, 3) to be "aé"
+  expect a11y.truncate_text(raw, 4) to be "aé中"
+  expect a11y.truncate_text(raw, 6) to be "aé中🙂"
+  expect a11y.fit_text(raw, 8) to be "aé中🙂z "
+  expect a11y.sanitize_line("a\nb\tc\rd") to be "a b c d"
+  expect a11y.text_width("a\nb") to be 3
+  expect a11y.spaces(3) to be "   "
+  expect a11y.spaces(-2) to be ""
+  expect a11y.spaces(1e308) to be a11y.spaces(4096)
+  expect a11y.trim_text("  hi  ") to be "hi"
+  expect a11y.trim_text(nothing) to be ""
+  expect a11y.lower_ascii("AbC-Z") to be "abc-z"
+end
+
+test "adversarial text overflow and truncation bounds"
+  import gui_a11y as a11y
+  // Very wide/long inputs should be bounded, not crash.
+  let pieces = []
+  let i = 0
+  while i < 8000
+    set pieces to push(pieces, "中")
+    set i to i + 1
+  end
+  let big = join(pieces, "")
+  expect (a11y.text_width(big) <= a11y.max_text_width_value()) to be yes
+  let clipped = a11y.truncate_text(big, 10)
+  expect (a11y.text_width(clipped) <= 10) to be yes
+  let fitted = a11y.fit_text(big, 10)
+  expect a11y.text_width(fitted) to be 10
+  // split_ids on huge input is bounded.
+  let ids = a11y.split_ids(big)
+  expect (length of ids <= 128) to be yes
+end
+
+test "display-cell width, combining marks, ZWJ, and control stripping"
+  import gui_a11y as a11y
+  // Combining mark should not add width.
+  let combining = "é"
+  expect a11y.text_width(combining) to be 1
+  expect a11y.truncate_text(combining, 1) to be combining
+  // ZWJ family emoji is treated as wide (2 cells) and clipped safely.
+  let family = "👩‍👩‍👧‍👦"
+  expect a11y.text_width(family) >= 2 to be yes
+  expect a11y.text_width(a11y.truncate_text(family, 1)) <= 1 to be yes
+  // CJK and emoji width.
+  expect a11y.text_width("中") to be 2
+  expect a11y.text_width("🙂") to be 2
+  expect a11y.text_width("a中b") to be 4
+  expect a11y.fit_text("中", 3) to be "中 "
+  // Control/CSI/bidi are stripped.
+  expect a11y.sanitize_line("a[31mb") to be "ab"
+  expect a11y.sanitize_line("ab") to be "a b"
+  expect a11y.sanitize_line("a‮b") to be "ab"
+  expect a11y.sanitize_line("a​b") to be "ab"
+  // Zero-width text is not a visible name.
+  expect a11y.trim_text("​​") to be ""
+end
+
+test "rbos framebuffer and WASM command streams"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "main", role: "main", name: "Main", children: ["btn", "hid"]}, {id: "btn", role: "button", name: "Save", focusable: yes, selected: yes}, {id: "hid", role: "note", text: "Hidden", hidden: yes}])
+  let layout = {x: 10, y: 20, width: 40, padding: 1, row_height: 2, max_rows: 10, background: "#000000", alternate_background: "#111111", selected_background: "#222222", text_color: "#ffffff", focus_color: "#ffff00", hidden_color: "#888888"}
+  let frame = a11y.render_rbos_fb(tree, layout)
+  expect frame.target to be "rbos-fb"
+  expect frame.width to be 40
+  expect frame.height to be 8
+  expect frame.node_count to be 3
+  expect frame.visible_count to be 3
+  expect (length of frame.commands) to be 9
+  expect frame.commands[0].op to be "fill_rect"
+  expect frame.commands[0].color to be "#000000"
+  expect frame.commands[1].op to be "push_clip"
+  expect frame.commands[2].op to be "fill_rect"
+  expect frame.commands[2].color to be "#000000"
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].color to be "#ffffff"
+  expect frame.commands[3].text to be a11y.node_line(tree, a11y.find_node(tree, "main"), 38)
+  expect frame.commands[5].op to be "draw_text"
+  expect frame.commands[5].color to be "#ffff00"
+  expect frame.commands[5].text to be a11y.node_line(tree, a11y.find_node(tree, "btn"), 38)
+  expect frame.commands[7].color to be "#888888"
+  expect frame.commands[8].op to be "pop_clip"
+
+  let selected_frame = a11y.render_wasm(tree, layout)
+  expect selected_frame.target to be "wasm"
+  expect selected_frame.commands[4].color to be "#222222"
+  expect a11y.wasm_frame(tree, layout).target to be "wasm"
+  expect a11y.fb_frame(tree, layout).target to be "rbos-fb"
+
+  let zero_w = a11y.render_rbos_fb(tree, {width: 0})
+  expect zero_w.width to be 0
+  expect zero_w.height to be 0
+  expect zero_w.visible_count to be 0
+  expect zero_w.commands to be []
+  let zero_h = a11y.render_wasm(tree, {width: 20, height: 0})
+  expect zero_h.height to be 0
+  expect zero_h.visible_count to be 0
+  expect zero_h.commands to be []
+  let neg_w = a11y.render_wasm(tree, {width: -50})
+  expect neg_w.width to be 0
+  expect neg_w.height to be 0
+  expect neg_w.visible_count to be 0
+  expect neg_w.commands to be []
+  let huge = a11y.render_wasm(tree, {width: 999999, x: 9999999, y: -9999999, padding: 999, row_height: 999999, max_rows: 99999})
+  let lay = a11y.sanitize_layout({width: 999999, x: 9999999, y: -9999999, padding: 999, row_height: 999999, max_rows: 99999})
+  expect lay.width to be 4096
+  expect lay.x to be 1000000
+  expect lay.y to be -1000000
+  expect lay.padding to be 64
+  expect lay.row_height to be 1024
+  expect lay.max_rows to be a11y.max_rows_value()
+  expect huge.node_count to be 3
+  expect huge.visible_count <= 3 to be yes
+
+  let auto = a11y.render_rbos_fb(tree, {})
+  expect auto.width to be 640
+  expect auto.height to be 5
+  expect a11y.sanitize_layout(nothing).width to be 640
+  let limited = a11y.render_wasm(tree, {width: 30, height: 3, padding: 1, row_height: 1})
+  expect limited.visible_count to be 1
+  expect limited.height to be 3
+  let empty = a11y.render_rbos_fb([], {width: 20})
+  expect empty.node_count to be 0
+  expect empty.visible_count to be 0
+  expect (length of empty.commands) to be 3
+  expect empty.commands[0].op to be "fill_rect"
+  expect empty.commands[2].op to be "pop_clip"
+end
+
+test "tree truncation and bounded audit size"
+  import gui_a11y as a11y
+  let raw = []
+  let i = 0
+  while i < a11y.max_nodes_value() + 40
+    set raw to push(raw, {id: "n" + to_text(i), role: "group"})
+    set i to i + 1
+  end
+  let tree = a11y.build_tree(raw)
+  expect (length of tree.nodes) to be a11y.max_nodes_value()
+  let truncated = no
+  let j = 0
+  while j < length of tree.issues
+    if tree.issues[j].code == "tree_truncated" then
+      set truncated to yes
+    end
+    set j to j + 1
+  end
+  expect truncated to be yes
+  let frame = a11y.render_wasm(tree, {width: 20, max_rows: 99999})
+  expect frame.visible_count to be a11y.max_rows_value()
+  expect frame.node_count to be a11y.max_nodes_value()
+  let forged_over = {schema: "gui_a11y_tree_v1", nodes: raw, roots: [], issues: [], valid: yes}
+  let over_roots = a11y.root_ids(forged_over)
+  expect (length of over_roots) to be a11y.max_nodes_value()
+end
+
+test "malformed inputs and mutation isolation"
+  import gui_a11y as a11y
+  expect a11y.safe_text(nothing) to be ""
+  expect a11y.safe_text(yes) to be "yes"
+  expect a11y.safe_text(no) to be "no"
+  expect a11y.safe_text(42) to be "42"
+  expect a11y.safe_text("x") to be "x"
+  expect a11y.safe_text([1, 2]) to be "[1, 2]"
+  expect a11y.safe_text({a: 1}) to be "{a: 1}"
+  let fn = to(x)
+    give x
+  end
+  expect a11y.safe_text(fn) to be ""
+
+  let bad_tree = a11y.build_tree("not a list")
+  expect bad_tree.nodes to be []
+  expect bad_tree.roots to be []
+  let bad_tree2 = a11y.build_tree({nodes: "bad"})
+  expect bad_tree2.nodes to be []
+  let mixed = a11y.build_tree([nothing, 42, {id: "ok", role: "group"}])
+  expect (length of mixed.nodes) to be 1
+  expect mixed.valid to be no
+  let circular = a11y.build_tree([{id: "a", role: "group", children: "a"}])
+  expect circular.valid to be no
+  expect a11y.validate_node(nothing).valid to be no
+  expect a11y.sanitize_rect("bad").width to be 0
+  expect a11y.audit_tree(nothing).node_count to be 0
+  expect a11y.audit_keyboard(nothing).tab_order to be []
+  expect a11y.audit_all(nothing).passed to be yes
+  expect a11y.child_nodes(nothing, "x") to be []
+  expect a11y.descendants(nothing, "x") to be []
+  expect a11y.ancestors(nothing, "x") to be []
+  expect a11y.subtree_size(nothing, "x") to be 0
+  expect a11y.accessible_name(nothing, "x") to be ""
+  expect a11y.accessible_description(nothing, "x") to be ""
+
+  let input_nodes = [{id: "a", role: "button", name: "A", children: ["b"], tabindex: 1}, {id: "b", role: "button", name: "B"}]
+  let snapshot = [{id: "a", role: "button", name: "A", children: ["b"], tabindex: 1}, {id: "b", role: "button", name: "B"}]
+  let built = a11y.build_tree(input_nodes)
+  let audited = a11y.audit_all(built)
+  let rendered = a11y.render_tui(built, 20)
+  let frame = a11y.render_rbos_fb(input_nodes, {width: 20})
+  expect input_nodes to be snapshot
+  expect built.nodes[0].children to be ["b"]
+  expect built.nodes[0].tabindex to be 1
+  expect audited.passed to be yes
+  expect (length of rendered > 0) to be yes
+  expect frame.node_count to be 2
+  let state_src = {hidden: "true", checked: "true"}
+  let norm = a11y.validate_states(state_src)
+  expect state_src.hidden to be "true"
+  expect norm.normalized.hidden to be yes
+  let layout_src = {width: 20, marker: "x"}
+  let lay = a11y.sanitize_layout(layout_src)
+  expect layout_src.width to be 20
+  expect lay.width to be 20
+end
+
+test "split_ids and parent metadata edge cases"
+  import gui_a11y as a11y
+  expect a11y.split_ids("a b  c") to be ["a", "b", "c"]
+  expect a11y.split_ids(" a\tb\nc ") to be ["a", "b", "c"]
+  expect a11y.split_ids(["x y", "x", "z"]) to be ["x", "y", "z"]
+  expect a11y.split_ids(nothing) to be []
+  expect a11y.split_ids("") to be []
+  expect a11y.split_ids(42) to be ["42"]
+  let ids = a11y.split_ids("same same same")
+  expect ids to be ["same"]
+  let many = []
+  let i = 0
+  while i < 200
+    set many to push(many, "id" + to_text(i))
+    set i to i + 1
+  end
+  expect (length of a11y.split_ids(many)) to be 128
+end
+
+test "adversarial display-cell width and safe truncation"
+  import gui_a11y as a11y
+  let raw = "aé中🙂z"
+  expect a11y.text_width(raw) to be 7
+  expect a11y.truncate_text(raw, 0) to be ""
+  expect a11y.truncate_text(raw, 1) to be "a"
+  expect a11y.truncate_text(raw, 2) to be "aé"
+  expect a11y.truncate_text(raw, 3) to be "aé"
+  expect a11y.truncate_text(raw, 4) to be "aé中"
+  expect a11y.fit_text(raw, 8) to be "aé中🙂z "
+  expect a11y.text_width("e\u0301") to be 1
+  expect a11y.text_width("\u0301") to be 0
+  expect a11y.text_width("\uFE0F") to be 0
+  expect a11y.text_width("\u0301\uFE0F") to be 0
+  expect a11y.text_width("1\u20E3") to be 2
+  expect a11y.text_width("👨‍👩‍👧‍👦") to be 2
+  expect a11y.text_width("❤️") to be 2
+  expect a11y.text_width("中") to be 2
+  expect a11y.truncate_text("中中", 3) to be "中"
+  expect a11y.fit_text("中中", 5) to be "中中 "
+  expect a11y.fit_text("中中", 1) to be " "
+  let wide_tree = a11y.build_tree([{id: "w", role: "button", name: "中🙂abc", focusable: yes}])
+  let wline = a11y.tui_lines(wide_tree, 20)[0]
+  expect wline to be "> [button] 中🙂abc  "
+  expect a11y.text_width(wline) to be 20
+end
+
+test "adversarial control, ANSI, bidi, and color sanitization"
+  import gui_a11y as a11y
+  expect a11y.sanitize_line("a\u001b[31mb\u001b[0mc") to be "abc"
+  expect a11y.sanitize_line("x\u009b31my") to be "xy"
+  expect a11y.sanitize_line("a\r\n\tb") to be "a   b"
+  expect a11y.sanitize_line("a\u0000b\u007fc") to be "a b c"
+  expect a11y.sanitize_line("\u202eab\u2066cd\u2028ef") to be "abcdef"
+  expect a11y.sanitize_line("soft\u00adhyphen\ufeff") to be "softhyphen"
+  let tree = a11y.build_tree([{id: "evil", role: "button", name: "\u001b[31m\u202eEvil\u0007\n", focusable: yes}])
+  expect tree.nodes[0].name to be "Evil"
+  let line = a11y.tui_lines(tree, 30)[0]
+  expect line to be "> [button] Evil               "
+  let frame = a11y.render_wasm(tree, {width: 30, background: "\u001b[41m#000000", alternate_background: "#abc", selected_background: "#12", text_color: "#fff\n", focus_color: "red", hidden_color: "#AABBCC", line_color: "#1234567"})
+  expect frame.commands[0].color to be "#101418"
+  expect frame.commands[3].color to be "#facc15"
+  let lay = a11y.sanitize_layout({background: "#abc", alternate_background: "#12", selected_background: " #fff ", text_color: "#fff\n", focus_color: "red", hidden_color: "#AABBCC", line_color: "#1234567"})
+  expect lay.bg to be "#abc"
+  expect lay.alt_bg to be "#161c22"
+  expect lay.selected_bg to be "#fff"
+  expect lay.fg to be "#e6edf3"
+  expect lay.focus_fg to be "#facc15"
+  expect lay.hidden_fg to be "#AABBCC"
+  expect lay.rule to be "#334155"
+end
+
+test "adversarial bounded input preprocessing"
+  import gui_a11y as a11y
+  let pieces = []
+  let i = 0
+  while i < 6000
+    set pieces to push(pieces, "A")
+    set i to i + 1
+  end
+  let huge = join(pieces, "")
+  expect (length of huge) to be 6000
+  expect (length of a11y.safe_text(huge) <= a11y.max_text_width_value()) to be yes
+  expect (length of a11y.sanitize_line(huge) <= 4096) to be yes
+  expect (a11y.text_width(huge) <= 4096) to be yes
+  expect (length of a11y.truncate_text(huge, 10)) to be 10
+  expect (length of a11y.lower_ascii(huge) <= 4096) to be yes
+  expect a11y.lower_ascii("AbC") to be "abc"
+  let big_list = []
+  let j = 0
+  while j < 100
+    set big_list to push(big_list, j)
+    set j to j + 1
+  end
+  expect (length of a11y.safe_text(big_list) <= 512) to be yes
+  let deep = 1
+  let k = 0
+  while k < 20
+    set deep to [deep]
+    set k to k + 1
+  end
+  expect (length of a11y.safe_text(deep) <= 512) to be yes
+  let cyclic = {a: 1}
+  set cyclic.self to cyclic
+  expect (length of a11y.safe_text(cyclic) <= 512) to be yes
+  let many = a11y.split_ids(huge)
+  expect (length of many <= 128) to be yes
+end
+
+test "adversarial issue cap cannot false-pass"
+  import gui_a11y as a11y
+  let refs = []
+  let i = 0
+  while i < 128
+    set refs to push(refs, "m" + to_text(i))
+    set i to i + 1
+  end
+  let raw = []
+  let g = 0
+  while g < 16
+    set raw to push(raw, {id: "g" + to_text(g), role: "group", describedby: refs, controls: refs})
+    set g to g + 1
+  end
+  set raw to push(raw, {id: "bad", role: "button", name: ""})
+  let tree = a11y.build_tree(raw)
+  let audit = a11y.audit_tree(tree)
+  expect audit.node_count to be 17
+  expect audit.passed to be no
+  expect (audit.error_count >= 1) to be yes
+  expect (audit.issue_count <= a11y.max_issues_value()) to be yes
+  expect audit.issues[(length of audit.issues) - 1].code to be "issue_limit_exceeded"
+  let all = a11y.audit_all(tree)
+  expect all.passed to be no
+  expect (all.error_count >= 1) to be yes
+end
+
+test "adversarial forged tree records are rebuilt"
+  import gui_a11y as a11y
+  let forged_node = {id: "fake", role: "button", name: ""}
+  let snapshot = {id: "fake", role: "button", name: ""}
+  let forged = {nodes: [forged_node], roots: ["fake"], issues: []}
+  let audit = a11y.audit_tree(forged)
+  expect audit.passed to be no
+  expect audit.node_count to be 1
+  expect (a11y.find_node(forged, "fake").hidden_effective) to be no
+  expect a11y.tab_order(forged) to be ["fake"]
+  expect forged_node to be snapshot
+  expect forged.nodes[0] to be snapshot
+  let genuine = a11y.build_tree([{id: "ok", role: "group"}])
+  let bad_node = {id: "bad id", role: "button", name: "\u001b[31m"}
+  let bad_forged = {schema: genuine.schema, nodes: [bad_node], roots: ["bad id"], issues: [], valid: yes}
+  let bad_audit = a11y.audit_tree(bad_forged)
+  expect bad_audit.passed to be no
+  expect (bad_audit.error_count >= 1) to be yes
+  let rebuilt = a11y.build_tree(bad_forged)
+  expect rebuilt.nodes[0].name to be ""
+end
+
+test "adversarial name and id normalization and accessible names"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "  spaced id ", role: "button", name: "   ", aria_label: "ARIA Label"}, {id: "label_fallback", role: "button", name: "", label: "Label Fallback"}, {id: "zero_name", role: "button", name: "\u200b\u200e\ufeff", text: "Visible Content"}, {id: "b1", role: "note", name: "Primary"}, {id: "mid", role: "note", labelledby: "b1"}, {id: "chained", role: "button", labelledby: "mid"}, {id: "content_host", role: "button", children: ["t1", "t2", "th"]}, {id: "t1", role: "note", text: "Hello"}, {id: "t2", role: "note", text: "World"}, {id: "th", role: "note", text: "Secret", hidden: yes}, {id: "own_name", role: "button", name: "Own", children: ["t1"]}, {id: "ca", role: "note", labelledby: "cb"}, {id: "cb", role: "note", labelledby: "ca", text: "Cycle End"}, {id: "d1", role: "note", text: "Desc One"}, {id: "dm", role: "note", labelledby: "d1"}, {id: "target", role: "button", name: "Target", describedby: "dm"}])
+  expect a11y.audit_tree(tree).passed to be no
+  let spaced = a11y.find_node(tree, "node-0")
+  expect (spaced is nothing) to be no
+  expect spaced.name to be "ARIA Label"
+  expect (a11y.find_node(tree, "spaced") is nothing) to be yes
+  expect a11y.find_node(tree, "node-0").id to be "node-0"
+  expect a11y.find_node(tree, "label_fallback").name to be "Label Fallback"
+  expect a11y.find_node(tree, "zero_name").name to be ""
+  expect a11y.accessible_name(tree, "zero_name") to be "Visible Content"
+  expect a11y.accessible_name(tree, "chained") to be "Primary"
+  expect a11y.accessible_name(tree, "content_host") to be "Hello World"
+  expect a11y.accessible_name(tree, "own_name") to be "Own"
+  expect a11y.accessible_name(tree, "ca") to be "Cycle End"
+  expect a11y.accessible_description(tree, "target") to be "Desc One"
+  let missing = a11y.build_tree([{id: "m", role: "button", name: "   "}])
+  let missing_audit = a11y.audit_tree(missing)
+  expect missing_audit.passed to be no
+  expect missing_audit.issues[0].code to be "missing_name"
+end
+
+test "adversarial roving composite keyboard navigation"
+  import gui_a11y as a11y
+  let lb = a11y.build_tree([{id: "before", role: "button", name: "Before", on_click: yes, on_key: yes}, {id: "lb", role: "listbox", name: "Choices", children: ["o1", "o2", "o3"]}, {id: "o1", role: "option", name: "One", selected: yes, tabindex: -1}, {id: "o2", role: "option", name: "Two", selected: no, tabindex: -1}, {id: "o3", role: "option", name: "Three", selected: no, tabindex: -1}, {id: "after", role: "button", name: "After", on_click: yes, on_key: yes}])
+  expect a11y.composite_items(lb, "lb") to be ["o1", "o2", "o3"]
+  expect a11y.composite_active(lb, "lb") to be "o1"
+  expect a11y.audit_keyboard(lb).passed to be yes
+  expect a11y.handle_key(lb, "lb", "ArrowDown").focused_id to be "o1"
+  expect a11y.handle_key(lb, "o1", "ArrowDown").focused_id to be "o2"
+  expect a11y.handle_key(lb, "o2", "End").focused_id to be "o3"
+  expect a11y.handle_key(lb, "o3", "Home").focused_id to be "o1"
+  let enter = a11y.handle_key(lb, "o2", "Enter")
+  expect enter.activated_id to be "o2"
+  expect enter.action to be "activate"
+  expect a11y.handle_key(lb, "o2", " ").activated_id to be "o2"
+  expect a11y.handle_key(lb, "o2", "Tab").focused_id to be "after"
+  expect a11y.handle_key(lb, "o2", "Shift+Tab").focused_id to be "before"
+
+  let menu = a11y.build_tree([{id: "m", role: "menu", name: "Menu", children: ["m1", "m2"]}, {id: "m1", role: "menuitem", name: "One", tabindex: -1}, {id: "m2", role: "menuitem", name: "Two", tabindex: -1}])
+  expect a11y.audit_all(menu).passed to be yes
+  expect a11y.handle_key(menu, "m", "Home").focused_id to be "m1"
+  expect a11y.handle_key(menu, "m1", "ArrowDown").focused_id to be "m2"
+  expect a11y.handle_key(menu, "m2", "Enter").activated_id to be "m2"
+
+  let grid = a11y.build_tree([{id: "g", role: "grid", name: "Grid", children: ["r1"]}, {id: "r1", role: "row", children: ["c1", "c2"]}, {id: "c1", role: "gridcell", name: "C1", tabindex: -1}, {id: "c2", role: "gridcell", name: "C2", tabindex: -1}])
+  expect a11y.audit_all(grid).passed to be yes
+  expect a11y.handle_key(grid, "g", "ArrowDown").focused_id to be "c1"
+  expect a11y.handle_key(grid, "c1", "ArrowRight").focused_id to be "c2"
+  expect a11y.handle_key(grid, "c2", "Home").focused_id to be "c1"
+  expect a11y.handle_key(grid, "c1", "Enter").activated_id to be "c1"
+
+  let tree = a11y.build_tree([{id: "tr", role: "tree", name: "Tree", children: ["ti1", "ti2"]}, {id: "ti1", role: "treeitem", name: "I1", tabindex: -1}, {id: "ti2", role: "treeitem", name: "I2", tabindex: -1}])
+  expect a11y.audit_all(tree).passed to be yes
+  expect a11y.handle_key(tree, "tr", "ArrowDown").focused_id to be "ti1"
+  expect a11y.handle_key(tree, "ti1", "End").focused_id to be "ti2"
+  expect a11y.handle_key(tree, "ti2", "Enter").activated_id to be "ti2"
+
+  let tabs = a11y.build_tree([{id: "tl", role: "tablist", name: "Tabs", children: ["ta", "tb"]}, {id: "ta", role: "tab", name: "A", selected: yes, tabindex: -1}, {id: "tb", role: "tab", name: "B", selected: no, tabindex: -1}])
+  expect a11y.audit_all(tabs).passed to be yes
+  expect a11y.handle_key(tabs, "tl", "ArrowDown").focused_id to be "ta"
+  expect a11y.handle_key(tabs, "ta", "ArrowDown").focused_id to be "tb"
+  expect a11y.handle_key(tabs, "tb", "Enter").activated_id to be "tb"
+end
+
+test "adversarial frame width and inner-width geometry"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "a", role: "group"}, {id: "b", role: "group"}])
+  let inner_zero = a11y.render_wasm(tree, {width: 2, padding: 1})
+  expect inner_zero.width to be 2
+  expect inner_zero.height to be 2
+  expect inner_zero.visible_count to be 0
+  expect (length of inner_zero.commands) to be 3
+  let short = a11y.render_wasm(tree, {width: 20, height: 1, padding: 1})
+  expect short.height to be 1
+  expect short.visible_count to be 0
+  expect (length of short.commands) to be 3
+  let tiny_rows = a11y.render_wasm(tree, {width: 20, height: 5, padding: 2, row_height: 2})
+  expect tiny_rows.height to be 5
+  expect tiny_rows.visible_count to be 0
+  expect (length of tiny_rows.commands) to be 3
+end
+
+test "adversarial forged tree capability bypasses and cap are rejected"
+  import gui_a11y as a11y
+  let hidden_tree = a11y.build_tree([{id: "h", role: "button", name: "Hidden", focusable: yes, on_click: yes, on_key: yes, hidden: yes}])
+  let hidden_before = a11y.audit_keyboard(hidden_tree)
+  expect hidden_before.passed to be no
+  let hidden_node = hidden_tree.nodes[0]
+  set hidden_node.hidden_effective to no
+  let forged_hidden = {schema: hidden_tree.schema, nodes: [hidden_node], roots: hidden_tree.roots, issues: hidden_tree.issues, valid: hidden_tree.valid}
+  let hidden_after = a11y.audit_keyboard(forged_hidden)
+  expect hidden_after.passed to be no
+  let found_hidden = no
+  let hi = 0
+  while hi < length of hidden_after.issues
+    if hidden_after.issues[hi].code == "hidden_focusable" then
+      set found_hidden to yes
+    end
+    set hi to hi + 1
+  end
+  expect found_hidden to be yes
+
+  let click_tree = a11y.build_tree([{id: "c", role: "group", name: "Click", focusable: yes, on_click: yes, on_key: no}])
+  expect a11y.audit_keyboard(click_tree).passed to be no
+  let click_node = click_tree.nodes[0]
+  set click_node.interactive to no
+  set click_node.valid to no
+  let forged_click = {schema: click_tree.schema, nodes: [click_node], roots: click_tree.roots, issues: click_tree.issues, valid: click_tree.valid}
+  let click_after = a11y.audit_keyboard(forged_click)
+  expect click_after.passed to be no
+  let found_click = no
+  let ci = 0
+  while ci < length of click_after.issues
+    if click_after.issues[ci].code == "click_without_keyboard" then
+      set found_click to yes
+    end
+    set ci to ci + 1
+  end
+  expect found_click to be yes
+
+  let valid_tree = a11y.build_tree([{id: "ok", role: "group"}])
+  let valid_node = valid_tree.nodes[0]
+  set valid_node.valid to no
+  let forged_valid = {schema: "gui_a11y_tree_v1", nodes: [valid_node], roots: valid_tree.roots, issues: [], valid: yes}
+  let rebuilt = a11y.find_node(forged_valid, "ok")
+  expect rebuilt.valid to be yes
+end
+
+test "adversarial frame negative dimensions and sanitized draw text"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "x", role: "button", name: "\u001b[31m\u202eX\u0007", focusable: yes}])
+  let neg = a11y.render_wasm(tree, {width: -5, height: 20})
+  expect neg.width to be 0
+  expect neg.height to be 0
+  expect neg.node_count to be 1
+  expect neg.visible_count to be 0
+  expect neg.commands to be []
+  let neg_h = a11y.render_rbos_fb(tree, {width: 20, height: -3})
+  expect neg_h.width to be 20
+  expect neg_h.height to be 0
+  expect neg_h.visible_count to be 0
+  expect neg_h.commands to be []
+  let frame = a11y.render_wasm(tree, {width: 20})
+  expect frame.visible_count to be 1
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].text to be "> [button] X      "
+  expect a11y.text_width(frame.commands[3].text) to be 18
+end
+
+test "adversarial display-cell clipping in TUI and frame commands"
+  import gui_a11y as a11y
+  expect a11y.truncate_text("e\u0301中", 1) to be "e\u0301"
+  expect a11y.truncate_text("中中", 1) to be ""
+  expect a11y.fit_text("中中", 3) to be "中 "
+
+  let line = a11y.tui_lines(a11y.build_tree([{id: "z", role: "button", name: "a中🙂b", focusable: yes}]), 10)[0]
+  expect a11y.text_width(line) to be 10
+  expect a11y.sanitize_line(line) to be line
+  expect line to be "> [button]"
+  let frame = a11y.render_wasm(a11y.build_tree([{id: "z2", role: "button", name: "a中🙂b", focusable: yes}]), {width: 12, padding: 0})
+  expect frame.commands[3].text to be "> [button] a"
+  expect a11y.text_width(frame.commands[3].text) to be 12
+end
+
+test "adversarial explicit empty-name fallback and id token rules"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "ok", role: "button", name: "", aria_label: "From aria"}, {id: "bad id", role: "button", name: "Bad"}, {id: "ws", role: "button", name: "   ", label: "Label Name"}, {id: "ref", role: "group", labelledby: "bad id ok"}])
+  let ok = a11y.find_node(tree, "ok")
+  expect ok.name to be "From aria"
+  expect a11y.accessible_name(tree, "ok") to be "From aria"
+  expect (a11y.find_node(tree, "bad id") is nothing) to be yes
+  expect a11y.find_node(tree, "node-1").id to be "node-1"
+  expect a11y.find_node(tree, "ws").name to be "Label Name"
+  expect a11y.accessible_name(tree, "ref") to be "From aria"
+  let huge = ""
+  let i = 0
+  while i < 5000
+    set huge to huge + "x"
+    set i to i + 1
+  end
+  expect (a11y.text_width(huge) <= a11y.max_text_width_value()) to be yes
+  expect (length of a11y.lower_ascii(huge) <= a11y.max_text_width_value()) to be yes
+  let truncated = a11y.truncate_text(huge, 12)
+  expect a11y.text_width(truncated) to be 12
+end
+
+test "adversarial whitespace and zero-width names/ids fail closed"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "   ", role: "button", name: "X"}, {id: "zw", role: "button", name: "\u200b\u200d\ufeff", aria_label: ""}, {id: "ok", role: "button", name: "", aria_label: "", label: "Fallback Label"}])
+  expect (a11y.find_node(tree, "   ") is nothing) to be yes
+  expect a11y.find_node(tree, "node-0").id to be "node-0"
+  let codes0 = []
+  let i = 0
+  while i < length of tree.nodes[0].issues
+    set codes0 to push(codes0, tree.nodes[0].issues[i].code)
+    set i to i + 1
+  end
+  expect (length of codes0 >= 1) to be yes
+  let zw = a11y.find_node(tree, "zw")
+  expect zw.name to be ""
+  expect a11y.accessible_name(tree, "zw") to be ""
+  let audit = a11y.audit_tree(tree)
+  expect audit.passed to be no
+  let has_missing_name = no
+  let j = 0
+  while j < length of audit.issues
+    if audit.issues[j].code == "missing_name" and audit.issues[j].node_id == "zw" then
+      set has_missing_name to yes
+    end
+    set j to j + 1
+  end
+  expect has_missing_name to be yes
+  expect a11y.find_node(tree, "ok").name to be "Fallback Label"
+  expect a11y.accessible_name(tree, "ok") to be "Fallback Label"
+
+  let forged = {schema: "gui_a11y_tree_v1", nodes: [{id: "x", role: "group", name: "", description: "", value: "", text: "", bounds: {x: 0, y: 0, width: 0, height: 0}, labelledby: [], describedby: [], controls: [], raw_children: [], children: [], parent: nothing, parent_hint: nothing, states: {hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing}, hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing, focusable: no, on_click: no, on_key: no, focus_visible: yes, interactive: no, issues: [{code: "issue_limit_exceeded", severity: "error", node_id: "", field: "issues", message: "forged"}], valid: no, depth: 0, hidden_effective: no, disabled_effective: no}], roots: ["x"], issues: [], valid: yes}
+  let rebuilt = a11y.audit_tree(forged)
+  expect rebuilt.node_count to be 1
+  expect rebuilt.passed to be yes
+end
+
+test "adversarial display-cell clipping in TUI and frame commands II"
+  import gui_a11y as a11y
+  expect a11y.text_width("中🙂e\u0301👨‍👩‍👧‍👦") to be 7
+  let nasty = "中🙂e\u0301👨‍👩‍👧‍👦x\u001b[31m\u202e\u0007"
+  let tree = a11y.build_tree([{id: "w", role: "button", name: nasty, focusable: yes}])
+  let lines = a11y.tui_lines(tree, 15)
+  expect (length of lines) to be 1
+  expect a11y.text_width(lines[0]) to be 15
+  expect a11y.sanitize_line(lines[0]) to be lines[0]
+  let frame = a11y.render_wasm(tree, {width: 20, padding: 1})
+  expect frame.visible_count to be 1
+  expect frame.commands[3].op to be "draw_text"
+  expect frame.commands[3].width to be 18
+  expect a11y.text_width(frame.commands[3].text) to be 18
+  expect a11y.sanitize_line(frame.commands[3].text) to be frame.commands[3].text
+  let narrow = a11y.render_rbos_fb(tree, {width: 3, padding: 0})
+  expect narrow.visible_count to be 1
+  expect narrow.commands[3].width to be 3
+  expect a11y.text_width(narrow.commands[3].text) to be 3
+  expect a11y.fit_text(nasty, 3) to be "中 "
+  expect a11y.text_width(a11y.fit_text(nasty, 3)) to be 3
+end
+
+test "adversarial extra combining marks, bounded unicode, and forged issue validation"
+  import gui_a11y as a11y
+  expect a11y.text_width("\u1AB0\u1DC0\u20D0\uFE20") to be 0
+  expect a11y.text_width("a\u1AB0\u1DC0\u20D0\uFE20") to be 1
+  expect a11y.text_width("e\u0301") to be 1
+  let wide = ""
+  let i = 0
+  while i < 5000
+    set wide to wide + "中"
+    set i to i + 1
+  end
+  expect (a11y.text_width(wide) <= a11y.max_text_width_value()) to be yes
+  expect (length of a11y.sanitize_line(wide) <= a11y.max_text_width_value()) to be yes
+  let clipped = a11y.truncate_text(wide, 9)
+  expect a11y.text_width(clipped) to be 8
+  expect a11y.text_width(a11y.fit_text(wide, 9)) to be 9
+  expect a11y.truncate_text("\u1AB0a", 1) to be "\u1AB0a"
+
+  let tree = a11y.build_tree([{id: "ok", role: "group"}])
+  let bad_issue = {code: "", severity: "warning", node_id: "", field: "x", message: "forged"}
+  set tree.issues to [bad_issue]
+  let audit = a11y.audit_tree(tree)
+  expect audit.passed to be yes
+  expect audit.issue_count to be 0
+end
+
+test "adversarial overflow marker and invalid-node fail-closed handling"
+  import gui_a11y as a11y
+  let invalid_node = a11y.build_tree([{id: "x", role: "group", hidden: "bad"}])
+  expect invalid_node.valid to be no
+  let blank_name = a11y.build_tree([{id: "y", role: "button", name: "   "}])
+  expect blank_name.valid to be yes
+  expect a11y.audit_tree(blank_name).passed to be no
+
+  let good = a11y.build_tree([{id: "ok", role: "group"}])
+  let marker = {code: "issue_limit_exceeded", severity: "error", node_id: "", field: "issues", message: "forged marker"}
+  let forged_marker = {schema: "gui_a11y_tree_v1", nodes: good.nodes, roots: good.roots, issues: [marker], valid: no}
+  let forged_audit = a11y.audit_tree(forged_marker)
+  expect forged_audit.passed to be no
+  expect forged_audit.error_count >= 1 to be yes
+  let forged_states = {schema: "gui_a11y_tree_v1", nodes: [], roots: [], issues: [], valid: yes}
+  expect a11y.audit_tree(forged_states).passed to be yes
+end
+
+test "review regressions: name fallback, id tokens, and keyboard activation"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "ok", role: "group", children: ["b1", "b2", "b3"]}, {id: "b1", role: "button", name: "", aria_label: "From aria"}, {id: "b2", role: "button", name: "   ", label: "From label"}, {id: "b3", role: "button", name: "\u200b", text: "From content"}])
+  expect a11y.find_node(tree, "b1").name to be "From aria"
+  expect a11y.find_node(tree, "b2").name to be "From label"
+  expect a11y.find_node(tree, "b3").name to be ""
+  expect a11y.accessible_name(tree, "b3") to be "From content"
+
+  let bad_ids = a11y.build_tree([{id: "   ", role: "group"}, {id: "has space", role: "button", name: "X"}])
+  expect bad_ids.nodes[0].id to be "node-0"
+  expect bad_ids.nodes[1].id to be "node-1"
+  let has_missing = no
+  let bi = 0
+  while bi < length of bad_ids.issues
+    if bad_ids.issues[bi].code == "missing_id" then
+      set has_missing to yes
+    end
+    set bi to bi + 1
+  end
+  expect has_missing to be yes
+  let bad_audit = a11y.audit_tree(bad_ids)
+  let has_invalid = no
+  let ai = 0
+  while ai < length of bad_audit.issues
+    if bad_audit.issues[ai].code == "invalid_id" then
+      set has_invalid to yes
+    end
+    set ai to ai + 1
+  end
+  expect has_invalid to be yes
+
+  let ref_tree = a11y.build_tree([{id: "root", role: "group", children: ["a b"]}, {id: "a b", role: "button", name: "Bad Id"}])
+  expect (a11y.find_node(ref_tree, "a b") is nothing) to be yes
+  expect (length of ref_tree.nodes) to be 2
+
+  let activation = a11y.build_tree([{id: "x", role: "button", name: "X", focusable: yes, on_click: yes, on_key: yes, tabindex: -1}, {id: "y", role: "button", name: "Y", focusable: yes, on_click: yes, on_key: yes}])
+  let enter = a11y.handle_key(activation, "x", "Enter")
+  expect enter.focused_id to be "x"
+  expect enter.activated_id to be "x"
+  let space = a11y.handle_key(activation, "x", " ")
+  expect space.focused_id to be "x"
+  expect space.activated_id to be "x"
+end
+
+test "review regressions: forged overflow marker and zero geometry"
+  import gui_a11y as a11y
+  let forged = {schema: "gui_a11y_tree_v1", nodes: [{id: "ok", role: "group", name: "", description: "", value: "", text: "", bounds: {x: 0, y: 0, width: 0, height: 0}, labelledby: [], describedby: [], controls: [], raw_children: [], parent_hint: nothing, states: {hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing}, hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing, focusable: no, on_click: no, on_key: no, focus_visible: yes, interactive: no, issues: [{code: "issue_limit_exceeded", severity: "error", node_id: "ok", field: "issues", message: "forged"}], valid: no, children: [], parent: nothing, depth: 0, hidden_effective: no, disabled_effective: no}], roots: ["ok"], issues: [], valid: yes}
+  let audit = a11y.audit_tree(forged)
+  expect (audit.node_count) to be 1
+  let forged_name = {schema: "gui_a11y_tree_v1", nodes: [{id: "b", role: "button", name: "", description: "", value: "", text: "", bounds: {x: 0, y: 0, width: 0, height: 0}, labelledby: [], describedby: [], controls: [], raw_children: [], parent_hint: nothing, states: {hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing}, hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing, focusable: yes, on_click: no, on_key: no, focus_visible: yes, interactive: yes, issues: [], valid: yes, children: [], parent: nothing, depth: 0, hidden_effective: no, disabled_effective: no}], roots: ["b"], issues: [], valid: yes}
+  let audit2 = a11y.audit_tree(forged_name)
+  expect audit2.passed to be no
+  expect audit2.error_count >= 1 to be yes
+
+  let zero = a11y.render_rbos_fb([{id: "a", role: "group"}], {width: 0, height: 20})
+  expect zero.width to be 0
+  expect zero.height to be 0
+  expect zero.visible_count to be 0
+  expect zero.commands to be []
+  let zero_h = a11y.render_wasm([{id: "a", role: "group"}], {width: 20, height: 0})
+  expect zero_h.visible_count to be 0
+  expect zero_h.commands to be []
+end
+
+test "review regressions: explicit empty name fallback and whitespace ids"
+  import gui_a11y as a11y
+  let n = a11y.normalize_node({id: "x", role: "button", name: "", aria_label: "Aria", label: "Lbl"})
+  expect n.name to be "Aria"
+  let n2 = a11y.normalize_node({id: "x", role: "button", name: "   ", aria_label: "", label: "Lbl"})
+  expect n2.name to be "Lbl"
+  let n3 = a11y.normalize_node({id: "x", role: "button", name: "", aria_label: "", label: ""})
+  expect n3.name to be ""
+
+  let tree = a11y.build_tree([{id: "  ", role: "group"}, {id: "a b", role: "button", name: "B"}])
+  expect tree.nodes[0].id to be "node-0"
+  expect tree.nodes[1].id to be "node-1"
+  let audit = a11y.audit_tree(tree)
+  expect audit.passed to be no
+end
+
+test "review regressions: bounded cyclic aggregates, color length, and space clusters"
+  import gui_a11y as a11y
+  expect a11y.text_width(" \u0301") to be 1
+  let cyc_list = []
+  append("cyc_list", cyc_list)
+  let cyc_text = a11y.safe_text(cyc_list)
+  expect (length of cyc_text <= 512) to be yes
+  expect (length of a11y.sanitize_line(cyc_list) <= a11y.max_text_width_value()) to be yes
+  let huge_wide = ""
+  let i = 0
+  while i < 12000
+    set huge_wide to huge_wide + "中"
+    set i to i + 1
+  end
+  expect (length of a11y.safe_text(huge_wide) <= a11y.max_text_width_value()) to be yes
+  expect (a11y.text_width(huge_wide) <= a11y.max_text_width_value()) to be yes
+  expect a11y.text_width(a11y.truncate_text(huge_wide, 5)) to be 4
+  expect a11y.text_width(a11y.fit_text(huge_wide, 5)) to be 5
+  let long_color = "#fff" + a11y.spaces(20)
+  let lay = a11y.sanitize_layout({background: long_color, text_color: "#abcdef"})
+  expect lay.bg to be "#101418"
+  expect lay.fg to be "#abcdef"
+end
+
+test "adversarial id and name edge normalization"
+  import gui_a11y as a11y
+  let tree = a11y.build_tree([{id: "  ", role: "button", name: "X"}, {id: "bad id", role: "button", name: "Y"}, {id: "ok", role: "button", name: "", aria_label: "Fallback"}, {id: "ok2", role: "button", name: "   ", label: "Label Fallback"}])
+  // whitespace-only and space-containing ids are rejected/regenerated
+  expect (a11y.find_node(tree, "bad id") is nothing) to be yes
+  expect (a11y.find_node(tree, "  ") is nothing) to be yes
+  expect (length of tree.nodes) to be 4
+  expect tree.nodes[0].id to be "node-0"
+  expect tree.nodes[1].id to be "node-1"
+  // explicit empty/whitespace names fall back
+  expect a11y.find_node(tree, "ok").name to be "Fallback"
+  expect a11y.find_node(tree, "ok2").name to be "Label Fallback"
+  let audit = a11y.audit_tree(tree)
+  expect audit.passed to be no
+  // missing_id issues exist for regenerated ids
+  let has_missing_id = no
+  let i = 0
+  while i < length of audit.issues
+    if audit.issues[i].code == "missing_id" then
+      set has_missing_id to yes
+    end
+    set i to i + 1
+  end
+  expect has_missing_id to be yes
+end
+
+test "adversarial forged overflow marker and issue integrity"
+  import gui_a11y as a11y
+  // forged node issue list with overflow marker must be rejected/rebuilt
+  let forged = {schema: "gui_a11y_tree_v1", nodes: [{id: "x", role: "button", name: "X", description: "", value: "", text: "", bounds: {x: 0, y: 0, width: 0, height: 0}, labelledby: [], describedby: [], controls: [], raw_children: [], parent_hint: nothing, states: {hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing}, hidden: no, disabled: no, checked: nothing, expanded: nothing, selected: nothing, pressed: nothing, invalid: nothing, live: nothing, modal: no, readonly: no, required: no, busy: no, grabbed: nothing, haspopup: nothing, orientation: nothing, current: nothing, autocomplete: nothing, sort: nothing, dropeffect: nothing, valuemin: nothing, valuemax: nothing, valuenow: nothing, level: nothing, tabindex: nothing, focusable: yes, on_click: no, on_key: no, focus_visible: yes, interactive: yes, issues: [{code: "issue_limit_exceeded", severity: "error", node_id: "x", field: "issues", message: "Issue list exceeded the maximum size; further issues were collapsed"}], valid: no, children: [], parent: nothing, depth: 0, hidden_effective: no, disabled_effective: no}], roots: ["x"], issues: [], valid: yes}
+  let audit = a11y.audit_tree(forged)
+  // forged marker in node issues makes record invalid, so tree is rebuilt and audited honestly
+  expect audit.passed to be yes
+  // but the node itself is valid button with name; rebuild should produce clean result
+  expect audit.error_count to be 0
+end
+
+test "adversarial huge key/id/text handling stays bounded"
+  import gui_a11y as a11y
+  let parts = []
+  let i = 0
+  while i < 5000
+    set parts to push(parts, "x")
+    set i to i + 1
+  end
+  let huge = join(parts, "")
+  let tree = a11y.build_tree([{id: "a", role: "button", name: huge, text: huge, description: huge, value: huge}])
+  expect (length of tree.nodes) to be 1
+  let n = tree.nodes[0]
+  expect (a11y.text_width(n.name) <= 4096) to be yes
+  expect (a11y.text_width(n.text) <= 4096) to be yes
+  let r = a11y.handle_key(tree, huge, huge)
+  expect r.handled to be no
+  let ids = a11y.split_ids(huge)
+  expect (length of ids <= 128) to be yes
+  let line = a11y.node_line(tree, n, 20)
+  expect a11y.text_width(line) to be 20
+end
+
+test "adversarial activation and whitespace-name semantics"
+  import gui_a11y as a11y
+  // whitespace-only name must be treated as missing, not as accessible name
+  let t = a11y.build_tree([{id: "b", role: "button", name: "   \t  "}])
+  let audit = a11y.audit_tree(t)
+  expect audit.passed to be no
+  expect audit.issues[0].code to be "missing_name"
+  // explicit empty name blocks fallback? code falls back only when canonicalized empty; empty means missing - so fallback to aria_label/label happens, which is desired. Confirm:
+  let t2 = a11y.build_tree([{id: "b", role: "button", name: "", aria_label: "From aria"}])
+  expect t2.nodes[0].name to be "From aria"
+  // zero-width name treated as empty
+  let t3 = a11y.build_tree([{id: "b", role: "button", name: "\u200b"}])
+  expect t3.nodes[0].name to be ""
+
+  // Enter on focused managed option activates that option, not order[0]
+  let lb = a11y.build_tree([{id: "before", role: "button", name: "Before", on_click: yes, on_key: yes}, {id: "lb", role: "listbox", name: "L", children: ["o1", "o2"]}, {id: "o1", role: "option", name: "One", selected: yes, tabindex: -1}, {id: "o2", role: "option", name: "Two", tabindex: -1}, {id: "after", role: "button", name: "After", on_click: yes, on_key: yes}])
+  let r = a11y.handle_key(lb, "o2", "Enter")
+  expect r.handled to be yes
+  expect r.activated_id to be "o2"
+  // Tab from managed option moves to next tabbable after composite
+  let r2 = a11y.handle_key(lb, "o2", "Tab")
+  expect r2.focused_id to be "after"
+end
