@@ -1,0 +1,623 @@
+test "creates all five widget kinds with defaults"
+    import gui_widget_button as wb
+    let b = wb.create_button("ok", "OK")
+    expect b.ok to be yes
+    expect b.widget.kind to be "button"
+    expect b.widget.checked to be no
+    expect b.widget.disabled to be no
+    expect b.widget.rect.w to be 0
+    expect wb.create_toggle("t", "Toggle").widget.kind to be "toggle"
+    expect wb.create_checkbox("c", "Check").widget.kind to be "checkbox"
+    expect wb.create_radio("r", "Radio").widget.kind to be "radio"
+    expect wb.create_switch("s", "Switch").widget.kind to be "switch"
+end
+
+test "create rejects invalid kind, empty/non-text id, and non-text label"
+    import gui_widget_button as wb
+    expect wb.create("slider", "x", "X", nothing).ok to be no
+    expect wb.create("button", "", "X", nothing).ok to be no
+    expect wb.create("button", "   ", "X", nothing).ok to be no
+    expect wb.create("button", 42, "X", nothing).ok to be no
+    expect wb.create("button", "x", 9, nothing).ok to be no
+    expect wb.create("button", "x", "X", "bad").ok to be no
+    expect wb.create_button("x", "").ok to be yes
+    expect wb.is_widget(wb.create_button("x", "").widget) to be yes
+end
+
+test "create validates options and strict rect geometry"
+    import gui_widget_button as wb
+    let good = wb.create("checkbox", " c1 ", "Save", {checked: yes, value: "yes", group: "grp", disabled: yes, rect: {x: 1, y: 2, w: 10, h: 3}})
+    expect good.ok to be yes
+    expect good.widget.id to be "c1"
+    expect good.widget.checked to be yes
+    expect good.widget.disabled to be yes
+    expect good.widget.rect.w to be 10
+    expect wb.create("checkbox", "c", "C", {checked: "yes"}).ok to be no
+    expect wb.create("checkbox", "c", "C", {disabled: 1}).ok to be no
+    expect wb.create("checkbox", "c", "C", {value: 3}).ok to be no
+    expect wb.create("checkbox", "c", "C", {group: 3}).ok to be no
+    expect wb.create("button", "b", "B", {rect: {x: 0, y: 0, w: -1, h: 5}}).ok to be no
+    expect wb.create("button", "b", "B", {rect: {x: 0, y: 0, w: 5, h: "5"}}).ok to be no
+    expect wb.create("button", "b", "B", {rect: {x: 0, y: 0, w: 0, h: 0}}).ok to be yes
+    expect wb.create("button", "b", "B", {rect: {x: 0 - 1000001, y: 0, w: 1, h: 1}}).ok to be no
+end
+
+test "press activates button without mutating state and stays immutable"
+    import gui_widget_button as wb
+    let w = wb.create_button("go", "Go").widget
+    let r = wb.press(w)
+    expect r.ok to be yes
+    expect r.handled to be yes
+    expect r.activated to be yes
+    expect r.action to be "press"
+    expect r.changed to be no
+    expect w.id to be "go"
+    expect w.checked to be no
+end
+
+test "toggle checkbox and switch flip checked state repeatedly"
+    import gui_widget_button as wb
+    let t = wb.create_toggle("t", "T").widget
+    let r1 = wb.press(t)
+    expect r1.widget.checked to be yes
+    expect r1.action to be "toggle"
+    expect r1.changed to be yes
+    expect t.checked to be no
+    let r2 = wb.press(r1.widget)
+    expect r2.widget.checked to be no
+    let c = wb.press(wb.create_checkbox("c", "C").widget)
+    expect c.action to be "check"
+    expect c.widget.checked to be yes
+    let c2 = wb.press(c.widget)
+    expect c2.action to be "uncheck"
+    expect c2.widget.checked to be no
+    let s = wb.press(wb.create_switch("s", "S").widget)
+    expect s.action to be "switch"
+    expect s.widget.checked to be yes
+end
+
+test "radio press checks only target and reports unchanged when already checked"
+    import gui_widget_button as wb
+    let r = wb.create_radio("opt", "Option").widget
+    let p1 = wb.press(r)
+    expect p1.widget.checked to be yes
+    expect p1.changed to be yes
+    expect p1.action to be "select"
+    let p2 = wb.press(p1.widget)
+    expect p2.widget.checked to be yes
+    expect p2.changed to be no
+end
+
+test "disabled widgets ignore press and events"
+    import gui_widget_button as wb
+    let w = wb.create("button", "b", "B", {disabled: yes}).widget
+    let r = wb.press(w)
+    expect r.ok to be yes
+    expect r.handled to be no
+    expect r.ignored to be yes
+    expect r.reason to be "disabled"
+    let ev = wb.handle_event(w, {type: "keydown", key: "Enter"})
+    expect ev.handled to be no
+    expect ev.ignored to be yes
+end
+
+test "hit_test uses half-open bounds and rejects degenerate rects and bad points"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_button("b", "B").widget, 10, 20, 30, 10).widget
+    expect wb.hit_test(w, 10, 20) to be yes
+    expect wb.hit_test(w, 39, 29) to be yes
+    expect wb.hit_test(w, 40, 29) to be no
+    expect wb.hit_test(w, 39, 30) to be no
+    expect wb.hit_test(w, 9, 20) to be no
+    expect wb.hit_test(w, "10", 20) to be no
+    expect wb.hit_test(w, nothing, 20) to be no
+    let zero = wb.set_rect(w, 10, 20, 0, 10).widget
+    expect wb.hit_test(zero, 10, 20) to be no
+    expect wb.hit_test("bad", 10, 20) to be no
+end
+
+test "handle_event click/tap hits and misses and rejects bad pointer coords"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_toggle("t", "T").widget, 5, 5, 20, 4).widget
+    let hit = wb.handle_event(w, {type: "click", x: 6, y: 6})
+    expect hit.ok to be yes
+    expect hit.handled to be yes
+    expect hit.changed to be yes
+    expect hit.widget.checked to be yes
+    expect w.checked to be no
+    let miss = wb.handle_event(w, {type: "pointerdown", x: 25, y: 6})
+    expect miss.handled to be no
+    expect miss.reason to be "miss"
+    expect wb.handle_event(w, {type: "click", x: "x", y: 6}).ok to be no
+    expect wb.handle_event(w, {type: "click", x: 6}).ok to be no
+    expect wb.handle_event(w, {type: "click"}).ok to be no
+    expect wb.handle_event(w, "click").ok to be no
+    expect wb.handle_event(w, {type: 7}).ok to be no
+end
+
+test "handle_event keyboard activation and unsupported event handling"
+    import gui_widget_button as wb
+    let w = wb.create_checkbox("c", "C").widget
+    expect wb.handle_event(w, {type: "keydown", key: "Enter"}).widget.checked to be yes
+    expect wb.handle_event(w, {type: "keydown", key: " "}).widget.checked to be yes
+    expect wb.handle_event(w, {type: "key", key: "Space"}).widget.checked to be yes
+    let other = wb.handle_event(w, {type: "keydown", key: "Escape"})
+    expect other.handled to be no
+    expect other.reason to be "unhandled_key"
+    expect wb.handle_event(w, {type: "keydown"}).ok to be no
+    let unknown = wb.handle_event(w, {type: "wheel"})
+    expect unknown.handled to be no
+    expect unknown.reason to be "unsupported_event"
+    let act = wb.handle_event(w, {type: "activate"})
+    expect act.handled to be yes
+    expect act.widget.checked to be yes
+end
+
+test "set_rect rejects negative, non-finite and out-of-range geometry"
+    import gui_widget_button as wb
+    let w = wb.create_button("b", "B").widget
+    expect wb.set_rect(w, 0, 0, -1, 5).ok to be no
+    expect wb.set_rect(w, 0, 0, 5, -2).ok to be no
+    expect wb.set_rect(w, "0", 0, 5, 5).ok to be no
+    expect wb.set_rect(w, 0, 0, 1000001, 5).ok to be no
+    let z = wb.set_rect(w, 0, 0, 0, 0)
+    expect z.ok to be yes
+    expect z.widget.rect.w to be 0
+    expect w.rect.w to be 0
+    let floored = wb.set_rect(w, 1.9, 2.1, 10.7, 4.2).widget
+    expect floored.rect.x to be 1
+    expect floored.rect.y to be 2
+    expect floored.rect.w to be 10
+    expect floored.rect.h to be 4
+end
+
+test "setters validate and report changed flags without mutating input"
+    import gui_widget_button as wb
+    let w = wb.create_button("b", "B").widget
+    expect wb.set_checked(w, "yes").ok to be no
+    let c = wb.set_checked(w, yes)
+    expect c.changed to be yes
+    expect wb.set_checked(c.widget, yes).changed to be no
+    expect w.checked to be no
+    expect wb.set_disabled(w, 1).ok to be no
+    let d = wb.set_disabled(w, yes)
+    expect d.changed to be yes
+    expect d.widget.disabled to be yes
+    expect w.disabled to be no
+    expect wb.set_label(w, 5).ok to be no
+    let l = wb.set_label(w, "New")
+    expect l.changed to be yes
+    expect l.widget.label to be "New"
+    expect wb.set_value(w, 5).ok to be no
+    let v = wb.set_value(w, "payload")
+    expect v.changed to be yes
+    expect v.widget.value to be "payload"
+end
+
+test "UTF-8 labels clamp by graphemes and never split multibyte chars"
+    import gui_widget_button as wb
+    import text
+    set s to ""
+    set i to 0
+    while i < 100
+        set s to s + "é界"
+        set i to i + 1
+    end
+    let r = wb.create_button("u", s)
+    expect r.ok to be yes
+    expect text.grapheme_count(r.widget.label) to be 64
+    set longval to ""
+    set j to 0
+    while j < 300
+        set longval to longval + "a"
+        set j to j + 1
+    end
+    expect text.grapheme_count(wb.set_value(r.widget, longval).widget.value) to be 256
+end
+
+test "empty label falls back to id in TUI and framebuffer output"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_button("fallback", "").widget, 0, 0, 20, 3).widget
+    expect wb.tui_line(w) to be "[ fallback ]"
+    let fb = wb.render_rbos_fb(w, {width: 40, height: 10})
+    expect fb.ok to be yes
+    expect fb.commands[length(fb.commands) - 1].op to be "draw_text"
+    expect fb.commands[length(fb.commands) - 1].text to be "fallback"
+end
+
+test "TUI rendering reflects kind, checked, disabled and UTF-8 width"
+    import gui_widget_button as wb
+    expect wb.tui_line(wb.create_button("b", "Go").widget) to be "[ Go ]"
+    expect wb.tui_line(wb.create_toggle("t", "T").widget) to be "[ ] T"
+    expect wb.tui_line(wb.press(wb.create_toggle("t", "T").widget).widget) to be "[x] T"
+    expect wb.tui_line(wb.create_checkbox("c", "C").widget) to be "[ ] C"
+    expect wb.tui_line(wb.press(wb.create_radio("r", "R").widget).widget) to be "(o) R"
+    expect wb.tui_line(wb.create_switch("s", "S").widget) to be "S [OFF]"
+    expect wb.tui_line(wb.press(wb.create_switch("s", "S").widget).widget) to be "S [ON]"
+    let dis = wb.create("button", "b", "B", {disabled: yes}).widget
+    expect wb.tui_line(dis) to be "[ B ] (disabled)"
+    let tui = wb.render_tui(wb.create_button("b", "é界").widget)
+    expect tui.ok to be yes
+    expect tui.width to be 7
+    expect wb.render_tui("bad").ok to be no
+    expect wb.tui_line("bad") to be ""
+end
+
+test "rbos framebuffer renders clipped background border and text"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_button("b", "Hello").widget, 8, 8, 30, 5).widget
+    let fb = wb.render_rbos_fb(w, {width: 20, height: 12})
+    expect fb.ok to be yes
+    expect fb.width to be 12
+    expect fb.height to be 4
+    expect fb.commands[0].op to be "fill_rect"
+    expect fb.commands[0].x to be 8
+    expect fb.commands[0].width to be 12
+    let last = fb.commands[length(fb.commands) - 1]
+    expect last.op to be "draw_text"
+    expect last.text to be "Hello"
+    expect last.width to be 10
+    let fb2 = wb.render_rbos_fb(w, {x: 10, y: 10, width: 100, height: 100})
+    expect fb2.width to be 28
+    expect fb2.height to be 3
+end
+
+test "rbos framebuffer handles zero-size frames, degenerate rects and bad frames"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_button("b", "B").widget, 0, 0, 10, 2).widget
+    let z = wb.render_rbos_fb(w, {width: 0, height: 10})
+    expect z.ok to be yes
+    expect z.commands to be []
+    expect z.count to be 0
+    expect wb.render_rbos_fb(w, {width: -5, height: 10}).commands to be []
+    expect wb.render_rbos_fb(w, {width: "10", height: 10}).ok to be no
+    expect wb.render_rbos_fb(w, "frame").ok to be no
+    expect wb.render_rbos_fb(w, {width: 10, height: 10, x: "0"}).ok to be no
+    let off = wb.render_rbos_fb(w, {x: 100, y: 100, width: 10, height: 10})
+    expect off.commands to be []
+    let zero = wb.set_rect(w, 0, 0, 0, 0).widget
+    expect wb.render_rbos_fb(zero, {width: 10, height: 10}).commands to be []
+    expect wb.render_rbos_fb("bad", {width: 10, height: 10}).ok to be no
+    let tiny = wb.set_rect(w, 0, 0, 2, 1).widget
+    let tf = wb.render_rbos_fb(tiny, {width: 10, height: 10})
+    expect tf.ok to be yes
+    expect (tf.count > 0) to be yes
+end
+
+test "WASM renderer emits stable state and geometry command stream"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.press(wb.create_toggle("t", "Toggle").widget).widget, 3, 4, 20, 2).widget
+    let out = wb.render_wasm(w)
+    expect out.ok to be yes
+    expect out.target to be "wasm"
+    expect out.count to be 3
+    expect out.commands[0].op to be "widget"
+    expect out.commands[0].kind to be "toggle"
+    expect out.commands[0].checked to be yes
+    expect out.commands[1].op to be "rect"
+    expect out.commands[1].width to be 20
+    expect out.commands[2].op to be "text"
+    expect out.commands[2].text to be "[x] Toggle"
+    let no_rect = wb.render_wasm(wb.create_button("b", "B").widget)
+    expect no_rect.count to be 1
+    expect wb.render_wasm("bad").ok to be no
+end
+
+test "select_radio_in_group selects target and clears siblings in same group only"
+    import gui_widget_button as wb
+    let r1 = wb.create("radio", "a", "A", {group: "g", checked: yes}).widget
+    let r2 = wb.create("radio", "b", "B", {group: "g"}).widget
+    let r3 = wb.create("radio", "c", "C", {group: "other", checked: yes}).widget
+    let btn = wb.create_button("x", "X").widget
+    let res = wb.select_radio_in_group([r1, r2, r3, btn], "g", "b")
+    expect res.ok to be yes
+    expect res.changed to be yes
+    expect res.widgets[0].checked to be no
+    expect res.widgets[1].checked to be yes
+    expect res.widgets[2].checked to be yes
+    expect res.widgets[3].kind to be "button"
+    expect r1.checked to be yes
+    let same = wb.select_radio_in_group(res.widgets, "g", "b")
+    expect same.changed to be no
+    expect wb.select_radio_in_group([r1, r2], "g", "nope").ok to be no
+    expect wb.select_radio_in_group([r1], "", "a").ok to be no
+    expect wb.select_radio_in_group("bad", "g", "a").ok to be no
+    expect wb.select_radio_in_group([r1, r2], "g", " ").ok to be no
+end
+
+test "non-widget inputs are rejected across all APIs"
+    import gui_widget_button as wb
+    expect wb.is_widget(nothing) to be no
+    expect wb.is_widget({kind: "button", id: "b"}) to be no
+    expect wb.press("bad").ok to be no
+    expect wb.press({kind: "bogus", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}).ok to be no
+    expect wb.with_options("bad", {}).ok to be no
+    expect wb.with_options(wb.create_button("b", "B").widget, "opts").ok to be no
+    expect wb.set_rect("bad", 0, 0, 1, 1).ok to be no
+    expect wb.set_checked("bad", yes).ok to be no
+    expect wb.set_value("bad", "v").ok to be no
+    expect wb.set_label("bad", "l").ok to be no
+    expect wb.set_disabled("bad", yes).ok to be no
+end
+
+test "with_options updates fields and rejects invalid option types"
+    import gui_widget_button as wb
+    let w = wb.create_button("b", "Old").widget
+    let u = wb.with_options(w, {label: "New", checked: yes, value: "v", group: " g ", disabled: yes, rect: {x: 1, y: 1, w: 9, h: 3}})
+    expect u.ok to be yes
+    expect u.widget.label to be "New"
+    expect u.widget.checked to be yes
+    expect u.widget.group to be "g"
+    expect u.widget.disabled to be yes
+    expect u.widget.rect.w to be 9
+    expect w.label to be "Old"
+    expect w.disabled to be no
+    expect wb.with_options(w, {checked: 1}).ok to be no
+    expect wb.with_options(w, {value: 1}).ok to be no
+    expect wb.with_options(w, {group: 1}).ok to be no
+    expect wb.with_options(w, {disabled: 1}).ok to be no
+    expect wb.with_options(w, {label: 1}).ok to be no
+    expect wb.with_options(w, {rect: {x: 0, y: 0, w: -1, h: 2}}).ok to be no
+end
+
+test "finite number guard rejects non-numbers and checks max_finite_number boundaries"
+    import gui_widget_button as wb
+    expect wb.is_finite_number(0) to be yes
+    expect wb.is_finite_number(1e308) to be yes
+    expect wb.is_finite_number(-1e308) to be yes
+    expect wb.is_finite_number(wb.max_finite_number()) to be yes
+    expect wb.is_finite_number(0 - wb.max_finite_number()) to be yes
+    expect (wb.max_finite_number() > 1e308) to be yes
+    expect wb.is_finite_number(nothing) to be no
+    expect wb.is_finite_number("NaN") to be no
+    expect wb.is_finite_number("inf") to be no
+    expect wb.is_finite_number(yes) to be no
+    expect wb.is_finite_number([]) to be no
+    // Runtime rejects constructing NaN/inf literals via division/overflow; guard still
+    // rejects any non-finite value shape it can observe and enforces max_finite_number.
+    expect wb.is_finite_number(wb.max_finite_number()) to be yes
+    expect wb.is_finite_number(0 - wb.max_finite_number()) to be yes
+    expect wb.clamp_text("abcdef", 3) to be "abc"
+    expect wb.clamp_text("abcdef", 0) to be ""
+    expect wb.clamp_text(123, 3) to be ""
+    expect wb.clamp_text("abc", "x") to be ""
+    expect wb.clamp_text("abc", 1000000000000) to be "abc"
+end
+
+test "clipped metadata distinguishes clipped, unclipped, and degenerate output"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_button("b", "B").widget, 2, 2, 10, 4).widget
+    let unclipped = wb.render_rbos_fb(w, {width: 40, height: 20})
+    expect unclipped.ok to be yes
+    expect unclipped.clipped to be no
+    let exact = wb.render_rbos_fb(w, {x: 2, y: 2, width: 10, height: 4})
+    expect exact.ok to be yes
+    expect exact.clipped to be no
+    let clip = wb.render_rbos_fb(w, {x: 0, y: 0, width: 5, height: 3})
+    expect clip.ok to be yes
+    expect clip.clipped to be yes
+    let off = wb.render_rbos_fb(w, {x: 100, y: 100, width: 5, height: 5})
+    expect off.clipped to be yes
+    let zero = wb.set_rect(w, 0, 0, 0, 0).widget
+    expect wb.render_rbos_fb(zero, {width: 10, height: 10}).clipped to be no
+end
+
+test "forged widgets and extreme geometry are rejected by is_widget and renderers"
+    import gui_widget_button as wb
+    let good = wb.create_button("b", "B").widget
+    let base = {kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}
+    expect wb.is_widget(base) to be yes
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 1000001, y: 0, w: 1, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1000001, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1.5, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: -1, h: 1}}) to be no
+    set big_id to ""
+    set bi to 0
+    while bi < 70
+        set big_id to big_id + "a"
+        set bi to bi + 1
+    end
+    expect wb.is_widget({kind: "button", id: big_id, label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    set big_val to ""
+    set bv to 0
+    while bv < 300
+        set big_val to big_val + "v"
+        set bv to bv + 1
+    end
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: big_val, group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "A\u001b[2J", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    expect wb.copy_widget("bad") to be nothing
+    expect wb.copy_widget({kind: "button"}) to be nothing
+    expect wb.display_label("bad") to be ""
+    expect wb.display_label({kind: "button"}) to be ""
+    expect wb.render_rbos_fb(wb.set_rect(good, 0, 0, 5, 3).widget, {width: 1000001, height: 10}).ok to be no
+    expect wb.render_rbos_fb(wb.set_rect(good, 0, 0, 5, 3).widget, {width: 1e308, height: 10}).ok to be no
+    expect wb.render_rbos_fb(wb.set_rect(good, 0, 0, 5, 3).widget, {x: 1000001, y: 0, width: 10, height: 10}).ok to be no
+    expect wb.render_rbos_fb(wb.set_rect(good, 0, 0, 5, 3).widget, {x: 0, y: -1000001, width: 10, height: 10}).ok to be no
+end
+
+test "pointerdown is non-activating and prevents double toggle"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_toggle("t", "T").widget, 5, 5, 20, 4).widget
+    let down = wb.handle_event(w, {type: "pointerdown", x: 6, y: 6})
+    expect down.ok to be yes
+    expect down.changed to be no
+    expect down.activated to be no
+    expect down.widget.checked to be no
+    let up = wb.handle_event(down.widget, {type: "pointerup", x: 6, y: 6})
+    expect up.ok to be yes
+    expect up.changed to be yes
+    expect up.widget.checked to be yes
+    let down2 = wb.handle_event(up.widget, {type: "pointerdown", x: 6, y: 6})
+    expect down2.widget.checked to be yes
+    let click = wb.handle_event(down2.widget, {type: "click", x: 6, y: 6})
+    expect click.changed to be yes
+    expect click.widget.checked to be no
+end
+
+test "disabled widget still validates malformed events before short-circuiting"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create("button", "b", "B", {disabled: yes}).widget, 0, 0, 10, 5).widget
+    expect wb.handle_event(w, {type: "click", x: "bad", y: 1}).ok to be no
+    expect wb.handle_event(w, {type: "click", x: 1}).ok to be no
+    expect wb.handle_event(w, {type: "pointerdown", x: 1, y: "bad"}).ok to be no
+    expect wb.handle_event(w, {type: "keydown"}).ok to be no
+    let ignored = wb.handle_event(w, {type: "click", x: 1, y: 1})
+    expect ignored.ok to be yes
+    expect ignored.ignored to be yes
+    expect ignored.reason to be "disabled"
+    let k = wb.handle_event(w, {type: "keydown", key: "Enter"})
+    expect k.ignored to be yes
+end
+
+test "control characters, ANSI escapes, newlines and blank labels are sanitized"
+    import gui_widget_button as wb
+    expect wb.create("button", "\u001b\n", "X", nothing).ok to be no
+    expect wb.create("button", "id", "A\u001b[2J\nB", nothing).widget.label to be "A [2J B"
+    let w = wb.create_button("fid", "\u001b\n\t", nothing).widget
+    expect wb.display_label(w) to be "fid"
+    expect wb.tui_line(w) to be "[ fid ]"
+    let cleaned = wb.set_value(w, "a\u0007b\u001bc").widget
+    expect cleaned.value to be "a b c"
+    let lbl = wb.set_label(w, "X\u001b[31mY\nZ").widget
+    expect lbl.label to be "X [31mY Z"
+    expect wb.display_width("[ 界界 ]") to be 8
+end
+
+test "wide-character text is clipped by terminal cell width in framebuffer"
+    import gui_widget_button as wb
+    let w = wb.set_rect(wb.create_button("b", "界界界").widget, 0, 0, 6, 3).widget
+    let fb = wb.render_rbos_fb(w, {width: 20, height: 10})
+    expect fb.ok to be yes
+    expect fb.clipped to be no
+    let last = fb.commands[length(fb.commands) - 1]
+    expect last.op to be "draw_text"
+    expect last.text to be "界界"
+    expect last.width to be 4
+    expect wb.display_width(last.text) to be 4
+    let tui = wb.render_tui(wb.create_button("b", "界界").widget)
+    expect tui.width to be 8
+    let narrow = wb.render_rbos_fb(w, {width: 3, height: 3})
+    let narrow_last = narrow.commands[length(narrow.commands) - 1]
+    expect narrow_last.op to be "fill_rect"
+end
+
+test "radio selection rejects duplicates and disabled radios without mutating siblings"
+    import gui_widget_button as wb
+    let r1 = wb.create("radio", "a", "A", {group: "g", checked: yes}).widget
+    let dup = wb.create("radio", "a", "Dup", {group: "g"}).widget
+    expect wb.select_radio_in_group([r1, dup], "g", "a").ok to be no
+    let dis_target = wb.create("radio", "d", "D", {group: "g", disabled: yes}).widget
+    expect wb.select_radio_in_group([r1, dis_target], "g", "d").ok to be no
+    let dis_sib = wb.create("radio", "d2", "D2", {group: "g", disabled: yes, checked: yes}).widget
+    let enabled = wb.create("radio", "e", "E", {group: "g"}).widget
+    expect wb.select_radio_in_group([r1, dis_sib, enabled], "g", "e").ok to be no
+    let dis_unchecked = wb.create("radio", "d3", "D3", {group: "g", disabled: yes}).widget
+    let sel = wb.select_radio_in_group([r1, dis_unchecked, enabled], "g", "e")
+    expect sel.ok to be yes
+    expect sel.widgets[0].checked to be no
+    expect sel.widgets[1].checked to be no
+    expect sel.widgets[1].disabled to be yes
+    expect sel.widgets[2].checked to be yes
+    expect wb.select_radio_in_group([r1, enabled], "\u001b\n", "e").ok to be no
+    expect wb.select_radio_in_group([r1, enabled], "g", "\u001b\n").ok to be no
+end
+
+test "adversarial: malformed inputs, overflow frames, huge text, and clipped semantics"
+    import gui_widget_button as wb
+    import text
+    expect wb.is_finite_number(wb.max_finite_number()) to be yes
+    let w = wb.set_rect(wb.create_button("b", "Hello").widget, 2, 2, 10, 3).widget
+    let unclipped = wb.render_rbos_fb(w, {width: 40, height: 20})
+    expect unclipped.clipped to be no
+    expect unclipped.count > 0 to be yes
+    let clipped = wb.render_rbos_fb(w, {x: 5, y: 0, width: 10, height: 10})
+    expect clipped.clipped to be yes
+    expect wb.render_rbos_fb(w, {width: "x", height: 10}).ok to be no
+    expect wb.render_rbos_fb(w, {width: 10, height: "x"}).ok to be no
+    expect wb.render_rbos_fb(w, {x: "x", y: 0, width: 10, height: 10}).ok to be no
+    expect wb.render_rbos_fb(w, {x: 0, y: "x", width: 10, height: 10}).ok to be no
+    expect wb.render_rbos_fb(w, {x: 0, y: 0, width: 1000001, height: 10}).ok to be no
+    expect wb.render_rbos_fb(w, {x: 0, y: 0, width: 10, height: 1000001}).ok to be no
+
+    let forged = {kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}
+    expect wb.is_widget(forged) to be yes
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: "x", y: 0, w: 1, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: "x", h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1.2}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: "no", value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: "no", rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: 1, group: "", disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    expect wb.is_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: 1, disabled: no, rect: {x: 0, y: 0, w: 1, h: 1}}) to be no
+    expect wb.copy_widget(forged).id to be "b"
+    expect wb.copy_widget({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: 1000001, h: 1}}) to be nothing
+    expect wb.display_label(forged) to be "B"
+    expect wb.display_label({kind: "button", id: "b", label: "B", checked: no, value: "", group: "", disabled: no, rect: {x: 0, y: 0, w: -1, h: 1}}) to be ""
+
+    expect wb.create("button", "id\u001b", "L", nothing).widget.id to be "id"
+    let sane = wb.create("button", "id2", "A\nB\tC\u001b[2JD", {value: "v\nv\u0007", group: " g\u001b "}).widget
+    expect sane.label to be "A B C [2JD"
+    expect sane.value to be "v v "
+    expect sane.group to be "g"
+    let blank_only = wb.create_button("id3", "\n\t\u001b").widget
+    expect wb.display_label(blank_only) to be "id3"
+
+    let huge = ""
+    set i to 0
+    while i < 600
+        set huge to huge + "x"
+        set i to i + 1
+    end
+    let huge_widget = wb.create_button("hid", huge).widget
+    expect text.grapheme_count(huge_widget.label) <= 64 to be yes
+    let huge_val = wb.set_value(huge_widget, huge).widget
+    expect text.grapheme_count(huge_val.value) <= 256 to be yes
+    let huge_fb = wb.render_rbos_fb(wb.set_rect(huge_widget, 0, 0, 20, 2).widget, {width: 20, height: 2})
+    expect huge_fb.ok to be yes
+
+    let t = wb.set_rect(wb.create_toggle("t2", "T").widget, 0, 0, 10, 2).widget
+    let down_miss = wb.handle_event(t, {type: "pointerdown", x: 99, y: 99})
+    expect down_miss.handled to be no
+    expect down_miss.changed to be no
+    let down_hit = wb.handle_event(t, {type: "pointerdown", x: 1, y: 1})
+    expect down_hit.changed to be no
+    expect down_hit.widget.checked to be no
+    let up_hit = wb.handle_event(down_hit.widget, {type: "pointerup", x: 1, y: 1})
+    expect up_hit.changed to be yes
+    expect up_hit.widget.checked to be yes
+end
+
+test "append_border does not mutate input list and handles malformed inputs"
+    import gui_widget_button as wb
+    let seed = [{op: "noop"}]
+    let out = wb.append_border(seed, 0, 0, 4, 4, "#000000")
+    expect length of seed to be 1
+    expect (length of out > length of seed) to be yes
+    expect out[0].op to be "noop"
+    let empty = wb.append_border([], 0, 0, 4, 4, "#000000")
+    expect length of empty to be 4
+    expect wb.append_border([], 0, 0, "bad", 4, "#000000") to be []
+    expect wb.append_border("bad", 0, 0, 4, 4, "#000000") to be []
+end
+
+test "huge labels, ids, values and events are bounded without crashing"
+    import gui_widget_button as wb
+    import text
+    set huge to ""
+    set i to 0
+    while i < 5000
+        set huge to huge + "界"
+        set i to i + 1
+    end
+    let w = wb.create("button", huge, huge, {value: huge, group: huge})
+    expect w.ok to be yes
+    expect text.grapheme_count(w.widget.id) to be 64
+    expect text.grapheme_count(w.widget.label) to be 64
+    expect text.grapheme_count(w.widget.value) to be 256
+    expect text.grapheme_count(w.widget.group) to be 64
+    expect wb.is_widget(w.widget) to be yes
+    let ev = wb.handle_event(wb.set_rect(w.widget, 0, 0, 5, 3).widget, {type: "click", x: 1, y: 1})
+    expect ev.ok to be yes
+    expect ev.action to be "press"
+    expect wb.select_radio_in_group([w.widget], huge, huge).ok to be no
+end

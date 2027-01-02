@@ -1,0 +1,1351 @@
+// gui_widget_button - Core interactive controls: Button, Toggle, Checkbox, Radio, Switch.
+// Pure Redblue. Immutable state records with TUI, rbos framebuffer and WASM renderers.
+import text
+import bytes
+
+module gui_widget_button
+
+    to max_id_len()
+        give 64
+    end
+
+    to max_label_len()
+        give 64
+    end
+
+    to max_value_len()
+        give 256
+    end
+
+    to max_group_len()
+        give 64
+    end
+
+    to max_coord()
+        give 1000000
+    end
+
+    to max_finite_number()
+        give 1.7976931348623157e308
+    end
+
+    to max_clamp_scan_codepoints()
+        give 4096
+    end
+
+    to max_clamp_graphemes()
+        give 4096
+    end
+
+    to max_codepoints_per_grapheme()
+        give 8
+    end
+
+    to max_raw_field_codepoints(gwb_max_raw_field_codepoints_limit)
+        let gwb_max_raw_field_codepoints_lim = gwb_max_raw_field_codepoints_limit
+        if not (is_finite_number(gwb_max_raw_field_codepoints_lim)) then
+            give 0
+        end
+        set gwb_max_raw_field_codepoints_lim to floor(gwb_max_raw_field_codepoints_lim)
+        if gwb_max_raw_field_codepoints_lim <= 0 then
+            give 0
+        end
+        if gwb_max_raw_field_codepoints_lim > max_clamp_graphemes() then
+            set gwb_max_raw_field_codepoints_lim to max_clamp_graphemes()
+        end
+        let gwb_max_raw_field_codepoints_budget = gwb_max_raw_field_codepoints_lim * max_codepoints_per_grapheme()
+        if gwb_max_raw_field_codepoints_budget > max_clamp_scan_codepoints() then
+            set gwb_max_raw_field_codepoints_budget to max_clamp_scan_codepoints()
+        end
+        give gwb_max_raw_field_codepoints_budget
+    end
+
+    to utf8_decode_at(gwb_utf8_decode_at_b, gwb_utf8_decode_at_i)
+        let gwb_utf8_decode_at_bad = {valid: no, cp: -1, step: 1}
+        if not (is_list(gwb_utf8_decode_at_b)) then
+            give gwb_utf8_decode_at_bad
+        end
+        if not (is_finite_number(gwb_utf8_decode_at_i)) or gwb_utf8_decode_at_i != floor(gwb_utf8_decode_at_i) then
+            give gwb_utf8_decode_at_bad
+        end
+        let gwb_utf8_decode_at_n = length of gwb_utf8_decode_at_b
+        if gwb_utf8_decode_at_i < 0 or gwb_utf8_decode_at_i >= gwb_utf8_decode_at_n then
+            give gwb_utf8_decode_at_bad
+        end
+        let gwb_utf8_decode_at_b0 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i]
+        if not (is_number(gwb_utf8_decode_at_b0)) or gwb_utf8_decode_at_b0 != gwb_utf8_decode_at_b0 or gwb_utf8_decode_at_b0 < 0 - 128 or gwb_utf8_decode_at_b0 > 255 then
+            give gwb_utf8_decode_at_bad
+        end
+        set gwb_utf8_decode_at_b0 to floor(gwb_utf8_decode_at_b0)
+        if gwb_utf8_decode_at_b0 < 0 then
+            set gwb_utf8_decode_at_b0 to gwb_utf8_decode_at_b0 + 256
+        end
+        if gwb_utf8_decode_at_b0 < 128 then
+            give {valid: yes, cp: gwb_utf8_decode_at_b0, step: 1}
+        end
+        if gwb_utf8_decode_at_b0 >= 194 and gwb_utf8_decode_at_b0 <= 223 then
+            if gwb_utf8_decode_at_i + 1 >= gwb_utf8_decode_at_n then
+                give gwb_utf8_decode_at_bad
+            end
+            let gwb_utf8_decode_at_b1 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i + 1]
+            if not (is_number(gwb_utf8_decode_at_b1)) or gwb_utf8_decode_at_b1 < 0 - 128 or gwb_utf8_decode_at_b1 > 255 then
+                give gwb_utf8_decode_at_bad
+            end
+            set gwb_utf8_decode_at_b1 to floor(gwb_utf8_decode_at_b1)
+            if gwb_utf8_decode_at_b1 < 0 then
+                set gwb_utf8_decode_at_b1 to gwb_utf8_decode_at_b1 + 256
+            end
+            if gwb_utf8_decode_at_b1 < 128 or gwb_utf8_decode_at_b1 > 191 then
+                give gwb_utf8_decode_at_bad
+            end
+            give {valid: yes, cp: (gwb_utf8_decode_at_b0 - 192) * 64 + (gwb_utf8_decode_at_b1 - 128), step: 2}
+        end
+        if gwb_utf8_decode_at_b0 >= 224 and gwb_utf8_decode_at_b0 <= 239 then
+            if gwb_utf8_decode_at_i + 2 >= gwb_utf8_decode_at_n then
+                give gwb_utf8_decode_at_bad
+            end
+            let gwb_utf8_decode_at_b1 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i + 1]
+            let gwb_utf8_decode_at_b2 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i + 2]
+            if not (is_number(gwb_utf8_decode_at_b1)) or gwb_utf8_decode_at_b1 < 0 - 128 or gwb_utf8_decode_at_b1 > 255 or not (is_number(gwb_utf8_decode_at_b2)) or gwb_utf8_decode_at_b2 < 0 - 128 or gwb_utf8_decode_at_b2 > 255 then
+                give gwb_utf8_decode_at_bad
+            end
+            set gwb_utf8_decode_at_b1 to floor(gwb_utf8_decode_at_b1)
+            set gwb_utf8_decode_at_b2 to floor(gwb_utf8_decode_at_b2)
+            if gwb_utf8_decode_at_b1 < 0 then
+                set gwb_utf8_decode_at_b1 to gwb_utf8_decode_at_b1 + 256
+            end
+            if gwb_utf8_decode_at_b2 < 0 then
+                set gwb_utf8_decode_at_b2 to gwb_utf8_decode_at_b2 + 256
+            end
+            if gwb_utf8_decode_at_b1 < 128 or gwb_utf8_decode_at_b1 > 191 or gwb_utf8_decode_at_b2 < 128 or gwb_utf8_decode_at_b2 > 191 then
+                give gwb_utf8_decode_at_bad
+            end
+            let gwb_utf8_decode_at_cp3 = (gwb_utf8_decode_at_b0 - 224) * 4096 + (gwb_utf8_decode_at_b1 - 128) * 64 + (gwb_utf8_decode_at_b2 - 128)
+            if gwb_utf8_decode_at_cp3 < 2048 or gwb_utf8_decode_at_cp3 > 65535 then
+                give gwb_utf8_decode_at_bad
+            end
+            if gwb_utf8_decode_at_cp3 >= 55296 and gwb_utf8_decode_at_cp3 <= 57343 then
+                give gwb_utf8_decode_at_bad
+            end
+            give {valid: yes, cp: gwb_utf8_decode_at_cp3, step: 3}
+        end
+        if gwb_utf8_decode_at_b0 >= 240 and gwb_utf8_decode_at_b0 <= 244 then
+            if gwb_utf8_decode_at_i + 3 >= gwb_utf8_decode_at_n then
+                give gwb_utf8_decode_at_bad
+            end
+            let gwb_utf8_decode_at_b1 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i + 1]
+            let gwb_utf8_decode_at_b2 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i + 2]
+            let gwb_utf8_decode_at_b3 = gwb_utf8_decode_at_b[gwb_utf8_decode_at_i + 3]
+            if not (is_number(gwb_utf8_decode_at_b1)) or gwb_utf8_decode_at_b1 < 0 - 128 or gwb_utf8_decode_at_b1 > 255 or not (is_number(gwb_utf8_decode_at_b2)) or gwb_utf8_decode_at_b2 < 0 - 128 or gwb_utf8_decode_at_b2 > 255 or not (is_number(gwb_utf8_decode_at_b3)) or gwb_utf8_decode_at_b3 < 0 - 128 or gwb_utf8_decode_at_b3 > 255 then
+                give gwb_utf8_decode_at_bad
+            end
+            set gwb_utf8_decode_at_b1 to floor(gwb_utf8_decode_at_b1)
+            set gwb_utf8_decode_at_b2 to floor(gwb_utf8_decode_at_b2)
+            set gwb_utf8_decode_at_b3 to floor(gwb_utf8_decode_at_b3)
+            if gwb_utf8_decode_at_b1 < 0 then
+                set gwb_utf8_decode_at_b1 to gwb_utf8_decode_at_b1 + 256
+            end
+            if gwb_utf8_decode_at_b2 < 0 then
+                set gwb_utf8_decode_at_b2 to gwb_utf8_decode_at_b2 + 256
+            end
+            if gwb_utf8_decode_at_b3 < 0 then
+                set gwb_utf8_decode_at_b3 to gwb_utf8_decode_at_b3 + 256
+            end
+            if gwb_utf8_decode_at_b1 < 128 or gwb_utf8_decode_at_b1 > 191 or gwb_utf8_decode_at_b2 < 128 or gwb_utf8_decode_at_b2 > 191 or gwb_utf8_decode_at_b3 < 128 or gwb_utf8_decode_at_b3 > 191 then
+                give gwb_utf8_decode_at_bad
+            end
+            let gwb_utf8_decode_at_cp4 = (gwb_utf8_decode_at_b0 - 240) * 262144 + (gwb_utf8_decode_at_b1 - 128) * 4096 + (gwb_utf8_decode_at_b2 - 128) * 64 + (gwb_utf8_decode_at_b3 - 128)
+            if gwb_utf8_decode_at_cp4 < 65536 or gwb_utf8_decode_at_cp4 > 1114111 then
+                give gwb_utf8_decode_at_bad
+            end
+            give {valid: yes, cp: gwb_utf8_decode_at_cp4, step: 4}
+        end
+        give gwb_utf8_decode_at_bad
+    end
+
+    to forbidden_codepoint(gwb_forbidden_cp)
+        if gwb_forbidden_cp < 0 then
+            give yes
+        end
+        if gwb_forbidden_cp <= 31 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 127 and gwb_forbidden_cp <= 159 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 1536 and gwb_forbidden_cp <= 1541 then
+            give yes
+        end
+        if gwb_forbidden_cp == 173 or gwb_forbidden_cp == 847 or gwb_forbidden_cp == 1564 or gwb_forbidden_cp == 1757 or gwb_forbidden_cp == 1807 or gwb_forbidden_cp == 6158 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 2192 and gwb_forbidden_cp <= 2193 then
+            give yes
+        end
+        if gwb_forbidden_cp == 2274 or gwb_forbidden_cp == 4447 or gwb_forbidden_cp == 4448 or gwb_forbidden_cp == 6068 or gwb_forbidden_cp == 6069 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 6155 and gwb_forbidden_cp <= 6157 then
+            give yes
+        end
+        if gwb_forbidden_cp == 6159 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 8203 and gwb_forbidden_cp <= 8207 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 8232 and gwb_forbidden_cp <= 8238 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 8288 and gwb_forbidden_cp <= 8303 then
+            give yes
+        end
+        if gwb_forbidden_cp == 12644 or gwb_forbidden_cp == 65279 or gwb_forbidden_cp == 65440 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 65024 and gwb_forbidden_cp <= 65039 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 65529 and gwb_forbidden_cp <= 65531 then
+            give yes
+        end
+        if gwb_forbidden_cp == 69821 or gwb_forbidden_cp == 69837 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 78896 and gwb_forbidden_cp <= 78911 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 113824 and gwb_forbidden_cp <= 113827 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 119155 and gwb_forbidden_cp <= 119162 then
+            give yes
+        end
+        if gwb_forbidden_cp == 917505 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 917536 and gwb_forbidden_cp <= 917631 then
+            give yes
+        end
+        if gwb_forbidden_cp >= 917760 and gwb_forbidden_cp <= 917999 then
+            give yes
+        end
+        give no
+    end
+
+    to text_has_forbidden_codepoints(gwb_text_has_forbidden_value)
+        if not (is_text(gwb_text_has_forbidden_value)) then
+            give no
+        end
+        if text.length(gwb_text_has_forbidden_value) > max_clamp_scan_codepoints() then
+            give yes
+        end
+        let gwb_text_has_forbidden_b = bytes.from_text(gwb_text_has_forbidden_value)
+        if not (is_list(gwb_text_has_forbidden_b)) then
+            give yes
+        end
+        let gwb_text_has_forbidden_i = 0
+        let gwb_text_has_forbidden_n = length of gwb_text_has_forbidden_b
+        while gwb_text_has_forbidden_i < gwb_text_has_forbidden_n
+            let gwb_text_has_forbidden_dec = utf8_decode_at(gwb_text_has_forbidden_b, gwb_text_has_forbidden_i)
+            if gwb_text_has_forbidden_dec.valid == no then
+                give yes
+            end
+            if forbidden_codepoint(gwb_text_has_forbidden_dec.cp) then
+                give yes
+            end
+            set gwb_text_has_forbidden_i to gwb_text_has_forbidden_i + gwb_text_has_forbidden_dec.step
+        end
+        give no
+    end
+
+    to is_finite_number(gwb_is_finite_number_value)
+        if not (is_number(gwb_is_finite_number_value)) then
+            give no
+        end
+        if gwb_is_finite_number_value != gwb_is_finite_number_value then
+            give no
+        end
+        let gwb_is_finite_number_span = gwb_is_finite_number_value - gwb_is_finite_number_value
+        if gwb_is_finite_number_span != gwb_is_finite_number_span or gwb_is_finite_number_span != 0 then
+            give no
+        end
+        if gwb_is_finite_number_value < 0 - max_finite_number() then
+            give no
+        end
+        if gwb_is_finite_number_value > max_finite_number() then
+            give no
+        end
+        give yes
+    end
+
+    to clamp_text(gwb_clamp_text_value, gwb_clamp_text_limit)
+        if not (is_text(gwb_clamp_text_value)) then
+            give ""
+        end
+        if not (is_finite_number(gwb_clamp_text_limit)) then
+            give ""
+        end
+        let gwb_clamp_text_lim = floor(gwb_clamp_text_limit)
+        if gwb_clamp_text_lim <= 0 then
+            give ""
+        end
+        if gwb_clamp_text_lim > max_clamp_graphemes() then
+            set gwb_clamp_text_lim to max_clamp_graphemes()
+        end
+        let gwb_clamp_text_total = text.length(gwb_clamp_text_value)
+        if gwb_clamp_text_total <= 0 then
+            give ""
+        end
+        let gwb_clamp_text_scan = gwb_clamp_text_total
+        if gwb_clamp_text_scan > max_clamp_scan_codepoints() then
+            set gwb_clamp_text_scan to max_clamp_scan_codepoints()
+        end
+        let gwb_clamp_text_probe = gwb_clamp_text_value
+        if gwb_clamp_text_scan < gwb_clamp_text_total then
+            set gwb_clamp_text_probe to text.slice(gwb_clamp_text_value, 0, gwb_clamp_text_scan)
+        end
+        let gwb_clamp_text_gs = text.graphemes(gwb_clamp_text_probe)
+        let gwb_clamp_text_out = gwb_clamp_text_value
+        if length of gwb_clamp_text_gs > gwb_clamp_text_lim then
+            set gwb_clamp_text_out to join(take(gwb_clamp_text_gs, gwb_clamp_text_lim), "")
+        else
+            if gwb_clamp_text_scan < gwb_clamp_text_total then
+                set gwb_clamp_text_out to join(gwb_clamp_text_gs, "")
+            end
+        end
+        let gwb_clamp_text_cp_budget = gwb_clamp_text_lim * max_codepoints_per_grapheme()
+        if gwb_clamp_text_cp_budget > max_clamp_scan_codepoints() then
+            set gwb_clamp_text_cp_budget to max_clamp_scan_codepoints()
+        end
+        if text.length(gwb_clamp_text_out) > gwb_clamp_text_cp_budget then
+            set gwb_clamp_text_out to text.slice(gwb_clamp_text_out, 0, gwb_clamp_text_cp_budget)
+        end
+        give gwb_clamp_text_out
+    end
+
+    to trim_bounded(gwb_trim_bounded_value, gwb_trim_bounded_limit)
+        if not (is_text(gwb_trim_bounded_value)) then
+            give ""
+        end
+        let gwb_trim_bounded_lim = gwb_trim_bounded_limit
+        if not (is_finite_number(gwb_trim_bounded_lim)) then
+            set gwb_trim_bounded_lim to 0
+        end
+        set gwb_trim_bounded_lim to floor(gwb_trim_bounded_lim)
+        if gwb_trim_bounded_lim <= 0 then
+            give ""
+        end
+        let gwb_trim_bounded_scan = gwb_trim_bounded_lim * 16
+        if gwb_trim_bounded_scan > max_clamp_scan_codepoints() then
+            set gwb_trim_bounded_scan to max_clamp_scan_codepoints()
+        end
+        let gwb_trim_bounded_total = text.length(gwb_trim_bounded_value)
+        let gwb_trim_bounded_probe = gwb_trim_bounded_value
+        if gwb_trim_bounded_total > gwb_trim_bounded_scan then
+            set gwb_trim_bounded_probe to text.slice(gwb_trim_bounded_value, 0, gwb_trim_bounded_scan)
+        end
+        let gwb_trim_bounded_trimmed = text.trim(gwb_trim_bounded_probe)
+        give clamp_text(gwb_trim_bounded_trimmed, gwb_trim_bounded_lim)
+    end
+
+    to sanitize_text(gwb_sanitize_text_value, gwb_sanitize_text_limit)
+        let gwb_sanitize_text_s = clamp_text(gwb_sanitize_text_value, gwb_sanitize_text_limit)
+        if text.length(gwb_sanitize_text_s) <= 0 then
+            give ""
+        end
+        let gwb_sanitize_text_b = bytes.from_text(gwb_sanitize_text_s)
+        if not (is_list(gwb_sanitize_text_b)) then
+            give ""
+        end
+        let gwb_sanitize_text_out = []
+        let gwb_sanitize_text_i = 0
+        let gwb_sanitize_text_n = length of gwb_sanitize_text_b
+        let gwb_sanitize_text_dirty = no
+        while gwb_sanitize_text_i < gwb_sanitize_text_n
+            let gwb_sanitize_text_dec = utf8_decode_at(gwb_sanitize_text_b, gwb_sanitize_text_i)
+            let gwb_sanitize_text_step = gwb_sanitize_text_dec.step
+            if gwb_sanitize_text_step < 1 then
+                set gwb_sanitize_text_step to 1
+            end
+            if gwb_sanitize_text_dec.valid == no or forbidden_codepoint(gwb_sanitize_text_dec.cp) then
+                set gwb_sanitize_text_dirty to yes
+                set gwb_sanitize_text_out to push(gwb_sanitize_text_out, 32)
+            else
+                let gwb_sanitize_text_k = 0
+                while gwb_sanitize_text_k < gwb_sanitize_text_step
+                    let gwb_sanitize_text_bv = gwb_sanitize_text_b[gwb_sanitize_text_i + gwb_sanitize_text_k]
+                    if gwb_sanitize_text_bv < 0 then
+                        set gwb_sanitize_text_bv to gwb_sanitize_text_bv + 256
+                    end
+                    set gwb_sanitize_text_out to push(gwb_sanitize_text_out, gwb_sanitize_text_bv)
+                    set gwb_sanitize_text_k to gwb_sanitize_text_k + 1
+                end
+            end
+            set gwb_sanitize_text_i to gwb_sanitize_text_i + gwb_sanitize_text_step
+        end
+        if gwb_sanitize_text_dirty == no then
+            give gwb_sanitize_text_s
+        end
+        if length of gwb_sanitize_text_out == 0 then
+            give ""
+        end
+        give bytes.text(gwb_sanitize_text_out)
+    end
+
+    to is_blank_text(gwb_is_blank_text_value)
+        if not (is_text(gwb_is_blank_text_value)) then
+            give yes
+        end
+        let gwb_is_blank_text_s = sanitize_text(gwb_is_blank_text_value, max_value_len())
+        give text.grapheme_count(text.trim(gwb_is_blank_text_s)) <= 0
+    end
+
+    to char_is_combining(gwb_char_is_combining_cp)
+        if gwb_char_is_combining_cp >= 768 and gwb_char_is_combining_cp <= 879 then
+            give yes
+        end
+        if gwb_char_is_combining_cp >= 6832 and gwb_char_is_combining_cp <= 6911 then
+            give yes
+        end
+        if gwb_char_is_combining_cp >= 7616 and gwb_char_is_combining_cp <= 7679 then
+            give yes
+        end
+        if gwb_char_is_combining_cp >= 8400 and gwb_char_is_combining_cp <= 8447 then
+            give yes
+        end
+        if gwb_char_is_combining_cp >= 65056 and gwb_char_is_combining_cp <= 65071 then
+            give yes
+        end
+        give no
+    end
+
+    to codepoint_cell_width(gwb_codepoint_cell_width_cp)
+        if gwb_codepoint_cell_width_cp < 32 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 127 and gwb_codepoint_cell_width_cp <= 159 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp == 0 or gwb_codepoint_cell_width_cp == 8203 or gwb_codepoint_cell_width_cp == 8204 or gwb_codepoint_cell_width_cp == 8205 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 8206 and gwb_codepoint_cell_width_cp <= 8207 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 8234 and gwb_codepoint_cell_width_cp <= 8238 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 8294 and gwb_codepoint_cell_width_cp <= 8297 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp == 65024 or gwb_codepoint_cell_width_cp == 65279 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 65024 and gwb_codepoint_cell_width_cp <= 65039 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 65056 and gwb_codepoint_cell_width_cp <= 65071 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 1 and gwb_codepoint_cell_width_cp <= 31 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 768 and gwb_codepoint_cell_width_cp <= 879 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 127995 and gwb_codepoint_cell_width_cp <= 127999 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 65024 and gwb_codepoint_cell_width_cp <= 65039 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 917760 and gwb_codepoint_cell_width_cp <= 917999 then
+            give 0
+        end
+        if gwb_codepoint_cell_width_cp >= 4352 and gwb_codepoint_cell_width_cp <= 4447 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp == 9001 or gwb_codepoint_cell_width_cp == 9002 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 11904 and gwb_codepoint_cell_width_cp <= 42191 then
+            if gwb_codepoint_cell_width_cp != 12351 then
+                give 2
+            end
+        end
+        if gwb_codepoint_cell_width_cp >= 44032 and gwb_codepoint_cell_width_cp <= 55203 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 63744 and gwb_codepoint_cell_width_cp <= 64255 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 65040 and gwb_codepoint_cell_width_cp <= 65049 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 65072 and gwb_codepoint_cell_width_cp <= 65135 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 65280 and gwb_codepoint_cell_width_cp <= 65376 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 65504 and gwb_codepoint_cell_width_cp <= 65510 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 127744 and gwb_codepoint_cell_width_cp <= 129791 then
+            give 2
+        end
+        if gwb_codepoint_cell_width_cp >= 131072 and gwb_codepoint_cell_width_cp <= 262141 then
+            give 2
+        end
+        give 1
+    end
+
+    to grapheme_cell_width(gwb_grapheme_cell_width_g)
+        let gwb_grapheme_cell_width_b = bytes.from_text(gwb_grapheme_cell_width_g)
+        if not (is_list(gwb_grapheme_cell_width_b)) then
+            give 1
+        end
+        let gwb_grapheme_cell_width_i = 0
+        let gwb_grapheme_cell_width_n = length of gwb_grapheme_cell_width_b
+        let gwb_grapheme_cell_width_w = 0
+        let gwb_grapheme_cell_width_any = no
+        while gwb_grapheme_cell_width_i < gwb_grapheme_cell_width_n
+            let gwb_grapheme_cell_width_dec = utf8_decode_at(gwb_grapheme_cell_width_b, gwb_grapheme_cell_width_i)
+            let gwb_grapheme_cell_width_step = gwb_grapheme_cell_width_dec.step
+            if gwb_grapheme_cell_width_step < 1 then
+                set gwb_grapheme_cell_width_step to 1
+            end
+            if gwb_grapheme_cell_width_dec.valid == yes then
+                let gwb_grapheme_cell_width_cw = codepoint_cell_width(gwb_grapheme_cell_width_dec.cp)
+                if gwb_grapheme_cell_width_cw > gwb_grapheme_cell_width_w then
+                    set gwb_grapheme_cell_width_w to gwb_grapheme_cell_width_cw
+                end
+                if gwb_grapheme_cell_width_cw > 0 then
+                    set gwb_grapheme_cell_width_any to yes
+                end
+            end
+            set gwb_grapheme_cell_width_i to gwb_grapheme_cell_width_i + gwb_grapheme_cell_width_step
+        end
+        if gwb_grapheme_cell_width_any == no then
+            give 0
+        end
+        if gwb_grapheme_cell_width_w > 2 then
+            give 2
+        end
+        give gwb_grapheme_cell_width_w
+    end
+
+    to display_width(gwb_display_width_value)
+        if not (is_text(gwb_display_width_value)) then
+            give 0
+        end
+        if text.length(gwb_display_width_value) > max_clamp_scan_codepoints() then
+            set gwb_display_width_value to text.slice(gwb_display_width_value, 0, max_clamp_scan_codepoints())
+        end
+        let gwb_display_width_gs = text.graphemes(gwb_display_width_value)
+        let gwb_display_width_total = 0
+        let gwb_display_width_i = 0
+        while gwb_display_width_i < length of gwb_display_width_gs
+            set gwb_display_width_total to gwb_display_width_total + grapheme_cell_width(gwb_display_width_gs[gwb_display_width_i])
+            set gwb_display_width_i to gwb_display_width_i + 1
+        end
+        give gwb_display_width_total
+    end
+
+    to fit_display_width(gwb_fit_display_width_value, gwb_fit_display_width_limit)
+        if not (is_text(gwb_fit_display_width_value)) then
+            give ""
+        end
+        let gwb_fit_display_width_lim = gwb_fit_display_width_limit
+        if not (is_finite_number(gwb_fit_display_width_lim)) then
+            give ""
+        end
+        set gwb_fit_display_width_lim to floor(gwb_fit_display_width_lim)
+        if gwb_fit_display_width_lim <= 0 then
+            give ""
+        end
+        if gwb_fit_display_width_lim > max_clamp_graphemes() * 2 then
+            set gwb_fit_display_width_lim to max_clamp_graphemes() * 2
+        end
+        if text.length(gwb_fit_display_width_value) > max_clamp_scan_codepoints() then
+            set gwb_fit_display_width_value to text.slice(gwb_fit_display_width_value, 0, max_clamp_scan_codepoints())
+        end
+        let gwb_fit_display_width_gs = text.graphemes(gwb_fit_display_width_value)
+        let gwb_fit_display_width_out = ""
+        let gwb_fit_display_width_used = 0
+        let gwb_fit_display_width_i = 0
+        let gwb_fit_display_width_stop = no
+        while gwb_fit_display_width_i < length of gwb_fit_display_width_gs and gwb_fit_display_width_stop == no
+            let gwb_fit_display_width_g = gwb_fit_display_width_gs[gwb_fit_display_width_i]
+            let gwb_fit_display_width_w = grapheme_cell_width(gwb_fit_display_width_g)
+            if gwb_fit_display_width_used + gwb_fit_display_width_w > gwb_fit_display_width_lim then
+                set gwb_fit_display_width_stop to yes
+            else
+                set gwb_fit_display_width_out to gwb_fit_display_width_out + gwb_fit_display_width_g
+                set gwb_fit_display_width_used to gwb_fit_display_width_used + gwb_fit_display_width_w
+            end
+            set gwb_fit_display_width_i to gwb_fit_display_width_i + 1
+        end
+        give gwb_fit_display_width_out
+    end
+
+    to is_valid_kind(gwb_is_valid_kind_kind)
+        if not (is_text(gwb_is_valid_kind_kind)) then
+            give no
+        end
+        if gwb_is_valid_kind_kind is "button" or gwb_is_valid_kind_kind is "toggle" or gwb_is_valid_kind_kind is "checkbox" or gwb_is_valid_kind_kind is "radio" or gwb_is_valid_kind_kind is "switch" then
+            give yes
+        end
+        give no
+    end
+
+    to copy_widget(gwb_copy_widget_src)
+        if not (is_widget(gwb_copy_widget_src)) then
+            give nothing
+        end
+        give {
+            kind: gwb_copy_widget_src.kind,
+            id: gwb_copy_widget_src.id,
+            label: gwb_copy_widget_src.label,
+            checked: gwb_copy_widget_src.checked,
+            value: gwb_copy_widget_src.value,
+            group: gwb_copy_widget_src.group,
+            disabled: gwb_copy_widget_src.disabled,
+            rect: {x: gwb_copy_widget_src.rect.x, y: gwb_copy_widget_src.rect.y, w: gwb_copy_widget_src.rect.w, h: gwb_copy_widget_src.rect.h}
+        }
+    end
+
+    to is_widget(gwb_is_widget_widget)
+        if not (is_record(gwb_is_widget_widget)) then
+            give no
+        end
+        if not (is_valid_kind(gwb_is_widget_widget.kind)) then
+            give no
+        end
+        if not (is_text(gwb_is_widget_widget.id)) then
+            give no
+        end
+        if text.length(gwb_is_widget_widget.id) > max_raw_field_codepoints(max_id_len()) then
+            give no
+        end
+        if text.grapheme_count(gwb_is_widget_widget.id) > max_id_len() then
+            give no
+        end
+        if text.grapheme_count(text.trim(gwb_is_widget_widget.id)) <= 0 then
+            give no
+        end
+        if text_has_forbidden_codepoints(gwb_is_widget_widget.id) then
+            give no
+        end
+        if not (is_text(gwb_is_widget_widget.label)) then
+            give no
+        end
+        if text.length(gwb_is_widget_widget.label) > max_raw_field_codepoints(max_label_len()) then
+            give no
+        end
+        if text.grapheme_count(gwb_is_widget_widget.label) > max_label_len() then
+            give no
+        end
+        if text_has_forbidden_codepoints(gwb_is_widget_widget.label) then
+            give no
+        end
+        if not (is_text(gwb_is_widget_widget.value)) then
+            give no
+        end
+        if text.length(gwb_is_widget_widget.value) > max_raw_field_codepoints(max_value_len()) then
+            give no
+        end
+        if text.grapheme_count(gwb_is_widget_widget.value) > max_value_len() then
+            give no
+        end
+        if text_has_forbidden_codepoints(gwb_is_widget_widget.value) then
+            give no
+        end
+        if not (is_text(gwb_is_widget_widget.group)) then
+            give no
+        end
+        if text.length(gwb_is_widget_widget.group) > max_raw_field_codepoints(max_group_len()) then
+            give no
+        end
+        if text.grapheme_count(gwb_is_widget_widget.group) > max_group_len() then
+            give no
+        end
+        if text_has_forbidden_codepoints(gwb_is_widget_widget.group) then
+            give no
+        end
+        if not (gwb_is_widget_widget.checked is yes or gwb_is_widget_widget.checked is no) then
+            give no
+        end
+        if not (gwb_is_widget_widget.disabled is yes or gwb_is_widget_widget.disabled is no) then
+            give no
+        end
+        if not (is_record(gwb_is_widget_widget.rect)) then
+            give no
+        end
+        if not (is_finite_number(gwb_is_widget_widget.rect.x)) then
+            give no
+        end
+        if not (is_finite_number(gwb_is_widget_widget.rect.y)) then
+            give no
+        end
+        if not (is_finite_number(gwb_is_widget_widget.rect.w)) then
+            give no
+        end
+        if not (is_finite_number(gwb_is_widget_widget.rect.h)) then
+            give no
+        end
+        let gwb_is_widget_rx = floor(gwb_is_widget_widget.rect.x)
+        let gwb_is_widget_ry = floor(gwb_is_widget_widget.rect.y)
+        let gwb_is_widget_rw = floor(gwb_is_widget_widget.rect.w)
+        let gwb_is_widget_rh = floor(gwb_is_widget_widget.rect.h)
+        if gwb_is_widget_rx != gwb_is_widget_widget.rect.x or gwb_is_widget_ry != gwb_is_widget_widget.rect.y or gwb_is_widget_rw != gwb_is_widget_widget.rect.w or gwb_is_widget_rh != gwb_is_widget_widget.rect.h then
+            give no
+        end
+        if gwb_is_widget_rx < 0 - max_coord() or gwb_is_widget_rx > max_coord() or gwb_is_widget_ry < 0 - max_coord() or gwb_is_widget_ry > max_coord() then
+            give no
+        end
+        if gwb_is_widget_widget.rect.w < 0 or gwb_is_widget_widget.rect.h < 0 then
+            give no
+        end
+        if gwb_is_widget_rw > max_coord() or gwb_is_widget_rh > max_coord() then
+            give no
+        end
+        give yes
+    end
+
+    to parse_rect(gwb_parse_rect_rect)
+        if not (is_record(gwb_parse_rect_rect)) then
+            give {ok: no, error: "rect must be a record"}
+        end
+        if not (is_finite_number(gwb_parse_rect_rect.x)) or not (is_finite_number(gwb_parse_rect_rect.y)) then
+            give {ok: no, error: "rect x/y must be finite numbers"}
+        end
+        if not (is_finite_number(gwb_parse_rect_rect.w)) or not (is_finite_number(gwb_parse_rect_rect.h)) then
+            give {ok: no, error: "rect w/h must be finite numbers"}
+        end
+        if gwb_parse_rect_rect.w < 0 or gwb_parse_rect_rect.h < 0 then
+            give {ok: no, error: "rect w/h must be >= 0"}
+        end
+        let gwb_parse_rect_rx = floor(gwb_parse_rect_rect.x)
+        let gwb_parse_rect_ry = floor(gwb_parse_rect_rect.y)
+        let gwb_parse_rect_rw = floor(gwb_parse_rect_rect.w)
+        let gwb_parse_rect_rh = floor(gwb_parse_rect_rect.h)
+        if gwb_parse_rect_rx < 0 - max_coord() or gwb_parse_rect_rx > max_coord() or gwb_parse_rect_ry < 0 - max_coord() or gwb_parse_rect_ry > max_coord() then
+            give {ok: no, error: "rect coordinates out of range"}
+        end
+        if gwb_parse_rect_rw > max_coord() or gwb_parse_rect_rh > max_coord() then
+            give {ok: no, error: "rect dimensions out of range"}
+        end
+        give {ok: yes, rect: {x: gwb_parse_rect_rx, y: gwb_parse_rect_ry, w: gwb_parse_rect_rw, h: gwb_parse_rect_rh}}
+    end
+
+    to create(gwb_create_kind, gwb_create_id, gwb_create_label, gwb_create_opts)
+        if not (is_valid_kind(gwb_create_kind)) then
+            give {ok: no, error: "kind must be button, toggle, checkbox, radio, or switch"}
+        end
+        if not (is_text(gwb_create_id)) then
+            give {ok: no, error: "id must be text"}
+        end
+        let gwb_create_id_trim = trim_bounded(gwb_create_id, max_id_len())
+        let gwb_create_id_clean = text.trim(sanitize_text(gwb_create_id_trim, max_id_len()))
+        if text.grapheme_count(gwb_create_id_clean) <= 0 then
+            give {ok: no, error: "id cannot be empty"}
+        end
+        if not (is_text(gwb_create_label)) then
+            give {ok: no, error: "label must be text"}
+        end
+        if not (gwb_create_opts is nothing) then
+            if not (is_record(gwb_create_opts)) then
+                give {ok: no, error: "opts must be a record or nothing"}
+            end
+        end
+        let gwb_create_checked = no
+        let gwb_create_value = ""
+        let gwb_create_group = ""
+        let gwb_create_disabled = no
+        let gwb_create_rect = {x: 0, y: 0, w: 0, h: 0}
+        if is_record(gwb_create_opts) then
+            if not (gwb_create_opts.checked is nothing) then
+                if not (gwb_create_opts.checked is yes or gwb_create_opts.checked is no) then
+                    give {ok: no, error: "checked must be yes or no"}
+                end
+                set gwb_create_checked to gwb_create_opts.checked
+            end
+            if not (gwb_create_opts.value is nothing) then
+                if not (is_text(gwb_create_opts.value)) then
+                    give {ok: no, error: "value must be text"}
+                end
+                set gwb_create_value to sanitize_text(gwb_create_opts.value, max_value_len())
+            end
+            if not (gwb_create_opts.group is nothing) then
+                if not (is_text(gwb_create_opts.group)) then
+                    give {ok: no, error: "group must be text"}
+                end
+                set gwb_create_group to text.trim(sanitize_text(text.trim(trim_bounded(gwb_create_opts.group, max_group_len())), max_group_len()))
+            end
+            if not (gwb_create_opts.disabled is nothing) then
+                if not (gwb_create_opts.disabled is yes or gwb_create_opts.disabled is no) then
+                    give {ok: no, error: "disabled must be yes or no"}
+                end
+                set gwb_create_disabled to gwb_create_opts.disabled
+            end
+            if not (gwb_create_opts.rect is nothing) then
+                let gwb_create_parsed = parse_rect(gwb_create_opts.rect)
+                if gwb_create_parsed.ok is no then
+                    give {ok: no, error: gwb_create_parsed.error}
+                end
+                set gwb_create_rect to gwb_create_parsed.rect
+            end
+        end
+        give {
+            ok: yes,
+            widget: {
+                kind: gwb_create_kind,
+                id: gwb_create_id_clean,
+                label: sanitize_text(gwb_create_label, max_label_len()),
+                checked: gwb_create_checked,
+                value: gwb_create_value,
+                group: gwb_create_group,
+                disabled: gwb_create_disabled,
+                rect: gwb_create_rect
+            }
+        }
+    end
+
+    to create_button(gwb_create_button_id, gwb_create_button_label)
+        give create("button", gwb_create_button_id, gwb_create_button_label, nothing)
+    end
+
+    to create_toggle(gwb_create_toggle_id, gwb_create_toggle_label)
+        give create("toggle", gwb_create_toggle_id, gwb_create_toggle_label, nothing)
+    end
+
+    to create_checkbox(gwb_create_checkbox_id, gwb_create_checkbox_label)
+        give create("checkbox", gwb_create_checkbox_id, gwb_create_checkbox_label, nothing)
+    end
+
+    to create_radio(gwb_create_radio_id, gwb_create_radio_label)
+        give create("radio", gwb_create_radio_id, gwb_create_radio_label, nothing)
+    end
+
+    to create_switch(gwb_create_switch_id, gwb_create_switch_label)
+        give create("switch", gwb_create_switch_id, gwb_create_switch_label, nothing)
+    end
+
+    to with_options(gwb_with_options_widget, gwb_with_options_opts)
+        if not (is_widget(gwb_with_options_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (is_record(gwb_with_options_opts)) then
+            give {ok: no, error: "opts must be a record"}
+        end
+        let gwb_with_options_w = copy_widget(gwb_with_options_widget)
+        if not (gwb_with_options_opts.checked is nothing) then
+            if not (gwb_with_options_opts.checked is yes or gwb_with_options_opts.checked is no) then
+                give {ok: no, error: "checked must be yes or no"}
+            end
+            set gwb_with_options_w to {kind: gwb_with_options_w.kind, id: gwb_with_options_w.id, label: gwb_with_options_w.label, checked: gwb_with_options_opts.checked, value: gwb_with_options_w.value, group: gwb_with_options_w.group, disabled: gwb_with_options_w.disabled, rect: gwb_with_options_w.rect}
+        end
+        if not (gwb_with_options_opts.value is nothing) then
+            if not (is_text(gwb_with_options_opts.value)) then
+                give {ok: no, error: "value must be text"}
+            end
+            set gwb_with_options_w to {kind: gwb_with_options_w.kind, id: gwb_with_options_w.id, label: gwb_with_options_w.label, checked: gwb_with_options_w.checked, value: sanitize_text(gwb_with_options_opts.value, max_value_len()), group: gwb_with_options_w.group, disabled: gwb_with_options_w.disabled, rect: gwb_with_options_w.rect}
+        end
+        if not (gwb_with_options_opts.group is nothing) then
+            if not (is_text(gwb_with_options_opts.group)) then
+                give {ok: no, error: "group must be text"}
+            end
+            set gwb_with_options_w to {kind: gwb_with_options_w.kind, id: gwb_with_options_w.id, label: gwb_with_options_w.label, checked: gwb_with_options_w.checked, value: gwb_with_options_w.value, group: text.trim(sanitize_text(text.trim(trim_bounded(gwb_with_options_opts.group, max_group_len())), max_group_len())), disabled: gwb_with_options_w.disabled, rect: gwb_with_options_w.rect}
+        end
+        if not (gwb_with_options_opts.disabled is nothing) then
+            if not (gwb_with_options_opts.disabled is yes or gwb_with_options_opts.disabled is no) then
+                give {ok: no, error: "disabled must be yes or no"}
+            end
+            set gwb_with_options_w to {kind: gwb_with_options_w.kind, id: gwb_with_options_w.id, label: gwb_with_options_w.label, checked: gwb_with_options_w.checked, value: gwb_with_options_w.value, group: gwb_with_options_w.group, disabled: gwb_with_options_opts.disabled, rect: gwb_with_options_w.rect}
+        end
+        if not (gwb_with_options_opts.label is nothing) then
+            if not (is_text(gwb_with_options_opts.label)) then
+                give {ok: no, error: "label must be text"}
+            end
+            set gwb_with_options_w to {kind: gwb_with_options_w.kind, id: gwb_with_options_w.id, label: sanitize_text(gwb_with_options_opts.label, max_label_len()), checked: gwb_with_options_w.checked, value: gwb_with_options_w.value, group: gwb_with_options_w.group, disabled: gwb_with_options_w.disabled, rect: gwb_with_options_w.rect}
+        end
+        if not (gwb_with_options_opts.rect is nothing) then
+            let gwb_with_options_parsed = parse_rect(gwb_with_options_opts.rect)
+            if gwb_with_options_parsed.ok is no then
+                give {ok: no, error: gwb_with_options_parsed.error}
+            end
+            set gwb_with_options_w to {kind: gwb_with_options_w.kind, id: gwb_with_options_w.id, label: gwb_with_options_w.label, checked: gwb_with_options_w.checked, value: gwb_with_options_w.value, group: gwb_with_options_w.group, disabled: gwb_with_options_w.disabled, rect: gwb_with_options_parsed.rect}
+        end
+        give {ok: yes, widget: gwb_with_options_w}
+    end
+
+    to set_rect(gwb_set_rect_widget, gwb_set_rect_x, gwb_set_rect_y, gwb_set_rect_width, gwb_set_rect_height)
+        if not (is_widget(gwb_set_rect_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        let gwb_set_rect_parsed = parse_rect({x: gwb_set_rect_x, y: gwb_set_rect_y, w: gwb_set_rect_width, h: gwb_set_rect_height})
+        if gwb_set_rect_parsed.ok is no then
+            give {ok: no, error: gwb_set_rect_parsed.error}
+        end
+        let gwb_set_rect_w = copy_widget(gwb_set_rect_widget)
+        set gwb_set_rect_w to {kind: gwb_set_rect_w.kind, id: gwb_set_rect_w.id, label: gwb_set_rect_w.label, checked: gwb_set_rect_w.checked, value: gwb_set_rect_w.value, group: gwb_set_rect_w.group, disabled: gwb_set_rect_w.disabled, rect: gwb_set_rect_parsed.rect}
+        give {ok: yes, widget: gwb_set_rect_w}
+    end
+
+    to set_checked(gwb_set_checked_widget, gwb_set_checked_checked)
+        if not (is_widget(gwb_set_checked_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (gwb_set_checked_checked is yes or gwb_set_checked_checked is no) then
+            give {ok: no, error: "checked must be yes or no"}
+        end
+        let gwb_set_checked_w = copy_widget(gwb_set_checked_widget)
+        set gwb_set_checked_w to {kind: gwb_set_checked_w.kind, id: gwb_set_checked_w.id, label: gwb_set_checked_w.label, checked: gwb_set_checked_checked, value: gwb_set_checked_w.value, group: gwb_set_checked_w.group, disabled: gwb_set_checked_w.disabled, rect: gwb_set_checked_w.rect}
+        give {ok: yes, changed: not (gwb_set_checked_checked is gwb_set_checked_widget.checked), widget: gwb_set_checked_w}
+    end
+
+    to set_value(gwb_set_value_widget, gwb_set_value_value)
+        if not (is_widget(gwb_set_value_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (is_text(gwb_set_value_value)) then
+            give {ok: no, error: "value must be text"}
+        end
+        let gwb_set_value_w = copy_widget(gwb_set_value_widget)
+        let gwb_set_value_clean = sanitize_text(gwb_set_value_value, max_value_len())
+        set gwb_set_value_w to {kind: gwb_set_value_w.kind, id: gwb_set_value_w.id, label: gwb_set_value_w.label, checked: gwb_set_value_w.checked, value: gwb_set_value_clean, group: gwb_set_value_w.group, disabled: gwb_set_value_w.disabled, rect: gwb_set_value_w.rect}
+        give {ok: yes, changed: not (gwb_set_value_clean is gwb_set_value_widget.value), widget: gwb_set_value_w}
+    end
+
+    to set_label(gwb_set_label_widget, gwb_set_label_label)
+        if not (is_widget(gwb_set_label_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (is_text(gwb_set_label_label)) then
+            give {ok: no, error: "label must be text"}
+        end
+        let gwb_set_label_w = copy_widget(gwb_set_label_widget)
+        let gwb_set_label_clean = sanitize_text(gwb_set_label_label, max_label_len())
+        set gwb_set_label_w to {kind: gwb_set_label_w.kind, id: gwb_set_label_w.id, label: gwb_set_label_clean, checked: gwb_set_label_w.checked, value: gwb_set_label_w.value, group: gwb_set_label_w.group, disabled: gwb_set_label_w.disabled, rect: gwb_set_label_w.rect}
+        give {ok: yes, changed: not (gwb_set_label_clean is gwb_set_label_widget.label), widget: gwb_set_label_w}
+    end
+
+    to set_disabled(gwb_set_disabled_widget, gwb_set_disabled_disabled)
+        if not (is_widget(gwb_set_disabled_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (gwb_set_disabled_disabled is yes or gwb_set_disabled_disabled is no) then
+            give {ok: no, error: "disabled must be yes or no"}
+        end
+        let gwb_set_disabled_w = copy_widget(gwb_set_disabled_widget)
+        set gwb_set_disabled_w to {kind: gwb_set_disabled_w.kind, id: gwb_set_disabled_w.id, label: gwb_set_disabled_w.label, checked: gwb_set_disabled_w.checked, value: gwb_set_disabled_w.value, group: gwb_set_disabled_w.group, disabled: gwb_set_disabled_disabled, rect: gwb_set_disabled_w.rect}
+        give {ok: yes, changed: not (gwb_set_disabled_disabled is gwb_set_disabled_widget.disabled), widget: gwb_set_disabled_w}
+    end
+
+    to hit_test(gwb_hit_test_widget, gwb_hit_test_x, gwb_hit_test_y)
+        if not (is_widget(gwb_hit_test_widget)) then
+            give no
+        end
+        if not (is_finite_number(gwb_hit_test_x)) or not (is_finite_number(gwb_hit_test_y)) then
+            give no
+        end
+        let gwb_hit_test_r = gwb_hit_test_widget.rect
+        if gwb_hit_test_r.w <= 0 or gwb_hit_test_r.h <= 0 then
+            give no
+        end
+        if gwb_hit_test_x < gwb_hit_test_r.x or gwb_hit_test_y < gwb_hit_test_r.y then
+            give no
+        end
+        if gwb_hit_test_x >= gwb_hit_test_r.x + gwb_hit_test_r.w or gwb_hit_test_y >= gwb_hit_test_r.y + gwb_hit_test_r.h then
+            give no
+        end
+        give yes
+    end
+
+    to press(gwb_press_widget)
+        if not (is_widget(gwb_press_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if gwb_press_widget.disabled is yes then
+            give {ok: yes, handled: no, ignored: yes, reason: "disabled", changed: no, activated: no, action: "ignored", widget: copy_widget(gwb_press_widget)}
+        end
+        if gwb_press_widget.kind is "button" then
+            give {ok: yes, handled: yes, ignored: no, reason: "", changed: no, activated: yes, action: "press", widget: copy_widget(gwb_press_widget)}
+        end
+        if gwb_press_widget.kind is "radio" then
+            let gwb_press_next_checked = yes
+            let gwb_press_changed = not (gwb_press_widget.checked is yes)
+            let gwb_press_w = copy_widget(gwb_press_widget)
+            set gwb_press_w to {kind: gwb_press_w.kind, id: gwb_press_w.id, label: gwb_press_w.label, checked: gwb_press_next_checked, value: gwb_press_w.value, group: gwb_press_w.group, disabled: gwb_press_w.disabled, rect: gwb_press_w.rect}
+            give {ok: yes, handled: yes, ignored: no, reason: "", changed: gwb_press_changed, activated: yes, action: "select", widget: gwb_press_w}
+        end
+        let gwb_press_next_checked = not (gwb_press_widget.checked is yes)
+        let gwb_press_w = copy_widget(gwb_press_widget)
+        set gwb_press_w to {kind: gwb_press_w.kind, id: gwb_press_w.id, label: gwb_press_w.label, checked: gwb_press_next_checked, value: gwb_press_w.value, group: gwb_press_w.group, disabled: gwb_press_w.disabled, rect: gwb_press_w.rect}
+        let gwb_press_action = "toggle"
+        if gwb_press_widget.kind is "checkbox" then
+            set gwb_press_action to "check"
+            if gwb_press_next_checked is no then
+                set gwb_press_action to "uncheck"
+            end
+        end
+        if gwb_press_widget.kind is "switch" then
+            set gwb_press_action to "switch"
+        end
+        give {ok: yes, handled: yes, ignored: no, reason: "", changed: yes, activated: yes, action: gwb_press_action, widget: gwb_press_w}
+    end
+
+    to handle_event(gwb_handle_event_widget, gwb_handle_event_event)
+        if not (is_widget(gwb_handle_event_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (is_record(gwb_handle_event_event)) then
+            give {ok: no, error: "event must be a record"}
+        end
+        if not (is_text(gwb_handle_event_event.type)) then
+            give {ok: no, error: "event.type must be text"}
+        end
+        let gwb_handle_event_etype = gwb_handle_event_event.type
+        if gwb_handle_event_etype is "click" or gwb_handle_event_etype is "tap" or gwb_handle_event_etype is "pointerup" or gwb_handle_event_etype is "pointerdown" then
+            if not (is_finite_number(gwb_handle_event_event.x)) or not (is_finite_number(gwb_handle_event_event.y)) then
+                give {ok: no, error: "pointer event requires finite x and y"}
+            end
+        end
+        if gwb_handle_event_etype is "keydown" or gwb_handle_event_etype is "key" then
+            if not (is_text(gwb_handle_event_event.key)) then
+                give {ok: no, error: "key event requires event.key text"}
+            end
+        end
+        if gwb_handle_event_widget.disabled is yes then
+            give {ok: yes, handled: no, ignored: yes, reason: "disabled", changed: no, activated: no, action: "ignored", widget: copy_widget(gwb_handle_event_widget)}
+        end
+        if gwb_handle_event_etype is "pointerdown" then
+            if hit_test(gwb_handle_event_widget, gwb_handle_event_event.x, gwb_handle_event_event.y) is no then
+                give {ok: yes, handled: no, ignored: no, reason: "miss", changed: no, activated: no, action: "none", widget: copy_widget(gwb_handle_event_widget)}
+            end
+            give {ok: yes, handled: yes, ignored: no, reason: "pointerdown", changed: no, activated: no, action: "none", widget: copy_widget(gwb_handle_event_widget)}
+        end
+        if gwb_handle_event_etype is "click" or gwb_handle_event_etype is "tap" or gwb_handle_event_etype is "pointerup" then
+            if hit_test(gwb_handle_event_widget, gwb_handle_event_event.x, gwb_handle_event_event.y) is no then
+                give {ok: yes, handled: no, ignored: no, reason: "miss", changed: no, activated: no, action: "none", widget: copy_widget(gwb_handle_event_widget)}
+            end
+            let gwb_handle_event_res = press(gwb_handle_event_widget)
+            if gwb_handle_event_res.ok is no then
+                give gwb_handle_event_res
+            end
+            give {ok: yes, handled: yes, ignored: no, reason: "", changed: gwb_handle_event_res.changed, activated: gwb_handle_event_res.activated, action: gwb_handle_event_res.action, widget: gwb_handle_event_res.widget}
+        end
+        if gwb_handle_event_etype is "activate" then
+            let gwb_handle_event_res = press(gwb_handle_event_widget)
+            if gwb_handle_event_res.ok is no then
+                give gwb_handle_event_res
+            end
+            give {ok: yes, handled: yes, ignored: no, reason: "", changed: gwb_handle_event_res.changed, activated: gwb_handle_event_res.activated, action: gwb_handle_event_res.action, widget: gwb_handle_event_res.widget}
+        end
+        if gwb_handle_event_etype is "keydown" or gwb_handle_event_etype is "key" then
+            let gwb_handle_event_key = gwb_handle_event_event.key
+            if gwb_handle_event_key is "Enter" or gwb_handle_event_key is " " or gwb_handle_event_key is "Space" or gwb_handle_event_key is "Spacebar" then
+                let gwb_handle_event_res = press(gwb_handle_event_widget)
+                if gwb_handle_event_res.ok is no then
+                    give gwb_handle_event_res
+                end
+                give {ok: yes, handled: yes, ignored: no, reason: "", changed: gwb_handle_event_res.changed, activated: gwb_handle_event_res.activated, action: gwb_handle_event_res.action, widget: gwb_handle_event_res.widget}
+            end
+            give {ok: yes, handled: no, ignored: no, reason: "unhandled_key", changed: no, activated: no, action: "none", widget: copy_widget(gwb_handle_event_widget)}
+        end
+        give {ok: yes, handled: no, ignored: yes, reason: "unsupported_event", changed: no, activated: no, action: "none", widget: copy_widget(gwb_handle_event_widget)}
+    end
+
+    to select_radio_in_group(gwb_select_radio_in_group_widgets, gwb_select_radio_in_group_group, gwb_select_radio_in_group_target_id)
+        if not (is_list(gwb_select_radio_in_group_widgets)) then
+            give {ok: no, error: "widgets must be a list"}
+        end
+        if not (is_text(gwb_select_radio_in_group_group)) then
+            give {ok: no, error: "group must be non-empty text"}
+        end
+        if not (is_text(gwb_select_radio_in_group_target_id)) then
+            give {ok: no, error: "target_id must be non-empty text"}
+        end
+        let gwb_select_radio_in_group_trim_group = trim_bounded(gwb_select_radio_in_group_group, max_group_len())
+        let gwb_select_radio_in_group_clean_group = text.trim(sanitize_text(text.trim(gwb_select_radio_in_group_trim_group), max_group_len()))
+        if not (is_text(gwb_select_radio_in_group_clean_group)) or text.grapheme_count(gwb_select_radio_in_group_clean_group) <= 0 then
+            give {ok: no, error: "group must be non-empty text"}
+        end
+        let gwb_select_radio_in_group_trim_target = trim_bounded(gwb_select_radio_in_group_target_id, max_id_len())
+        let gwb_select_radio_in_group_clean_target = text.trim(sanitize_text(gwb_select_radio_in_group_trim_target, max_id_len()))
+        if text.grapheme_count(gwb_select_radio_in_group_clean_target) <= 0 then
+            give {ok: no, error: "target_id must be non-empty text"}
+        end
+        let gwb_select_radio_in_group_found = no
+        let gwb_select_radio_in_group_target_disabled = no
+        let gwb_select_radio_in_group_disabled_checked = no
+        let gwb_select_radio_in_group_i = 0
+        while gwb_select_radio_in_group_i < length of gwb_select_radio_in_group_widgets
+            let gwb_select_radio_in_group_item = gwb_select_radio_in_group_widgets[gwb_select_radio_in_group_i]
+            if is_widget(gwb_select_radio_in_group_item) and gwb_select_radio_in_group_item.kind is "radio" and gwb_select_radio_in_group_item.group is gwb_select_radio_in_group_clean_group then
+                if gwb_select_radio_in_group_item.id is gwb_select_radio_in_group_clean_target then
+                    if gwb_select_radio_in_group_found is yes then
+                        give {ok: no, error: "duplicate radio id in group"}
+                    end
+                    set gwb_select_radio_in_group_found to yes
+                    if gwb_select_radio_in_group_item.disabled is yes then
+                        set gwb_select_radio_in_group_target_disabled to yes
+                    end
+                end
+                if gwb_select_radio_in_group_item.disabled is yes and gwb_select_radio_in_group_item.checked is yes and not (gwb_select_radio_in_group_item.id is gwb_select_radio_in_group_clean_target) then
+                    set gwb_select_radio_in_group_disabled_checked to yes
+                end
+            end
+            set gwb_select_radio_in_group_i to gwb_select_radio_in_group_i + 1
+        end
+        if gwb_select_radio_in_group_found is no then
+            give {ok: no, error: "radio target not found in group"}
+        end
+        if gwb_select_radio_in_group_target_disabled is yes then
+            give {ok: no, error: "radio target is disabled"}
+        end
+        if gwb_select_radio_in_group_disabled_checked is yes then
+            give {ok: no, error: "radio group contains a checked disabled radio"}
+        end
+        let gwb_select_radio_in_group_out = []
+        let gwb_select_radio_in_group_changed = no
+        let gwb_select_radio_in_group_j = 0
+        while gwb_select_radio_in_group_j < length of gwb_select_radio_in_group_widgets
+            let gwb_select_radio_in_group_item = gwb_select_radio_in_group_widgets[gwb_select_radio_in_group_j]
+            if is_widget(gwb_select_radio_in_group_item) and gwb_select_radio_in_group_item.kind is "radio" and gwb_select_radio_in_group_item.group is gwb_select_radio_in_group_clean_group then
+                if gwb_select_radio_in_group_item.disabled is yes then
+                    set gwb_select_radio_in_group_out to push(gwb_select_radio_in_group_out, copy_widget(gwb_select_radio_in_group_item))
+                else
+                    let gwb_select_radio_in_group_want = no
+                    if gwb_select_radio_in_group_item.id is gwb_select_radio_in_group_clean_target then
+                        set gwb_select_radio_in_group_want to yes
+                    end
+                    if not (gwb_select_radio_in_group_item.checked is gwb_select_radio_in_group_want) then
+                        set gwb_select_radio_in_group_changed to yes
+                    end
+                    set gwb_select_radio_in_group_out to push(gwb_select_radio_in_group_out, {kind: gwb_select_radio_in_group_item.kind, id: gwb_select_radio_in_group_item.id, label: gwb_select_radio_in_group_item.label, checked: gwb_select_radio_in_group_want, value: gwb_select_radio_in_group_item.value, group: gwb_select_radio_in_group_item.group, disabled: gwb_select_radio_in_group_item.disabled, rect: {x: gwb_select_radio_in_group_item.rect.x, y: gwb_select_radio_in_group_item.rect.y, w: gwb_select_radio_in_group_item.rect.w, h: gwb_select_radio_in_group_item.rect.h}})
+                end
+            else
+                if is_widget(gwb_select_radio_in_group_item) then
+                    set gwb_select_radio_in_group_out to push(gwb_select_radio_in_group_out, copy_widget(gwb_select_radio_in_group_item))
+                else
+                    set gwb_select_radio_in_group_out to push(gwb_select_radio_in_group_out, gwb_select_radio_in_group_item)
+                end
+            end
+            set gwb_select_radio_in_group_j to gwb_select_radio_in_group_j + 1
+        end
+        give {ok: yes, changed: gwb_select_radio_in_group_changed, widgets: gwb_select_radio_in_group_out}
+    end
+
+    to display_label(gwb_display_label_widget)
+        if not (is_widget(gwb_display_label_widget)) then
+            give ""
+        end
+        let gwb_display_label_clean = sanitize_text(gwb_display_label_widget.label, max_label_len())
+        if text.grapheme_count(text.trim(gwb_display_label_clean)) > 0 then
+            give gwb_display_label_clean
+        end
+        give gwb_display_label_widget.id
+    end
+
+    to tui_line(gwb_tui_line_widget)
+        if not (is_widget(gwb_tui_line_widget)) then
+            give ""
+        end
+        let gwb_tui_line_lbl = sanitize_text(display_label(gwb_tui_line_widget), max_label_len())
+        let gwb_tui_line_line = gwb_tui_line_lbl
+        if gwb_tui_line_widget.kind is "button" then
+            set gwb_tui_line_line to "[ " + gwb_tui_line_lbl + " ]"
+        end
+        if gwb_tui_line_widget.kind is "toggle" or gwb_tui_line_widget.kind is "checkbox" then
+            if gwb_tui_line_widget.checked is yes then
+                set gwb_tui_line_line to "[x] " + gwb_tui_line_lbl
+            else
+                set gwb_tui_line_line to "[ ] " + gwb_tui_line_lbl
+            end
+        end
+        if gwb_tui_line_widget.kind is "radio" then
+            if gwb_tui_line_widget.checked is yes then
+                set gwb_tui_line_line to "(o) " + gwb_tui_line_lbl
+            else
+                set gwb_tui_line_line to "( ) " + gwb_tui_line_lbl
+            end
+        end
+        if gwb_tui_line_widget.kind is "switch" then
+            if gwb_tui_line_widget.checked is yes then
+                set gwb_tui_line_line to gwb_tui_line_lbl + " [ON]"
+            else
+                set gwb_tui_line_line to gwb_tui_line_lbl + " [OFF]"
+            end
+        end
+        if gwb_tui_line_widget.disabled is yes then
+            set gwb_tui_line_line to gwb_tui_line_line + " (disabled)"
+        end
+        give sanitize_text(gwb_tui_line_line, max_label_len() + 32)
+    end
+
+    to render_tui(gwb_render_tui_widget)
+        if not (is_widget(gwb_render_tui_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        let gwb_render_tui_line = tui_line(gwb_render_tui_widget)
+        give {ok: yes, target: "tui", text: gwb_render_tui_line, width: display_width(gwb_render_tui_line), widget_id: gwb_render_tui_widget.id}
+    end
+
+    to intersection(gwb_intersection_ax, gwb_intersection_ay, gwb_intersection_aw, gwb_intersection_ah, gwb_intersection_bx, gwb_intersection_by, gwb_intersection_bw, gwb_intersection_bh)
+        let gwb_intersection_l = gwb_intersection_ax
+        if gwb_intersection_bx > gwb_intersection_l then
+            set gwb_intersection_l to gwb_intersection_bx
+        end
+        let gwb_intersection_t = gwb_intersection_ay
+        if gwb_intersection_by > gwb_intersection_t then
+            set gwb_intersection_t to gwb_intersection_by
+        end
+        let gwb_intersection_r = gwb_intersection_ax + gwb_intersection_aw
+        if gwb_intersection_bx + gwb_intersection_bw < gwb_intersection_r then
+            set gwb_intersection_r to gwb_intersection_bx + gwb_intersection_bw
+        end
+        let gwb_intersection_b = gwb_intersection_ay + gwb_intersection_ah
+        if gwb_intersection_by + gwb_intersection_bh < gwb_intersection_b then
+            set gwb_intersection_b to gwb_intersection_by + gwb_intersection_bh
+        end
+        let gwb_intersection_cw = gwb_intersection_r - gwb_intersection_l
+        let gwb_intersection_ch = gwb_intersection_b - gwb_intersection_t
+        if gwb_intersection_cw <= 0 or gwb_intersection_ch <= 0 then
+            give {x: 0, y: 0, w: 0, h: 0, empty: yes}
+        end
+        give {x: gwb_intersection_l, y: gwb_intersection_t, w: gwb_intersection_cw, h: gwb_intersection_ch, empty: no}
+    end
+
+    to append_border(gwb_append_border_cmds, gwb_append_border_x, gwb_append_border_y, gwb_append_border_w, gwb_append_border_h, gwb_append_border_color)
+        let gwb_append_border_out = []
+        if not (is_list(gwb_append_border_cmds)) then
+            give gwb_append_border_out
+        end
+        let gwb_append_border_copy_i = 0
+        while gwb_append_border_copy_i < length of gwb_append_border_cmds
+            set gwb_append_border_out to push(gwb_append_border_out, gwb_append_border_cmds[gwb_append_border_copy_i])
+            set gwb_append_border_copy_i to gwb_append_border_copy_i + 1
+        end
+        if not (is_finite_number(gwb_append_border_x)) or not (is_finite_number(gwb_append_border_y)) or not (is_finite_number(gwb_append_border_w)) or not (is_finite_number(gwb_append_border_h)) then
+            give gwb_append_border_out
+        end
+        if gwb_append_border_w <= 0 or gwb_append_border_h <= 0 then
+            give gwb_append_border_out
+        end
+        if gwb_append_border_w > max_coord() or gwb_append_border_h > max_coord() then
+            give gwb_append_border_out
+        end
+        if gwb_append_border_x < 0 - max_coord() or gwb_append_border_x > max_coord() or gwb_append_border_y < 0 - max_coord() or gwb_append_border_y > max_coord() then
+            give gwb_append_border_out
+        end
+        if gwb_append_border_h >= 1 then
+            set gwb_append_border_out to push(gwb_append_border_out, {op: "fill_rect", x: gwb_append_border_x, y: gwb_append_border_y, width: gwb_append_border_w, height: 1, color: gwb_append_border_color})
+        end
+        if gwb_append_border_h >= 2 then
+            set gwb_append_border_out to push(gwb_append_border_out, {op: "fill_rect", x: gwb_append_border_x, y: gwb_append_border_y + gwb_append_border_h - 1, width: gwb_append_border_w, height: 1, color: gwb_append_border_color})
+        end
+        if gwb_append_border_w >= 2 and gwb_append_border_h >= 4 then
+            set gwb_append_border_out to push(gwb_append_border_out, {op: "fill_rect", x: gwb_append_border_x, y: gwb_append_border_y + 1, width: 1, height: gwb_append_border_h - 2, color: gwb_append_border_color})
+            set gwb_append_border_out to push(gwb_append_border_out, {op: "fill_rect", x: gwb_append_border_x + gwb_append_border_w - 1, y: gwb_append_border_y + 1, width: 1, height: gwb_append_border_h - 2, color: gwb_append_border_color})
+        end
+        give gwb_append_border_out
+    end
+
+    to render_rbos_fb(gwb_render_rbos_fb_widget, gwb_render_rbos_fb_frame)
+        if not (is_widget(gwb_render_rbos_fb_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        if not (is_record(gwb_render_rbos_fb_frame)) then
+            give {ok: no, error: "frame must be a record"}
+        end
+        if not (is_finite_number(gwb_render_rbos_fb_frame.width)) or not (is_finite_number(gwb_render_rbos_fb_frame.height)) then
+            give {ok: no, error: "frame width/height must be finite numbers"}
+        end
+        let gwb_render_rbos_fb_fx = 0
+        let gwb_render_rbos_fb_fy = 0
+        if not (gwb_render_rbos_fb_frame.x is nothing) then
+            if not (is_finite_number(gwb_render_rbos_fb_frame.x)) then
+                give {ok: no, error: "frame x must be finite"}
+            end
+            set gwb_render_rbos_fb_fx to floor(gwb_render_rbos_fb_frame.x)
+        end
+        if not (gwb_render_rbos_fb_frame.y is nothing) then
+            if not (is_finite_number(gwb_render_rbos_fb_frame.y)) then
+                give {ok: no, error: "frame y must be finite"}
+            end
+            set gwb_render_rbos_fb_fy to floor(gwb_render_rbos_fb_frame.y)
+        end
+        let gwb_render_rbos_fb_fw = floor(gwb_render_rbos_fb_frame.width)
+        let gwb_render_rbos_fb_fh = floor(gwb_render_rbos_fb_frame.height)
+        if gwb_render_rbos_fb_fw > max_coord() or gwb_render_rbos_fb_fh > max_coord() or gwb_render_rbos_fb_fx < 0 - max_coord() or gwb_render_rbos_fb_fx > max_coord() or gwb_render_rbos_fb_fy < 0 - max_coord() or gwb_render_rbos_fb_fy > max_coord() then
+            give {ok: no, error: "frame geometry out of range"}
+        end
+        if gwb_render_rbos_fb_fw < 0 - max_coord() or gwb_render_rbos_fb_fh < 0 - max_coord() then
+            give {ok: no, error: "frame geometry out of range"}
+        end
+        if gwb_render_rbos_fb_fw <= 0 or gwb_render_rbos_fb_fh <= 0 then
+            give {ok: yes, target: "rbos-fb", commands: [], count: 0, clipped: yes, width: 0, height: 0, widget_id: gwb_render_rbos_fb_widget.id}
+        end
+        let gwb_render_rbos_fb_r = gwb_render_rbos_fb_widget.rect
+        if gwb_render_rbos_fb_r.w <= 0 or gwb_render_rbos_fb_r.h <= 0 then
+            give {ok: yes, target: "rbos-fb", commands: [], count: 0, clipped: no, width: 0, height: 0, widget_id: gwb_render_rbos_fb_widget.id}
+        end
+        let gwb_render_rbos_fb_c = intersection(gwb_render_rbos_fb_r.x, gwb_render_rbos_fb_r.y, gwb_render_rbos_fb_r.w, gwb_render_rbos_fb_r.h, gwb_render_rbos_fb_fx, gwb_render_rbos_fb_fy, gwb_render_rbos_fb_fw, gwb_render_rbos_fb_fh)
+        if gwb_render_rbos_fb_c.empty is yes then
+            give {ok: yes, target: "rbos-fb", commands: [], count: 0, clipped: yes, width: 0, height: 0, widget_id: gwb_render_rbos_fb_widget.id}
+        end
+        let gwb_render_rbos_fb_clipped = yes
+        if gwb_render_rbos_fb_c.x == gwb_render_rbos_fb_r.x and gwb_render_rbos_fb_c.y == gwb_render_rbos_fb_r.y and gwb_render_rbos_fb_c.w == gwb_render_rbos_fb_r.w and gwb_render_rbos_fb_c.h == gwb_render_rbos_fb_r.h then
+            set gwb_render_rbos_fb_clipped to no
+        end
+        let gwb_render_rbos_fb_bg = "#ffffff"
+        let gwb_render_rbos_fb_fg = "#111827"
+        let gwb_render_rbos_fb_border = "#9ca3af"
+        if gwb_render_rbos_fb_widget.checked is yes then
+            set gwb_render_rbos_fb_bg to "#3b82f6"
+            set gwb_render_rbos_fb_fg to "#ffffff"
+            set gwb_render_rbos_fb_border to "#1d4ed8"
+        end
+        if gwb_render_rbos_fb_widget.disabled is yes then
+            set gwb_render_rbos_fb_bg to "#e5e7eb"
+            set gwb_render_rbos_fb_fg to "#9ca3af"
+            set gwb_render_rbos_fb_border to "#d1d5db"
+        end
+        let gwb_render_rbos_fb_cmds = []
+        set gwb_render_rbos_fb_cmds to push(gwb_render_rbos_fb_cmds, {op: "fill_rect", x: gwb_render_rbos_fb_c.x, y: gwb_render_rbos_fb_c.y, width: gwb_render_rbos_fb_c.w, height: gwb_render_rbos_fb_c.h, color: gwb_render_rbos_fb_bg})
+        set gwb_render_rbos_fb_cmds to append_border(gwb_render_rbos_fb_cmds, gwb_render_rbos_fb_c.x, gwb_render_rbos_fb_c.y, gwb_render_rbos_fb_c.w, gwb_render_rbos_fb_c.h, gwb_render_rbos_fb_border)
+        let gwb_render_rbos_fb_lbl = sanitize_text(display_label(gwb_render_rbos_fb_widget), max_label_len())
+        if gwb_render_rbos_fb_c.w > 2 and gwb_render_rbos_fb_c.h > 0 and text.grapheme_count(text.trim(gwb_render_rbos_fb_lbl)) > 0 then
+            let gwb_render_rbos_fb_max_chars = gwb_render_rbos_fb_c.w - 2
+            let gwb_render_rbos_fb_text_out = fit_display_width(gwb_render_rbos_fb_lbl, gwb_render_rbos_fb_max_chars)
+            let gwb_render_rbos_fb_ty = gwb_render_rbos_fb_c.y + floor((gwb_render_rbos_fb_c.h - 1) / 2)
+            if gwb_render_rbos_fb_ty < gwb_render_rbos_fb_c.y then
+                set gwb_render_rbos_fb_ty to gwb_render_rbos_fb_c.y
+            end
+            if gwb_render_rbos_fb_ty >= gwb_render_rbos_fb_c.y + gwb_render_rbos_fb_c.h then
+                set gwb_render_rbos_fb_ty to gwb_render_rbos_fb_c.y + gwb_render_rbos_fb_c.h - 1
+            end
+            if text.grapheme_count(gwb_render_rbos_fb_text_out) > 0 then
+                set gwb_render_rbos_fb_cmds to push(gwb_render_rbos_fb_cmds, {op: "draw_text", x: gwb_render_rbos_fb_c.x + 1, y: gwb_render_rbos_fb_ty, width: gwb_render_rbos_fb_max_chars, height: 1, text: gwb_render_rbos_fb_text_out, color: gwb_render_rbos_fb_fg})
+            end
+        end
+        give {ok: yes, target: "rbos-fb", commands: gwb_render_rbos_fb_cmds, count: length of gwb_render_rbos_fb_cmds, clipped: gwb_render_rbos_fb_clipped, width: gwb_render_rbos_fb_c.w, height: gwb_render_rbos_fb_c.h, widget_id: gwb_render_rbos_fb_widget.id}
+    end
+
+    to render_wasm(gwb_render_wasm_widget)
+        if not (is_widget(gwb_render_wasm_widget)) then
+            give {ok: no, error: "invalid widget"}
+        end
+        let gwb_render_wasm_cmds = []
+        set gwb_render_wasm_cmds to push(gwb_render_wasm_cmds, {op: "widget", kind: gwb_render_wasm_widget.kind, id: gwb_render_wasm_widget.id, label: gwb_render_wasm_widget.label, checked: gwb_render_wasm_widget.checked, disabled: gwb_render_wasm_widget.disabled, value: gwb_render_wasm_widget.value, group: gwb_render_wasm_widget.group})
+        let gwb_render_wasm_r = gwb_render_wasm_widget.rect
+        if gwb_render_wasm_r.w > 0 and gwb_render_wasm_r.h > 0 then
+            set gwb_render_wasm_cmds to push(gwb_render_wasm_cmds, {op: "rect", x: gwb_render_wasm_r.x, y: gwb_render_wasm_r.y, width: gwb_render_wasm_r.w, height: gwb_render_wasm_r.h})
+            set gwb_render_wasm_cmds to push(gwb_render_wasm_cmds, {op: "text", text: tui_line(gwb_render_wasm_widget), x: gwb_render_wasm_r.x, y: gwb_render_wasm_r.y})
+        end
+        give {ok: yes, target: "wasm", commands: gwb_render_wasm_cmds, count: length of gwb_render_wasm_cmds}
+    end
+end
